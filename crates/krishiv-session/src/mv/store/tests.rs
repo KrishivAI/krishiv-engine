@@ -153,3 +153,40 @@ fn history_keeps_the_newest_records_of_the_view_it_was_taken_from() {
         .collect();
     assert_eq!(kept, [2, 3]);
 }
+
+#[test]
+fn checks_are_kept_apart_from_refreshes_and_go_with_their_view() {
+    let check = |at| CheckRecord {
+        started_us: at,
+        duration_us: 5,
+        table_version: Some(3),
+        source_versions: BTreeMap::from([("file:///s".to_owned(), "id@4".to_owned())]),
+        rows: 7,
+        outcome: CheckOutcome::Drifted {
+            groups: 1,
+            missing: 2,
+            extra: 0,
+            repaired: Some(4),
+        },
+    };
+    let bytes = check(1).encode().expect("encode");
+    assert_eq!(CheckRecord::decode(&bytes).expect("decode"), check(1));
+    assert!(CheckRecord::decode(b"{").is_err());
+
+    let store = MemoryMvStore::new();
+    let name = entry().name;
+    store.create(entry()).expect("create");
+    for at in 0..3 {
+        store
+            .record_check(&name, "mv-1", check(at), 2)
+            .expect("record");
+    }
+    store
+        .record_check(&name, "an-older-view", check(9), 2)
+        .expect("record");
+    assert_eq!(store.checks(&name).expect("checks"), [check(1), check(2)]);
+    assert!(store.history(&name).expect("history").is_empty());
+    store.remove(&name).expect("remove");
+    store.create(entry()).expect("create");
+    assert!(store.checks(&name).expect("checks").is_empty());
+}

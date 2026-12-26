@@ -1218,6 +1218,11 @@ impl DataFrame {
         &self,
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        // A cached subplan may hold other versions of its tables than the pinned ones.
+        #[cfg(feature = "delta")]
+        if crate::delta::pins::active() {
+            return self.pin_substituted(a, &a.analyzed, None);
+        }
         let sub = self.session.state.cache.substitute(&a.analyzed);
         self.pin_substituted(a, &a.analyzed, sub)
     }

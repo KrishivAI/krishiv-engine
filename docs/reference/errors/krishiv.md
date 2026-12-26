@@ -644,6 +644,14 @@ SQLSTATE `42501`.
 A read-only session runs read statements only; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_MV_CATALOG_UNREADABLE
+
+SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The stored record of a materialized view cannot be read: <reason>.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.

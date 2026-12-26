@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Unit tests of the drift check.
+
+use std::path::Path;
+
+use futures::executor::block_on;
+use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind};
+
+use super::*;
+use crate::mv::refresh::tests::{name, refresh_reasons, rows, sql, view_over_source};
+
+/// A view over a one-row source with a check due after every refresh.
+fn checked_view(dir: &Path, select: &str) -> (Session, String) {
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir, &session, select);
+    let key = IVM_DRIFT_CHECK_INTERVAL.key;
+    session.conf().set(key, "1us").unwrap();
+    (session, source)
+}
+
+/// Refreshes the view, which has nothing to refresh, and returns its checks.
+fn checks(session: &Session) -> Vec<CheckRecord> {
+    assert_eq!(refresh_reasons(session), ["no_source_change"]);
+    recorded(session)
+}
+
+fn recorded(session: &Session) -> Vec<CheckRecord> {
+    let store = &session.runtime().mvs.store;
+    store.checks(&name(session)).unwrap()
+}
+
+/// Changes the view's table behind its back and records the change as the view's own.
+fn drift(session: &Session, table: &Path, statements: &[&str]) {
+    let quoted = format!("delta.`{}`", table.display());
+    for statement in statements {
+        sql(session, &statement.replace("{mv}", &quoted)).unwrap();
+    }
+    let store = &session.runtime().mvs.store;
+    let mut stored = store.get(&name(session)).unwrap().unwrap();
+    let version = stored.entry.state.table_version.unwrap();
+    let writes = i64::try_from(statements.len()).unwrap();
+    stored.entry.state.table_version = Some(version + writes);
+    store.replace(stored.entry, stored.revision).unwrap();
+}
+
+/// The values of the view's one `INT` column, sorted.
+fn values(session: &Session, table: &Path) -> Vec<i32> {
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Int32Type;
+    let query = format!("SELECT * FROM delta.`{}`", table.display());
+    let mut values: Vec<i32> = sql(session, &query)
+        .unwrap()
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int32Type>().values().to_vec())
+        .collect();
+    values.sort_unstable();
+    values
+}
+
+#[test]
+fn a_check_is_due_after_its_interval_and_when_the_clock_went_back() {
+    let second = Duration::from_secs(1);
+    assert!(!due(None, 5, Duration::ZERO));
+    assert!(due(None, 5, second));
+    assert!(!due(Some(0), 999_999, second));
+    assert!(due(Some(0), 1_000_000, second));
+    assert!(due(Some(10), 5, second));
+}
+
+#[test]
+fn no_check_runs_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a");
+    assert!(checks(&session).is_empty());
+}
+
+#[test]
+fn a_view_that_holds_its_query_is_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, _) = checked_view(dir.path(), "a");
+    let checks = checks(&session);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].outcome, CheckOutcome::Clean);
+    assert_eq!(checks[0].rows, 1);
+}
+
+#[test]
+fn a_check_waits_for_its_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, _) = checked_view(dir.path(), "a");
+    let key = IVM_DRIFT_CHECK_INTERVAL.key;
+    session.conf().set(key, "1h").unwrap();
+    assert_eq!(checks(&session).len(), 1);
+    assert_eq!(checks(&session).len(), 1);
+}
+
+#[test]
+fn a_view_that_drifted_is_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, source) = checked_view(dir.path(), "a");
+    sql(&session, &format!("INSERT INTO {source} VALUES (2), (2)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert!(recorded(&session).is_empty());
+    let table = dir.path().join("mv");
+    let statements = [
+        "DELETE FROM {mv} WHERE a = 1",
+        "INSERT INTO {mv} VALUES (2), (7), (CAST(NULL AS INT))",
+    ];
+    drift(&session, &table, &statements);
+
+    let found = checks(&session);
+    let CheckOutcome::Drifted {
+        groups,
+        missing,
+        extra,
+        repaired,
+    } = &found[0].outcome
+    else {
+        panic!("{:?}", found[0].outcome);
+    };
+    assert_eq!((*missing, *extra), (1, 3));
+    assert!((1..=4).contains(groups));
+    assert_eq!(found[0].rows, 3);
+    let version = found[0].table_version.unwrap();
+    assert_eq!(*repaired, Some(version + 1));
+    assert_eq!(values(&session, &table), [1, 2, 2]);
+
+    // The repair is the view's own commit: nothing to refresh, and nothing left to repair.
+    let again = checks(&session);
+    assert_eq!(again[1].outcome, CheckOutcome::Clean);
+    assert_eq!(again[1].table_version, *repaired);
+}
+
+#[test]
+fn a_check_reads_the_sources_as_the_last_refresh_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, source) = checked_view(dir.path(), "a");
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    let store = &session.runtime().mvs.store;
+    let stored = store.get(&name(&session)).unwrap().unwrap();
+    let (rows, outcome) = block_on(session.check_drift(stored)).unwrap();
+    assert_eq!((rows, outcome), (1, CheckOutcome::Clean));
+}
+
+#[test]
+fn a_check_whose_source_version_is_gone_is_recorded_as_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, _) = checked_view(dir.path(), "a");
+    let store = &session.runtime().mvs.store;
+    let mut stored = store.get(&name(&session)).unwrap().unwrap();
+    for version in stored.entry.state.source_versions.values_mut() {
+        let (id, _) = version.rsplit_once('@').unwrap();
+        *version = format!("{id}@99");
+    }
+    store.replace(stored.entry, stored.revision).unwrap();
+    block_on(session.check_drift_when_due(&name(&session))).unwrap();
+    let found = recorded(&session);
+    assert!(
+        matches!(found[0].outcome, CheckOutcome::Failed { .. }),
+        "{:?}",
+        found[0].outcome
+    );
+    assert_eq!(rows(&session, &dir.path().join("mv")), 1);
+}
+
+#[test]
+fn the_system_table_shows_a_principal_the_checks_of_its_own_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, _) = checked_view(dir.path(), "a");
+    drift(
+        &session,
+        &dir.path().join("mv"),
+        &["INSERT INTO {mv} VALUES (9)"],
+    );
+    checks(&session);
+    let query = "SELECT * FROM system.materialized_view_checks \
+                 WHERE outcome = 'drifted' AND rows = 1 AND missing_rows = 0 AND extra_rows = 1 \
+                 AND repaired_version = table_version + 1 AND reason IS NULL";
+    let count = |s: &Session, q: &str| -> usize {
+        sql(s, q).unwrap().iter().map(RecordBatch::num_rows).sum()
+    };
+    assert_eq!(count(&session, query), 1);
+    let eve = Principal::new("eve", PrincipalKind::User);
+    let other = session.new_session_as(eve, Arc::new(AllowAll));
+    assert_eq!(
+        count(&other, "SELECT * FROM system.materialized_view_checks"),
+        0
+    );
+}

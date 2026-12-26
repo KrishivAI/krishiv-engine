@@ -251,6 +251,74 @@ impl RefreshRecord {
     }
 }
 
+/// How a drift check ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CheckOutcome {
+    /// The table holds the rows its query gives over the recorded source versions.
+    Clean,
+    /// It did not.
+    Drifted {
+        /// The groups of rows (by hash of the whole row) that differed.
+        groups: u32,
+        /// The rows the table lacked, duplicates counted.
+        missing: u64,
+        /// The rows the table should not have held, duplicates counted.
+        extra: u64,
+        /// The table version of the repair; `None` when the repair did not commit.
+        repaired: Option<i64>,
+    },
+    /// The view could not be compared; says nothing about drift.
+    NotChecked {
+        /// Why.
+        reason: String,
+    },
+    /// The check failed; says nothing about drift.
+    Failed {
+        /// The error class.
+        class: String,
+        /// The error text.
+        message: String,
+    },
+}
+
+/// One drift check in a view's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRecord {
+    /// When it started, in microseconds since the epoch.
+    pub started_us: i64,
+    /// How long it ran, in microseconds.
+    pub duration_us: u64,
+    /// The version of the view's table it compared.
+    pub table_version: Option<i64>,
+    /// The source versions it recomputed the view at.
+    pub source_versions: BTreeMap<String, String>,
+    /// The rows the recompute gave.
+    pub rows: u64,
+    /// How it ended.
+    pub outcome: CheckOutcome,
+}
+
+impl CheckRecord {
+    /// The record's stored form.
+    ///
+    /// # Errors
+    /// An internal error when it cannot be serialized.
+    pub fn encode(&self) -> Result<Vec<u8>, KrishivError> {
+        serde_json::to_vec(self)
+            .map_err(|e| crate::session::internal(format!("materialized view checks: {e}")))
+    }
+
+    /// Reads [`Self::encode`]'s form.
+    ///
+    /// # Errors
+    /// `KRISHIV_MV_CATALOG_UNREADABLE` when the bytes are damaged.
+    pub fn decode(bytes: &[u8]) -> Result<Self, KrishivError> {
+        serde_json::from_slice(bytes).map_err(|e| unreadable(e.to_string()))
+    }
+}
+
 /// An entry as the store holds it. `revision` changes on every write of the entry and is what
 /// [`MvStore::replace`] checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,12 +381,31 @@ pub trait MvStore: Send + Sync {
     /// # Errors
     /// The store cannot be read.
     fn history(&self, name: &[String]) -> Result<Vec<RefreshRecord>, KrishivError>;
+
+    /// Appends `record` to the drift checks of the view, as [`Self::record`] does to its history.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    fn record_check(
+        &self,
+        name: &[String],
+        id: &str,
+        record: CheckRecord,
+        keep: usize,
+    ) -> Result<(), KrishivError>;
+
+    /// The drift checks of `name`, oldest first.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    fn checks(&self, name: &[String]) -> Result<Vec<CheckRecord>, KrishivError>;
 }
 
 #[derive(Debug)]
 struct Held {
     stored: StoredMv,
     history: VecDeque<RefreshRecord>,
+    checks: VecDeque<CheckRecord>,
 }
 
 #[derive(Default, Debug)]
@@ -348,6 +435,13 @@ impl MemoryMvStore {
     }
 }
 
+fn push_newest<T>(records: &mut VecDeque<T>, record: T, keep: usize) {
+    records.push_back(record);
+    while records.len() > keep {
+        records.pop_front();
+    }
+}
+
 impl MvStore for MemoryMvStore {
     fn get(&self, name: &[String]) -> Result<Option<StoredMv>, KrishivError> {
         Ok(self.views().by_name.get(name).map(|h| h.stored.clone()))
@@ -374,6 +468,7 @@ impl MvStore for MemoryMvStore {
             Held {
                 stored: StoredMv { entry, revision },
                 history: VecDeque::new(),
+                checks: VecDeque::new(),
             },
         );
         Ok(Some(revision))
@@ -414,10 +509,7 @@ impl MvStore for MemoryMvStore {
             .get_mut(name)
             .filter(|h| h.stored.entry.id == id)
         {
-            held.history.push_back(record);
-            while held.history.len() > keep {
-                held.history.pop_front();
-            }
+            push_newest(&mut held.history, record, keep);
         }
         Ok(())
     }
@@ -428,6 +520,33 @@ impl MvStore for MemoryMvStore {
             .by_name
             .get(name)
             .map(|h| h.history.iter().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    fn record_check(
+        &self,
+        name: &[String],
+        id: &str,
+        record: CheckRecord,
+        keep: usize,
+    ) -> Result<(), KrishivError> {
+        let mut views = self.views();
+        if let Some(held) = views
+            .by_name
+            .get_mut(name)
+            .filter(|h| h.stored.entry.id == id)
+        {
+            push_newest(&mut held.checks, record, keep);
+        }
+        Ok(())
+    }
+
+    fn checks(&self, name: &[String]) -> Result<Vec<CheckRecord>, KrishivError> {
+        Ok(self
+            .views()
+            .by_name
+            .get(name)
+            .map(|h| h.checks.iter().cloned().collect())
             .unwrap_or_default())
     }
 }

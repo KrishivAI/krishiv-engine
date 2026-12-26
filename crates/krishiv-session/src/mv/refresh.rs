@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use arrow_array::RecordBatch;
+use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use krishiv_common::error::{InternalError, KrishivError, TableOrViewAlreadyExists};
 use krishiv_connectors_delta::commit::RetryLimits;
@@ -270,8 +270,12 @@ impl Session {
         };
         let recorded = store.record(name, &id, record, HISTORY_KEEP);
         // The refresh's own error is the one to report.
-        result?;
-        recorded
+        let refreshed = result?;
+        recorded?;
+        if matches!(refreshed, Refreshed::Skipped { .. }) {
+            self.check_drift_when_due(name).await?;
+        }
+        Ok(())
     }
 
     /// Recomputes the view and overwrites its table, creating the table the first time.
@@ -295,7 +299,7 @@ impl Session {
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;
         let inputs = inputs_of(&analysis).await?;
-        let sink = sink_state(&entry, &analysis).await?;
+        let sink = sink_state(&entry, &analysis.env.catalog.delta).await?;
         if !full
             && sink == SinkState::AsRecorded
             && let Some(source_versions) = unchanged(&entry, &inputs)
@@ -452,7 +456,10 @@ impl SinkState {
 
 /// [`SinkState::AsRecorded`] too for a view that has not recorded a table version: there is
 /// nothing to compare with, and its first refresh overwrites whatever is there.
-async fn sink_state(entry: &MvEntry, analysis: &Analysis) -> Result<SinkState, KrishivError> {
+async fn sink_state(
+    entry: &MvEntry,
+    tables: &crate::delta::DeltaReads,
+) -> Result<SinkState, KrishivError> {
     let (Some(since), Some(table_id)) = (entry.state.table_version, entry.table_id.as_deref())
     else {
         return Ok(SinkState::AsRecorded);
@@ -460,7 +467,7 @@ async fn sink_state(entry: &MvEntry, analysis: &Analysis) -> Result<SinkState, K
     let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
     let MvStorage::Lake { location, .. } = &entry.storage;
     let source = crate::table_commands::delta_source(location);
-    let table = analysis.env.catalog.delta.mv_table(&source)?;
+    let table = tables.mv_table(&source)?;
     let mark = SinkMark::new(entry.id.clone(), "0".to_owned())?;
     let check = table
         .check(TableVersion::Delta { version: since }, &mark, table_id)
@@ -513,23 +520,35 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
 /// The rows of the view's query, with every field nullable as the view's table holds them.
 async fn mv_rows(df: DataFrame) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
     let schema = df.schema().await?;
-    let fields: Fields = schema.fields().iter().map(nullable).collect();
-    let schema = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
+    let schema = nullable_schema(&schema);
     let mut rows = Vec::new();
     for batch in df.collect().await? {
-        let columns = batch
-            .columns()
-            .iter()
-            .zip(schema.fields())
-            .map(|(column, field)| arrow_cast::cast(column, field.data_type()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| internal(format!("cannot make a column nullable: {e}")))?;
-        rows.push(
-            RecordBatch::try_new(Arc::clone(&schema), columns)
-                .map_err(|e| internal(format!("cannot build the view's rows: {e}")))?,
-        );
+        rows.push(as_view_rows(&batch, &schema)?);
     }
     Ok((schema, rows))
+}
+
+/// `schema` as the view's table holds it: every field nullable.
+fn nullable_schema(schema: &Schema) -> SchemaRef {
+    let fields: Fields = schema.fields().iter().map(nullable).collect();
+    Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
+}
+
+/// `batch` with its columns, by position, as those of `schema`.
+fn as_view_rows(batch: &RecordBatch, schema: &SchemaRef) -> Result<RecordBatch, KrishivError> {
+    if batch.num_columns() != schema.fields().len() {
+        return Err(internal("the view's rows and its table differ in width"));
+    }
+    let columns = batch
+        .columns()
+        .iter()
+        .zip(schema.fields())
+        .map(|(column, field)| arrow_cast::cast(column, field.data_type()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| internal(format!("cannot make a column nullable: {e}")))?;
+    let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+    RecordBatch::try_new_with_options(Arc::clone(schema), columns, &options)
+        .map_err(|e| internal(format!("cannot build the view's rows: {e}")))
 }
 
 fn quoted(name: &[String]) -> String {
@@ -570,5 +589,6 @@ fn map_entries(entries: &FieldRef) -> FieldRef {
     )
 }
 
+mod drift;
 #[cfg(test)]
 mod tests;

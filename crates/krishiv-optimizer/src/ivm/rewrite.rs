@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `incrementalize`: the rewrite of a materialized view's query `Q` into ΔQ, the [`IvmPlan`] one incremental refresh
-//! runs (design `0.4-M1-incrementalization.md` §1-§2.1). It calls [`classify`] first and builds ΔQ only for an
+//! runs (design `0.4-M1-incrementalization.md` §1-§2.1). It calls [`classify_with`] first and builds ΔQ only for an
 //! incremental plan, so the two agree; a node the rewrite has no operator for (a `WITH` definition or reference the
 //! pass subset left, design §1) makes the answer `Full` with that operator rather than an error.
 
@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_plan::ivm::reason::{NonIncrementalOp, RefreshReason, Retention};
-use krishiv_plan::ivm::{IvmOp, IvmPlan, is_linear};
+use krishiv_plan::ivm::{IvmOp, IvmPlan, is_constant_relation, is_linear};
 use krishiv_plan::{Builtin, Expr, JoinCondition, JoinKind, LogicalPlan, Plan, PlanNode};
 
 use super::classify::{
-    AggregateCalls, AnnotatedNode, Classification, aggregate_causes, classify, grouping_exprs,
+    AggregateCalls, AnnotatedNode, Classification, aggregate_causes, classify_with, grouping_exprs,
 };
 use super::keys;
 use crate::expr::{self, Attrs};
@@ -62,7 +62,7 @@ impl IncrementalPlan {
         &self.delta
     }
 
-    /// The operators that stay incremental but recompute their touched groups ([`classify`]'s annotations).
+    /// The operators that stay incremental but recompute their touched groups ([`classify_with`]'s annotations).
     #[must_use]
     pub fn annotations(&self) -> &[AnnotatedNode] {
         &self.annotations
@@ -96,7 +96,7 @@ impl IncrementalPlan {
 /// An internal error when a declared `PRIMARY KEY` holds no key the plan proves unique (M5's check at `CREATE` lets
 /// none through), or when ΔQ comes out in a shape its operators refuse (a rewrite bug).
 pub fn incrementalize(plan: &Plan, options: &IvmOptions) -> Result<Rewrite, KrishivError> {
-    let (annotations, retention) = match classify(plan) {
+    let (annotations, retention) = match classify_with(plan, options) {
         Classification::Full(reason) => return Ok(Rewrite::Full(reason)),
         Classification::Incremental {
             annotations,
@@ -111,7 +111,7 @@ pub fn incrementalize(plan: &Plan, options: &IvmOptions) -> Result<Rewrite, Kris
     let unique_keys = keys::unique_keys(root);
     let output_key = match &options.primary_key {
         Some(pk) => {
-            if !unique_keys.iter().any(|k| k.iter().all(|c| pk.contains(c))) {
+            if !keys::holds_unique_key(pk, &unique_keys) {
                 return Err(InternalError {
                     message: format!(
                         "the declared PRIMARY KEY {pk:?} holds none of the keys the plan proves unique \
@@ -175,9 +175,7 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                     Arc::clone(p),
                     Vec::new(),
                 )?),
-                PlanNode::OneRowRelation
-                | PlanNode::InlineTable { .. }
-                | PlanNode::Range { .. } => {
+                node if is_constant_relation(node) => {
                     done.push(IvmPlan::try_new(
                         IvmOp::Constant,
                         Arc::clone(p),

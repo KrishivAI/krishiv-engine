@@ -162,6 +162,7 @@ fn capabilities_has_one_row_per_fact() {
         )),
         catalogs: Default::default(),
         information: None,
+        mvs: None,
     };
     assert!(provider("capabilities", &sources).unwrap().is_some());
     assert!(provider("nope", &sources).unwrap().is_none());

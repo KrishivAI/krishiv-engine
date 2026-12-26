@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Materialized views (design `0.4-M3-lake-mvs`): where they are recorded, and their refreshes.
 
+pub(crate) mod checks;
 #[cfg(feature = "delta")]
 mod data_time;
 #[cfg(feature = "delta")]
@@ -39,5 +40,16 @@ impl Mvs {
     fn lock_of(&self, name: &MvName) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(name.clone()).or_default())
+    }
+}
+
+impl crate::runtime::EngineRuntime {
+    /// The records of the materialized views; `None` in a build without `delta`, which has no views.
+    pub(crate) fn mv_store(&self) -> Option<std::sync::Arc<dyn store::MvStore>> {
+        #[cfg(feature = "delta")]
+        let store = Some(std::sync::Arc::clone(&self.mvs.store));
+        #[cfg(not(feature = "delta"))]
+        let store = None;
+        store
     }
 }

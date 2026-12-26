@@ -25,6 +25,7 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.resource_groups` | each resource group's limits and current load ([Resource groups](../guides/resource-groups.md)) |
 | `system.partition_advice` | the partition column the query history suggests for each table |
 | `system.capabilities` | what this build and server offer |
+| `system.materialized_view_checks` | one per drift check of a materialized view (`krishiv.ivm.driftCheckInterval`): its outcome (`clean`, `drifted`, `not_checked`, `failed`), the rows missing and extra, and the table version of the repair; your own views' unless you may see every query |
 
 Run `DESCRIBE system.<table>` for the columns of your version.
 

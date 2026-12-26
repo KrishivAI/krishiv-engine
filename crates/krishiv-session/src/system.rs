@@ -43,10 +43,11 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 12] = [
     "capabilities",
     "caches",
     "catalogs",
+    "materialized_view_checks",
     "memory",
     "metrics",
     "operators",
@@ -247,6 +248,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         "catalogs" => crate::system_catalogs::layout(),
         "sessions" => crate::sessions::layout(),
         "streams" => crate::streams::layout(),
+        "materialized_view_checks" => crate::mv::checks::layout(),
         _ => return None,
     })
 }
@@ -478,6 +480,9 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     if table.eq_ignore_ascii_case("sessions") {
         return crate::sessions::columns(sources);
     }
+    if table.eq_ignore_ascii_case("materialized_view_checks") {
+        return crate::mv::checks::columns(sources);
+    }
     if table.eq_ignore_ascii_case("streams") {
         return crate::streams::columns(sources);
     }
@@ -628,6 +633,8 @@ pub(crate) struct Sources {
     pub(crate) catalogs: crate::catalog_registry::DeclaredView,
     /// What lists the session catalog for `information_schema` (`None` in unit tests).
     pub(crate) information: Option<crate::information_schema::Source>,
+    /// The materialized views (`None` in unit tests and in a build without Delta).
+    pub(crate) mvs: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
 
 pub(crate) use crate::monitor::Monitor;
@@ -1404,6 +1411,7 @@ impl Catalog for SystemCatalog {
                 "operators",
                 "sessions",
                 "streams",
+                "materialized_view_checks",
                 "resource_groups",
                 "partition_advice",
             ]

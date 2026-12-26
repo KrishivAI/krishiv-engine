@@ -37,7 +37,8 @@ pub enum IvmOp {
         /// The version this refresh reads up to (inclusive).
         to: Option<TableVersion>,
     },
-    /// A constant relation (`VALUES`, `range`, a `SELECT` without `FROM`): its rows at epoch 0, an empty Δ at every
+    /// A constant relation (`VALUES`, `range`, a `SELECT` without `FROM`, a deterministic Python table
+    /// function in `FROM`; see [`is_constant_relation`]): its rows at epoch 0, an empty Δ at every
     /// later epoch.
     Constant,
     /// A stateless operator applied to its inputs' Δ unchanged: deterministic filter and project, `UNION ALL`,
@@ -104,6 +105,25 @@ pub struct IvmPlan {
     inputs: Vec<IvmPlan>,
 }
 
+/// Whether `node` is a relation whose rows never change: it reads no table and gives the same rows every time.
+///
+/// A Python table function in a `FROM` is one when its handler is declared deterministic. With a `LATERAL` input or a
+/// `TABLE` argument it is not: one handler instance sees many rows, so a change of one input row can change the rows
+/// of the others. The arguments are expressions the caller checks as it checks any other node's.
+#[must_use]
+pub fn is_constant_relation(node: &PlanNode) -> bool {
+    match node {
+        PlanNode::OneRowRelation | PlanNode::InlineTable { .. } | PlanNode::Range { .. } => true,
+        PlanNode::PythonTableFunction {
+            table_arg: None,
+            lateral: None,
+            udf,
+            ..
+        } => udf.deterministic,
+        _ => false,
+    }
+}
+
 impl IvmPlan {
     /// A node of `op` maintaining `of` over the Δ plans `inputs`.
     ///
@@ -137,13 +157,7 @@ impl IvmPlan {
         }
         match &op {
             IvmOp::Constant => {
-                if !matches!(
-                    of.node,
-                    PlanNode::OneRowRelation
-                        | PlanNode::InlineTable { .. }
-                        | PlanNode::Range { .. }
-                ) || !inputs.is_empty()
-                {
+                if !is_constant_relation(&of.node) || !inputs.is_empty() {
                     return Err(shape(
                         "Constant maintains a constant relation and has no inputs",
                     ));
