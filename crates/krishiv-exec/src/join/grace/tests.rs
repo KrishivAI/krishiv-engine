@@ -755,7 +755,64 @@ async fn a_load_holds_its_table_seat_until_it_gives_the_task_back() {
 /// without rows in memory.
 #[test]
 fn spills_write_at_least_the_scratch_they_need() {
-    assert!(choose(&[Part::default()], 0, 1).is_empty());
+    assert!(choose(&[Part::default()], 0, 1, 0).is_empty());
+}
+
+/// Parts holding `sizes` bytes (one row each, reserved in an unlimited pool).
+#[expect(clippy::unwrap_used, reason = "test setup")]
+fn parts_of(sizes: &[usize]) -> Vec<Part> {
+    let root = TreePool::new(&MemoryConfig {
+        limit: None,
+        quantum: 1,
+        ..MemoryConfig::default()
+    });
+    let pool: Arc<dyn MemoryPool> = root.child("q", None);
+    let id = pool.register("build", None);
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, false)]));
+    let rows = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![1]))]).unwrap();
+    let part = |&bytes: &usize| {
+        let mut memory = Reservation::new(Arc::clone(&pool), id);
+        memory.try_grow(bytes).unwrap();
+        Part {
+            chunks: vec![Batch::new(rows.clone())],
+            ..Part::with_memory(memory)
+        }
+    };
+    sizes.iter().map(part).collect()
+}
+
+/// A spilled partition holding little does not get a small file of its own
+/// while a partition worth one is there; with none, the spilled go first.
+#[test]
+fn a_spill_leaves_partitions_too_small_for_a_file() {
+    const K: usize = 1 << 10;
+    let floor = 1024 * K;
+    // 0 and 1 spilled before and hold crumbs, 2 and 3 are in memory.
+    let parts = parts_of(&[100 * K, 200 * K, 2048 * K, 4096 * K]);
+    assert_eq!(choose(&parts, 0b0011, 1, floor), [3]);
+    // Without the floor each crumb became a file.
+    assert_eq!(choose(&parts, 0b0011, 1, 0), [1, 0, 3]);
+    // The crumbs still go when the request needs them.
+    assert_eq!(choose(&parts, 0b0011, usize::MAX, floor), [3, 2, 1, 0]);
+    // A spilled partition worth a file goes before a larger one in memory.
+    let parts = parts_of(&[1024 * K, 4096 * K]);
+    assert_eq!(choose(&parts, 0b01, 1, floor), [0]);
+    // Nothing reaches the floor: spilled first, then the largest.
+    let parts = parts_of(&[300 * K, 100 * K, 500 * K]);
+    assert_eq!(choose(&parts, 0b0010, 1, floor), [1, 2]);
+}
+
+/// The floor leaves three quarters of the limit to the partitions in
+/// memory, within its bounds.
+#[test]
+fn the_file_floor_follows_the_memory_limit() {
+    let (limit, drivers, fanout) = (1 << 30, 12, 8);
+    let floor = floor_of(limit, drivers, fanout);
+    assert!(floor > SPILL_MIN && floor < FILE_FLOOR_MAX);
+    assert!(floor * drivers * fanout <= limit / 4);
+    assert_eq!(floor_of(0, drivers, fanout), SPILL_MIN);
+    assert_eq!(floor_of(usize::MAX, 1, fanout), FILE_FLOOR_MAX);
+    assert_eq!(floor_of(limit, 0, 0), FILE_FLOOR_MAX);
 }
 
 /// The widest slice whose scratch the rows plus the free pool fund, down

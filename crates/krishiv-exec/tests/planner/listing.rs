@@ -112,6 +112,176 @@ fn a_table_of_many_files_opens_in_chunks() {
     assert_eq!(id.nulls, Some(0));
 }
 
+/// A table's footers are decoded on several threads of the I/O runtime, and
+/// no more of them are in progress than the request limit allows.
+#[test]
+fn a_table_decodes_its_footers_on_several_threads() {
+    use futures::future::BoxFuture;
+    use krishiv_exec::planner::{FileTable, TableProvider as _};
+    use krishiv_io::parquet::ParquetFormat;
+    use krishiv_io::{
+        ByteRange, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, FileRef,
+        FormatOptions, FormatResult, IoConfig, IoContext, IoScheduler, MetadataNeeds, OptionSchema,
+        ScanRequest, StoreId, UnitPlan,
+    };
+    use object_store::ObjectStore;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    const FILES: usize = 40;
+    const LIMIT: usize = 3;
+
+    #[derive(Default)]
+    struct Seen {
+        /// Reads begun and not ended, and the most there were.
+        reading: usize,
+        most_reading: usize,
+        /// Reads that hold their thread now.
+        holding: usize,
+        /// Two reads held a thread each at the same time.
+        met: bool,
+        /// A read waited for a second one in vain; the others do not wait.
+        alone: bool,
+    }
+
+    /// Parquet whose footer reads hold their thread, as decoding does, until
+    /// a second one holds another.
+    #[derive(Default)]
+    struct Meeting(Mutex<Seen>, Condvar);
+
+    impl Meeting {
+        fn hold_thread(&self) {
+            let mut seen = self.0.lock().unwrap();
+            seen.holding += 1;
+            if seen.holding > 1 {
+                seen.met = true;
+                self.1.notify_all();
+            }
+            let (mut seen, waited) = self
+                .1
+                .wait_timeout_while(seen, Duration::from_secs(20), |s| !s.met && !s.alone)
+                .unwrap();
+            seen.alone |= waited.timed_out();
+            seen.holding -= 1;
+        }
+    }
+
+    impl FileFormat for Meeting {
+        fn name(&self) -> &'static str {
+            ParquetFormat.name()
+        }
+        fn options(&self) -> &'static OptionSchema {
+            ParquetFormat.options()
+        }
+        fn capabilities(&self, o: &FormatOptions) -> Capabilities {
+            ParquetFormat.capabilities(o)
+        }
+        fn file_suffix(&self, o: &FormatOptions) -> String {
+            ParquetFormat.file_suffix(o)
+        }
+        fn read_metadata<'a>(
+            &'a self,
+            io: &'a IoContext,
+            file: &'a FileRef,
+            needs: MetadataNeeds,
+            o: &'a FormatOptions,
+        ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
+            Box::pin(async move {
+                {
+                    let mut seen = self.0.lock().unwrap();
+                    seen.reading += 1;
+                    seen.most_reading = seen.most_reading.max(seen.reading);
+                }
+                let read = ParquetFormat.read_metadata(io, file, needs, o).await;
+                self.hold_thread();
+                self.0.lock().unwrap().reading -= 1;
+                read
+            })
+        }
+        fn plan_units(
+            &self,
+            m: &dyn FileMetadata,
+            split: &ByteRange,
+            req: &ScanRequest,
+        ) -> FormatResult<UnitPlan> {
+            ParquetFormat.plan_units(m, split, req)
+        }
+        fn open<'a>(
+            &'a self,
+            io: &'a IoContext,
+            m: Arc<dyn FileMetadata>,
+            units: UnitPlan,
+            req: &'a ScanRequest,
+            o: &'a FormatOptions,
+        ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
+            ParquetFormat.open(io, m, units, req, o)
+        }
+        fn writer<'a>(
+            &'a self,
+            io: &'a IoContext,
+            schema: arrow_schema::SchemaRef,
+            o: &'a FormatOptions,
+        ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
+            ParquetFormat.writer(io, schema, o)
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/planner/t.parquet");
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir.path()).unwrap());
+    let sched = IoScheduler::with_runtime(
+        IoConfig {
+            max_concurrent_requests: LIMIT,
+            ..IoConfig::default()
+        },
+        rt.handle().clone(),
+    );
+    let id = StoreId::new("file://");
+    sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
+    // Files of their own: reads of one file share one footer read.
+    let files: Vec<FileRef> = (0..FILES)
+        .map(|i| {
+            let name = format!("part-{i:03}.parquet");
+            std::fs::copy(&fixture, dir.path().join(&name)).unwrap();
+            let path = object_store::path::Path::from(name);
+            let meta = rt
+                .block_on(object_store::ObjectStoreExt::head(store.as_ref(), &path))
+                .unwrap();
+            FileRef::from_meta(id.clone(), &meta)
+        })
+        .collect();
+    let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int32,
+        true,
+    )]));
+    let meeting = Arc::new(Meeting::default());
+    let format: Arc<dyn FileFormat> = Arc::clone(&meeting) as Arc<dyn FileFormat>;
+    let options = FormatOptions::defaults(ParquetFormat.options());
+    let io = sched.context();
+    let table = rt
+        .block_on(rt.spawn(async move {
+            let config = krishiv_common::config::Config::new();
+            FileTable::open(format, io, schema, files, options, &config, 4).await
+        }))
+        .unwrap()
+        .unwrap();
+    assert_eq!(table.statistics().unwrap().rows, FILES as u64 * 8);
+    let seen = meeting.0.lock().unwrap();
+    assert!(seen.met, "one thread decoded every footer");
+    assert!(
+        seen.most_reading <= LIMIT,
+        "{} footers read at once at a limit of {LIMIT}",
+        seen.most_reading
+    );
+}
+
 /// A query reads each file's footer once, however small the metadata cache:
 /// the footers the table was opened with are the ones its scan uses (R-SMALL1
 /// SF-1; many small files outgrow the cache).

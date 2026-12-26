@@ -2247,6 +2247,7 @@ dependencies = [
  "arrow-schema",
  "krishiv-common",
  "krishiv-types",
+ "libc",
  "rustix",
  "sha2",
  "thiserror",

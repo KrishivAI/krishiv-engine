@@ -247,7 +247,16 @@ fn a_finished_query_leaves_a_profile_that_reads_back() {
     let q = &stored[0];
     assert_eq!(q.state, "finished");
     assert!(q.sql.as_deref().unwrap().contains("range"));
-    assert_eq!((q.profile_version, q.profile_minor), (1, 9));
+    assert_eq!(
+        (
+            u64::try_from(q.profile_version).ok(),
+            u64::try_from(q.profile_minor).ok()
+        ),
+        (
+            Some(krishiv_exec::profile::PROFILE_VERSION),
+            Some(krishiv_exec::profile::PROFILE_MINOR)
+        )
+    );
     let profile = QueryProfile::from_json(&q.profile).unwrap();
     assert!(!profile.metrics.operators.is_empty());
     // Minor 8 (MODES-2): the stored profile has the planning time of the query's row.

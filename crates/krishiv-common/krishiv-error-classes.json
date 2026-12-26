@@ -550,6 +550,13 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE" : {
+    "message" : [
+      "Krishiv cannot commit safely to <location>: a second \"create if absent\" of one object was <answer> there, so two writers could both win the same commit and data would be lost. Nothing was committed. Use a store that honours `If-None-Match: *` on writes (Amazon S3, MinIO, Google Cloud Storage, Azure Storage), or a version or setting of this store that does."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
+  },
   "KRISHIV_OBJECT_STORE_REQUEST_FAILED" : {
     "message" : [
       "Reading the file <path> failed: the object store did not complete the request after <attempts> attempt(s): <reason>. This is a storage failure, not a corrupt file, so it is never skipped by \"ignoreCorruptFiles\". Retry the query, or check the store's availability and permissions."

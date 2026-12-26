@@ -12,7 +12,10 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::planner::{ExplainNode, PhysicalPlan, ProviderStatistics, TableProviderResolver};
+use krishiv_exec::planner::{
+    ExplainNode, MemoryBasis, MemoryTarget, PhysicalPlan, ProviderStatistics,
+    TableProviderResolver, operator_total,
+};
 use krishiv_optimizer::PlanStats;
 use krishiv_plan::analyzer::AnalyzedPlan;
 use krishiv_plan::{LogicalPlan, Plan};
@@ -117,7 +120,11 @@ impl Session {
                     .1
                     .to_text(krishiv_exec::profile::TextOptions::default())
             }
-            krishiv_sql::ast::ExplainMode::Verbose => explained.verbose().await?.to_text(),
+            krishiv_sql::ast::ExplainMode::Verbose => {
+                let (verbose, tree) = explained.verbose_full().await?;
+                let target = self.memory_target(&self.query_env());
+                verbose.to_text() + &crate::profile::memory_section(&tree, target)
+            }
             mode => {
                 explained
                     .explain_for_metadata_text(mode.into(), true)
@@ -273,6 +280,19 @@ pub struct Estimate {
     pub scan_bytes: Option<u64>,
     /// The estimated rows of the result; `None` when unknown.
     pub rows: Option<u64>,
+    /// The estimated peak memory of the operators if nothing spills, in bytes, for this process's compute threads
+    /// (scan decoding and read-ahead are not in it); `None` when no operator has an estimate or a table below one
+    /// has no statistics.
+    pub peak_memory_bytes: Option<u64>,
+    /// What those operators need to finish by spilling, in bytes; `None` as [`Self::peak_memory_bytes`].
+    pub min_memory_bytes: Option<u64>,
+    /// Some operator that holds memory has no estimate, so the two memory totals are lower bounds; `false` when
+    /// there are no totals.
+    pub memory_lower_bound: bool,
+    /// The drivers per pipeline the memory totals are for.
+    pub memory_drivers: usize,
+    /// The query memory limit, in bytes, the memory totals are for; `None` without one.
+    pub memory_limit: Option<u64>,
     /// The physical plan outline, one line per node (engine-generated text, no cell content).
     pub plan: Vec<String>,
 }
@@ -297,11 +317,40 @@ impl Session {
     /// Parse, analysis, access-policy and planning errors of the query, as for `sql`.
     pub async fn estimate_sql(&self, query: &str) -> Result<Option<Estimate>, KrishivError> {
         let (session, query) = (self.clone(), query.to_owned());
-        self.on_executor(async move { session.estimate_sql_here(&query).await })
+        self.on_executor(async move { session.estimate_sql_here(&query, None, None).await })
             .await
     }
 
-    async fn estimate_sql_here(&self, query: &str) -> Result<Option<Estimate>, KrishivError> {
+    /// As [`Self::estimate_sql`], with the memory totals for a process of `drivers` compute
+    /// threads and a query memory limit of `limit` bytes (design 4.3), for a caller that asks
+    /// before the process that runs the query exists. `None` takes this session's.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let e = futures::executor::block_on(s.estimate_sql_for("SELECT 1", Some(4), Some(1 << 30)))?;
+    /// assert_eq!(e.map(|e| (e.memory_drivers, e.memory_limit)), Some((4, Some(1 << 30))));
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::estimate_sql`].
+    pub async fn estimate_sql_for(
+        &self,
+        query: &str,
+        drivers: Option<usize>,
+        limit: Option<u64>,
+    ) -> Result<Option<Estimate>, KrishivError> {
+        let (session, query) = (self.clone(), query.to_owned());
+        self.on_executor(async move { session.estimate_sql_here(&query, drivers, limit).await })
+            .await
+    }
+
+    async fn estimate_sql_here(
+        &self,
+        query: &str,
+        drivers: Option<usize>,
+        limit: Option<u64>,
+    ) -> Result<Option<Estimate>, KrishivError> {
         let env = self.query_env();
         let (mut session, mut text) = (self.clone(), self.substituted(query)?.into_owned());
         // The statement, and the two levels of `EXECUTE IMMEDIATE` text that can run.
@@ -339,7 +388,7 @@ impl Session {
                 crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
             })?;
             return DataFrame::new(session, Arc::clone(plan.root()))
-                .estimate_inner(reads)
+                .estimate_inner(drivers, limit, reads)
                 .await
                 .map(Some);
         }
@@ -362,21 +411,52 @@ impl DataFrame {
     /// # Errors
     /// Analysis, access-policy and planning errors, as for an action.
     pub async fn estimate(&self) -> Result<Estimate, KrishivError> {
+        self.estimate_for(None, None).await
+    }
+
+    /// As [`Self::estimate`], with the memory totals for `drivers` compute threads and a query
+    /// memory limit of `limit` bytes, as [`Session::estimate_sql_for`].
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// let e = futures::executor::block_on(s.table("t").estimate_for(Some(4), None))?;
+    /// assert_eq!(e.memory_drivers, 4);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::estimate`].
+    pub async fn estimate_for(
+        &self,
+        drivers: Option<usize>,
+        limit: Option<u64>,
+    ) -> Result<Estimate, KrishivError> {
         let df = self.clone();
         self.session
-            .on_executor(async move { df.estimate_inner(true).await })
+            .on_executor(async move { df.estimate_inner(drivers, limit, true).await })
             .await
     }
 
     /// `reads` is false for the source of a write, which scans where a read may be answered from
     /// table metadata.
-    async fn estimate_inner(&self, reads: bool) -> Result<Estimate, KrishivError> {
+    async fn estimate_inner(
+        &self,
+        drivers: Option<usize>,
+        limit: Option<u64>,
+        reads: bool,
+    ) -> Result<Estimate, KrishivError> {
         let analysis = self.analysis().await?;
+        let mut env = crate::session::QueryEnv::clone(&analysis.env);
+        let own = self.session.memory_target(&env);
+        let target = MemoryTarget::new(drivers.unwrap_or(own.drivers), limit.or(own.limit));
+        env.memory_target = Some(target);
         let (optimized, physical) = self
             .session
-            .physical_counted(&analysis.analyzed, &analysis.env, reads)
+            .physical_counted(&analysis.analyzed, &env, reads)
             .await?;
-        Ok(estimate_of(&optimized, &physical, &analysis.env.catalog))
+        Ok(estimate_of(&optimized, &physical, &env.catalog, target))
     }
 }
 
@@ -385,6 +465,7 @@ pub(crate) fn estimate_of(
     optimized: &Plan,
     physical: &PhysicalPlan,
     catalog: &Arc<crate::catalog::QueryCatalog>,
+    target: MemoryTarget,
 ) -> Estimate {
     let stats = ProviderStatistics(Arc::clone(catalog) as Arc<dyn TableProviderResolver>);
     let estimates = PlanStats::compute(optimized.root(), &stats);
@@ -432,15 +513,17 @@ pub(crate) fn estimate_of(
         .has_statistics(root)
         .then(|| estimates.rows(root))
         .map(f64_to_u64);
-    let plan = physical
-        .explain_all()
-        .to_string()
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let tree = physical.explain_all();
+    let memory = operator_total(&tree, target).filter(|m| m.basis == MemoryBasis::Statistics);
+    let plan = tree.to_string().lines().map(str::to_owned).collect();
     Estimate {
         scan_bytes: scan_bytes.map(f64_to_u64),
         rows,
+        peak_memory_bytes: memory.map(|m| m.peak_bytes),
+        min_memory_bytes: memory.map(|m| m.min_bytes),
+        memory_lower_bound: memory.is_some_and(|m| m.lower_bound),
+        memory_drivers: target.drivers,
+        memory_limit: target.limit,
         plan,
     }
 }

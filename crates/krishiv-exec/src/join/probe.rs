@@ -18,6 +18,7 @@ use super::build::{BuildGlobal, Built, Level0, nanos};
 use super::direct::{Direct, DirectPayload, PROBE_FACTOR, PayloadEstimate, SMALL_ROWS, arena_of};
 use super::grace::{self, Flush, Part, WRITE_SLICE, choose, reserve_chunks, spill_parts};
 use super::keys::{Hashing, MAX_RADIX_BITS};
+use super::output_cap::{OutputCap, row_widths};
 use super::table::{JoinTable, NONE, RowArena};
 use super::{Counter, JoinType, Shared, record, take_batch};
 use crate::context::TaskContext;
@@ -117,6 +118,9 @@ pub(crate) struct Cursor {
     /// reads the match state, so [`Self::next_direct_inner`] emits the
     /// pairs in one pass, taking build rows from the payload by id.
     direct_inner: bool,
+    /// Each batch row's bytes and the most of them, measured once an
+    /// output may be too wide.
+    probe_widths: Option<(Vec<usize>, usize)>,
 }
 
 impl Cursor {
@@ -186,6 +190,7 @@ impl Cursor {
                     rows: hashing.rows(),
                     payload,
                     direct_inner,
+                    probe_widths: None,
                 };
                 return Ok((cursor, Vec::new()));
             }
@@ -258,6 +263,7 @@ impl Cursor {
             rows: hashing.rows(),
             payload: None,
             direct_inner: false,
+            probe_widths: None,
         };
         Ok((cursor, deferred))
     }
@@ -267,22 +273,22 @@ impl Cursor {
         &mut self,
         shared: &Shared,
         tables: &Tables<'_>,
-        limit: usize,
+        cap: OutputCap,
         partition: u32,
     ) -> Result<(Option<Batch>, bool)> {
         if self.direct_inner
             && let Some(payload) = self.payload.clone()
         {
-            return self.next_direct_inner(shared, tables, &payload, limit, partition);
+            return self.next_direct_inner(shared, tables, &payload, cap, partition);
         }
         let n = self.state.len();
         let quick = !shared.join_type.emits_build() && shared.filter.is_none();
         // Semi / anti candidates produce no rows, so they need no output
         // bound: evaluate the filter on larger slices.
         let limit = if shared.join_type.emits_build() {
-            limit
+            cap.rows
         } else {
-            limit.max(4096)
+            cap.rows.max(4096)
         };
         // A right semi or anti join only needs to know which build rows
         // match: a build row already marked needs no other pair.
@@ -323,12 +329,74 @@ impl Cursor {
             .counters
             .add(Counter::ProbeTableNs, nanos(started.elapsed()));
         if !probe.is_empty() {
+            let keep = self.fitting(tables, &probe, &build, cap)?;
+            if let (Some(&row), Some(&(_, chain))) = (probe.get(keep), build.get(keep)) {
+                // Nothing recorded the pairs yet: the next call starts at
+                // the first one left out.
+                self.pos = row as usize;
+                self.chain = chain;
+                probe.truncate(keep);
+                build.truncate(keep);
+            }
             return Ok((
                 self.pairs(shared, tables, &probe, &build, partition)?,
                 false,
             ));
         }
         Ok((self.tail(shared)?, true))
+    }
+
+    /// How many of the pairs go into one output batch ([`OutputCap`]). The
+    /// probe side counts only when a probe row repeats: distinct rows are
+    /// never more than the input batch holds.
+    fn fitting(
+        &mut self,
+        tables: &Tables<'_>,
+        probe: &[u32],
+        build: &[(usize, u32)],
+        cap: OutputCap,
+    ) -> Result<usize> {
+        let by_part = tables.by_part();
+        let widest = widest_build(tables);
+        let copies = probe
+            .chunk_by(|a, b| a == b)
+            .map(<[u32]>::len)
+            .max()
+            .unwrap_or(0);
+        let probe_bytes = if copies > 1 {
+            let whole = self.batch.data().get_array_memory_size();
+            whole.saturating_mul(copies)
+        } else {
+            0
+        };
+        // The probe side's bound as bytes a pair, rounded up.
+        let pair = widest.saturating_add(probe_bytes.div_ceil(probe.len().max(1)));
+        if cap.holds(probe.len(), pair) {
+            return Ok(probe.len());
+        }
+        let rows = if copies > 1 {
+            let batch = self.batch.data();
+            let (_, most) = self.probe_widths.get_or_insert_with(|| {
+                let widths = row_widths(batch);
+                let most = widths.iter().copied().max().unwrap_or(0);
+                (widths, most)
+            });
+            if cap.holds(probe.len(), widest.saturating_add(*most)) {
+                return Ok(probe.len());
+            }
+            Some(batch_rows(self.sel.as_ref(), probe)?)
+        } else {
+            None
+        };
+        let widths = self.probe_widths.as_ref().map_or(&[][..], |(w, _)| w);
+        Ok(cap.cut(probe.len(), |j| {
+            let (p, row) = build[j];
+            let build_len = by_part[p % PARTS].map_or(0, |t| t.arena().payload_len(row));
+            let probe_len = rows.as_ref().map_or(0, |rows| {
+                widths.get(rows.value(j) as usize).copied().unwrap_or(0)
+            });
+            build_len.saturating_add(probe_len)
+        }))
     }
 
     /// [`next`](Self::next) of a [`direct_inner`](Self::direct_inner)
@@ -342,10 +410,11 @@ impl Cursor {
         shared: &Shared,
         tables: &Tables<'_>,
         payload: &DirectPayload,
-        limit: usize,
+        cap: OutputCap,
         partition: u32,
     ) -> Result<(Option<Batch>, bool)> {
         let n = self.heads.len();
+        let limit = cap.rows;
         let start = self.pos;
         let room = limit.min(self.matches);
         let mut probe = Vec::with_capacity(room);
@@ -358,7 +427,7 @@ impl Cursor {
                 let Some(id) = payload.id(usize::from(self.parts[i]), head) else {
                     self.direct_inner = false;
                     self.pos = start;
-                    return self.next(shared, tables, limit, partition);
+                    return self.next(shared, tables, cap, partition);
                 };
                 probe.push(u32::try_from(i).unwrap_or(u32::MAX));
                 ids.push(id);
@@ -370,6 +439,20 @@ impl Cursor {
             .add(Counter::ProbeTableNs, nanos(started.elapsed()));
         if probe.is_empty() {
             return Ok((None, true));
+        }
+        // Every probe row is there once: only the build side can be wide.
+        if !cap.holds(probe.len(), widest_build(tables)) {
+            let by_part = tables.by_part();
+            let keep = cap.cut(probe.len(), |j| {
+                let i = probe[j] as usize;
+                by_part[usize::from(self.parts[i]) % PARTS]
+                    .map_or(0, |t| t.arena().payload_len(self.heads[i]))
+            });
+            if let Some(&row) = probe.get(keep) {
+                self.pos = row as usize;
+                probe.truncate(keep);
+                ids.truncate(keep);
+            }
         }
         shared
             .counters
@@ -600,22 +683,40 @@ impl Cursor {
 /// in one step.
 const EMIT_SCAN: usize = 64;
 
+/// The bytes of the widest build row of `tables`.
+fn widest_build(tables: &Tables<'_>) -> usize {
+    let all = tables.by_part();
+    all.iter()
+        .flatten()
+        .map(|t| t.arena().widest_payload())
+        .max()
+        .unwrap_or(0)
+}
+
 /// The next rows a right join returns from `table` once every probe row
 /// is joined, from row `*from` on: a right semi join's marked rows, a right
 /// anti, right outer or full outer join's unmatched ones (the outer joins pad
-/// them with NULL probe columns). At most `limit` rows per batch; `true` once
+/// them with NULL probe columns). At most `cap` per batch; `true` once
 /// the table is done.
 pub(crate) fn emit_build(
     shared: &Shared,
     rows: bool,
     table: &JoinTable,
     from: &mut u32,
-    limit: usize,
+    cap: OutputCap,
 ) -> Result<(Option<Batch>, bool)> {
     let marked = shared.join_type == JoinType::RightSemi;
     let mut ids = Vec::new();
-    let scan = u32::try_from(limit.saturating_mul(EMIT_SCAN)).unwrap_or(u32::MAX);
-    table.rows_marked(marked, from, from.saturating_add(scan), limit, &mut ids);
+    let scan = u32::try_from(cap.rows.saturating_mul(EMIT_SCAN)).unwrap_or(u32::MAX);
+    table.rows_marked(marked, from, from.saturating_add(scan), cap.rows, &mut ids);
+    let arena = table.arena();
+    if !cap.holds(ids.len(), arena.widest_payload()) {
+        let keep = cap.cut(ids.len(), |j| arena.payload_len(ids[j]));
+        if let Some(&next) = ids.get(keep) {
+            *from = next;
+            ids.truncate(keep);
+        }
+    }
     let done = *from as usize >= table.arena().len();
     Ok((build_rows(shared, rows, table.arena(), &ids)?, done))
 }
@@ -682,7 +783,8 @@ struct ProbeLocal {
     parts: Vec<Part>,
     signal: Arc<SpillSignal>,
     flush: Flush,
-    batch_size: usize,
+    /// How much one output batch holds.
+    cap: OutputCap,
     /// The driver's partition: the residual filter evaluates in it.
     partition: u32,
     /// The fused selection (design P2-E3 U2).
@@ -963,14 +1065,14 @@ impl ProbeOp {
             s.counters.add(Counter::ProbeRows, rows as u64);
             l.cursor = Some(cursor);
         }
-        let limit = l.batch_size;
+        let cap = l.cap;
         let partition = l.partition;
         let cursor = l
             .cursor
             .as_mut()
             .ok_or_else(|| internal("no probe cursor".to_owned()))?;
         loop {
-            let (out, done) = cursor.next(s, &tables, limit, partition)?;
+            let (out, done) = cursor.next(s, &tables, cap, partition)?;
             if done {
                 l.cursor = None;
                 return Ok(OperatorOutput::NeedMoreInput(out));
@@ -1128,7 +1230,10 @@ impl Operator for ProbeOp {
                 .collect(),
             signal: Arc::clone(memory.signal()),
             flush: Flush::default(),
-            batch_size: ctx.query().config().batch_size.max(1),
+            cap: OutputCap::new(
+                ctx.query().config().batch_size,
+                ctx.query().pool().effective_limit(),
+            ),
             // Spark's partition index (a `UNION ALL` branch numbers its own).
             partition: ctx.partition().wrapping_sub(ctx.numbering_base()),
             held: Held::new(ctx.query().config().batch_size, held_bytes),
@@ -1155,7 +1260,7 @@ impl Operator for ProbeOp {
             if let Some(freed) = l.flush.spill_merge(target, ctx).await? {
                 return Ok(freed);
             }
-            let chosen = choose(&l.parts, 0, target);
+            let chosen = choose(&l.parts, 0, target, 0);
             if chosen.is_empty() {
                 // Nothing in memory (the grace phase): leave the consumer's
                 // credit alone, it holds a partition's read-back headroom.
@@ -1217,7 +1322,7 @@ impl Operator for ProbeOp {
                 .cursor
                 .as_mut()
                 .ok_or_else(|| internal("no probe cursor".to_owned()))?;
-            let (out, done) = cursor.next(s, &tables, l.batch_size, l.partition)?;
+            let (out, done) = cursor.next(s, &tables, l.cap, l.partition)?;
             if done {
                 l.cursor = None;
             }

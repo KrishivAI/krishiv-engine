@@ -19,13 +19,13 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{FileFormat as _, FormatOptions};
-use krishiv_memory::{MemoryConfig, TreePool};
+use krishiv_memory::{MemoryConfig, MemoryPool as _, TreePool};
 use proptest::prelude::*;
 
 use super::tpch::{Tpch, answers, expected_rows, parquet_files, parquet_tables, rows, sql};
 
 /// Configurations compared: off, the defaults, and forced forms.
-const MODES: [(&str, &[(&str, &str)]); 7] = [
+const MODES: [(&str, &[(&str, &str)]); 9] = [
     ("off", &[("krishiv.runtimeFilter.enabled", "false")]),
     ("default", &[]),
     (
@@ -63,6 +63,20 @@ const MODES: [(&str, &[(&str, &str)]); 7] = [
             ("krishiv.runtimeFilter.bloom.minApplicationRows", "0"),
             ("krishiv.runtimeFilter.adaptive.minRows", "1"),
             ("krishiv.runtimeFilter.adaptive.maxPassPercent", "0"),
+        ],
+    ),
+    (
+        "transfer",
+        &[("krishiv.runtimeFilter.predicateTransfer", "true")],
+    ),
+    (
+        "transfer-bloom",
+        &[
+            ("krishiv.runtimeFilter.predicateTransfer", "true"),
+            ("krishiv.runtimeFilter.bloom.minApplicationRows", "0"),
+            ("krishiv.runtimeFilter.inList.maxValues", "0"),
+            ("krishiv.runtimeFilter.exactSet.maxValues", "0"),
+            ("krishiv.runtimeFilter.adaptive.maxPassPercent", "100"),
         ],
     ),
 ];
@@ -758,6 +772,95 @@ fn a_filter_reaches_scans_through_join_key_equalities() {
     // The subquery's filter is one more filter on the fact scan.
     assert_eq!(on_big, off_big + 1, "{counts:?}");
     assert!(on_dropped > off_dropped, "{counts:?}");
+}
+
+/// Predicate transfer (`krishiv.runtimeFilter.predicateTransfer`, F-39): a
+/// predicate on `small` reaches `big` through `mid`, and the keys `mid` has
+/// come back to `small`, before any join runs. The plan carries the steps
+/// only with the key on, more rows are dropped at the scans, no result
+/// changes, and the pool is empty at the end. A plan without its steps, as
+/// one sent to another process is, gives the same rows.
+#[test]
+fn predicate_transfer_drops_more_rows_and_changes_no_result() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = 31;
+    for (file, rows, domain) in [
+        ("big.parquet", 30_000, 4_000),
+        ("mid.parquet", 3_000, 4_000),
+        // The keys of the others: a sorted table's first rows (`v < 400`) must
+        // still join.
+        ("small.parquet", 2_000, 4_000),
+    ] {
+        write(dir.path(), file, &table(&mut rng, rows, domain, 5));
+    }
+    let sources = [
+        ("big", vec!["big.parquet".to_owned()]),
+        ("mid", vec!["mid.parquet".to_owned()]),
+        ("small", vec!["small.parquet".to_owned()]),
+    ];
+    let mut t = parquet_files(dir.path(), &sources, true, &rt);
+    let on: &[(&str, &str)] = &[("krishiv.runtimeFilter.predicateTransfer", "true")];
+    // The query, and whether its joins give a tree of steps.
+    let queries = [
+        (
+            "SELECT b.v, m.v, s.v FROM big b JOIN mid m ON b.k64 = m.k64 \
+             JOIN small s ON m.k32 = s.k32 WHERE s.v < 400",
+            true,
+        ),
+        // Two scans below a union apply the filter; neither is a source.
+        (
+            "SELECT u.k, m.v, s.v FROM (SELECT k64 AS k FROM big UNION ALL SELECT k64 FROM big \
+             WHERE v < 900) u JOIN mid m ON u.k = m.k64 JOIN small s ON m.k32 = s.k32 \
+             WHERE s.v < 400",
+            true,
+        ),
+        // Rows a filter dropped below the outer join would come back padded.
+        (
+            "SELECT b.v, m.v, s.v FROM big b LEFT JOIN mid m ON b.k64 = m.k64 \
+             LEFT JOIN small s ON m.k32 = s.k32 AND s.v < 400",
+            false,
+        ),
+        // A filter below the LIMIT would let other rows into it.
+        (
+            "SELECT b.v, m.v FROM (SELECT v, k64 FROM big WHERE k64 IS NOT NULL \
+             ORDER BY v LIMIT 500) b JOIN mid m ON b.k64 = m.k64 WHERE m.v < 400",
+            false,
+        ),
+    ];
+    for (q, steps) in queries {
+        configured(&mut t, &[]);
+        let plan = t.plan_sql(q).unwrap();
+        assert!(plan.plan.transfers().is_empty(), "{q}\n{plan}");
+        let (want, off) = run(&plan);
+        let want = sorted(&want);
+        assert!(!want.is_empty(), "{q}");
+
+        configured(&mut t, on);
+        let mut plan = t.plan_sql(q).unwrap();
+        assert_eq!(!plan.plan.transfers().is_empty(), steps, "{q}\n{plan}");
+        let (got, with) = run(&plan);
+        assert_eq!(sorted(&got), want, "{q}\n{plan}");
+        if steps {
+            assert!(
+                with.rows_dropped > off.rows_dropped,
+                "{} rows dropped with the steps, {} without: {q}\n{plan}",
+                with.rows_dropped,
+                off.rows_dropped
+            );
+        }
+        let root = TreePool::new(&limited(1 << 30));
+        let (out, query) = super::run_in(&plan, &root);
+        assert_eq!(sorted(&out.unwrap()), want, "{q}");
+        drop(query);
+        assert_eq!(root.reserved(), 0, "{q}: the pool is empty at the end");
+
+        plan.plan = plan.plan.without_transfers();
+        assert_eq!(sorted(&run(&plan).0), want, "{q}: without its steps");
+    }
 }
 
 /// TPC-H q20's shape: a build cut by a `LIKE` the estimator does not model

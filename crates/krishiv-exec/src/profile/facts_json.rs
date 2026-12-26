@@ -1,14 +1,53 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The profile document's minor-7 members: a plan node's `facts` and the query's `hints`. A reader that
-//! does not know them ignores them; this reader skips a malformed one rather than refuse the document.
+//! The profile document's minor-7 members: a plan node's `facts` and the query's `hints`, and
+//! minor 10's `facts.mem`, a node's estimated memory. A reader that does not know them ignores them;
+//! this reader skips a malformed one rather than refuse the document.
 
 use serde_json::{Value, json};
 
 use super::hints::{Hint, HintCode};
 use crate::context::OperatorId;
-use crate::planner::{FilterGap, FilterGapReason, InputFacts, NodeFacts};
+use crate::planner::{
+    FilterGap, FilterGapReason, InputFacts, MemoryBasis, MemoryEstimate, NodeFacts,
+};
 
 pub(super) fn facts_json(f: &NodeFacts) -> Value {
+    let mut v = facts_members(f);
+    if let (Some(m), Some(o)) = (&f.memory, v.as_object_mut()) {
+        o.insert("mem".to_owned(), memory_json(m));
+    }
+    v
+}
+
+pub(super) fn memory_json(m: &MemoryEstimate) -> Value {
+    json!({
+        "peak_bytes": m.peak_bytes,
+        "min_bytes": m.min_bytes,
+        "basis": match m.basis {
+            MemoryBasis::Statistics => "statistics",
+            MemoryBasis::Default => "default",
+        },
+        "lower_bound": m.lower_bound,
+    })
+}
+
+pub(super) fn memory_of(v: &Value) -> Option<MemoryEstimate> {
+    let basis = match v.get("basis")?.as_str()? {
+        "statistics" => MemoryBasis::Statistics,
+        "default" => MemoryBasis::Default,
+        _ => return None,
+    };
+    Some(MemoryEstimate::new(
+        (
+            v.get("peak_bytes")?.as_u64()?,
+            v.get("min_bytes")?.as_u64()?,
+        ),
+        basis,
+        v.get("lower_bound")?.as_bool()?,
+    ))
+}
+
+fn facts_members(f: &NodeFacts) -> Value {
     json!({
         "estimated_rows": f.estimated_rows,
         "inputs": f.inputs.iter().map(|i| json!({
@@ -81,6 +120,7 @@ pub(super) fn facts_of(v: &Value) -> Option<NodeFacts> {
         inputs,
         filter_gaps,
         tables_without_stats: strings(o.get("tables_without_stats")),
+        memory: o.get("mem").and_then(memory_of),
     })
 }
 

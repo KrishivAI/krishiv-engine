@@ -1288,6 +1288,19 @@ fn apply(name: &str, a: &[V]) -> V {
             .find(|v| **v != V::Null)
             .cloned()
             .unwrap_or(V::Null),
+        // Seconds stand for the timestamp: the same order and equality. Spark raises where the
+        // microseconds overflow, which no test's rows reach.
+        "timestamp_seconds" => {
+            if let V::Num(n) = &a[0] {
+                let micros = i64::try_from(n / SCALE * 1_000_000);
+                assert!(micros.is_ok(), "timestamp_seconds({n}) overflows");
+            }
+            a[0].clone()
+        }
+        "date_from_unix_date" => match &a[0] {
+            V::Num(n) => V::Date(i32::try_from(n / SCALE).unwrap()),
+            _ => V::Null,
+        },
         "upper" => match &a[0] {
             V::Str(s) => V::Str(s.to_uppercase().into()),
             _ => V::Null,

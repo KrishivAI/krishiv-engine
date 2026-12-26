@@ -142,7 +142,7 @@ pub use scan::{ReadStats, ScanOptions, ScanStream};
 pub use scan_gate::{ScanGate, ScanTurn};
 pub use schema_map::{FIELD_ID_KEY, SchemaMapper, has_field_ids};
 pub use shown_path::{scan_path, uri_path};
-pub use stats::{ColumnStatistics, FileStatistics, Precision, TriState, prune};
+pub use stats::{ColumnStatistics, FileStatistics, Precision, TriState, ValueBytes, prune};
 pub use text_format::TextFormat;
 pub use write::{
     FileWriter, WriteOptions, WrittenFileInfo, bucket_id_of_file_name, effective_job_uuid,

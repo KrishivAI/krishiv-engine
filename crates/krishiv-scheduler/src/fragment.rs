@@ -105,6 +105,14 @@ pub fn fragment(
     plan: &PhysicalPlan,
     schemas: &BTreeMap<ExchangeId, SchemaRef>,
 ) -> Result<Vec<Stage>> {
+    // The transfer steps run in the process that plans; their filters reach no other.
+    let stripped;
+    let plan = if plan.transfers().is_empty() {
+        plan
+    } else {
+        stripped = plan.clone().without_transfers();
+        &stripped
+    };
     let run = || {
         let mut root = plan.root().clone();
         let crossing = cross_stage_filters(&mut root);

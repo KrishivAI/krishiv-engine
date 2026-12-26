@@ -248,6 +248,18 @@ async fn epochs_or_manifests_without_metadata_are_refused_before_a_generation_is
 }
 
 #[tokio::test]
+async fn a_store_that_ignores_create_if_absent_is_refused_before_a_generation_is_taken() {
+    let root = crate::checkpoint_root::tests::root_ignoring_create();
+    let log = CheckpointLog::new(root, W);
+    let r = start(&log, &config(), &Fake::default()).await;
+    assert_eq!(
+        class(&r),
+        Some(ErrorClass::KrishivObjectStoreCreateNotExclusive)
+    );
+    assert_eq!(log.newest_generation().await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn a_start_restores_the_newest_manifest_with_structure_after_a_graceful_stop() {
     let (_, log) = ran(&[1, 2]).await;
     let fake = Fake::default();

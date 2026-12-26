@@ -1023,6 +1023,7 @@ mod optimizer_sharing;
 mod ranged_int_keys;
 mod semi_through_join;
 mod time_type;
+mod topn_below_project;
 
 #[test]
 fn semi_anti_join_order_defaults_on_and_is_user_settable() {
@@ -1418,6 +1419,17 @@ fn the_dictionary_filter_is_on_by_default_and_parses() {
         c.set("krishiv.io.parquet.dictionaryFilter.enabled", "maybe")
             .is_err()
     );
+}
+
+#[test]
+fn the_dictionary_code_filter_is_off_by_default_and_parses() {
+    let mut c = Config::new();
+    let key = "krishiv.io.parquet.dictionaryCodeFilter.enabled";
+    let entry = &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED;
+    assert_eq!(c.get(entry), Some(&ConfigValue::Bool(false)));
+    c.set(key, "true").unwrap();
+    assert_eq!(c.get(entry), Some(&ConfigValue::Bool(true)));
+    assert!(c.set(key, "maybe").is_err());
 }
 
 #[test]

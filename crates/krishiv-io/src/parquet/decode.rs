@@ -50,6 +50,7 @@ use parquet::file::metadata::page_index::PageIndexBuilder;
 use parquet::file::page_index::offset_index::{OffsetIndexMetaData, PageLocation};
 
 use super::calendar::Guard;
+use super::code_stage::CodeStage;
 use super::meta::{ParquetMetadata, spark_read_type};
 use super::page_stage::{Offsets, PageStage};
 use super::row_filter::{CACHE_BYTES, LateMaterialization, Worth};
@@ -214,6 +215,8 @@ pub(crate) struct ParquetDecoder {
     /// started: a row group in flight already holds them, so
     /// [`Decoder::upcoming`] does not list them again.
     pushed: Vec<Range<u64>>,
+    /// Runtime filters on dictionary codes (`code_stage.rs`).
+    codes: CodeStage,
 }
 
 impl std::fmt::Debug for ParquetDecoder {
@@ -499,6 +502,8 @@ impl ParquetDecoder {
         let page = o.bool("pageIndex").unwrap_or(true);
         let bloom = o.bool("bloomFilter").unwrap_or(true);
         let dict = o.bool("dictionaryFilter").unwrap_or(true);
+        let codes =
+            o.bool("dictionaryCodeFilter").unwrap_or(false) && req.row_level.runtime_filters();
         // The row filter reads the predicate's and the runtime filters'
         // columns under a projection of its own: an offset index attached
         // for some of a row group's fetched columns and not others would
@@ -588,6 +593,7 @@ impl ParquetDecoder {
             attached_bytes: 0,
             prefixes: std::collections::BTreeMap::new(),
             pushed: Vec::new(),
+            codes: CodeStage::new(codes),
         })
     }
 
@@ -1022,6 +1028,9 @@ impl ParquetDecoder {
                 }
             }
             self.prune_remaining()?;
+            if let Some(step) = self.filter_codes()? {
+                return Ok(step);
+            }
             let decoder = self.decoder()?;
             let result = super::contain("decoding", FormatError::Corrupt, || {
                 decoder.try_next_reader().map_err(|e| decode_error(&e))
@@ -1029,18 +1038,21 @@ impl ParquetDecoder {
             match result {
                 DecodeResult::NeedsData(ranges) => {
                     let (held, ranges) = self.split_held(ranges);
-                    if !held.is_empty() {
-                        let (r, b): (Vec<_>, Vec<_>) = held.into_iter().unzip();
-                        self.push_chunks(r, b)?;
-                    }
-                    // Every range held: the decoder goes on without a read.
-                    if let Some(first) = ranges.first() {
+                    // The row group being read, also when it is held whole.
+                    if let Some(first) = ranges.first().or(held.first().map(|(r, _)| r)) {
                         let unit = self.planned.iter().find(|u| {
                             u.chunks
                                 .iter()
                                 .any(|c| c.start <= first.start && first.start < c.end)
                         });
                         self.fetching = unit.map(|u| u.index);
+                    }
+                    if !held.is_empty() {
+                        let (r, b): (Vec<_>, Vec<_>) = held.into_iter().unzip();
+                        self.push_chunks(r, b)?;
+                    }
+                    // Every range held: the decoder goes on without a read.
+                    if !ranges.is_empty() {
                         return Ok(Step::NeedData(ranges));
                     }
                 }
@@ -1058,6 +1070,106 @@ impl ParquetDecoder {
                 DecodeResult::Finished => return Ok(Step::Done),
             }
         }
+    }
+}
+
+impl ParquetDecoder {
+    /// Runs the runtime filters that suit it on the dictionary codes of the
+    /// next row group, at its boundary (`code_stage.rs`): asks for the
+    /// filters' column chunks, then narrows the row group's selection, or
+    /// drops the row group and looks at the one after it.
+    ///
+    /// Not with attached offset indexes: a new selection on a row group
+    /// planned without one would need its index too.
+    fn filter_codes(&mut self) -> FormatResult<Option<Step>> {
+        loop {
+            if !self.codes.is_on() || !self.sparse_units.is_empty() {
+                return Ok(None);
+            }
+            let Some(decoder) = self.decoder.as_ref() else {
+                return Ok(None);
+            };
+            if !decoder.is_at_row_group_boundary() {
+                return Ok(None);
+            }
+            let remaining = decoder.row_groups_remaining();
+            let at = self.planned.len().saturating_sub(remaining);
+            let Some(index) = self.planned.get(at).map(|u| u.index) else {
+                return Ok(None);
+            };
+            if self.codes.is_new(index) {
+                let ranges = self.codes.start(index, &self.meta, &self.dynamic);
+                self.codes
+                    .release(self.planned[at..].iter().flat_map(|u| u.chunks.iter()));
+                let (held, ranges) = self.split_held(ranges);
+                for (range, bytes) in held {
+                    self.codes.accept(&range, &bytes);
+                }
+                if !ranges.is_empty() {
+                    self.fetching = Some(index);
+                    return Ok(Some(Step::NeedData(ranges)));
+                }
+            }
+            if !self.select_codes(at)? {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Tests the chunks the stage waited for against unit `at` of the plan.
+    /// Whether the unit was dropped.
+    fn select_codes(&mut self, at: usize) -> FormatResult<bool> {
+        let Some(unit) = self.planned.get(at) else {
+            return Ok(false);
+        };
+        let mut kept: Option<ParquetSelection> = None;
+        let mut last = None;
+        let mut rows = 0;
+        for c in self.codes.take_waiting() {
+            let Some(f) = self.dynamic.get(c.filter).map(|(f, _)| f) else {
+                continue;
+            };
+            let Some(filter) = f.current() else { continue };
+            let Some(mask) = self.codes.run(&c, unit.index, &filter, &self.meta) else {
+                continue;
+            };
+            rows = mask.len();
+            let dropped = (mask.len() - mask.count_set_bits()) as u64;
+            f.filter().stats().add_rows(mask.len() as u64, dropped);
+            let mask = ParquetSelection::from_boolean_buffer(mask);
+            kept = Some(match kept {
+                Some(k) => k.intersection(&mask),
+                None => mask,
+            });
+            last = Some(Arc::clone(f.filter()));
+        }
+        let (Some(mut kept), Some(last)) = (kept, last) else {
+            return Ok(false);
+        };
+        let before = match &unit.selection {
+            Some(own) => {
+                kept = kept.intersection(own);
+                own.row_count() as u64
+            }
+            None => rows as u64,
+        };
+        self.metrics.units_code_filtered += 1;
+        self.metrics.code_rows_dropped += before.saturating_sub(kept.row_count() as u64);
+        let drop = !kept.selects_any();
+        if drop {
+            last.stats().add_unit(unit.bytes);
+            self.metrics.units_pruned += 1;
+            self.planned.remove(at);
+        } else if let Some(unit) = self.planned.get_mut(at) {
+            unit.selection = Some(kept);
+        }
+        let selections = self.planned[at..]
+            .iter()
+            .map(|u| RowGroupSelection::new(u.index, u.selection.clone()))
+            .collect();
+        let late = self.late.want();
+        self.rebuild(Some(selections), late, false, None)?;
+        Ok(drop)
     }
 }
 
@@ -1091,8 +1203,12 @@ impl ParquetDecoder {
     /// `r` without the held dictionary page it starts with: the bytes
     /// after the page, `None` when the page holds all of `r`, or all of `r`
     /// when the bytes after the page are more than
-    /// [`MAX_JOINED_REST_BYTES`] (the page is not joined with them).
+    /// [`MAX_JOINED_REST_BYTES`] (the page is not joined with them). `None`
+    /// too for a range of a chunk [`CodeStage`] holds.
     fn trimmed(&self, r: Range<u64>) -> Option<Range<u64>> {
+        if self.codes.slice(&r).is_some() {
+            return None;
+        }
         match self.prefixes.get(&r.start) {
             Some(page) => {
                 let after = r.start.saturating_add(page.len() as u64);
@@ -1119,6 +1235,12 @@ impl ParquetDecoder {
         let mut held = Vec::new();
         let mut wanted = Vec::new();
         for r in ranges {
+            if let Some(bytes) = self.codes.slice(&r) {
+                self.codes.take(&r);
+                self.prefixes.remove(&r.start);
+                held.push((r, bytes));
+                continue;
+            }
             match self.trimmed(r.clone()) {
                 Some(rest) => {
                     // Fetched whole: a page held for it is not joined.
@@ -1202,7 +1324,11 @@ impl Decoder for ParquetDecoder {
             self.poisoned = true;
             return Err(e);
         }
-        let data = self.join_prefixes(data);
+        let mut data = self.join_prefixes(data);
+        data.retain(|(range, bytes)| !self.codes.accept(range, bytes));
+        if data.is_empty() {
+            return Ok(());
+        }
         let (ranges, bytes): (Vec<_>, Vec<_>) = data.into_iter().unzip();
         self.push_chunks(ranges, bytes)
     }
@@ -1296,6 +1422,7 @@ impl Decoder for ParquetDecoder {
             .saturating_add(sparse_bytes(&self.sparse))
             .saturating_add(self.attached_bytes)
             .saturating_add(self.prefixes.values().map(Bytes::len).sum())
+            .saturating_add(self.codes.held_bytes())
     }
 
     fn working_bytes(&self) -> usize {
@@ -1327,7 +1454,10 @@ impl Decoder for ParquetDecoder {
 
 /// The byte range of leaf `l`'s column chunk in `rg` (as the planned
 /// units' chunks).
-fn chunk(rg: &parquet::file::metadata::RowGroupMetaData, l: usize) -> Option<Range<u64>> {
+pub(super) fn chunk(
+    rg: &parquet::file::metadata::RowGroupMetaData,
+    l: usize,
+) -> Option<Range<u64>> {
     let c = rg.columns().get(l)?;
     let start = u64::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset())).ok()?;
     let len = u64::try_from(c.compressed_size()).ok()?;

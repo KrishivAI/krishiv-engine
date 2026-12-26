@@ -135,6 +135,22 @@ pub static IO_PARQUET_BLOOM_FILTER_ENABLED: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// `krishiv.io.parquet.dictionaryCodeFilter.enabled`.
+pub static IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.dictionaryCodeFilter.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a Parquet scan tests a join's runtime filter once per dictionary entry of the \
+          key column and drops rows by their dictionary codes, before the other columns of the \
+          row group are read and decoded. It applies to integer, string and binary keys whose \
+          column chunk is all dictionary encoded, and turns itself off for a column when the \
+          filter keeps more than 90% of the rows. Query results are the same either way.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// `krishiv.io.parquet.dictionaryFilter.enabled`.
 pub static IO_PARQUET_DICTIONARY_FILTER_ENABLED: ConfigEntry = ConfigEntry {
     key: "krishiv.io.parquet.dictionaryFilter.enabled",

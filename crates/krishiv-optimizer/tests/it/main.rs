@@ -42,6 +42,7 @@ mod share_scan;
 mod share_subtree;
 mod sum_rewrite;
 mod support;
+mod topn_below_project;
 mod tpcds;
 mod tpch;
 mod udf;

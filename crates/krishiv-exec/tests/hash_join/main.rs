@@ -21,6 +21,7 @@ mod runtime_filter;
 mod skew;
 mod tpch;
 mod util;
+mod wide_rows;
 
 use std::sync::Arc;
 

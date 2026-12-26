@@ -26,8 +26,8 @@ pub use hints::{Hint, HintCode, HintSettings, hints};
 use krishiv_common::error::{KrishivError, KrishivInvalidProfileDocument};
 
 use crate::metrics::QueryMetrics;
-use crate::physical::{PhysNode, PhysicalPlan, SHARED_PLAN, WITH_SHARED};
-use crate::planner::{ExplainNode, NodeFacts};
+use crate::physical::{PhysNode, PhysicalPlan, SHARED_PLAN, TRANSFER_STEP, WITH_SHARED};
+use crate::planner::{ExplainNode, MemoryEstimate, NodeFacts};
 pub use ids::{dense_ids, dense_ids_all};
 use std::sync::Arc;
 
@@ -43,9 +43,9 @@ pub const PROFILE_VERSION: u64 = 1;
 /// [`PROFILE_VERSION`] (0 or absent: the first v1; 1: `usage`; 2: the scan read
 /// costs, `query.scan_reads_in_flight_mean` and the `scan_read*` operator
 /// extras; 3: each pipeline's `max_slice_ns` and `stalls`; 4: `trace`; 5: `usage.principal` and `usage.tags`; 6: `scans`, the tables read and the columns compared with values; 7: `hints` and the plan nodes' `facts`; 8: `usage.planning_ns`; 9: the operators'
-/// `spill_time_ns`, taken out of `blocked_on_memory_ns`). A reader ignores
-/// members it does not know, so a later minor still loads.
-pub const PROFILE_MINOR: u64 = 9;
+/// `spill_time_ns`, taken out of `blocked_on_memory_ns`; 10: a node's estimated memory,
+/// `facts.mem`, and the query's, `query.memory_estimate`). A reader ignores members it does not know, so a later minor still loads.
+pub const PROFILE_MINOR: u64 = 10;
 
 /// A node of the profiled plan: `EXPLAIN`'s node with its id.
 #[derive(Clone, Debug)]
@@ -95,10 +95,18 @@ impl ProfileNode {
             })
             .collect();
         let root = annotate(plan.root(), plan.explain(), &mut next);
-        let mut tree = if children.is_empty() {
+        let transfers = plan.transfers();
+        let mut tree = if children.is_empty() && transfers.is_empty() {
             root
         } else {
             children.push(root);
+            children.extend(transfers.iter().map(|t| Self {
+                id: None,
+                name: TRANSFER_STEP.to_owned(),
+                detail: t.detail(),
+                children: vec![annotate(&t.plan, &t.explain, &mut next)],
+                facts: None,
+            }));
             Self {
                 id: None,
                 name: WITH_SHARED.to_owned(),
@@ -291,6 +299,10 @@ pub struct QueryProfile {
     /// `system.queries.planning_ns` (parse, analysis, optimization and physical planning, outside
     /// `wall_ns`). The session fills it; `None` for a profile built elsewhere.
     pub planning_ns: Option<u64>,
+    /// The operator part of the query's estimated memory (minor 10): the `query.memory_estimate`
+    /// member, for the drivers and limit it ran with. The session fills it; `None` elsewhere or
+    /// when no node has an estimate.
+    pub memory_estimate: Option<MemoryEstimate>,
 }
 
 /// The principal and tags a profile's `usage` names (T136), opaque ids, never credentials.
@@ -316,6 +328,7 @@ impl QueryProfile {
             scans: profile_scans(plan, &|_| None),
             hints: Vec::new(),
             planning_ns: None,
+            memory_estimate: None,
         }
     }
 

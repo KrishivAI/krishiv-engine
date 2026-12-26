@@ -228,10 +228,16 @@ impl SpillRun {
     /// A narrow key encodes larger than its data (an `i64` is 8 bytes, its
     /// row 9 plus an 8-byte offset), so the keys are counted as measured.
     pub(crate) fn merge_bytes(&self) -> usize {
-        self.max_batch_bytes
-            .saturating_mul(2)
-            .saturating_add(self.max_key_bytes.max(self.max_batch_bytes))
+        merge_frame_bytes(self.max_batch_bytes, self.max_key_bytes)
     }
+}
+
+/// [`SpillRun::merge_bytes`] of a run whose largest batch has `batch_bytes`
+/// data bytes and `key_bytes` of key rows.
+pub(super) fn merge_frame_bytes(batch_bytes: usize, key_bytes: usize) -> usize {
+    batch_bytes
+        .saturating_mul(2)
+        .saturating_add(key_bytes.max(batch_bytes))
 }
 
 /// The sizes of a run's batches, measured as they are written (see
@@ -410,9 +416,9 @@ pub(crate) fn metadata_bytes(sources: usize) -> usize {
 
 /// Bytes per row of a sort merge's keyed rows and the buffer that merges them,
 /// which holds the shorter of two runs, so half the rows at most.
-const KEYED_ROW_BYTES: usize = size_of::<Keyed>() + size_of::<Keyed>() / 2;
+pub(super) const KEYED_ROW_BYTES: usize = size_of::<Keyed>() + size_of::<Keyed>() / 2;
 /// Bytes per row of a sort merge's output order.
-const ORDER_ROW_BYTES: usize = size_of::<(u32, u32)>();
+pub(super) const ORDER_ROW_BYTES: usize = size_of::<(u32, u32)>();
 
 /// A k-way merge of sorted runs.
 pub(crate) struct Merger {

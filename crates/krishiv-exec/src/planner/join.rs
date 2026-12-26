@@ -147,7 +147,7 @@ impl Planner<'_> {
         if choice.cartesian {
             // `SHUFFLE_REPLICATE_NL`: every pair of rows, the whole
             // condition as the filter.
-            return self.nested_loop(left, right, JoinType::Inner, kind, &conjuncts);
+            return self.nested_loop(&logical.1, left, right, JoinType::Inner, kind, &conjuncts);
         }
         // A join without an equality key is a nested loop. Without a hint
         // it builds the smaller input of an inner, cross or full join, as
@@ -184,7 +184,8 @@ impl Planner<'_> {
             (left, right)
         };
         if keys.is_empty() {
-            return self.nested_loop(probe, build, join_type, kind, &residual);
+            let b_plan = if build_left { &logical.0 } else { &logical.1 };
+            return self.nested_loop(b_plan, probe, build, join_type, kind, &residual);
         }
         let probe_exprs: Vec<Arc<Expr>> = keys.iter().map(|k| Arc::clone(&k.0)).collect();
         let build_exprs: Vec<Arc<Expr>> = keys.iter().map(|k| Arc::clone(&k.1)).collect();
@@ -373,6 +374,13 @@ impl Planner<'_> {
         }
         if join_type == JoinType::Inner {
             sites.extend(build.sites.iter().cloned());
+            if self.rf.predicate_transfer {
+                self.transfer.record(
+                    (&probe, &probe_exprs),
+                    (&build, &build_exprs),
+                    keys.iter().map(|k| k.2),
+                );
+            }
             if self.rf.equated_sites {
                 for s in
                     super::runtime_filter::equated_sites(&probe, &probe_exprs, &build, &build_exprs)
@@ -437,11 +445,26 @@ impl Planner<'_> {
             ));
         }
         let (probe_schema, build_schema) = (Arc::clone(&probe.schema), Arc::clone(&build.schema));
+        // The plans `probe` and `build` came from (the sides may have swapped).
+        let (p_plan, b_plan) = if preferred.is_some() {
+            (build_plan, probe_plan)
+        } else {
+            (probe_plan, build_plan)
+        };
+        // A sort-merge join sorts both inputs; each sort holds its input's rows.
+        let sort_memories = merge.then(|| {
+            [
+                self.sort_memory(p_plan, &probe, &probe_keys),
+                self.sort_memory(b_plan, &build, &build_keys),
+            ]
+        });
         let facts = {
-            let (p_plan, b_plan) = if preferred.is_some() {
-                (build_plan, probe_plan)
+            let config = crate::context::ExecConfig::from_config(&self.cx.config);
+            let memory = if merge {
+                self.merge_join_memory(b_plan, &config)
             } else {
-                (probe_plan, build_plan)
+                let payload = join_type.needs_payload(filter.is_some());
+                self.hash_build_memory(b_plan, &build, &build_keys, payload, &config)
             };
             NodeFacts {
                 inputs: vec![
@@ -449,10 +472,11 @@ impl Planner<'_> {
                     self.input_facts(b_plan, &build.explain),
                 ],
                 filter_gaps: gaps,
+                memory: Some(memory),
                 ..NodeFacts::default()
             }
         };
-        if merge {
+        if let Some([probe_sort, build_sort]) = sort_memories {
             let plan = SortMergeJoinPlan {
                 probe: Box::new(probe.node),
                 build: Box::new(build.node),
@@ -468,12 +492,17 @@ impl Planner<'_> {
             let schema =
                 sort_merge_join(&probe_schema, &build_schema, &plan, &self.env, None)?.schema();
             // The sorts belong to the join; `EXPLAIN` shows them as Spark does.
-            let sorted = |input, keys: &[Arc<Expr>]| {
-                ExplainNode::new("Sort", format!("[{}]", text(keys)), vec![input])
+            let sorted = |input, keys: &[Arc<Expr>], memory| {
+                ExplainNode::new("Sort", format!("[{}]", text(keys)), vec![input]).with_facts(
+                    NodeFacts {
+                        memory: Some(memory),
+                        ..NodeFacts::default()
+                    },
+                )
             };
             let inputs = vec![
-                sorted(probe.explain, &probe_exprs),
-                sorted(build.explain, &build_exprs),
+                sorted(probe.explain, &probe_exprs, probe_sort),
+                sorted(build.explain, &build_exprs, build_sort),
             ];
             return Ok(Planned {
                 ordering: Vec::new(),
@@ -585,9 +614,10 @@ impl Planner<'_> {
     }
 
     /// A join without an equality conjunct: a nested-loop join building
-    /// `build`.
+    /// `build`, planned from `b_plan`.
     fn nested_loop(
         &mut self,
+        b_plan: &LogicalPlan,
         probe: Planned,
         build: Planned,
         join_type: JoinType,
@@ -633,6 +663,7 @@ impl Planner<'_> {
             probe.placement.clone().restrict(&layout)
         };
         let (probe_schema, build_schema) = (Arc::clone(&probe.schema), Arc::clone(&build.schema));
+        let memory = self.nested_loop_memory(b_plan, &build, join_type);
         let plan = NestedLoopPlan {
             probe: Box::new(probe.node),
             build: Box::new(build.node),
@@ -646,7 +677,11 @@ impl Planner<'_> {
             schema,
             node: PhysNode::NestedLoopJoin(plan),
             layout,
-            explain: ExplainNode::new("NestedLoopJoin", detail, vec![probe.explain, build.explain]),
+            explain: ExplainNode::new("NestedLoopJoin", detail, vec![probe.explain, build.explain])
+                .with_facts(NodeFacts {
+                    memory: Some(memory),
+                    ..NodeFacts::default()
+                }),
             placement,
             sites,
         })

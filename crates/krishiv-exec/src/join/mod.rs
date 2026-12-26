@@ -175,10 +175,50 @@ mod grace;
 mod keys;
 mod merge;
 mod nested;
+mod output_cap;
 mod probe;
 mod table;
 
 pub(crate) use grace::{SPILL_SCRATCH, write_in_slices, write_sliced};
+
+/// The estimated memory of a hash join build (MEM-EST, design 4.2) over
+/// `rows` rows with `key_bytes` bytes of key and `payload_bytes` of payload
+/// each, as `(peak, min)`. Peak: the arena (an 8-byte hash per row, key and
+/// payload), its finalize copy and the index
+/// ([`JoinTable::index_bytes_estimated`](table::JoinTable::index_bytes_estimated)).
+/// Min: the largest partition after the deepest grace repartitioning
+/// ([`keys::MAX_DEPTH`] rounds of [`keys::PARTITIONS`] ways, keys spread evenly)
+/// plus what a spill writes at once ([`grace::SPILL_MIN`]).
+pub(crate) fn hash_build_estimate(
+    rows: u64,
+    key_bytes: usize,
+    payload_bytes: usize,
+    row_layout: bool,
+) -> (u64, u64) {
+    let row = 8usize
+        .saturating_add(key_bytes)
+        .saturating_add(payload_bytes) as u64;
+    let arena = rows.saturating_mul(row);
+    // A table indexes `u32` rows; past that the build fails before the
+    // index, so the index term stops growing there.
+    let index_rows = usize::try_from(rows.min(u64::from(u32::MAX))).unwrap_or(0);
+    let index = table::JoinTable::index_bytes_estimated(index_rows, key_bytes, row_layout) as u64;
+    let peak = arena.saturating_mul(2).saturating_add(index);
+    let ways = (keys::PARTITIONS as u64).saturating_pow(keys::MAX_DEPTH);
+    let min = peak.div_ceil(ways).saturating_add(grace::SPILL_MIN as u64);
+    (peak, min.min(peak))
+}
+
+/// The estimated memory of a nested-loop join's build (design 4.2): `rows`
+/// build rows of `row_bytes` each, broadcast so held once per process, and,
+/// for a join that returns build rows (`marks`), their match bitmap. The
+/// build stays whole in memory unless it spills, so the minimum is the peak.
+pub(crate) fn nested_loop_estimate(rows: u64, row_bytes: usize, marks: bool) -> (u64, u64) {
+    let held = rows.saturating_mul(row_bytes as u64);
+    let bitmap = if marks { rows.div_ceil(8) } else { 0 };
+    let peak = held.saturating_add(bitmap);
+    (peak, peak)
+}
 
 use std::fmt;
 use std::sync::Arc;
@@ -192,11 +232,11 @@ use krishiv_types::batch::{Batch, Weights};
 
 pub use broadcast::{BroadcastKey, BroadcastTables, SharedBuildJoinNode};
 pub(crate) use broadcast::{BuildJob, Decision, PrebuiltSink, SharedOrOwnRows};
-pub(crate) use merge::MergeEnv;
 pub use merge::{
     AsOfChecks, AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns, SortMergeJoin,
     SortMergeJoinNode, merge_join_supported,
 };
+pub(crate) use merge::{MergeEnv, group_bytes_under};
 pub use nested::{NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec};
 
 use crate::error::{Result, internal};
@@ -250,6 +290,12 @@ pub enum JoinType {
 
 impl JoinType {
     /// Whether the probe emits matched pairs with their build columns.
+    /// Whether the build stores payload rows (every build column, keys
+    /// included): to return them, or for a residual condition (`filtered`).
+    pub(crate) fn needs_payload(self, filtered: bool) -> bool {
+        self.emits_build() || self.builds_preserved() || filtered
+    }
+
     fn emits_build(self) -> bool {
         matches!(
             self,
@@ -769,8 +815,7 @@ impl Shared {
             types.push(pf.data_type().clone());
         }
         let keys = keys::KeyCodec::new(&types, null_safe)?;
-        let needs_payload =
-            join_type.emits_build() || join_type.builds_preserved() || filter.is_some();
+        let needs_payload = join_type.needs_payload(filter.is_some());
         let (payload, build_fields) = if needs_payload {
             let fields = build_schema
                 .fields()
@@ -1433,5 +1478,25 @@ mod tests {
             e.as_deref().is_some_and(|m| m.contains("row stage")),
             "{e:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod nested_estimate_tests {
+    use super::nested_loop_estimate;
+
+    #[test]
+    fn holds_every_row_once_and_min_is_peak() {
+        assert_eq!(nested_loop_estimate(1_000, 40, false), (40_000, 40_000));
+    }
+
+    #[test]
+    fn a_build_preserving_join_adds_a_bit_a_row() {
+        assert_eq!(nested_loop_estimate(1_001, 40, true).0, 40_040 + 126);
+    }
+
+    #[test]
+    fn saturates_on_huge_inputs() {
+        assert_eq!(nested_loop_estimate(u64::MAX, 64, true).0, u64::MAX);
     }
 }

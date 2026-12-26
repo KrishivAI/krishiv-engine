@@ -104,7 +104,7 @@ impl Planner<'_> {
         else {
             return Err(internal("a scan without its row id"));
         };
-        let mut top = self.top_n(input, order, total, deterministic)?;
+        let mut top = self.top_n(sorted, input, order, total, deterministic)?;
         if skip != 0 {
             top = Self::skip_rows(top, skip, n);
         }

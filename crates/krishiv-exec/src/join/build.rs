@@ -18,7 +18,8 @@ use krishiv_types::batch::{Batch, Weights};
 
 use super::direct::{Direct, DirectBudget, KeyRange, MAX_ROWS};
 use super::grace::{
-    Grace, Part, SPILL_MIN, choose, fund_slice, reserve_chunks, spill_parts, write_in_slices,
+    Grace, Part, SPILL_MIN, choose, file_floor, fund_slice, reserve_chunks, spill_parts,
+    write_in_slices,
 };
 use super::keys::{Encoded, Hashing, any_invalid};
 use super::table::{JoinTable, RowArena, key_bytes};
@@ -1024,9 +1025,10 @@ impl BuildSink {
         if self.0.spill.is_none() || g.built.get().is_some() {
             return Ok(0);
         }
+        let floor = file_floor(ctx, g.hashing.fanout0());
         let mut taken = {
             let mut c = lock(&g.collect);
-            let chosen = choose(&c.parts, g.spilled.load(Ordering::Acquire), target);
+            let chosen = choose(&c.parts, g.spilled.load(Ordering::Acquire), target, floor);
             for &p in &chosen {
                 g.spilled.fetch_or(1 << p, Ordering::AcqRel);
             }
@@ -1790,7 +1792,9 @@ impl Sink for BuildSink {
                     .set_spillable_bytes(self.spillable(&l.parts, &l.runtime));
                 return Ok(shed);
             }
-            let chosen = choose(&l.parts, l.spilled.load(Ordering::Acquire), target - shed);
+            let floor = file_floor(ctx, l.hashing.fanout0());
+            let spilled = l.spilled.load(Ordering::Acquire);
+            let chosen = choose(&l.parts, spilled, target - shed, floor);
             for &p in &chosen {
                 l.spilled.fetch_or(1 << p, Ordering::AcqRel);
             }

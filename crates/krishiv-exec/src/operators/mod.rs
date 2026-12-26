@@ -81,7 +81,9 @@ pub use scan_decide::{
     SourceConjunct, SourceFilter,
 };
 pub use sort::{DEFAULT_MAX_MERGE_FAN_IN, Sort, SortKey, SortMetrics, TopN};
-pub(crate) use sort::{KeyEncoder, TopBound, counted, data_bytes, owned_rows};
+pub(crate) use sort::{
+    KeyEncoder, TopBound, counted, data_bytes, owned_rows, sort_estimate, topn_estimate,
+};
 pub use sorted_bounds::{BoundsRefusal, SortedBounds, SortedBoundsTarget};
 pub use spilled_scan::SpilledScan;
 pub(crate) use tail::Tail;

@@ -198,6 +198,23 @@ pub static DERIVED_KEYS_ABOVE: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// A small top-N runs below the projection that computes its columns
+/// (`krishiv.optimizer.topNBelowProject`).
+pub static TOPN_BELOW_PROJECT: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.topNBelowProject",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Internal. Let `ORDER BY .. LIMIT n` over computed columns (a view that decodes a file's \
+          raw timestamps) sort by the raw columns and compute the others for the `n` rows kept, so \
+          the scan can skip data by the top-N's bound and fetch its other columns late. Applies \
+          only to deterministic expressions that cannot raise, over a scan, for `n` up to \
+          `krishiv.exec.lateFetch.maxRows`. Results are the same either way.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// A dimension's payload joins above the semi and anti joins that never read it
 /// (`krishiv.optimizer.latePayloadJoin`).
 pub static LATE_PAYLOAD_JOIN: ConfigEntry = ConfigEntry {

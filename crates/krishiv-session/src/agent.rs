@@ -804,7 +804,7 @@ pub fn render_estimate(
 /// Formats bytes as GiB: whole gibibytes bare (`1 GiB`), else one decimal
 /// (`38.2 GiB`). Under a gibibyte (a small gate or scan) the unit follows the
 /// size: `512.0 MiB`, `3.0 KiB`, `900 B`; zero stays `0 GiB`.
-fn format_gib(bytes: u64) -> String {
+pub(crate) fn format_gib(bytes: u64) -> String {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
     const KIB: u64 = 1 << 10;

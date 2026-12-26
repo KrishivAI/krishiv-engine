@@ -716,6 +716,14 @@ SQLSTATE `42501`.
 The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
 ~~~
 
+## KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Krishiv cannot commit safely to <location>: a second "create if absent" of one object was <answer> there, so two writers could both win the same commit and data would be lost. Nothing was committed. Use a store that honours `If-None-Match: *` on writes (Amazon S3, MinIO, Google Cloud Storage, Azure Storage), or a version or setting of this store that does.
+~~~
+
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.

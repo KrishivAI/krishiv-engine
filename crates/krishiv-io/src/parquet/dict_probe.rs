@@ -89,9 +89,9 @@ pub(super) fn dictionary_range(col: &ColumnChunkMetaData, file_size: u64) -> Opt
 
 /// The fetched bytes of one file range, served to arrow-rs's page reader at
 /// their file offsets.
-struct Window {
-    base: u64,
-    bytes: Bytes,
+pub(super) struct Window {
+    pub(super) base: u64,
+    pub(super) bytes: Bytes,
 }
 
 impl Length for Window {

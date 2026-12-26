@@ -92,6 +92,9 @@ fn column_stats(
         nulls,
         min,
         max,
+        // Manifests carry each file's stored (compressed, encoded) column size, not the decoded
+        // value bytes a width needs (design `0.4-MEM-EST` 4.5).
+        avg_width: None,
     }
 }
 

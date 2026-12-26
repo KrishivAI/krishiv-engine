@@ -207,11 +207,10 @@ fn q18_counts_match_independent_queries() {
     assert_eq!(sunk, big_orders);
 }
 
-/// The case the test below leaves out: drivers on every core and the dataflow
-/// scheduler under the same 1 MiB pool. About 1 run in 130 fails when several
-/// run at once on 4 CPUs (3 of 400, 2026-12-03); issue #1150 has the command.
+/// Drivers on every core and the dataflow scheduler under the same 1 MiB pool:
+/// an aggregate that has just spilled stays on offer to arbitration (issue
+/// #1150). Before that, about 1 run in 40 failed with several at once on 4 CPUs.
 #[test]
-#[ignore = "known engine failure: UNABLE_TO_ACQUIRE_MEMORY instead of spilling (issue #1150)"]
 fn spilling_under_a_tight_limit_with_drivers_on_every_core() {
     let dir = tempfile::tempdir().unwrap();
     let spill = dir.path().join("spill");
@@ -234,8 +233,7 @@ fn spill_bytes_are_positive_under_a_tight_limit_and_zero_without() {
     let spill = dir.path().join("spill");
     let run = |limit: Option<&str>| {
         // One compute thread and the wave scheduler (see `session`): with drivers on every core, how much of the
-        // 1 MiB pool each holds depends on timing, and a query can then fail to acquire any (issue #1150, kept
-        // visible by the ignored test above). This test is about the spill metrics.
+        // 1 MiB pool each holds depends on timing (the test above). This test is about the spill metrics.
         let mut b = Session::builder()
             .executor(one_thread())
             .config("krishiv.spill.dir", spill.to_str().unwrap());

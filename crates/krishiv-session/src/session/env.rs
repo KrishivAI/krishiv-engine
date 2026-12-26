@@ -100,6 +100,8 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
 #[derive(Clone)]
 pub(crate) struct QueryEnv {
     pub(crate) config: Arc<Config>,
+    /// What an estimate asked its memory totals for (MEM-EST, design 4.3); `None`: this session.
+    pub(crate) memory_target: Option<krishiv_exec::planner::MemoryTarget>,
     /// Set by a file write, whose profile is recorded after its commit: see [`crate::profile_history::HistoryHold`].
     pub(crate) history_hold: Option<Arc<crate::profile_history::HistoryHold>>,
     /// The query's I/O context: every read, scan and write of the query goes

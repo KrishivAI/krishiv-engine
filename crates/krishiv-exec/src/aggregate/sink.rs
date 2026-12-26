@@ -80,7 +80,8 @@ const CHUNK: usize = 1024;
 /// buffer). A table of more than 16 state columns (32 IPC buffers,
 /// `SpillWriter::BOUND_BUFFERS`) needs about 142 bytes a buffer more, which
 /// its writes take from the pool's spill-scratch floor.
-const HEADROOM: usize = krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
+pub(crate) const HEADROOM: usize =
+    krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
 /// Fewest rows of an input batch applied at once: a batch whose worst case
 /// (every row a new group) the pool refuses is applied in halves down to
 /// this size, so a driver's reservation is a slice's worst case, not a
@@ -1776,7 +1777,9 @@ impl Sink for HashAggregate {
                 mine.merge(&r);
             }
             lock(&g.inner).runs.extend(runs);
-            l.signal.set_spillable_bytes(0);
+            // What the next step holds again stays on offer: arbitration fails at
+            // once when a full pool shows nothing to ask (#1150).
+            self.publish_spillable(l)?;
             Ok(pre + freed_own + freed_combined)
         })
     }

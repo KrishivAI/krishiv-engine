@@ -228,6 +228,39 @@ fn max_read_reservation_is_what_reading_back_needs() {
     }
 }
 
+/// A refusal on a frame whose header was read ahead with the previous frame
+/// is not the end: the reader seeks back, and once memory is free it reads
+/// that frame and the rest, and the footer check passes.
+#[test]
+fn a_reader_resumes_after_a_refusal_on_a_read_ahead_frame() {
+    for codec in [SpillCodec::None, SpillCodec::Lz4] {
+        let (_dir, _manager, scope, writer_pool) = env(codec);
+        let small = vec![int_batch(0, 10, Weights::Const(1))];
+        let first = write_file(&scope, &writer_pool, &small).max_read_reservation();
+        let batches = vec![
+            small[0].clone(),
+            int_batch(0, 5_000, Weights::Column(Int64Array::from(vec![2; 5_000]))),
+            int_batch(0, 300, Weights::Const(1)),
+        ];
+        let file = write_file(&scope, &writer_pool, &batches);
+        let need = file.max_read_reservation();
+        assert!(need > first, "{codec:?}: {need} <= {first}");
+        // The pool fits all of reading back; a hog leaves room for the first frame only.
+        let pool = Pool::new(Some(need));
+        let mut hog = pool.reservation();
+        hog.try_grow(need - first).unwrap();
+        let mut reader = file.reader(pool.reservation()).unwrap();
+        assert_eq!(reader.next().unwrap().unwrap(), batches[0], "{codec:?}");
+        assert!(
+            matches!(reader.next(), Some(Err(SpillError::Memory(_)))),
+            "{codec:?}: the second frame is refused"
+        );
+        hog.shrink(hog.size());
+        let rest: Vec<Batch> = reader.collect::<Result<_, _>>().unwrap();
+        assert_eq!(rest, batches[1..], "{codec:?}");
+    }
+}
+
 /// `write_bytes` covers what a write reserves: a pool of exactly that size
 /// takes the write (a view column's copy, a wide nullable frame's
 /// compressed body and a weighted batch), for every codec.

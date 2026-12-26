@@ -80,12 +80,28 @@ impl Fixture {
         Self::with_memory(limits, pool, store, None)
     }
 
+    /// [`Self::with`], over `store` registered as a bucket.
+    fn remote(store: Arc<dyn ObjectStore>) -> Self {
+        let id = StoreId::new("s3://bucket");
+        Self::with_store_id(DeltaLimits::default(), pool(1), Some(store), None, id)
+    }
+
     /// [`Self::with`], the engine's I/O reserving from `memory` when given.
     fn with_memory(
         limits: DeltaLimits,
         pool: &'static LogPool,
         store: Option<Arc<dyn ObjectStore>>,
         memory: Option<Arc<dyn krishiv_memory::MemoryPool>>,
+    ) -> Self {
+        Self::with_store_id(limits, pool, store, memory, StoreId::new("file"))
+    }
+
+    fn with_store_id(
+        limits: DeltaLimits,
+        pool: &'static LogPool,
+        store: Option<Arc<dyn ObjectStore>>,
+        memory: Option<Arc<dyn krishiv_memory::MemoryPool>>,
+        id: StoreId,
     ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("t");
@@ -99,7 +115,6 @@ impl Fixture {
             .build()
             .unwrap();
         let sched = IoScheduler::new(IoConfig::default());
-        let id = StoreId::new("file");
         let store = store
             .unwrap_or_else(|| Arc::new(SettledLocalFileSystem::new()) as Arc<dyn ObjectStore>);
         sched.register_whole_listing_store(id.clone(), store);
@@ -799,6 +814,8 @@ fn delta_log_paths_confined() {
 struct TestStore {
     inner: object_store::memory::InMemory,
     no_conditional_put: bool,
+    /// A create overwrites, as on a store that ignores `If-None-Match`.
+    ignore_create: bool,
     /// Signalled when a put starts; the put then waits for a permit of `release`.
     put_started: Option<std::sync::Mutex<mpsc::Sender<()>>>,
     release: tokio::sync::Semaphore,
@@ -809,6 +826,7 @@ impl Default for TestStore {
         Self {
             inner: object_store::memory::InMemory::new(),
             no_conditional_put: false,
+            ignore_create: false,
             put_started: None,
             release: tokio::sync::Semaphore::new(0),
         }
@@ -827,8 +845,11 @@ impl ObjectStore for TestStore {
         &self,
         location: &object_store::path::Path,
         payload: object_store::PutPayload,
-        opts: object_store::PutOptions,
+        mut opts: object_store::PutOptions,
     ) -> object_store::Result<object_store::PutResult> {
+        if self.ignore_create {
+            opts.mode = object_store::PutMode::Overwrite;
+        }
         if self.no_conditional_put && matches!(opts.mode, object_store::PutMode::Create) {
             return Err(object_store::Error::NotImplemented {
                 operation: "put_opts(Create)".to_owned(),
@@ -918,6 +939,52 @@ fn a_commit_on_a_store_without_conditional_put_is_refused() {
         "{e}"
     );
     assert_eq!(overwrite.unwrap(), 0);
+}
+
+#[test]
+fn a_commit_to_a_bucket_needs_an_exclusive_create() {
+    let commit = |store: TestStore| {
+        let f = Fixture::remote(Arc::new(store));
+        let u = f.url("_delta_log/00000000000000000000.json");
+        f.run(move |e| {
+            let create = || {
+                let empty = Box::new(std::iter::empty())
+                    as delta_kernel::KernelResultIterator<'static, FilteredEngineData>;
+                e.json().write_json_file(&u, empty, false)
+            };
+            (create(), create())
+        })
+    };
+    let (first, second) = commit(TestStore::default());
+    assert_eq!(first.unwrap(), 0);
+    assert!(matches!(
+        second.unwrap_err(),
+        KernelError::FileAlreadyExists(_)
+    ));
+    for (store, answer) in [
+        (
+            TestStore {
+                ignore_create: true,
+                ..TestStore::default()
+            },
+            "accepted",
+        ),
+        (
+            TestStore {
+                no_conditional_put: true,
+                ..TestStore::default()
+            },
+            "not supported",
+        ),
+    ] {
+        let (first, _) = commit(store);
+        let e = from_kernel(&first.unwrap_err(), "t");
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivObjectStoreCreateNotExclusive
+        );
+        assert!(e.to_string().contains(answer), "{e}");
+    }
 }
 
 /// Before the pool had its own threads, a kernel call ran on the runtime's blocking pool and

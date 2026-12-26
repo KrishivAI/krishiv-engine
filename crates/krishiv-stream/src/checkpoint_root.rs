@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{InternalError, KrishivError, KrishivObjectStoreCreateNotExclusive};
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions};
 
@@ -42,6 +42,56 @@ impl CheckpointRoot {
         rel.split('/')
             .filter(|p| !p.is_empty())
             .fold(self.root.clone(), Path::join)
+    }
+
+    /// Checks that the store refuses a second create of one file, which is all that keeps two
+    /// coordinators from both owning a checkpoint. A store that ignores the condition answers
+    /// every create with success, so [`Self::create`] could never tell. Creates one probe file in
+    /// the root twice, then deletes it.
+    ///
+    /// # Errors
+    /// `KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE` when the store has no conditional create or
+    /// ignores it; the store's error for a failed write.
+    pub async fn require_exclusive_create(&self) -> Result<(), KrishivError> {
+        // Unique, so another query's probe never answers for this one. The dot hides the file.
+        let rel = format!(".create-probe-{}", uuid::Uuid::new_v4().simple());
+        let path = self.path(&rel);
+        let first = self.probe(&path, b"1").await;
+        let answer = match first {
+            // `object_store` retries a create after a 5xx: the first may have landed.
+            Ok(()) | Err(object_store::Error::AlreadyExists { .. }) => {
+                let second = self.probe(&path, b"2").await;
+                // A file left behind is harmless; a store that forbids deletes can still commit.
+                let _ = self.store.delete(&path).await;
+                second
+            }
+            Err(e) => Err(e),
+        };
+        let answer = match answer {
+            Err(object_store::Error::AlreadyExists { .. }) => return Ok(()),
+            Ok(()) => "accepted",
+            Err(
+                object_store::Error::NotImplemented { .. }
+                | object_store::Error::NotSupported { .. },
+            ) => "not supported",
+            Err(e) => return Err(store_error("create", &rel, &e)),
+        };
+        Err(KrishivObjectStoreCreateNotExclusive {
+            location: format!("the checkpoint location {}", self.location()),
+            answer: answer.to_owned(),
+        }
+        .into())
+    }
+
+    async fn probe(&self, path: &Path, payload: &'static [u8]) -> object_store::Result<()> {
+        let opts = PutOptions {
+            mode: PutMode::Create,
+            ..PutOptions::default()
+        };
+        self.store
+            .put_opts(path, Bytes::from_static(payload).into(), opts)
+            .await
+            .map(drop)
     }
 
     /// Creates `rel` with `bytes` if absent (S0 §5.1, D6).
@@ -122,4 +172,4 @@ fn store_error(op: &str, rel: &str, e: &object_store::Error) -> KrishivError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

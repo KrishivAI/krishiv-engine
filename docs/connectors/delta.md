@@ -34,6 +34,9 @@ df.write.format("delta").mode("append").save("s3://bucket/trips")
 
 **Auth.** Credentials are those of the [object store](object-stores.md) the table lives on.
 
+**Stores.** The store must refuse a second create of one commit file; Krishiv checks that before the first commit to a bucket
+([which stores work](object-stores.md#stores-krishiv-can-commit-to)).
+
 **Limits.** A table that uses a protocol feature Krishiv cannot read is refused with `DELTA_UNSUPPORTED_FEATURES_FOR_READ`. A write is
 single-writer in 0.3: one task writes every file and makes the commit; writers commit with optimistic concurrency and retry after losing a race.
 

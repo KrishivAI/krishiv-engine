@@ -39,6 +39,7 @@
 
 mod bloom_probe;
 mod calendar;
+mod code_stage;
 mod collation;
 mod decode;
 mod dict_probe;
@@ -185,6 +186,16 @@ static OPTIONS: OptionSchema = OptionSchema {
             metadata_key: false,
             doc: "Read: skip the row groups whose column chunk is all dictionary encoded and whose \
                   dictionary holds no literal of a pushed equality or IN.",
+        },
+        OptionSpec {
+            name: "dictionaryCodeFilter",
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: Some("krishiv.io.parquet.dictionaryCodeFilter.enabled"),
+            metadata_key: false,
+            doc: "Read: run a join's runtime filter once per dictionary entry of a column chunk \
+                  that is all dictionary encoded, and decode the other columns only for the rows \
+                  whose code passes.",
         },
         OptionSpec {
             name: "compression",
@@ -648,3 +659,5 @@ mod page_size_tests;
 mod store_reads_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod width_tests;

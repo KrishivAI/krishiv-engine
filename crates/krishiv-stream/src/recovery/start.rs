@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`start`]: S0 §5.4 steps 1 to 3a, the part of a streaming query's start that decides which
 //! manifest it restores from before any state is cloned. Step 1 refuses a checkpoint whose
-//! `metadata` is gone; step 2 takes the next generation and records the verify depth it owes
-//! (D4); step 3 lists the manifests (B_max), refuses a commit marker above them and runs the
+//! `metadata` is gone, and a store that does not refuse a second create; step 2 takes the next
+//! generation and records the verify depth it owes (D4); step 3 lists the manifests (B_max), refuses a commit marker above them and runs the
 //! downgrade check (D5); the limits of D3 (`maxFailedStarts`, `maxAncestors`) refuse before
 //! anything is cloned; step 3a checks each candidate's plan features, key groups and snapshot
 //! records (D5: a newer state format or an unknown backend is a hard error, a bad record checksum
@@ -212,6 +212,9 @@ pub async fn start<C: StartChecks + Sync>(
         }
         .into());
     }
+
+    // Every file from here on relies on it, and nothing is written yet.
+    log.require_exclusive_create().await?;
 
     // Step 2.
     let previous = log.newest_generation().await?;

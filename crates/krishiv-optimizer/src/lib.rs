@@ -51,6 +51,9 @@
 //!    dimension's payload columns join above the semi, anti and outer joins
 //!    that never read them, a key-only semi join left in place; then join
 //!    order, eager aggregation, prune and tidy again when it moved a join.
+//!    **Top-N below project**, once (`topn_below_project`): a small top-N over
+//!    computed columns of a scan sorts by the raw columns, below the
+//!    projection; then prune and tidy again when it moved.
 //! 6. **CSE** (`cse`, once): common-subexpression elimination within one
 //!    operator; disabled by [`Options::cse`].
 //!
@@ -101,7 +104,9 @@ mod share_literal;
 mod share_scan;
 mod stats;
 mod sum_rewrite;
+mod topn_below_project;
 mod variant_pushdown;
+mod width;
 mod win_magic;
 
 use std::sync::Arc;
@@ -109,11 +114,11 @@ use std::sync::Arc;
 use krishiv_common::config::{
     ANSI_ENABLED, AUTO_BROADCAST_JOIN_THRESHOLD, Config, ConfigValue, DERIVED_KEYS_ABOVE,
     DETERMINISTIC_ORDER, EAGER_AGGREGATION, GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION,
-    JOIN_COST, JOIN_DP_LIMIT, JOIN_ENUMERATOR, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
-    PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN,
+    JOIN_COST, JOIN_DP_LIMIT, JOIN_ENUMERATOR, JOIN_PRUNE_FIRST, LATE_FETCH_MAX_ROWS,
+    LATE_PAYLOAD_JOIN, PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN,
     ROLLUP_FINALIZE_PER_SET, ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN,
     SESSION_TIME_ZONE, SHARE_CTE_INSTANCES, SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES,
-    SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW, TOPN_BELOW_PROJECT,
 };
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_plan::{
@@ -139,6 +144,9 @@ pub use plan_stats::PlanStats;
 pub use stats::{
     AttrStats, ColumnStats, DEFAULT_ROWS, DEFAULT_SELECTIVITY, NoStatistics, RelStats, StatSource,
     Statistics, TableStats, estimated_rows,
+};
+pub use width::{
+    DEFAULT_BINARY_BYTES, DEFAULT_STRING_BYTES, RowBytes, VIEW_BYTES, row_bytes, row_bytes_of,
 };
 
 /// The most rounds a rule batch runs before its result is taken as is.
@@ -271,6 +279,10 @@ pub struct Options {
     /// aggregate. Needs statistics and a session configuration, where
     /// `krishiv.optimizer.derivedKeysAbove` is on by default.
     pub derived_keys_above: bool,
+    /// A small top-N below the projection that computes its columns
+    /// (`topn_below_project`). A session configuration, when given, must also
+    /// switch it on (`krishiv.optimizer.topNBelowProject`).
+    pub topn_below_project: bool,
     /// Inferred join filters (`InferJoinFilters`, P2-T072b unit 3):
     /// `isnotnull` on nullable `=` keys and literal comparisons moved across
     /// `=` keys, in every place the rule runs (after the rewrite batch, in
@@ -314,6 +326,7 @@ impl Default for Options {
             rollup_from_parent: true,
             group_key_code: true,
             derived_keys_above: true,
+            topn_below_project: true,
             inferred_join_filters: true,
             preserved_side_semi_join: true,
             semi_join_through_join: true,
@@ -354,6 +367,7 @@ impl Options {
             rollup_from_parent: false,
             group_key_code: false,
             derived_keys_above: false,
+            topn_below_project: false,
             inferred_join_filters: true,
             preserved_side_semi_join: false,
             semi_join_through_join: false,
@@ -848,6 +862,7 @@ fn run(
             root
         };
         let root = prune_and_tidy(&root, stats, &mut t)?;
+        let root = topn_below_project(root, stats, udfs.map(|(_, c)| c), options, &mut t)?;
         // After pruning, so the payload is what the aggregate really groups
         // by; the moved join is then ordered with the dimension's joins (it
         // sits above an aggregate, which ordering never looks through, so
@@ -1223,6 +1238,36 @@ fn broadcast_max(config: Option<&Config>) -> Option<f64> {
         .unwrap_or(10 << 20);
     #[expect(clippy::cast_precision_loss, reason = "compared with an estimate")]
     (max >= 0).then_some(max as f64)
+}
+
+/// Moves small top-Ns below the projections that compute their columns
+/// (`topn_below_project`), then prunes and tidies again when one moved. After
+/// the first prune, so the projection holds only what is read above it.
+fn topn_below_project(
+    root: Arc<LogicalPlan>,
+    stats: Option<&dyn Statistics>,
+    config: Option<&Config>,
+    options: &Options,
+    t: &mut Trace,
+) -> Result<Arc<LogicalPlan>, KrishivError> {
+    let on = |key| config.is_none_or(|c| c.get(key).and_then(ConfigValue::as_bool).unwrap_or(true));
+    if !(options.topn_below_project && on(&TOPN_BELOW_PROJECT)) {
+        return Ok(root);
+    }
+    let max_rows = match config {
+        Some(c) => c.get(&LATE_FETCH_MAX_ROWS).and_then(ConfigValue::as_int),
+        None => LATE_FETCH_MAX_ROWS
+            .default
+            .as_ref()
+            .and_then(ConfigValue::as_int),
+    };
+    let max_rows = max_rows.and_then(|n| u64::try_from(n).ok()).unwrap_or(0);
+    let after = topn_below_project::rewrite(Arc::clone(&root), stats, on(&ANSI_ENABLED), max_rows)?;
+    t.step("TopNBelowProject", 1, "TopNBelowProject", &root, &after);
+    if Arc::ptr_eq(&root, &after) {
+        return Ok(root);
+    }
+    prune_and_tidy(&after, stats, t)
 }
 
 /// Column pruning, then the rewrite batch over the pruned plan, repeated

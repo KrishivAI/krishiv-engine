@@ -136,3 +136,38 @@ fn a_keyless_as_of_join_gathers_both_sides_to_one_partition() {
         "{keyed}"
     );
 }
+
+#[test]
+fn an_as_of_join_estimates_its_sorts_and_its_key_group() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut rng = 41;
+    write(dir.path(), "big.parquet", &table(&mut rng, 2_000, 400, 0));
+    write(dir.path(), "mid.parquet", &table(&mut rng, 400, 400, 0));
+    let sources = [
+        ("big", vec!["big.parquet".to_owned()]),
+        ("mid", vec!["mid.parquet".to_owned()]),
+    ];
+    let t = parquet_files(dir.path(), &sources, true, &rt);
+    let run = planned(
+        &t,
+        "SELECT b.v, m.v FROM big b ASOF JOIN mid m \
+         MATCH_CONDITION (b.v >= m.v) ON b.k32 = m.k32",
+    )
+    .unwrap();
+    let mut stack = vec![run.plan.explain()];
+    let join = loop {
+        let node = stack.pop().expect("no SortMergeAsOfJoin in the plan");
+        if node.name == "SortMergeAsOfJoin" {
+            break node;
+        }
+        stack.extend(&node.children);
+    };
+    for node in std::iter::once(join).chain(&join.children) {
+        let held = node.facts.as_ref().and_then(|f| f.memory);
+        assert!(held.is_some_and(|m| m.peak_bytes > 0), "{join}");
+    }
+}

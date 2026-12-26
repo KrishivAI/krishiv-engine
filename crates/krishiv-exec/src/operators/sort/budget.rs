@@ -129,6 +129,18 @@ pub(super) fn merge_need(
 ) -> usize {
     let per_run = runs.iter().map(SpillRun::merge_bytes).max().unwrap_or(0);
     let row_bytes = runs.iter().map(|r| r.row_bytes).max().unwrap_or(1);
+    merge_need_sized(per_run, row_bytes, fan_in, batch_rows, writing)
+}
+
+/// [`merge_need`] for runs that need `per_run` bytes each to merge
+/// ([`SpillRun::merge_bytes`]) and hold rows of `row_bytes` data bytes.
+fn merge_need_sized(
+    per_run: usize,
+    row_bytes: usize,
+    fan_in: usize,
+    batch_rows: usize,
+    writing: bool,
+) -> usize {
     let out = if writing {
         headroom(row_bytes, batch_rows)
     } else {
@@ -142,6 +154,35 @@ pub(super) fn merge_need(
         .saturating_mul(fan_in)
         .saturating_add(out)
         .saturating_add(meta)
+}
+
+/// The estimated memory of a sort (MEM-EST, design 4.2) of `rows` rows of
+/// `row_bytes` data bytes and `key_bytes` bytes of key row each, on
+/// `drivers` drivers, as `(peak, min)`. Peak: every row in memory with its
+/// key row and order entry, plus the headroom to spill. Min: the final
+/// merge of two spilled runs, plus a spill headroom per driver.
+pub(crate) fn sort_estimate(
+    rows: u64,
+    row_bytes: usize,
+    key_bytes: usize,
+    batch_rows: usize,
+    drivers: usize,
+) -> (u64, u64) {
+    let per_row = row_bytes
+        .saturating_add(key_bytes)
+        .saturating_add(super::merge::KEYED_ROW_BYTES + super::merge::ORDER_ROW_BYTES);
+    let spill = headroom(row_bytes, batch_rows);
+    let peak = rows
+        .saturating_mul(per_row as u64)
+        .saturating_add(spill as u64);
+    let run_rows = spill_rows(row_bytes, batch_rows);
+    let per_run = super::merge::merge_frame_bytes(
+        row_bytes.saturating_mul(run_rows),
+        key_bytes.saturating_mul(run_rows),
+    );
+    let min = merge_need_sized(per_run, row_bytes, 2, batch_rows, false)
+        .saturating_add(drivers.max(1).saturating_mul(spill));
+    (peak, (min as u64).min(peak))
 }
 
 /// A seat holding a merge budget in the query's [`MERGE_COHORT`] (none

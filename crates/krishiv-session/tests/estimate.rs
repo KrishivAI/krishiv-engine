@@ -107,3 +107,51 @@ fn an_insert_is_estimated_from_its_source_and_writes_nothing() {
             .is_none()
     );
 }
+
+#[test]
+fn a_join_has_an_estimated_peak_and_a_smaller_minimum() {
+    let s = session_with(100_000);
+    let df = block_on(s.sql("SELECT x.a FROM t x JOIN t y ON x.a = y.a")).unwrap();
+    let e = block_on(df.estimate()).unwrap();
+    let (peak, min) = (e.peak_memory_bytes.unwrap(), e.min_memory_bytes.unwrap());
+    // The build side holds 100,000 eight-byte keys at least.
+    assert!(peak >= 800_000, "{e:?}");
+    assert!(min <= peak, "{e:?}");
+    assert!(!e.memory_lower_bound, "{e:?}");
+    assert!(e.memory_drivers >= 1, "{e:?}");
+}
+
+#[test]
+fn memory_is_unknown_without_statistics() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("t.csv");
+    std::fs::write(&csv, "a\n1\n2\n").unwrap();
+    let df = s
+        .read()
+        .format("csv")
+        .option("header", "true")
+        .load([csv.to_str().unwrap()]);
+    block_on(df.create_or_replace_temp_view("c")).unwrap();
+    let df = block_on(s.sql("SELECT a, count(*) FROM c GROUP BY a")).unwrap();
+    let e = block_on(df.estimate()).unwrap();
+    assert_eq!(e.peak_memory_bytes, None, "{e:?}");
+    assert_eq!(e.min_memory_bytes, None, "{e:?}");
+    assert!(!e.memory_lower_bound, "{e:?}");
+}
+
+#[test]
+fn memory_totals_are_for_the_asked_target() {
+    let s = session_with(1000);
+    let query = "SELECT a FROM t ORDER BY a";
+    let df = block_on(s.sql(query)).unwrap();
+    let e = block_on(df.estimate_for(Some(3), Some(1 << 30))).unwrap();
+    assert_eq!((e.memory_drivers, e.memory_limit), (3, Some(1 << 30)));
+    let by_sql = block_on(s.estimate_sql_for(query, Some(3), Some(1 << 30)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(by_sql, e);
+    // Every driver's sort costs at least one reservation quantum (design 4.3).
+    let many = block_on(df.estimate_for(Some(64), None)).unwrap();
+    assert!(many.peak_memory_bytes.unwrap() >= 64 << 20, "{many:?}");
+}

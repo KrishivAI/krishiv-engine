@@ -63,6 +63,35 @@ impl<T> Precision<T> {
     }
 }
 
+/// The decoded bytes of a byte-array column's non-null values and how many values they are
+/// (design `0.4-MEM-EST` 4.5): what the values take once decoded, not what the file stores, so
+/// `bytes / values` is the mean value length in memory. Only for costing and memory estimates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ValueBytes {
+    /// Decoded bytes of the values.
+    pub bytes: u64,
+    /// Number of non-null values.
+    pub values: u64,
+}
+
+impl ValueBytes {
+    /// Both units' bytes and values.
+    #[must_use]
+    pub const fn add(self, other: Self) -> Self {
+        Self {
+            bytes: self.bytes.saturating_add(other.bytes),
+            values: self.values.saturating_add(other.values),
+        }
+    }
+
+    /// The mean bytes of a value; `None` without values.
+    #[must_use]
+    pub fn mean(self) -> Option<f64> {
+        #[expect(clippy::cast_precision_loss, reason = "an estimate")]
+        (self.values > 0).then(|| self.bytes as f64 / self.values as f64)
+    }
+}
+
 /// Statistics of one column (a leaf or a top-level column).
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
@@ -92,6 +121,9 @@ pub struct ColumnStatistics {
     /// written in order spans a small slice of its range per unit. Only for
     /// costing (the join orderer); pruning ignores it.
     pub unit_width_sum: Option<f64>,
+    /// A byte-array column's decoded value bytes over every unit (`None` unless every unit's
+    /// are known). Only for estimates; pruning ignores it.
+    pub value_bytes: Option<ValueBytes>,
 }
 
 /// Statistics of a file or of a unit of one. Formats without statistics
