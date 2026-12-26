@@ -26,6 +26,7 @@ fn ack(partition: u32) -> BarrierAck {
         event_time: Vec::new(),
         watermarks: Vec::new(),
         split_watermarks: Vec::new(),
+        late_rows: Vec::new(),
         ended_splits: Vec::new(),
         new_splits: Vec::new(),
         state: Vec::new(),

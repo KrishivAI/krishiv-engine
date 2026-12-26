@@ -1194,6 +1194,7 @@ fn partitioning(p: &Partitioning) -> pb::Partitioning {
                 scheme: match scheme {
                     HashScheme::Unpinned => pb::HashScheme::Unpinned,
                     HashScheme::KeyGroupV1 => pb::HashScheme::KeyGroupV1,
+                    HashScheme::KeyGroupV2 => pb::HashScheme::KeyGroupV2,
                 }
                 .into(),
             }),

@@ -40,6 +40,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.network.timeout", &NETWORK_TIMEOUT),
     ("krishiv.resultCache.ttl", &RESULT_CACHE_TTL),
     ("krishiv.sql.defaultPath", &SQL_DEFAULT_PATH),
+    ("krishiv.stream.delivery", &STREAM_DELIVERY),
+    ("krishiv.stream.lateRows", &STREAM_LATE_ROWS),
     ("krishiv.ui.allowedHosts", &UI_ALLOWED_HOSTS),
     ("spark.sql.timestampType", &SQL_TIMESTAMP_TYPE),
     ("krishiv.advisor.maxHints", &ADVISOR_MAX_HINTS),

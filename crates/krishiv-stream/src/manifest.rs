@@ -44,7 +44,8 @@ pub struct Manifest {
     pub split_watermarks: BTreeMap<SourceSplit, (i64, InputState)>,
     /// Splits that reached `End`, per source (kept for the life of the checkpoint).
     pub ended_splits: BTreeMap<SourceId, Vec<SplitId>>,
-    /// The `H_kg` version of the state's key groups; another version refuses to restore.
+    /// The `H_kg` version of the state's key groups, the highest among the pipeline's stateful
+    /// operators; a pipeline that needs another version refuses to restore.
     pub key_group_hash: u32,
     /// The number of key groups.
     pub key_groups: u32,

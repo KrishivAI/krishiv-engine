@@ -11,8 +11,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{Array, ArrayRef, Int64Array, ListArray, RecordBatch, StructArray};
+use arrow_buffer::OffsetBuffer;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use bytes::Bytes;
+use futures::TryStreamExt as _;
 use futures::future::{join, join_all};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{
@@ -20,13 +23,19 @@ use krishiv_exec::exchange::stream::{
     StreamExchangeReader, StreamExchangeWriter, StreamFrame, StreamReceiver, StreamSender,
     WatermarkFrame, route,
 };
-use krishiv_exec::physical::{PhysNode, StreamExchangePlan};
-use krishiv_kernels::hash::routing::{EMPTY_KEY_GROUP, key_group, key_group_range};
+use krishiv_exec::physical::{HashScheme, PhysNode, StreamExchangePlan};
+use krishiv_exec::rows::norm_key::NormKeyEncoder;
+use krishiv_kernels::hash::routing::{EMPTY_KEY_GROUP, KEY_GROUPS, key_group, key_group_range};
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_shuffle::stream_remote::{RemoteSender, bridge};
 use krishiv_sim::stream::tcp_wire;
+use krishiv_state::key::encode_key;
+use krishiv_state::{
+    KeyGroup, KeyRef, MemoryBackend, StateBackend as _, StateNamespace, StateOperatorId,
+};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EdgeId, EpochContext, EpochId, WatermarkView};
+use krishiv_types::parse_data_type;
+use krishiv_types::stream::{EdgeId, EpochContext, EpochId, QueryId, WatermarkView};
 use turmoil::net::{TcpListener, TcpStream};
 
 const EDGE: EdgeId = EdgeId(7);
@@ -279,9 +288,32 @@ fn a_crashed_sender_host_fails_the_receiver() {
     );
 }
 
+/// `keys` as the nested key `struct<l: array<bigint>>` of `{[k, k + 1]}`.
+fn nested(keys: &Int64Array) -> ArrayRef {
+    let items = Int64Array::from_iter_values(keys.values().iter().flat_map(|&k| [k, k + 1]));
+    let item = Arc::new(Field::new("item", DataType::Int64, false));
+    let lengths = OffsetBuffer::from_lengths(std::iter::repeat_n(2, keys.len()));
+    let list = ListArray::new(item, lengths, Arc::new(items), None);
+    let field = Field::new("l", list.data_type().clone(), false);
+    Arc::new(StructArray::new(
+        vec![field].into(),
+        vec![Arc::new(list)],
+        None,
+    ))
+}
+
+/// `rows` with their [`nested`] key as a second column.
+fn with_nested(rows: &Batch) -> Batch {
+    let k = Int64Array::from(keys_of(rows));
+    let key = nested(&k);
+    Batch::new(RecordBatch::try_from_iter([("k", Arc::new(k) as ArrayRef), ("n", key)]).unwrap())
+}
+
 /// Three sending tasks route the same rows (keys 0..300, 100 per task) by
-/// `keys` to `n` receiving tasks; the keys each receiver got.
-fn exchange(keys: &'static [usize], n: u32) -> Vec<Vec<i64>> {
+/// `keys` to `n` receiving tasks; the keys each receiver got. Column 0 is
+/// the key, column 1 the same key nested, which only `scheme` version 2
+/// routes; column 0 alone crosses.
+fn exchange(keys: &'static [usize], scheme: HashScheme, n: u32) -> Vec<Vec<i64>> {
     const SENDERS: u32 = 3;
     let seen: Vec<_> = (0..n)
         .map(|_| Arc::new(Mutex::new(Seen::default())))
@@ -300,8 +332,9 @@ fn exchange(keys: &'static [usize], n: u32) -> Vec<Vec<i64>> {
                 txs.push(connect(&format!("r{to}"), from, small()).await?);
             }
             let start = i64::from(from) * 100;
-            let rows = batch(start..start + 100);
-            for (to, part) in route(&rows, keys, n)? {
+            let rows = with_nested(&batch(start..start + 100));
+            for (to, part) in route(&rows, keys, scheme, n)? {
+                let part = Batch::new(part.data().project(&[0])?);
                 txs[to as usize].send(StreamFrame::Data(part)).await?;
             }
             for tx in &mut txs {
@@ -324,18 +357,21 @@ fn exchange(keys: &'static [usize], n: u32) -> Vec<Vec<i64>> {
         .collect()
 }
 
-fn group_of(k: i64) -> u32 {
-    let b = batch([k]);
+fn group_of_column(column: &dyn Array) -> u32 {
     let mut h = Vec::new();
-    krishiv_kernels::hash::routing::hash_columns(&[b.data().column(0).as_ref()], &mut h).unwrap();
+    krishiv_kernels::hash::routing::hash_columns(&[column], &mut h).unwrap();
     key_group(h[0])
+}
+
+fn group_of(k: i64) -> u32 {
+    group_of_column(&Int64Array::from(vec![k]))
 }
 
 #[test]
 fn a_rescale_from_3_to_8_keeps_each_key_group_with_its_owner() {
     let all: Vec<i64> = (0..300).collect();
     for n in [3, 8] {
-        let got = exchange(&[0], n);
+        let got = exchange(&[0], HashScheme::KeyGroupV1, n);
         for (to, keys) in (0..n).zip(&got) {
             let owned = key_group_range(to, n);
             assert!(
@@ -349,11 +385,101 @@ fn a_rescale_from_3_to_8_keeps_each_key_group_with_its_owner() {
     }
 }
 
+/// A nested key at 1, 3 and 8 tasks (0.4 gap 5): each row reaches the owner
+/// of its key's group, whichever task sent it, and none is lost.
+#[test]
+fn a_nested_key_rescales_with_its_key_groups() {
+    let all: Vec<i64> = (0..300).collect();
+    for n in [1, 3, 8] {
+        let got = exchange(&[1], HashScheme::KeyGroupV2, n);
+        for (to, keys) in (0..n).zip(&got) {
+            let owned = key_group_range(to, n);
+            assert!(!keys.is_empty(), "n={n} task {to}");
+            assert!(
+                keys.iter()
+                    .all(|&k| owned.contains(&group_of_column(&nested(&vec![k].into())))),
+                "n={n} task {to}"
+            );
+        }
+        let mut union: Vec<i64> = got.concat();
+        union.sort_unstable();
+        assert_eq!(union, all, "n={n}");
+    }
+}
+
+/// The state key of each row of a nested key column: its key group, then its
+/// `norm v1` bytes, as a stateful operator writes it.
+fn state_keys(column: &ArrayRef) -> Vec<Bytes> {
+    let ty = parse_data_type("struct<l: array<bigint>>").unwrap();
+    let encoder = NormKeyEncoder::new(&[ty]).unwrap();
+    let columns = [Arc::clone(column)];
+    let groups = encoder.key_groups(&columns, column.len()).unwrap();
+    let bytes = encoder.encode(&columns, column.len()).unwrap();
+    groups
+        .into_iter()
+        .zip(bytes)
+        .map(|(g, b)| encode_key(KeyGroup::new(g.into()).unwrap(), &b))
+        .collect()
+}
+
+/// A checkpoint of one task restarted at 1, 3 and 8 tasks, with a struct key
+/// (0.4 gap 5): the exchange sends each row to the task that restored its
+/// key's state, and no task holds a key that is not sent to it.
+#[tokio::test]
+async fn state_of_a_nested_key_restores_where_the_exchange_sends_it() {
+    let ns = StateNamespace {
+        query: QueryId(1),
+        operator: StateOperatorId(1),
+        name: Arc::from("agg.k1"),
+    };
+    let backend = MemoryBackend::new();
+    let rows = with_nested(&batch(0..300));
+    let mut state = backend.open(&ns, 0..KEY_GROUPS, &[]).await.unwrap();
+    for (key, k) in state_keys(rows.data().column(1)).into_iter().zip(0_i64..) {
+        state.put(key, Bytes::copy_from_slice(&k.to_be_bytes()));
+    }
+    let checkpoint = state.commit_epoch(EpochId(1)).await.unwrap();
+    drop(state);
+
+    for n in [1, 3, 8] {
+        let mut parts: BTreeMap<u32, Vec<Batch>> = BTreeMap::new();
+        for (to, part) in route(&rows, &[1], HashScheme::KeyGroupV2, n).unwrap() {
+            parts.entry(to).or_default().push(part);
+        }
+        let mut found = 0;
+        for task in 0..n {
+            let state = backend
+                .open(
+                    &ns,
+                    key_group_range(task, n),
+                    std::slice::from_ref(&checkpoint),
+                )
+                .await
+                .unwrap();
+            let held: BTreeMap<Bytes, Bytes> = state
+                .scan_range(KeyRef(&[]), KeyRef(&[u8::MAX; 2]), EpochId(1))
+                .try_collect()
+                .await
+                .unwrap();
+            let mut sent = BTreeMap::new();
+            for part in parts.remove(&task).unwrap_or_default() {
+                let keys = state_keys(part.data().column(1));
+                for (key, k) in keys.into_iter().zip(keys_of(&part)) {
+                    sent.insert(key, Bytes::copy_from_slice(&k.to_be_bytes()));
+                }
+            }
+            assert_eq!(sent, held, "n={n} task {task}");
+            found += held.len();
+        }
+        assert_eq!(found, 300, "n={n}");
+    }
+}
+
 #[test]
 fn a_global_key_goes_to_the_owner_of_the_empty_key_group_at_3_and_8_tasks() {
     let all: Vec<i64> = (0..300).collect();
     for n in [3, 8] {
-        let got = exchange(&[], n);
+        let got = exchange(&[], HashScheme::KeyGroupV1, n);
         let owner = (0..n)
             .find(|&t| key_group_range(t, n).contains(&EMPTY_KEY_GROUP))
             .unwrap();

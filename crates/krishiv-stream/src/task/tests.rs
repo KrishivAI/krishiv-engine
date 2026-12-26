@@ -861,6 +861,7 @@ fn ack(epoch: u64, source_positions: SourcePositions) -> BarrierAck {
         prepared: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
     }
 }
 

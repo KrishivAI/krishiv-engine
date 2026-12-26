@@ -298,6 +298,83 @@ fn tpch_sf0_01_on_stages_equals_one_worker() {
     assert_eq!(root.reserved(), 0, "memory still held after the queries");
 }
 
+/// Nested keys cross a hash exchange by key-group hash version 2: map tasks
+/// over dealt scans and 4 reduce tasks give one worker's groups. A key with
+/// a collation inside it routes by its comparison key, so spellings that
+/// differ only in case, which every map task sees, meet in one task.
+#[test]
+fn nested_keys_group_and_join_alike_on_stages_and_one_worker() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let plain = QueryRunner::new(Arc::clone(&executor) as _);
+    let stages = StageRunner::new(Arc::clone(&executor) as _, 4)
+        .unwrap()
+        .with_splits(Arc::new(dealer(&tpch.files)));
+    let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let cased = "CASE WHEN l_orderkey % 2 = 0 THEN l_shipmode ELSE lower(l_shipmode) END \
+                 COLLATE UTF8_LCASE";
+    // The query and its rows: 7 ship modes, 4 pairs of return flag and line
+    // status, 25 nations.
+    let cases = [
+        (
+            "SELECT count(*), sum(l_quantity) FROM lineitem GROUP BY array(l_shipmode, NULL)"
+                .to_owned(),
+            7,
+        ),
+        (
+            "SELECT count(*), sum(l_quantity) FROM lineitem \
+             GROUP BY named_struct('f', l_returnflag, 's', array(l_linestatus))"
+                .to_owned(),
+            4,
+        ),
+        (
+            format!("SELECT count(*), sum(l_quantity) FROM lineitem GROUP BY array({cased})"),
+            7,
+        ),
+        (
+            format!(
+                "SELECT count(*), sum(l_quantity) FROM lineitem \
+                 GROUP BY named_struct('m', array({cased}))"
+            ),
+            7,
+        ),
+        (
+            "SELECT /*+ SHUFFLE_HASH(c) */ n_name, count(*) FROM nation n JOIN customer c \
+             ON named_struct('k', array(n.n_nationkey)) = named_struct('k', array(c.c_nationkey)) \
+             GROUP BY n_name"
+                .to_owned(),
+            25,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (sql, rows) in cases {
+        let plan = tpch
+            .plan_sql(&sql, Arc::clone(&tpch.config))
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
+        let schemas = krishiv_exec::physical::exchange_schemas(&plan, &worker).unwrap();
+        assert!(fragment(&plan, &schemas).unwrap().len() > 1, "{sql}");
+        let mut want = run(&plain, &plan, &worker, &root, 1).unwrap();
+        want.sort();
+        assert_eq!(want.len(), rows, "{sql}");
+        match run(&stages, &plan, &worker, &root, 2) {
+            Ok(mut got) => {
+                got.sort();
+                if got != want {
+                    failed.push(format!("{sql}: {} rows vs {rows}", got.len()));
+                }
+            }
+            Err(e) => failed.push(format!("{sql}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert_eq!(root.reserved(), 0, "memory still held after the queries");
+}
+
 /// Scopes from one spill manager, counted.
 #[derive(Debug)]
 struct Counted {

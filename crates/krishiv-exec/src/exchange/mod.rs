@@ -185,7 +185,8 @@ pub fn route(
             }
             return scheme.partitions(&columns, partitions, out);
         }
-        // The columns the routing hash covers: a nested column (an array, a
+        // The columns version 1 of the routing hash covers, so a round-robin
+        // plan never needs a newer worker: a nested column (an array, a
         // struct) only places its row with the others, never fails it.
         Partitioning::RoundRobin => batch
             .columns()

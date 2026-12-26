@@ -1519,7 +1519,7 @@ message Partitioning {
 
 message HashPartitioning {
   repeated uint64 keys = 1;
-  // feature: key_group_hash (when not UNPINNED)
+  // feature: key_group_hash (V1), key_group_hash_v2 (V2)
   // The routing function. Absent in plans written before it was named.
   HashScheme scheme = 2;
 }
@@ -1533,6 +1533,10 @@ enum HashScheme {
   // Key-group ranges of the routing hash H_kg version 1: XXH64, seed 0, of
   // the normalized key bytes, folded over several key columns.
   HASH_SCHEME_KEY_GROUP_V1 = 1;
+  // feature: key_group_hash_v2
+  // Version 2: version 1, bit for bit, on the keys version 1 covers, and also
+  // TIME, array, map and struct keys. Written only for such a key.
+  HASH_SCHEME_KEY_GROUP_V2 = 2;
 }
 
 message RangePartitioning {

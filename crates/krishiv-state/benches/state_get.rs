@@ -40,7 +40,7 @@ fn loaded(rt: &Runtime, be: &dyn StateBackend) -> Box<dyn StateHandle> {
     };
     rt.block_on(async {
         let mut h = be
-            .open(&ns, 0..16, None)
+            .open(&ns, 0..16, &[])
             .await
             .unwrap_or_else(|e| panic!("open: {e}"));
         for i in 0..KEYS {

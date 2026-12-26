@@ -1015,32 +1015,40 @@ async fn a_damaged_snapshot_record_is_damage_even_with_a_newer_version() {
 }
 
 /// D5: another key-group hash version or count is refused under both values, never fallen back
-/// from; a newer hash version is the version error.
+/// from. A version newer than this build is the version error, another one it knows says that the
+/// query's keys changed, and a pipeline that needs version 2 restarts from a checkpoint of it.
 #[tokio::test]
 async fn another_key_group_hash_or_count_is_refused() {
+    use ErrorClass::{
+        InternalError, InvalidLogVersionMaxSupportedVersion, KrishivStreamKeyHashMismatch,
+    };
     let cases = [
-        (
-            2,
-            4096,
-            Some(ErrorClass::InvalidLogVersionMaxSupportedVersion),
-        ),
-        (0, 4096, Some(ErrorClass::InternalError)),
-        (1, 8192, Some(ErrorClass::InternalError)),
+        (1, 3, 4096, Some(InvalidLogVersionMaxSupportedVersion)),
+        (2, 3, 4096, Some(InvalidLogVersionMaxSupportedVersion)),
+        (1, 2, 4096, Some(KrishivStreamKeyHashMismatch)),
+        (2, 1, 4096, Some(KrishivStreamKeyHashMismatch)),
+        (1, 0, 4096, Some(InternalError)),
+        (1, 1, 8192, Some(InternalError)),
+        (2, 2, 4096, None),
     ];
-    for (hash, groups, want) in cases {
-        for config in [config(), fail()] {
+    for (needed, hash, groups, want) in cases {
+        for mut config in [config(), fail()] {
+            config.key_group_hash = needed;
             let (_, log) = ran(&[1]).await;
             let mut m = manifest(2, 0);
             m.key_group_hash = hash;
             m.key_groups = groups;
             assert!(log.create_manifest(&m).await.is_ok());
             let r = start(&log, &config, &Fake::default()).await;
-            assert_eq!(class(&r), want, "{hash} {groups}");
+            assert_eq!(class(&r), want, "{needed} {hash} {groups}");
+            let Some(want) = want else { continue };
             let msg = format!("{:?}", r.unwrap_err());
-            assert!(
-                msg.contains(&format!("has {groups} key groups of hash version {hash}")),
-                "{msg}"
-            );
+            let says = if want == KrishivStreamKeyHashMismatch {
+                format!("under version {hash} of the key hash")
+            } else {
+                format!("has {groups} key groups of hash version {hash}")
+            };
+            assert!(msg.contains(&says), "{msg}");
             let generations = log.generations(Some(0)).await.unwrap();
             assert!(generations.iter().all(|g| !g.restored));
         }

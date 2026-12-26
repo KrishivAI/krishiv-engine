@@ -65,7 +65,7 @@ Operator Annotations.
 | `nearest_by_join` | NEAREST BY join | accept a full refresh |
 | `recursive_cte` | a recursive CTE | accept a full refresh |
 | `python_udtf` | a Python table function, or mapInPandas, mapInArrow, applyInPandas or cogroup | accept a full refresh |
-| `unroutable_key_type` | a group, join or DISTINCT key of struct, array, map, time or calendar interval type, or of an unresolved type | key on a scalar column |
+| `unroutable_key_type` | a group, join or DISTINCT key that is or contains a variant, geometry or geography, or of an unresolved type | key on a column of another type, or on a value taken out of it |
 | `sample` | TABLESAMPLE | accept a full refresh |
 | `table_function` | a table function | accept a full refresh |
 | `collect_metrics` | a metrics collector (observe) | accept a full refresh |

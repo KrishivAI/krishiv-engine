@@ -604,6 +604,7 @@ impl Config {
             }
             .into())
         } else {
+            spark_errors::check_unregistered(key, value)?;
             // A Spark legacy setting Krishiv does not honour: a Spark default changes nothing, any other value
             // asks for behaviour it does not have (P3 PR-05).
             if key.starts_with("spark.sql.legacy.") {

@@ -203,7 +203,7 @@ fn unpinned_hash_exchanges_and_missing_schemas_are_refused() {
 fn hash_exchanges_on_keys_the_routing_hash_cannot_hash_are_refused() {
     let item = Arc::new(Field::new("item", DataType::Int32, true));
     for key in [
-        DataType::List(item),
+        DataType::List(Arc::clone(&item)),
         DataType::Struct(vec![Field::new("a", DataType::Int32, true)].into()),
         DataType::Decimal256(76, 0),
     ] {
@@ -225,6 +225,28 @@ fn hash_exchanges_on_keys_the_routing_hash_cannot_hash_are_refused() {
         assert!(e.to_string().contains("column `k`"), "{e}");
         // The first key alone routes.
         assert!(fragment(&plan(exchange(1, range(), hash())), &inputs).is_ok());
+    }
+    // Version 2 covers a nested key, so its plan is cut; no version covers a
+    // decimal over 38 digits.
+    for (key, cut) in [
+        (DataType::List(Arc::clone(&item)), true),
+        (
+            DataType::Struct(vec![Field::new("a", DataType::Int32, true)].into()),
+            true,
+        ),
+        (DataType::Decimal256(76, 0), false),
+    ] {
+        let input: SchemaRef = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("k", key.clone(), true),
+        ]));
+        let two = Partitioning::Hash {
+            keys: vec![0, 1],
+            scheme: HashScheme::KeyGroupV2,
+        };
+        let inputs = BTreeMap::from([(ExchangeId(1), input)]);
+        let got = fragment(&plan(exchange(1, range(), two)), &inputs);
+        assert_eq!(got.is_ok(), cut, "{key}");
     }
     let past = Partitioning::Hash {
         keys: vec![3],

@@ -592,6 +592,7 @@ impl BarrierStep {
             event_time: Vec::new(),
             watermarks: Vec::new(),
             split_watermarks: Vec::new(),
+            late_rows: Vec::new(),
             state: std::mem::take(&mut self.snapshots),
             prepared: Vec::new(),
             ended_splits: std::mem::take(&mut self.ended_splits),
