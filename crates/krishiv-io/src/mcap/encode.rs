@@ -317,7 +317,7 @@ impl Encoder for McapEncoder {
         let col = |name: &str| batch.column_by_name(name);
         let required = |name: &str| format!("a NULL `{name}`");
         let (topics, encodings, payloads) = (col("topic"), col("message_encoding"), col("payload"));
-        let (names, schema_encodings, datas) = (
+        let (names, schema_encodings, data_column) = (
             col("schema_name"),
             col("schema_encoding"),
             col("schema_data"),
@@ -332,7 +332,8 @@ impl Encoder for McapEncoder {
             let schema = match text(names, row) {
                 None => None,
                 Some(name) => {
-                    let (Some(enc), Some(data)) = (text(schema_encodings, row), binary(datas, row))
+                    let (Some(enc), Some(data)) =
+                        (text(schema_encodings, row), binary(data_column, row))
                     else {
                         return Err(refuse(format!(
                             "a message of schema `{name}` without `schema_encoding` and \
