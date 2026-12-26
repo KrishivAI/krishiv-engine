@@ -21,6 +21,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from pyspark.errors import PySparkException
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, lit
 
@@ -42,6 +43,7 @@ SQL = {
     "static_p_empty": f"INSERT OVERWRITE {T} PARTITION (p='a') SELECT 9L, 1 {EMPTY}",
     "static_p_new": f"INSERT OVERWRITE {T} PARTITION (p='z') VALUES (9,1)",
     "static_p_null": f"INSERT OVERWRITE {T} PARTITION (p=NULL) VALUES (9,1)",
+    "static_p_sentinel": f"INSERT OVERWRITE {T} PARTITION (p='__HIVE_DEFAULT_PARTITION__') VALUES (9,1)",
     "static_p_upper": f"INSERT OVERWRITE {T} PARTITION (P='a') VALUES (9,1)",
     "static_q": f"INSERT OVERWRITE {T} PARTITION (q=1) VALUES (9,'a')",
     "static_q_string": f"INSERT OVERWRITE {T} PARTITION (q='1') VALUES (9,'a')",
@@ -61,6 +63,7 @@ SQL = {
     "by_name": f"INSERT OVERWRITE {T} PARTITION (p='a') BY NAME SELECT 1 AS q, 9L AS id",
     "if_not_exists": f"INSERT OVERWRITE {T} PARTITION (p='a', q=1) IF NOT EXISTS VALUES (9)",
     "into_static": f"INSERT INTO {T} PARTITION (p='a') VALUES (9,1)",
+    "into_sentinel": f"INSERT INTO {T} PARTITION (p='__HIVE_DEFAULT_PARTITION__') VALUES (9,1)",
     "into_dynamic": f"INSERT INTO {T} PARTITION (p='a', q) VALUES (9,1)",
     "self_read": f"INSERT OVERWRITE {T} SELECT id + 10, p, q FROM {T} WHERE p = 'a'",
     "self_read_static": (f"INSERT OVERWRITE {T} PARTITION (p='a') SELECT id + 10, q FROM {T} WHERE p = 'b'"),
@@ -68,6 +71,9 @@ SQL = {
     "replace_where_outside": f"INSERT INTO {T} REPLACE WHERE p = 'a' VALUES (9,'b',1)",
     "replace_where_part_of_file": f"INSERT INTO {T} REPLACE WHERE id = 1 VALUES (9,'a',1)",
 }
+
+# A data file, with or without the `file:` scheme.
+FILE = r"file:/\S+|/\S+\.parquet"
 
 
 def cause(e: Exception) -> str:
@@ -78,7 +84,18 @@ def cause(e: Exception) -> str:
         return type(e).__name__
     called = len(lines) > 1 and lines[0].startswith("An error occurred while calling")
     line = lines[1].removeprefix(": ") if called else lines[0]
-    return re.sub(r"file:/\S+", "<file>", line)[:400]
+    return re.sub(FILE, "<file>", line)[:400]
+
+
+def failure(e: Exception) -> dict[str, object]:
+    """The error class, SQLSTATE and message parameters, where the exception carries them."""
+    if not isinstance(e, PySparkException):
+        return {"errorClass": None, "sqlState": None, "parameters": None}
+    return {
+        "errorClass": e.getErrorClass(),
+        "sqlState": e.getSqlState(),
+        "parameters": {k: re.sub(FILE, "<file>", v) for k, v in (e.getMessageParameters() or {}).items()},
+    }
 
 
 def frame(spark: SparkSession):
@@ -117,6 +134,7 @@ def case(spark: SparkSession, layout: str, mode: str, name: str) -> dict[str, ob
             API[name](spark)
     except Exception as e:
         out["error"] = cause(e)
+        out.update(failure(e))
     rows = spark.sql(f"SELECT * FROM {T} ORDER BY id, p, q").collect()
     out["rows"] = [list(r) for r in rows]
     log = spark.sql(f"SELECT operation FROM {T}.snapshots ORDER BY committed_at").collect()

@@ -73,10 +73,10 @@ fn static_condition(
     let mut parts = Vec::with_capacity(statics.len());
     for (key, value) in statics {
         let name = format!("`{}`", key.replace('`', "``"));
-        if value == krishiv_io::partition::DEFAULT_PARTITION {
+        let Some(value) = crate::partitions::static_value(value) else {
             parts.push(format!("{name} IS NULL"));
             continue;
-        }
+        };
         let text = || {
             if !escaped_strings {
                 let value = value.replace('\\', "\\\\").replace('\'', "\\'");
@@ -96,7 +96,7 @@ fn static_condition(
             .map(|c| &c.data_type);
         let literal = match data_type {
             Some(DataType::String) => text()?,
-            Some(DataType::Boolean | DataType::Integer) => value.clone(),
+            Some(DataType::Boolean | DataType::Integer) => value.to_owned(),
             Some(DataType::Byte) => format!("{value}Y"),
             Some(DataType::Short) => format!("{value}S"),
             Some(DataType::Long) => format!("{value}L"),

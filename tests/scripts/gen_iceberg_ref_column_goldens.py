@@ -14,10 +14,12 @@ The working directory and `OUT_DIR` must be writable by the container's user.
 """
 
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
 
+from pyspark.errors import PySparkException
 from pyspark.sql import SparkSession
 
 TABLE = "cat.db.t"
@@ -49,12 +51,28 @@ WRITES = (
     f"SELECT * FROM {TABLE} ORDER BY id",
 )
 
+# A data file, with or without the `file:` scheme.
+FILE = r"file:/\S+|/\S+\.parquet"
+
+
+def failure(e: Exception) -> dict[str, object]:
+    """The error class, SQLSTATE and message parameters, where the exception carries them."""
+    if not isinstance(e, PySparkException):
+        return {"errorClass": None, "sqlState": None, "parameters": None}
+    return {
+        "errorClass": e.getErrorClass(),
+        "sqlState": e.getSqlState(),
+        "parameters": {k: re.sub(FILE, "<file>", v) for k, v in (e.getMessageParameters() or {}).items()},
+    }
+
 
 def case(spark: SparkSession, sql: str) -> dict[str, object]:
     try:
-        return {"sql": sql, "rows": [[str(v) for v in row] for row in spark.sql(sql).collect()]}
+        df = spark.sql(sql)
+        schema = [[f.name, f.dataType.simpleString(), f.nullable] for f in df.schema.fields]
+        return {"sql": sql, "schema": schema, "rows": [[str(v) for v in row] for row in df.collect()]}
     except Exception as e:
-        return {"sql": sql, "error": str(e).split("\n")[0][:300]}
+        return {"sql": sql, "error": str(e).split("\n")[0][:300], **failure(e)}
 
 
 def main() -> None:

@@ -613,10 +613,9 @@ impl Session {
         let mut assigned_columns = assigned.columns.iter().zip(&assignment);
         for column in &table.columns {
             if let Some((_, value)) = statics.iter().find(|(k, _)| *k == column.name) {
-                let value = if value == krishiv_io::partition::DEFAULT_PARTITION {
-                    lit_null().cast(column.data_type.clone())
-                } else {
-                    crate::functions::lit(value.as_str()).cast_ansi(column.data_type.clone())
+                let value = match crate::partitions::static_value(value) {
+                    None => lit_null().cast(column.data_type.clone()),
+                    Some(v) => crate::functions::lit(v).cast_ansi(column.data_type.clone()),
                 };
                 values.push((value, column));
                 continue;

@@ -47,6 +47,7 @@ use crate::store::{
 use crate::table_commands::TableName;
 
 mod declared;
+pub(crate) use declared::static_value;
 
 fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
