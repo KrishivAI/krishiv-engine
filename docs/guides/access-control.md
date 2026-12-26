@@ -128,7 +128,7 @@ A service principal, such as a gateway, can open sessions for its own users. The
 | `privileges` | `impersonate` lets the service act for others |
 | `impersonates` | whom: names, `*` patterns, and `group:<group>` for the members of a group; empty is nobody |
 | `impersonationRole` | the highest role of a session it opens for someone else: `viewer`, `operator` or `admin`, in lower case; not set, the service's own role |
-| `impersonationDataOnly` | `true` limits those sessions to data; default `false` |
+| `impersonationDataOnly` | `true` (in any case) limits those sessions to data; default `false` |
 
 The user's role comes from the groups the service names, through `krishiv.auth.impersonation.roles.<role>`, and is
 never above `impersonationRole`. With an `impersonationRole` above the service's own role, only groups that
@@ -145,8 +145,8 @@ krishiv.auth.impersonation.roles.operator = analysts
 
 A data-only session reads and writes what its role and grants allow. Whatever its role, it refuses client code (Python
 UDFs, artifacts) and the privileges `MONITOR`, `OPERATE` and `MANAGE`, with `KRISHIV_IMPERSONATION_DATA_ONLY`.
-`persist()` and `checkpoint()` need `OPERATE`, so they are refused too. In a read-only or no-paths session, what that
-mode refuses as well keeps the mode's own error.
+`cache()`, `persist()` and `checkpoint()` need `OPERATE`, so they are refused too. In a read-only or no-paths session,
+what that mode refuses as well keeps the mode's own error.
 
 Neither setting changes what the service may do as itself. The server reads both at start, and does not start when one
 has an unknown value or is set without `privileges = impersonate`.

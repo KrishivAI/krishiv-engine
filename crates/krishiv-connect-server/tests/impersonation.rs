@@ -217,6 +217,42 @@ async fn execute(
     Ok(rows)
 }
 
+/// Every response of the streaming call `method` with `token` and the act-as `metadata`, or the
+/// status it ended with.
+async fn responses<M: Message + Default + Clone + 'static>(
+    run: &Running,
+    method: &str,
+    request: M,
+    token: &str,
+    metadata: &[(&'static str, &str)],
+) -> Result<Vec<pb::ExecutePlanResponse>, tonic::Status> {
+    let mut request = tonic::Request::new(request);
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {token}").parse().expect("ascii"),
+    );
+    for (k, v) in metadata {
+        request.metadata_mut().append(*k, v.parse().expect("ascii"));
+    }
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let mut stream = grpc
+        .server_streaming(
+            request,
+            format!("/spark.connect.SparkConnectService/{method}")
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<M, pb::ExecutePlanResponse>::default(),
+        )
+        .await?
+        .into_inner();
+    let mut all = Vec::new();
+    while let Some(r) = stream.message().await? {
+        all.push(r);
+    }
+    Ok(all)
+}
+
 #[derive(Clone, PartialEq, prost::Message)]
 struct RpcStatus {
     #[prost(int32, tag = "1")]
@@ -500,7 +536,7 @@ const GATEWAY: [(&str, &str); 3] = [
     ),
 ];
 
-/// RT2-k: a cap above the caller's own role counts only the groups the operator named.
+/// A cap above the caller's own role counts only the groups the operator named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_role_cap_above_the_callers_own_counts_only_the_named_groups() {
     let run = start_configured(true, true, SessionLimits::default(), &GATEWAY).await;
@@ -541,7 +577,7 @@ async fn a_role_cap_above_the_callers_own_counts_only_the_named_groups() {
     assert_eq!(rows, [["portal"]]);
 }
 
-/// RT2-k: `impersonationDataOnly` holds for the sessions opened for others, on every request of
+/// `impersonationDataOnly` holds for the sessions opened for others, on every request of
 /// the session, and not for the service's own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_data_only_session_reads_data_but_runs_no_client_code_and_watches_nobody() {
@@ -622,7 +658,70 @@ async fn a_data_only_session_reads_data_but_runs_no_client_code_and_watches_nobo
     );
 }
 
-/// RT2-k: the clone of a data-only session is data-only too.
+/// Without act-as, neither the service nor the end user reaches a data-only session or its
+/// running operation: they are other owners, so nothing of it runs under their own privileges.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_data_only_session_is_not_reached_without_act_as() {
+    const OPERATION: &str = "9b1c2d3e-4f50-4a61-8b72-0c1d2e3f4a5b";
+    let run = start_configured(
+        true,
+        true,
+        SessionLimits::default(),
+        &[(
+            "krishiv.auth.principals.portal.impersonationDataOnly",
+            "true",
+        )],
+    )
+    .await;
+    let act_as = [(ACT_AS_USER, "alice"), (ACT_AS_GROUPS, "analysts")];
+    let reattachable = pb::ExecutePlanRequest {
+        session_id: SESSION.to_owned(),
+        operation_id: Some(OPERATION.to_owned()),
+        plan: Some(sql("SELECT 'ok'")),
+        request_options: vec![pb::execute_plan_request::RequestOption {
+            request_option: Some(
+                pb::execute_plan_request::request_option::RequestOption::ReattachOptions(
+                    pb::ReattachOptions { reattachable: true },
+                ),
+            ),
+        }],
+        ..Default::default()
+    };
+    responses(&run, "ExecutePlan", reattachable, PORTAL, &act_as)
+        .await
+        .expect("portal for alice");
+    let reattach = || pb::ReattachExecuteRequest {
+        session_id: SESSION.to_owned(),
+        operation_id: OPERATION.to_owned(),
+        ..Default::default()
+    };
+    for (who, token) in [("portal", PORTAL), ("alice", ALICE)] {
+        let status = execute(&run, SESSION, sql("SELECT 'ok'"), token, &[])
+            .await
+            .expect_err("another owner's session");
+        assert_eq!(
+            error_class(&status),
+            "INVALID_HANDLE.SESSION_NOT_FOUND",
+            "{who}"
+        );
+        let status = responses(&run, "ReattachExecute", reattach(), token, &[])
+            .await
+            .expect_err("another owner's operation");
+        assert_eq!(
+            error_class(&status),
+            "INVALID_HANDLE.SESSION_NOT_FOUND",
+            "{who}"
+        );
+    }
+    // The operation is still there for the identity that started it.
+    let again = responses(&run, "ReattachExecute", reattach(), PORTAL, &act_as)
+        .await
+        .expect("the same act-as identity");
+    assert!(!again.is_empty());
+    assert_eq!(run.manager.counts().live, 1);
+}
+
+/// The clone of a data-only session is data-only too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_clone_of_a_data_only_session_is_data_only() {
     const CLONE: &str = "7f8e9d0c-2b3a-4c5d-8e6f-1a2b3c4d5e6f";
@@ -943,7 +1042,7 @@ mod signed {
         assert_eq!(s.run.auth.impersonation_counts(), counts(1, 0));
     }
 
-    /// RT2-k: a signed assertion goes through the same rule as the plain metadata.
+    /// A signed assertion goes through the same rule as the plain metadata.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_signed_assertion_gets_the_same_role_cap() {
         let s = start_signed_with(&GATEWAY).await;
@@ -969,7 +1068,7 @@ mod signed {
         }
     }
 
-    /// RT2-k: a session opened by a signed assertion is data-only as one opened by metadata is.
+    /// A session opened by a signed assertion is data-only as one opened by metadata is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_signed_assertion_opens_a_data_only_session() {
         let s = start_signed_with(&[(

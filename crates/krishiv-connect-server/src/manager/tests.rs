@@ -12,6 +12,7 @@ use crate::artifacts::{ArtifactLimits, ArtifactStore};
 const ID: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d10";
 const ID2: &str = "1d6a3c1e-77b2-4c55-8d0f-0a6c2e9b4f21";
 const ID3: &str = "2b1c6e0a-0f3d-4f7e-9a51-7c6d5e4f3a21";
+const ID4: &str = "4c2d7f1b-1a4e-4b8f-8b62-8d7e6f5a4b32";
 
 fn user(name: &str) -> Authenticated {
     Authenticated::new(
@@ -668,6 +669,50 @@ async fn transport_of(entry: &super::SessionEntry) -> String {
         .collect();
     assert_eq!(values.len(), 1, "{values:?}");
     values.into_iter().next().unwrap_or_default()
+}
+
+/// A factory that takes no notice of `data_only`: the manager still makes the session, and its
+/// clone, data-only, over every transport.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime"
+)]
+async fn a_data_only_caller_gets_a_data_only_session_whatever_the_factory_does() {
+    use krishiv_session::Transport;
+    let base = Session::new().expect("session");
+    let m = SessionManager::new(
+        Box::new(move |_: &Authenticated, _, _| Ok(base.new_session())),
+        SessionLimits::default(),
+    );
+    let store = Arc::new(ArtifactStore::new(ArtifactLimits::default()));
+    let mut front = alice();
+    front.principal.delegated_by = Some("gateway".to_owned());
+    front.data_only = true;
+    for (id, clone, transport) in [
+        (ID, ID3, Transport::Connect),
+        (ID2, ID4, Transport::FlightSql),
+    ] {
+        let made = m
+            .get_or_create_with(&front, id, None, "u", transport)
+            .expect("create");
+        assert!(made.session().is_data_only(), "{transport:?}");
+        let cloned = m
+            .clone_session(&store, &front, &made, clone)
+            .await
+            .expect("clone");
+        assert!(cloned.session().is_data_only(), "clone, {transport:?}");
+    }
+    // A clone does not rest on its source being data-only.
+    let bob_made = m.get_or_create(&bob(), ID, None, "u").expect("create");
+    assert!(!bob_made.session().is_data_only(), "not asked for");
+    let mut limited = bob();
+    limited.data_only = true;
+    let cloned = m
+        .clone_session(&store, &limited, &bob_made, ID2)
+        .await
+        .expect("clone");
+    assert!(cloned.session().is_data_only());
 }
 
 /// P3-T101 §2 H3: the transport reaches the factory and `system.sessions`; `get_or_create`

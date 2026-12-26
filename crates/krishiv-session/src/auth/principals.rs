@@ -89,8 +89,8 @@ pub struct PrincipalRights {
     /// When its static tokens stop working and its privileges end (the start of a UTC day), if
     /// set.
     pub expires: Option<SystemTime>,
-    /// The highest role a session it opens for an end user may have; `None` is its own role
-    /// (RT2-k). It gives the principal itself nothing: without act-as only its own role counts.
+    /// The highest role a session it opens for an end user may have; `None` is its own role.
+    /// It gives the principal itself nothing: without act-as only its own role counts.
     pub impersonation_role: Option<Role>,
     /// Whether a session it opens for an end user is data-only
     /// ([`Authenticated::data_only`](super::Authenticated::data_only)); `None` is false.
