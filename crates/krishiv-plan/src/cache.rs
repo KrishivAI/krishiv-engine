@@ -114,7 +114,7 @@ pub fn unversioned_subtree_hash(plan: &LogicalPlan) -> u128 {
 }
 
 /// The normalized digest of `plan` for the definition fingerprint: versions out, subquery
-/// aliases out, and only the scan columns in `keep` (all when `None`). Used by
+/// aliases out, and only the scan and CTE reference columns in `keep` (all when `None`). Used by
 /// `crate::fingerprint`, which owns what the digest means.
 pub(crate) fn fingerprint_digest(plan: &LogicalPlan, keep: Option<HashSet<u64>>) -> u128 {
     let mut enc = Encoder {
@@ -167,10 +167,10 @@ struct Encoder {
     /// Leaves the scans' table versions out ([`unversioned_subtree_hash`]).
     unversioned: bool,
     /// The definition fingerprint's mode (`crate::fingerprint`): table versions out, subquery
-    /// alias spelling out (a column list stays), and, when `keep` is set, only the scan columns
-    /// in it.
+    /// alias spelling out (a column list stays), and, when `keep` is set, only the scan and CTE
+    /// reference columns in it.
     fingerprint: bool,
-    /// The raw ids of the scan columns a fingerprint keeps; `None` keeps them all.
+    /// The raw ids of the scan and CTE reference columns a fingerprint keeps; `None` keeps all.
     keep: Option<HashSet<u64>>,
 }
 
@@ -1051,12 +1051,22 @@ impl Encoder {
             PlanNode::CteRef(r) => {
                 self.tag("CteRef");
                 self.text(&r.name);
-                self.num(r.source.len() as u64);
-                for id in &r.source {
-                    self.attr(*id, bias);
+                // A fingerprint keeps the referenced columns of a reference, as of a scan.
+                let keep = self.keep.take();
+                let kept: Vec<(AttrId, &BoundColumn)> = r
+                    .source
+                    .iter()
+                    .copied()
+                    .zip(&r.output)
+                    .filter(|(_, c)| keep.as_ref().is_none_or(|k| k.contains(&c.id.0)))
+                    .collect();
+                self.keep = keep;
+                self.num(kept.len() as u64);
+                for (source, _) in &kept {
+                    self.attr(*source, bias);
                 }
-                self.num(r.output.len() as u64);
-                for c in &r.output {
+                self.num(kept.len() as u64);
+                for (_, c) in kept {
                     self.bound(c, bias);
                 }
             }

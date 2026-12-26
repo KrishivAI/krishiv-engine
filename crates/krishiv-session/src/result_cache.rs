@@ -348,18 +348,18 @@ impl ResultCache {
 
 /// What a plan reads and calls, for eligibility.
 #[derive(Default)]
-struct Found {
+pub(crate) struct Found {
     tables: Vec<Vec<String>>,
     files: bool,
     /// A call whose value is not a function of the data: a non-deterministic function, a clock or
     /// session function (the registry marks `current_timestamp` deterministic because Spark folds
     /// it per query), or a session-registered UDF (its identity is a name and a version the
     /// implementer chooses, not the code).
-    nondeterministic: bool,
-    session_udf: bool,
+    pub(crate) nondeterministic: bool,
+    pub(crate) session_udf: bool,
     /// The plan observes metrics (`Dataset.observe`): every action must run it, so its
     /// observation completes.
-    observed: bool,
+    pub(crate) observed: bool,
 }
 
 /// The functions that return a clock, the session or the environment: constant within a query,
@@ -389,7 +389,7 @@ const RUN_DEPENDENT: &[&str] = &[
     "input_file_block_length",
 ];
 
-fn survey(plan: &Arc<LogicalPlan>) -> Found {
+pub(crate) fn survey(plan: &Arc<LogicalPlan>) -> Found {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
         Expr(&'a Arc<Expr>),
@@ -401,6 +401,16 @@ fn survey(plan: &Arc<LogicalPlan>) -> Found {
             Step::Plan(p) => {
                 if matches!(&p.node, PlanNode::CollectMetrics { .. }) {
                     found.observed = true;
+                }
+                // Python UDFs that are relations, not calls.
+                if matches!(
+                    &p.node,
+                    PlanNode::MapPartitions { .. }
+                        | PlanNode::GroupMap { .. }
+                        | PlanNode::CoGroupMap { .. }
+                        | PlanNode::PythonTableFunction { .. }
+                ) {
+                    found.session_udf = true;
                 }
                 // An unseeded sample draws its seed per physical plan.
                 if let PlanNode::Sample { seed: None, .. } = &p.node {

@@ -11,8 +11,8 @@
 //! a `storage` of its own for a named pipeline. Build a request with its `new` or `default` and
 //! set the fields.
 //!
-//! The `caller` of a request must be the session's own principal: `deploy` and `run` will refuse
-//! any other, so that building a request never names somebody else.
+//! A request names no principal: the one asking is the session's own, so that building a request
+//! never names somebody else. Nothing is checked against it yet.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,19 +20,44 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::{Principal, Session};
+use crate::Session;
 
 /// The parts of a dataset's name, catalog first.
 pub type DatasetName = Vec<String>;
 
 /// What identifies a pipeline, by the surface that deploys it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It has no equality: two spellings of one `storage` URI name one pipeline,
+/// so keys are compared only in their parsed form.
+///
+/// `Debug` writes the scheme and length of a `storage` URI, which can hold a
+/// password or a signature.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum PipelineKey {
-    /// The `storage` URI of a Spark Declarative Pipelines run.
+    /// The `storage` URI of a Spark Declarative Pipelines run, as sent.
     Storage(String),
     /// An explicit name, unique in its catalog namespace.
-    Name(String),
+    Name(DatasetName),
+}
+
+impl fmt::Debug for PipelineKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(uri) => {
+                let scheme = uri
+                    .split_once("://")
+                    .map(|(scheme, _)| scheme)
+                    .filter(|s| {
+                        s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+                    })
+                    .unwrap_or("?");
+                write!(f, "Storage({scheme}, {} bytes)", uri.len())
+            }
+            Self::Name(name) => f.debug_tuple("Name").field(name).finish(),
+        }
+    }
 }
 
 /// The surface a deploy came from. It selects the default for a changed member.
@@ -315,19 +340,12 @@ pub struct DeployRequest {
     pub force: bool,
     /// Adopt a storage location that already holds Krishiv content.
     pub adopt: bool,
-    /// Who asks.
-    pub caller: Principal,
 }
 
 impl DeployRequest {
     /// A deploy of `graph`: not a dry run, with no decisions, `force` or `adopt`.
     #[must_use]
-    pub fn new(
-        key: PipelineKey,
-        surface: Surface,
-        graph: PipelineGraph,
-        caller: Principal,
-    ) -> Self {
+    pub fn new(key: PipelineKey, surface: Surface, graph: PipelineGraph) -> Self {
         Self {
             key,
             display_name: None,
@@ -338,7 +356,6 @@ impl DeployRequest {
             dry_run: false,
             force: false,
             adopt: false,
-            caller,
         }
     }
 }
@@ -422,20 +439,17 @@ pub struct RunRequest {
     pub full_refresh_selection: Vec<DatasetName>,
     /// Fully refresh every member.
     pub full_refresh_all: bool,
-    /// Who asks. The run itself executes as the pipeline's owner.
-    pub caller: Principal,
 }
 
 impl RunRequest {
     /// A run of every member.
     #[must_use]
-    pub fn new(key: PipelineKey, caller: Principal) -> Self {
+    pub fn new(key: PipelineKey) -> Self {
         Self {
             key,
             refresh_selection: Vec::new(),
             full_refresh_selection: Vec::new(),
             full_refresh_all: false,
-            caller,
         }
     }
 }
@@ -505,6 +519,7 @@ impl Pipelines<'_> {
     }
 
     /// Runs a deployed pipeline to its end, reporting progress to `events`.
+    /// The run executes as the pipeline's owner, not as this session.
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE`: not implemented yet.
@@ -527,8 +542,6 @@ fn unsupported(feature: &str) -> KrishivError {
 
 #[cfg(test)]
 mod tests {
-    use krishiv_common::principal::PrincipalKind;
-
     use super::*;
 
     #[test]
@@ -553,12 +566,11 @@ mod tests {
         member.table_properties = secret();
         member.sink_options = secret();
         let mut request = DeployRequest::new(
-            PipelineKey::Name("p".to_owned()),
+            PipelineKey::Name(vec!["p".to_owned()]),
             Surface::Api,
             PipelineGraph {
                 members: vec![member],
             },
-            Principal::new("ann", PrincipalKind::User),
         );
         request.analysis = analysis;
         let text = format!("{request:?}");
@@ -566,5 +578,23 @@ mod tests {
         // The bytes of the relation, as a derived `Debug` would list them.
         assert!(!text.contains("104, 117"), "{text}");
         assert!(text.contains("token"), "{text}");
+    }
+
+    #[test]
+    fn debug_of_a_storage_key_writes_only_the_scheme() {
+        for (uri, scheme) in [
+            ("s3://user:hunter2@bucket/p", "s3"),
+            ("abfss://c@a.dfs.core.windows.net/p?sig=hunter2", "abfss"),
+            ("user:hunter2@bucket/p", "?"),
+            ("hunter2@x://bucket", "?"),
+        ] {
+            let request = RunRequest::new(PipelineKey::Storage(uri.to_owned()));
+            let text = format!("{request:?}");
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(
+                text.contains(&format!("Storage({scheme}, {} bytes)", uri.len())),
+                "{text}"
+            );
+        }
     }
 }

@@ -6679,8 +6679,8 @@ client code was accepted, artifact bytes on a deploy, a key for a run without `s
 a `storage` of its own for a named pipeline. Build a request with its `new` or `default` and
 set the fields.
 
-The `caller` of a request must be the session's own principal: `deploy` and `run` will refuse
-any other, so that building a request never names somebody else.
+A request names no principal: the one asking is the session's own, so that building a request
+never names somebody else. Nothing is checked against it yet.
 
 ```rust
 pub mod pipelines { /* ... */ }
@@ -6704,10 +6704,16 @@ pub type DatasetName = Vec<String>;
 
 What identifies a pipeline, by the surface that deploys it.
 
+It has no equality: two spellings of one `storage` URI name one pipeline,
+so keys are compared only in their parsed form.
+
+`Debug` writes the scheme and length of a `storage` URI, which can hold a
+password or a signature.
+
 ```rust
 pub enum PipelineKey {
     Storage(String),
-    Name(String),
+    Name(DatasetName),
 }
 ```
 
@@ -6715,7 +6721,7 @@ pub enum PipelineKey {
 
 ###### `Storage`
 
-The `storage` URI of a Spark Declarative Pipelines run.
+The `storage` URI of a Spark Declarative Pipelines run, as sent.
 
 Fields:
 
@@ -6731,7 +6737,7 @@ Fields:
 
 | Index | Type | Documentation |
 |-------|------|---------------|
-| 0 | `String` |  |
+| 0 | `DatasetName` |  |
 
 ##### Implementations
 
@@ -6766,17 +6772,7 @@ Fields:
 
 - **Debug**
   - ```rust
-    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
-    ```
-
-- **Eq**
-- **Equivalent**
-  - ```rust
-    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
-    ```
-
-  - ```rust
-    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
     ```
 
 - **ErasedDestructor**
@@ -6794,16 +6790,10 @@ Fields:
     ```
     Calls `U::from(self)`.
 
-- **PartialEq**
-  - ```rust
-    fn eq(self: &Self, other: &PipelineKey) -> bool { /* ... */ }
-    ```
-
 - **Read**
 - **RefUnwindSafe**
 - **Same**
 - **Send**
-- **StructuralPartialEq**
 - **Sync**
 - **ToOwned**
   - ```rust
@@ -8014,7 +8004,6 @@ pub struct DeployRequest {
     pub dry_run: bool,
     pub force: bool,
     pub adopt: bool,
-    pub caller: crate::Principal,
 }
 ```
 
@@ -8031,14 +8020,13 @@ pub struct DeployRequest {
 | `dry_run` | `bool` | Return the plan and write nothing. |
 | `force` | `bool` | Allow a full refresh that can lose data. |
 | `adopt` | `bool` | Adopt a storage location that already holds Krishiv content. |
-| `caller` | `crate::Principal` | Who asks. |
 
 ##### Implementations
 
 ###### Methods
 
 - ```rust
-  pub fn new(key: PipelineKey, surface: Surface, graph: PipelineGraph, caller: Principal) -> Self { /* ... */ }
+  pub fn new(key: PipelineKey, surface: Surface, graph: PipelineGraph) -> Self { /* ... */ }
   ```
   A deploy of `graph`: not a dry run, with no decisions, `force` or `adopt`.
 
@@ -8656,7 +8644,6 @@ pub struct RunRequest {
     pub refresh_selection: Vec<DatasetName>,
     pub full_refresh_selection: Vec<DatasetName>,
     pub full_refresh_all: bool,
-    pub caller: crate::Principal,
 }
 ```
 
@@ -8668,14 +8655,13 @@ pub struct RunRequest {
 | `refresh_selection` | `Vec<DatasetName>` | Members to refresh; empty with no other selection means all. A<br>selection runs exactly the datasets it names, as in Spark. |
 | `full_refresh_selection` | `Vec<DatasetName>` | Members to fully refresh. |
 | `full_refresh_all` | `bool` | Fully refresh every member. |
-| `caller` | `crate::Principal` | Who asks. The run itself executes as the pipeline's owner. |
 
 ##### Implementations
 
 ###### Methods
 
 - ```rust
-  pub fn new(key: PipelineKey, caller: Principal) -> Self { /* ... */ }
+  pub fn new(key: PipelineKey) -> Self { /* ... */ }
   ```
   A run of every member.
 
@@ -9155,6 +9141,7 @@ pub struct Pipelines<'s> {
   pub async fn run(self: &Self, _request: RunRequest, _events: &mut dyn FnMut(RunEvent) + Send) -> Result<PipelineRun, KrishivError> { /* ... */ }
   ```
   Runs a deployed pipeline to its end, reporting progress to `events`.
+  The run executes as the pipeline's owner, not as this session.
 
 ###### Trait Implementations
 

@@ -11,7 +11,7 @@ use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::planner::FileTable;
-use krishiv_plan::{LogicalPlan, ReadSource};
+use krishiv_plan::{LogicalPlan, ReadSource, Scan};
 use krishiv_types::StructType;
 
 use super::scans::collect_scans;
@@ -288,6 +288,66 @@ impl QueryCatalog {
             .then(|| k.clone())
     }
 
+    /// The current version of every table `plan` scans, by its root; `None` when the plan reads
+    /// anything whose version does not say whether it changed: a source that is not Delta, or
+    /// time travel.
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    pub(crate) async fn delta_versions(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Option<BTreeMap<String, String>>, KrishivError> {
+        let mut scans = Vec::new();
+        collect_scans(plan, &mut scans);
+        let time_travel = scans.iter().any(|s| is_pinned(s));
+        let files = self.file_scans(plan);
+        if time_travel || files.len() != scans.len() {
+            return Ok(None);
+        }
+        let mut versions = BTreeMap::new();
+        for (key, source, ..) in &files {
+            if !crate::delta::is_delta(source) {
+                return Ok(None);
+            }
+            let (root, at) = self
+                .delta
+                .root_version(source, self.delta_name(key))
+                .await?;
+            versions.insert(root, at);
+        }
+        Ok(Some(versions))
+    }
+
+    /// Every Delta table `plan` reads at its latest version: its root, and when that version was
+    /// committed, `None` when that cannot be read.
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    pub(crate) async fn delta_sources(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Vec<(String, Option<i64>)>, KrishivError> {
+        let mut scans = Vec::new();
+        collect_scans(plan, &mut scans);
+        let mut sources = Vec::new();
+        for scan in scans {
+            if is_pinned(scan) {
+                continue;
+            }
+            let Some((key, source, ..)) = self.file_scan(scan) else {
+                continue;
+            };
+            if crate::delta::is_delta(&source) {
+                let name = self.delta_name(&key);
+                sources.push(self.delta.root_commit_time(&source, name).await?);
+            }
+        }
+        Ok(sources)
+    }
+
     /// The scans of files in `plan`: what each reads, and the columns the
     /// analyzer bound (the view's, for a view), which the files map to by
     /// name.
@@ -296,48 +356,62 @@ impl QueryCatalog {
         collect_scans(plan, &mut scans);
         scans
             .into_iter()
-            .filter_map(|scan| {
-                let (key, source, partitions) = match &scan.source {
-                    ReadSource::Table {
-                        time_travel: _,
-                        name,
-                        options,
-                    } => {
-                        let (key, table) = self.entry_of(name)?;
-                        let TempTable::Files {
-                            source,
-                            known,
-                            permanent,
-                            partitions,
-                            ..
-                        } = &*table
-                        else {
-                            return None;
-                        };
-                        let (key, source) = reference_key(key, *known, *permanent, source, options);
-                        (key, source, partitions.clone())
-                    }
-                    source @ ReadSource::Files { .. } => {
-                        (FilesKey::Read(source.clone()), source.clone(), None)
-                    }
-                    _ => return None,
-                };
-                // The hidden `_metadata` column is the scan's, not the table's.
-                let columns = scan.output.len() - usize::from(scan.metadata_column().is_some());
-                let table = Arc::new(Schema::new(
-                    scan.output[..columns]
-                        .iter()
-                        .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
-                        .collect::<Vec<_>>(),
-                ));
-                let ids = scan.output[..columns]
-                    .iter()
-                    .map(|c| (c.id, c.name.clone()))
-                    .collect();
-                Some((key, source, table, ids, partitions))
-            })
+            .filter_map(|scan| self.file_scan(scan))
             .collect()
     }
+
+    fn file_scan(&self, scan: &Scan) -> Option<FileScanOf> {
+        let (key, source, partitions) = match &scan.source {
+            ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            } => {
+                let (key, table) = self.entry_of(name)?;
+                let TempTable::Files {
+                    source,
+                    known,
+                    permanent,
+                    partitions,
+                    ..
+                } = &*table
+                else {
+                    return None;
+                };
+                let (key, source) = reference_key(key, *known, *permanent, source, options);
+                (key, source, partitions.clone())
+            }
+            source @ ReadSource::Files { .. } => {
+                (FilesKey::Read(source.clone()), source.clone(), None)
+            }
+            _ => return None,
+        };
+        // The hidden `_metadata` column is the scan's, not the table's.
+        let columns = scan.output.len() - usize::from(scan.metadata_column().is_some());
+        let table = Arc::new(Schema::new(
+            scan.output[..columns]
+                .iter()
+                .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
+                .collect::<Vec<_>>(),
+        ));
+        let ids = scan.output[..columns]
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        Some((key, source, table, ids, partitions))
+    }
+}
+
+/// Whether `scan` reads a version named by time travel.
+#[cfg(feature = "delta")]
+fn is_pinned(scan: &Scan) -> bool {
+    matches!(
+        &scan.source,
+        ReadSource::Table {
+            time_travel: Some(_),
+            ..
+        }
+    )
 }
 
 /// The read options that filter the files a path read lists.
