@@ -47,7 +47,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -80,7 +81,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS DRY RUN"
@@ -122,7 +124,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -240,7 +243,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -282,7 +286,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -322,7 +327,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -362,7 +368,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -404,7 +411,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -414,7 +422,7 @@
    "error": {
     "condition": null,
     "jvm_class": "org.apache.spark.SparkException",
-    "message": "Job aborted due to stage failure: Task 0 in stage 293.0 failed 1 times, most recent failure: Lost task 0.0 in stage 293.0 (TID 1618) (9b7d669776fd executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
+    "message": "Job aborted due to stage failure: Task 0 in stage 1377.0 failed 1 times, most recent failure: Lost task 0.0 in stage 1377.0 (TID 7673) (dbc98382be61 executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
     "parameters": {},
     "sqlstate": null
    },
@@ -458,7 +466,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -500,7 +509,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -540,7 +550,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -580,7 +591,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -622,7 +634,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -664,7 +677,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -704,7 +718,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -746,7 +761,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -835,7 +851,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -860,7 +877,7 @@
    "error": {
     "condition": null,
     "jvm_class": "org.apache.spark.SparkException",
-    "message": "Job aborted due to stage failure: Task 0 in stage 747.0 failed 1 times, most recent failure: Lost task 0.0 in stage 747.0 (TID 4268) (08974997d95a executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
+    "message": "Job aborted due to stage failure: Task 0 in stage 747.0 failed 1 times, most recent failure: Lost task 0.0 in stage 747.0 (TID 4268) (dbc98382be61 executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
     "parameters": {},
     "sqlstate": null
    },
@@ -906,7 +923,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -961,7 +979,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1001,7 +1020,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1044,7 +1064,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1086,7 +1107,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1128,7 +1150,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1168,7 +1191,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1223,7 +1247,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1293,7 +1318,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1335,7 +1361,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1392,7 +1419,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1447,7 +1475,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1489,7 +1518,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1531,7 +1561,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1571,7 +1602,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1613,7 +1645,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1653,7 +1686,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
@@ -1663,7 +1697,7 @@
    "error": {
     "condition": null,
     "jvm_class": "org.apache.spark.SparkException",
-    "message": "Job aborted due to stage failure: Task 0 in stage 251.0 failed 1 times, most recent failure: Lost task 0.0 in stage 251.0 (TID 1399) (9b7d669776fd executor driver): java.lang.IllegalArgumentException: Can not create a Path from an empty string",
+    "message": "Job aborted due to stage failure: Task 0 in stage 1335.0 failed 1 times, most recent failure: Lost task 0.0 in stage 1335.0 (TID 7454) (dbc98382be61 executor driver): java.lang.IllegalArgumentException: Can not create a Path from an empty string",
     "parameters": {},
     "sqlstate": null
    },
@@ -1722,7 +1756,8 @@
    "schema": [
     [
      "path",
-     "string"
+     "string",
+     true
     ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
