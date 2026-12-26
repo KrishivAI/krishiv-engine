@@ -278,8 +278,6 @@ struct Run {
     op: StreamWindow,
     tasks: Vec<(StreamTaskContext, LocalState)>,
     epoch: u64,
-    /// The bytes the barriers spilled.
-    spilled: usize,
     /// The snapshots of the last checkpoint.
     saved: Vec<StateSnapshot>,
 }
@@ -303,7 +301,6 @@ impl Run {
             op,
             tasks: locals,
             epoch,
-            spilled: 0,
             saved: Vec::new(),
         }
     }
@@ -378,7 +375,6 @@ impl Run {
                     EmitStep::NeedMemory { bytes } => {
                         let freed = self.op.spill(ctx, bytes, local).await?;
                         assert!(freed > 0, "a barrier that cannot get {bytes} bytes");
-                        self.spilled += freed;
                     }
                     EmitStep::Done(snapshots) => {
                         assert_eq!(snapshots.is_some(), kind == BarrierKind::Checkpoint);
@@ -880,9 +876,18 @@ async fn a_partition_larger_than_memory_is_spilled_when_it_closes() {
     const EPOCHS: i32 = 12;
     const ROWS: i32 = 5_000;
     let dir = SpillDir::new();
+    let scope = dir.scope();
+    // Counts the files: the operator spills its window itself, so the driver does not see it.
+    let files = Arc::new(AtomicU64::new(0));
+    scope.set_test_writer_hook(Arc::new({
+        let files = Arc::clone(&files);
+        move || {
+            files.fetch_add(1, Ordering::Relaxed);
+        }
+    }));
     let spec = StreamWindowSpec {
         output: WindowOutput::Append,
-        spill: Some(dir.scope()),
+        spill: Some(scope),
         ..spec(&Arc::default(), true)
     };
     let mut run = Run::with(spec, Some(4 << 20), 1, 0).await;
@@ -905,10 +910,10 @@ async fn a_partition_larger_than_memory_is_spilled_when_it_closes() {
         }
         assert_eq!(run.checkpoint().await, Outs::new());
     }
-    assert_eq!(run.spilled, 0);
+    assert_eq!(files.load(Ordering::Relaxed), 0);
     run.begin(5, 5).await;
     let out = run.checkpoint().await;
-    assert!(run.spilled > 0, "nothing was spilled");
+    assert!(files.load(Ordering::Relaxed) > 0, "nothing was spilled");
     assert!(out == model.window(&model.live), "other rows or values");
     assert_eq!(run.held().await, (0, 0));
 }
