@@ -17,6 +17,7 @@ use krishiv_plan::{
     Builtin, CastMode, ColumnRef, Expr, ExprNode, FrameBound, FrameUnits, FunctionCall, Literal,
     NullOrdering, PlanId, SortDirection, SortOrder, Star, WindowExpr, WindowSpec, WindowSpecRef,
 };
+use krishiv_types::DataType;
 
 use super::errors::{
     expression_not_set, field_empty, invalid_enum, not_set, unsupported_field, unsupported_variant,
@@ -292,6 +293,16 @@ impl Translator<'_> {
             for v in fill.into_iter().skip(args.len() - 1) {
                 args.push(Arc::new(Expr::new(ExprNode::Literal(v))));
             }
+        }
+        // Spark 3.5's planner reads a JSON schema for `from_json` from a client, which its SQL
+        // does not (`SparkConnectPlanner` v3.5.9); later releases read it in SQL too.
+        if self.conf.parser.spark_3_5_grammar
+            && f.function_name.eq_ignore_ascii_case("from_json")
+            && let Some(schema) = args.get_mut(1)
+            && let ExprNode::Literal(Literal::String(text)) = &schema.node
+            && let Ok(parsed) = DataType::from_json(text)
+        {
+            *schema = Arc::new(Expr::new(ExprNode::Literal(Literal::String(parsed.sql()))));
         }
         let call = |name: &str, args: Vec<Arc<Expr>>, distinct: bool| FunctionCall {
             sql_operator: None,

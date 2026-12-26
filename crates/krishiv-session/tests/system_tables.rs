@@ -4,6 +4,7 @@
 
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
+use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_session::Session;
 
@@ -295,9 +296,11 @@ fn queries_records_an_action_that_fails_in_physical_planning() {
 #[test]
 fn queries_records_an_action_whose_reanalysis_fails() {
     let s = Session::new().unwrap();
-    run_all(&s, "CREATE TEMPORARY VIEW v AS SELECT id FROM range(3)").unwrap();
+    // A registered table, not a view: a frame follows its name, so dropping it fails the action.
+    let schema = std::sync::Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
+    s.register_batches("v", schema, vec![]).unwrap();
     let df = block_on(s.sql("SELECT id FROM v")).unwrap();
-    run_all(&s, "DROP VIEW v").unwrap();
+    assert!(s.drop_temp_view("v"));
     // The catalog changed, so the action analyzes again, and fails.
     assert!(block_on(df.collect()).is_err());
     let rows = strings_in(

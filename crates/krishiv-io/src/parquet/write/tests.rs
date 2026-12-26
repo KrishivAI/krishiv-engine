@@ -10,8 +10,8 @@ use arrow_array::builder::{ListBuilder, TimestampMicrosecondBuilder};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{TimestampMicrosecondType, TimestampMillisecondType};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Int32Array, Int64Array, MapArray, RecordBatch, StringArray,
-    StructArray, TimestampMicrosecondArray,
+    Array, ArrayRef, BinaryViewArray, Date32Array, Int32Array, Int64Array, MapArray, RecordBatch,
+    StringArray, StringViewArray, StructArray, TimestampMicrosecondArray,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
@@ -683,5 +683,36 @@ fn a_udt_column_writes_the_udt_in_the_spark_row_metadata() {
     assert_eq!(
         footer(text.to_arrow_field("p", true)),
         r#"{"type":"struct","fields":[{"name":"p","type":{"type":"udt","pyClass":"__main__.LUDT","serializedClass":"gAWV","sqlType":"string collate UTF8_LCASE"},"nullable":true,"metadata":{}}]}"#
+    );
+}
+
+/// UAT-EM-10: PyIceberg cannot merge a file whose embedded Arrow schema says `string_view` with its own
+/// `string` files. A reader that trusts that schema (arrow-rs's here) sees no view type, at any depth.
+#[test]
+fn the_embedded_arrow_schema_names_no_view_types() {
+    let s: ArrayRef = Arc::new(StringViewArray::from(vec!["a"]));
+    let b: ArrayRef = Arc::new(BinaryViewArray::from_iter_values([b"b"]));
+    let nested: ArrayRef = Arc::new(
+        StructArray::try_new(
+            Fields::from(vec![
+                Field::new("s", DataType::Utf8View, true),
+                Field::new("b", DataType::BinaryView, true),
+            ]),
+            vec![Arc::clone(&s), Arc::clone(&b)],
+            None,
+        )
+        .expect("struct"),
+    );
+    let batch = RecordBatch::try_from_iter([("s", s), ("b", b), ("n", nested)]).expect("batch");
+    let file = write(&[batch], &options(&[])).expect("write");
+    let out = read(&file);
+    assert_eq!(out[0].column(0).data_type(), &DataType::Utf8);
+    assert_eq!(out[0].column(1).data_type(), &DataType::Binary);
+    assert_eq!(
+        out[0].column(2).data_type(),
+        &DataType::Struct(Fields::from(vec![
+            Field::new("s", DataType::Utf8, true),
+            Field::new("b", DataType::Binary, true),
+        ]))
     );
 }

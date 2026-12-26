@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Unit tests of the partition commands.
 
+use super::paths::unescape_path_name;
 use super::*;
 
 fn run(s: &Session, sql: &str) {

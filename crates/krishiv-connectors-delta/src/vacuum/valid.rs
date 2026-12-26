@@ -32,7 +32,9 @@ use delta_kernel::engine_data::{GetData, RowVisitor, TypedGetData};
 use delta_kernel::expressions::ColumnName;
 use delta_kernel::schema::{DataType, StructField, StructType};
 use delta_kernel::{KernelError, KernelResult, Snapshot};
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    KrishivDeltaVacuumPathUnreadable, KrishivError, KrishivUnsupportedFeature,
+};
 use krishiv_memory::Reservation;
 use object_store::path::Path;
 use tokio::sync::mpsc::Sender;
@@ -140,7 +142,8 @@ struct Spellings {
 /// a local root also with links resolved, as the reader judges them.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` naming the path when it cannot be read as a URI, carries a query or fragment,
+/// `KRISHIV_DELTA_VACUUM_PATH_UNREADABLE` when it cannot be read as a URI, carries a query or
+/// fragment,
 /// does not decode, or its place on a local disk cannot be told; `KRISHIV_UNSUPPORTED_FEATURE`
 /// when it names another store than the table's (delta-spark fails too). Such a path could name
 /// a live file, so the `VACUUM` stops.
@@ -153,12 +156,12 @@ fn spellings(root: &TableRoot, raw: &str) -> Result<Spellings, KrishivError> {
     let url = match Url::parse(raw) {
         Ok(url) => url,
         Err(url::ParseError::RelativeUrlWithoutBase) => {
-            root.url().join(raw).map_err(|_| unreadable(raw))?
+            root.url().join(raw).map_err(|e| unreadable(raw, &e))?
         }
-        Err(_) => return Err(unreadable(raw)),
+        Err(e) => return Err(unreadable(raw, &e)),
     };
     if url.query().is_some() || url.fragment().is_some() {
-        return Err(unreadable(raw));
+        return Err(unreadable(raw, &"it has a query or a fragment"));
     }
     let base = root.url();
     if !same_store(&url, base) {
@@ -170,15 +173,18 @@ fn spellings(root: &TableRoot, raw: &str) -> Result<Spellings, KrishivError> {
         }
         .into());
     }
-    let decoded = |url: &Url| Path::from_url_path(url.path()).map_err(|_| unreadable(raw));
+    let decoded = |url: &Url| Path::from_url_path(url.path()).map_err(|e| unreadable(raw, &e));
     let named = below(&decoded(base)?, &decoded(&url)?);
     let mut all: Vec<Path> = named.iter().cloned().collect();
     let mut place = None;
     if let Some(dir) = root.local_dir() {
-        let at = url.to_file_path().map_err(|()| unreadable(raw))?;
-        for step in on_disk(&at).map_err(|_| unreadable(raw))? {
+        let at = url
+            .to_file_path()
+            .map_err(|()| unreadable(raw, &"it is not a local file path"))?;
+        for step in on_disk(&at).map_err(|e| unreadable(raw, &e))? {
             place = match step.strip_prefix(dir) {
-                Ok(rest) => object_path(rest).ok_or_else(|| unreadable(raw))?,
+                Ok(rest) => object_path(rest)
+                    .ok_or_else(|| unreadable(raw, &"no object path can name its place on disk"))?,
                 Err(_) => None,
             };
             if let Some(p) = &place
@@ -267,9 +273,11 @@ fn object_path(rest: &FsPath) -> Option<Option<Path>> {
     Path::parse(parts.join("/")).ok().map(Some)
 }
 
-fn unreadable(raw: &str) -> KrishivError {
-    InternalError {
-        message: format!("VACUUM cannot read the log path `{raw}`; nothing was deleted"),
+/// The error for the log path `raw`, which cannot be read because of `reason`.
+fn unreadable(raw: &str, reason: &dyn std::fmt::Display) -> KrishivError {
+    KrishivDeltaVacuumPathUnreadable {
+        path: raw.to_owned(),
+        reason: reason.to_string(),
     }
     .into()
 }
@@ -280,8 +288,8 @@ fn unreadable(raw: &str) -> KrishivError {
 ///
 /// # Errors
 /// The kernel's and the handlers' errors (a missing checkpoint part or sidecar, a parse limit,
-/// cancellation) as Krishiv errors for the table `table`; `INTERNAL_ERROR` for a path or a
-/// deletion vector that cannot be read.
+/// cancellation) as Krishiv errors for the table `table`; `KRISHIV_DELTA_VACUUM_PATH_UNREADABLE` for
+/// a path and `INTERNAL_ERROR` for a deletion vector that cannot be read.
 pub fn valid_set(
     engine: &DeltaEngine,
     snapshot: &Snapshot,

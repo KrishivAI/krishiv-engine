@@ -201,7 +201,11 @@ fn from_json(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
             .into());
         }
     };
-    let parsed = parse_json_schema_in(&schema, c.type_grammar())?;
+    let parsed = parse_json_schema_in(&schema, c.type_grammar()).or_else(|ddl| {
+        json_schema(&schema, c.type_grammar())
+            .filter(|_| c.profile() != SparkProfile::V3_5)
+            .ok_or(ddl)
+    })?;
     if holds_variant(&parsed) {
         // Spark reads a JSON value as a variant there; the reader does not yet.
         return Err(KrishivUnsupportedFeature {
@@ -286,6 +290,14 @@ pub(crate) fn parse_json_schema_in(
             }
         }
     }
+}
+
+/// The type a schema in JSON (`DataType.json`) names, or `None`. Spark 4.0 and later read one
+/// wherever DDL is read, in SQL too; 3.5 reads DDL only in SQL.
+pub(crate) fn json_schema(schema: &str, grammar: TypeGrammar) -> Option<DataType> {
+    DataType::from_json_in(schema, grammar)
+        .and_then(DataType::refuse_collations)
+        .ok()
 }
 
 /// Checks the options argument at `at`: absent is the defaults, a non-map

@@ -798,7 +798,77 @@ fn an_unhashable_bucket_column_keeps_the_table_an_overwrite_would_replace() {
     .unwrap_err();
     assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
     assert_eq!(count(&s, "keep"), 3);
+}
+
+/// A sort column the write cannot order (an array) is found before an overwrite drops the old table.
+#[test]
+fn an_unorderable_sort_column_keeps_the_table_an_overwrite_would_replace() {
+    let s = session();
+    block_on(s.table("people").write().save_as_table("keep")).unwrap();
+    let a = s
+        .table("people")
+        .select_expr(["id", "array(name) AS a"])
+        .unwrap();
+    let e = block_on(
+        a.write()
+            .mode("overwrite")
+            .bucket_by(2, ["id"])
+            .sort_by(["a"])
+            .save_as_table("keep"),
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
     assert_eq!(count(&s, "keep"), 3);
+}
+
+/// With `id` an integer and `ID` a map, a case-sensitive session finds the map for `ID`.
+#[test]
+fn the_bucket_preflight_resolves_names_by_the_sessions_case_rule() {
+    let s = session();
+    s.conf().set("spark.sql.caseSensitive", "true").unwrap();
+    block_on(s.table("people").write().save_as_table("keep")).unwrap();
+    let m = s
+        .table("people")
+        .select_expr(["id", "map('k', name) AS `ID`"])
+        .unwrap();
+    let e = block_on(
+        m.write()
+            .mode("overwrite")
+            .bucket_by(2, ["ID"])
+            .save_as_table("keep"),
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert_eq!(count(&s, "keep"), 3);
+}
+
+/// Overwriting a partitioned text table checks only the stored column, as its creation does.
+#[test]
+fn a_partitioned_text_table_can_be_overwritten() {
+    let s = session();
+    let two = || {
+        s.table("people")
+            .select_expr(["name", "CAST(id AS STRING) AS p"])
+            .unwrap()
+    };
+    block_on(
+        two()
+            .write()
+            .format("text")
+            .partition_by(["p"])
+            .save_as_table("tp"),
+    )
+    .unwrap();
+    block_on(
+        two()
+            .write()
+            .format("text")
+            .partition_by(["p"])
+            .mode("overwrite")
+            .save_as_table("tp"),
+    )
+    .unwrap();
+    assert_eq!(count(&s, "tp"), 3);
 }
 
 #[test]
@@ -938,6 +1008,58 @@ fn sql_insert_into_bucketed_tables_places_rows_in_spark_buckets() {
     }
 }
 
+/// `bucketBy(n, k).sortBy(v)`: each file's rows are in `v` order, for a bucketed table and for a
+/// bucketed and partitioned one, with the input in reverse `v` order.
+#[test]
+fn sort_by_orders_the_rows_of_each_bucket_file() {
+    use arrow_array::cast::AsArray;
+    for partitioned in [false, true] {
+        let warehouse = tempfile::tempdir().unwrap();
+        let s = Session::builder()
+            .config(
+                "spark.sql.warehouse.dir",
+                warehouse.path().to_str().unwrap(),
+            )
+            .build()
+            .unwrap();
+        let df = block_on(s.sql(
+            "SELECT CAST(id AS INT) AS k, CAST(100 - id AS INT) AS v, CAST(id % 2 AS INT) AS p \
+             FROM range(0, 40)",
+        ))
+        .unwrap();
+        let mut w = df.write().bucket_by(2, ["k"]).sort_by(["v"]);
+        if partitioned {
+            w = w.partition_by(["p"]);
+        }
+        block_on(w.save_as_table("sorted")).unwrap();
+        let mut files = Vec::new();
+        part_files(warehouse.path(), &mut files);
+        assert!(files.len() >= 2, "{files:?}");
+        let mut total = 0;
+        for f in &files {
+            let rows = s
+                .read()
+                .format("parquet")
+                .load([f.to_str().unwrap()])
+                .select_expr(["v"])
+                .unwrap();
+            let v: Vec<i32> = block_on(rows.collect())
+                .unwrap()
+                .iter()
+                .flat_map(|b| {
+                    b.column(0)
+                        .as_primitive::<arrow_array::types::Int32Type>()
+                        .values()
+                        .to_vec()
+                })
+                .collect();
+            assert!(v.windows(2).all(|w| w[0] <= w[1]), "{f:?}: {v:?}");
+            total += v.len();
+        }
+        assert_eq!(total, 40, "partitioned: {partitioned}");
+    }
+}
+
 /// Every row of every file of a bucketed table is in the bucket its file name says, and that bucket is
 /// Spark's `pmod(hash(columns), n)` (Murmur3, seed 42) over the bucket columns in the order given.
 #[test]
@@ -1069,7 +1191,85 @@ fn an_append_with_no_format_is_checked_against_the_tables_format() {
     assert_eq!(param(&e, "specifiedProvider"), "ParquetDataSourceV2");
 }
 
-/// Spark's check order is 1159, 1161, 1162, 1163, 1164: a partitioned table with an append of an extra
+/// An append's `path` is compared as a location, not as text: every spelling of the table's own
+/// location is accepted.
+#[test]
+fn an_append_accepts_every_spelling_of_the_tables_location() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().replace('\\', "/");
+    let slash = if root.starts_with('/') { "" } else { "/" };
+    for (table, created) in [
+        ("t1", format!("{root}/t1")),
+        ("t2", format!("file://{slash}{root}/./t2")),
+    ] {
+        block_on(s.sql(&format!(
+            "CREATE TABLE {table} USING parquet LOCATION '{created}' AS SELECT * FROM people"
+        )))
+        .unwrap();
+        let spellings = [
+            format!("{root}/{table}"),
+            format!("{root}/{table}/"),
+            format!("{root}//{table}"),
+            format!("{root}/./{table}"),
+            format!("{root}/other/../{table}"),
+            format!("file:{slash}{root}/{table}"),
+            format!("file://{slash}{root}/{table}"),
+        ];
+        for (n, path) in spellings.iter().enumerate() {
+            block_on(
+                s.table("people")
+                    .write()
+                    .mode("append")
+                    .option("path", path)
+                    .save_as_table(table),
+            )
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+            assert_eq!(count(&s, table), 3 * (n + 2), "{path}");
+        }
+    }
+}
+
+/// An append whose `path` is another location is refused and writes nothing. A path no store can
+/// place is another location too, and its credentials stay out of the message.
+#[test]
+fn an_append_to_another_location_is_1160() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().replace('\\', "/");
+    let slash = if root.starts_with('/') { "" } else { "/" };
+    block_on(s.sql(&format!(
+        "CREATE TABLE t USING parquet LOCATION '{root}/t' AS SELECT * FROM people"
+    )))
+    .unwrap();
+    let refused = |path: &str| {
+        let e = block_on(
+            s.table("people")
+                .write()
+                .mode("append")
+                .option("path", path)
+                .save_as_table("t"),
+        )
+        .unwrap_err();
+        assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1160", "{path}");
+        assert_eq!(
+            param(&e, "existingTableLoc"),
+            format!("file:{slash}{root}/t")
+        );
+        param(&e, "tableDescLoc")
+    };
+    assert_eq!(
+        refused(&format!("{root}/./u/")),
+        format!("file:{slash}{root}/u")
+    );
+    assert_eq!(refused("hdfs://nn/t"), "hdfs://nn/t");
+    let shown = refused("s3://someuser:hunter2@bucket/t");
+    assert!(!shown.contains("hunter2"), "{shown}");
+    assert!(!std::path::Path::new(&format!("{root}/u")).exists());
+    assert_eq!(count(&s, "t"), 3);
+}
+
+/// Spark's check order is 1159, 1160, 1161, 1162, 1163, 1164: a partitioned table with an append of an extra
 /// column and no `partitionBy` is 1161 (not 1163), and one with other names is 1162.
 #[test]
 fn append_refusals_come_in_spark_order_and_1164_prints_spark_text() {

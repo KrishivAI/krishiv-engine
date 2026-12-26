@@ -443,7 +443,7 @@ impl ConnectServer {
         // The artifact root goes before `serve` returns: a removal queued on
         // the blocking pool may never run once the runtime is dropped.
         artifacts.shutdown().await;
-        result.map_err(|e| transport_error(&e))
+        result.map_err(|e| listener_error("serve connections", &e))
     }
 }
 
@@ -452,12 +452,23 @@ impl ConnectServer {
 /// # Errors
 /// When the socket has no local address.
 pub fn local_addr(listener: &TcpListener) -> Result<SocketAddr, KrishivError> {
-    listener.local_addr().map_err(|e| transport_error(&e))
+    listener
+        .local_addr()
+        .map_err(|e| listener_error("read its address", &e))
 }
 
-fn transport_error(e: &dyn std::fmt::Display) -> KrishivError {
-    krishiv_common::error::InternalError {
-        message: format!("Spark Connect listener: {e}"),
+/// `KRISHIV_LISTENER_IO_ERROR` for what the listener could not do, with `e` and its sources as the
+/// reason (tonic's own text is only "transport error").
+pub(crate) fn listener_error(
+    operation: &str,
+    e: &(dyn std::error::Error + 'static),
+) -> KrishivError {
+    let chain: Vec<String> = std::iter::successors(Some(e), |e| e.source())
+        .map(ToString::to_string)
+        .collect();
+    krishiv_common::error::KrishivListenerIoError {
+        operation: operation.to_owned(),
+        reason: chain.join(": "),
     }
     .into()
 }

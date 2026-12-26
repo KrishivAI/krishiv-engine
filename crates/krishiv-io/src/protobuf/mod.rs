@@ -173,8 +173,12 @@ impl DescriptorSet {
         }
     }
 
-    /// Reads the descriptor file `path` names, at `local` (a local path; a `file:` URI is accepted). Only the analyzer calls it,
-    /// after the access policy allowed the path; `path` is the path as the call wrote it, for the error.
+    /// The largest descriptor file that is read. A descriptor set is kilobytes; a file past the cap is not one (and is never read
+    /// whole).
+    pub const MAX_BYTES: u64 = 64 << 20;
+
+    /// Reads the descriptor file `path` names, at `local` (a local path; a `file:` URI is accepted). The file
+    /// reads of a session without `krishiv.io.local.allowedRoots` call it, after the access policy allowed the path; `path` is the path as the call wrote it, for the error.
     ///
     /// # Errors
     /// `PROTOBUF_DESCRIPTOR_FILE_NOT_FOUND` when the file does not exist, `CANNOT_PARSE_PROTOBUF_DESCRIPTOR` when it cannot be
@@ -190,8 +194,6 @@ impl DescriptorSet {
         } else {
             local
         };
-        // A descriptor set is kilobytes; a file past the cap is not one (and is never read whole).
-        const MAX_BYTES: u64 = 64 << 20;
         let fail = |e: &std::io::Error| -> KrishivError {
             // An empty path or a directory is a parse failure in Spark (a Hadoop `Path` error); a missing file is not found.
             if local.is_empty() || e.kind() != std::io::ErrorKind::NotFound {
@@ -243,9 +245,12 @@ impl DescriptorSet {
         #[cfg(not(any(unix, windows)))]
         let _ = (&before, &opened);
         let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_BYTES + 1), &mut bytes)
-            .map_err(|e| fail(&e))?;
-        if bytes.len() as u64 > MAX_BYTES {
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(file, Self::MAX_BYTES + 1),
+            &mut bytes,
+        )
+        .map_err(|e| fail(&e))?;
+        if bytes.len() as u64 > Self::MAX_BYTES {
             return Err(CannotParseProtobufDescriptor {}.into());
         }
         Ok(bytes)

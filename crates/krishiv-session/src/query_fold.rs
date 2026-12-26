@@ -109,6 +109,11 @@ impl QueryStart {
         let (status, error_class) = Status::from_error(error.or(stored.as_ref()));
         if let Some(e) = error.or(stored.as_ref()) {
             state.queries.note_error(log_id, e);
+            // Analysis audits its own refusals and starts no query: this one was met by a read
+            // (a local path outside the allowed roots), and this is its one record.
+            if status == Status::Denied {
+                crate::access::log_denial(state, crate::StatementClass::Read, e);
+            }
         }
         let metrics = query.metrics();
         // The totals of a withheld plan's scans and pipelines are left out with its operators.

@@ -260,7 +260,33 @@ fn a_wildcard_read_notices_a_committed_file_that_is_gone() {
         Ok(df) => block_on(df.collect()).unwrap_err(),
         Err(e) => e,
     };
-    assert_eq!(err.error_class().name(), "KRISHIV_CONCURRENT_COMMIT");
+    assert_eq!(err.error_class().name(), "KRISHIV_COMMITTED_FILE_MISSING");
+    let gone = files[0].file_name().unwrap().to_str().unwrap();
+    assert!(err.to_string().contains(gone), "{err}");
+}
+
+#[test]
+fn a_directory_read_names_a_committed_file_that_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("out");
+    let path = root.to_str().unwrap().to_owned();
+    let s = session_with(&[1]);
+    block_on(s.table("t").write().mode("append").parquet(&path)).unwrap();
+    block_on(s.table("t").write().mode("append").parquet(&path)).unwrap();
+    let gone = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    let df = block_on(s.sql(&format!("SELECT id FROM parquet.`{path}`")));
+    let err = match df {
+        Ok(df) => block_on(df.collect()).unwrap_err(),
+        Err(e) => e,
+    };
+    assert_eq!(err.error_class().name(), "KRISHIV_COMMITTED_FILE_MISSING");
+    let gone = gone.file_name().unwrap().to_str().unwrap();
+    assert!(err.to_string().contains(gone), "{err}");
 }
 
 #[test]
@@ -320,7 +346,9 @@ fn a_partition_read_with_base_path_notices_a_committed_file_that_is_gone() {
     // the read refuses instead of returning the rows that are left.
     std::fs::remove_file(&files[0]).unwrap();
     let err = block_on(read(&s).count()).unwrap_err();
-    assert_eq!(err.error_class().name(), "KRISHIV_CONCURRENT_COMMIT");
+    assert_eq!(err.error_class().name(), "KRISHIV_COMMITTED_FILE_MISSING");
+    let gone = files[0].file_name().unwrap().to_str().unwrap();
+    assert!(err.to_string().contains(gone), "{err}");
 }
 
 #[test]

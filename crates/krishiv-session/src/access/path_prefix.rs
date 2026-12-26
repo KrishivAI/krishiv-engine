@@ -8,7 +8,7 @@ use std::sync::Arc;
 use krishiv_common::config::{
     Config, ConfigValue, IO_LOCAL_ALLOWED_ROOTS, IO_OBJECT_STORE_ALLOWED_PREFIXES,
 };
-use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue, PathNotFound};
+use krishiv_common::error::{InternalError, KrishivError, KrishivInvalidConfigValue, PathNotFound};
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{StoreId, parse_object_url};
 
@@ -87,10 +87,17 @@ impl PathPrefixPolicy {
         let roots = roots
             .into_iter()
             .map(|r| {
-                std::fs::canonicalize(r.as_ref()).map_err(|_| {
+                std::fs::canonicalize(r.as_ref()).map_err(|e| {
                     KrishivError::from(PathNotFound {
                         path: krishiv_exec::files::file_display(r.as_ref()),
                     })
+                    // The reason (missing, or not permitted) for the operator.
+                    .with_cause(
+                        InternalError {
+                            message: e.to_string(),
+                        }
+                        .into(),
+                    )
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -440,6 +447,21 @@ mod tests {
             assert!(!plain_absolute(Path::new(r"\\.\COM1")));
             assert!(!plain_absolute(Path::new(r"C:\data\..\x")));
         }
+    }
+
+    #[test]
+    fn a_root_that_cannot_be_resolved_keeps_the_reason() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let missing = tmp.path().join("missing");
+        let reason = std::fs::canonicalize(&missing)
+            .expect_err("missing")
+            .to_string();
+        let e = PathPrefixPolicy::new([&missing], Arc::new(AllowAll)).expect_err("no such root");
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::PathNotFound
+        );
+        assert!(e.cause().is_some_and(|c| c.to_string().contains(&reason)));
     }
 
     /// An allowed root admits the files under it in every spelling a local path takes on this

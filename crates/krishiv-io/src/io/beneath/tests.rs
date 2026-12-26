@@ -505,7 +505,9 @@ async fn listing_does_not_follow_links_and_skips_staging_files() {
         put(&s, &obj(&f, "t/top"), b"22").await.unwrap();
         symlink(&f.outside, f.root.join("a/t/link")).unwrap();
         symlink(&f.outside, f.root.join("a/t/x/link2")).unwrap();
-        std::fs::write(f.root.join("a/t/top#7"), b"staging").unwrap();
+        for staging in [".top#7", "part-00000-job-c000.csv#7"] {
+            std::fs::write(f.root.join("a/t").join(staging), b"staging").unwrap();
+        }
 
         let mut listed: Vec<String> = s
             .list(Some(&obj(&f, "t")))
@@ -745,15 +747,33 @@ async fn a_directory_swapped_for_a_link_during_the_write_is_denied() {
 
 #[test]
 fn staging_names_are_recognized() {
-    assert!(is_staging("part-0#1") && is_staging("a#23"));
-    // As `LocalFileSystem` reads a name: the text after the first `#`.
-    assert!(!is_staging("a#1#2") && !is_staging("a#b#23"));
-    assert!(
-        !is_staging("part-0")
-            && !is_staging("part#")
-            && !is_staging("part#x")
-            && !is_staging("a#1b")
-    );
+    for name in [
+        ".a#23",
+        ".part-0#1",
+        "part-00000-job-c000.snappy.parquet#1",
+        "part-00000-job_1-c000.csv#12",
+        "part-00000-job.c000.csv#1",
+        "part-00000-job_00003.c000.csv#1",
+    ] {
+        assert!(is_staging(name), "{name}");
+    }
+    // Data to Spark: the name of no file an engine stages. The text after the first `#` decides,
+    // as `LocalFileSystem` reads a name.
+    for name in [
+        "x#123",
+        "part-0#1",
+        "part-x-job-c000.csv#1",
+        "part-00000-job-cx.csv#1",
+        "part--job-c000#1",
+        ".a#1#2",
+        ".a#b#23",
+        ".part-0",
+        ".part#",
+        ".part#x",
+        ".a#1b",
+    ] {
+        assert!(!is_staging(name), "{name}");
+    }
 }
 
 #[test]

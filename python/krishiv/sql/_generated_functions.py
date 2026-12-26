@@ -23,9 +23,12 @@ from krishiv.sql._function_support import (
     _opt,
     _opts,
     _random_int,
+    _schema,
+    _struct_schema,
     _unsupported,
 )
 from krishiv.sql.column import Column
+from krishiv.sql.types import DataType, StructType
 
 __all__ = [
     "abs",
@@ -1252,9 +1255,9 @@ def from_csv(col: ColumnOrName, schema: Column | str, options: dict[str, str] | 
     return _call("from_csv", _named(col, "col"), _lit(schema, "schema"), *_opt(_opts, options, "options"))
 
 
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None = None) -> Column:
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None = None) -> Column:
     """Calls the registry function ``from_json``."""
-    return _call("from_json", _named(col, "col"), _lit(schema, "schema"), *_opt(_opts, options, "options"))
+    return _call("from_json", _named(col, "col"), _schema(schema, "schema"), *_opt(_opts, options, "options"))
 
 
 def from_unixtime(timestamp: ColumnOrName, format: str = "yyyy-MM-dd HH:mm:ss") -> Column:
@@ -1267,9 +1270,9 @@ def from_utc_timestamp(timestamp: ColumnOrName, tz: Column | str) -> Column:
     return _call("from_utc_timestamp", _named(timestamp, "timestamp"), _lit(tz, "tz"))
 
 
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None = None) -> Column:
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None = None) -> Column:
     """Calls the registry function ``from_xml``."""
-    return _call("from_xml", _named(col, "col"), _lit(schema, "schema"), *_opt(_opts, options, "options"))
+    return _call("from_xml", _named(col, "col"), _struct_schema(schema, "schema"), *_opt(_opts, options, "options"))
 
 
 def get(col: ColumnOrName, index: ColumnOrName | int) -> Column:

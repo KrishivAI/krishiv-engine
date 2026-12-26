@@ -70,7 +70,8 @@ writes slowed as it grew; writing to a new directory was the workaround).
 
 Files that another engine or writer adds to such a directory are not read: after `MSCK REPAIR TABLE` or
 `ALTER TABLE .. RECOVER PARTITIONS` the new partition is listed by `SHOW PARTITIONS`, but `SELECT` returns none of its
-rows, and nothing warns. Spark reads them. Write such a table only through Krishiv, or create it with
+rows. Spark reads them. The read logs one warning with the number of files it left out and the first of them; files
+that an unfinished or stopped Krishiv write or overwrite left there are counted too. Write such a table only through Krishiv, or create it with
 `krishiv.sql.files.commitProtocol=NONE` so that it has no log.
 
 ## An unset `spark.sql.warehouse.dir` has no value
@@ -81,6 +82,17 @@ directory); unset, Krishiv answers no value for it (`<undefined>` in `SET`) and 
 default warehouse. That default warehouse is temporary: it is deleted when the runtime ends, so managed table
 files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
 static key) to keep them, and to read it back.
+
+The setting keeps the files, not the catalog entry. The session catalog is in memory, so after a restart on the same
+warehouse its tables and persistent views are not listed, reading one is `TABLE_OR_VIEW_NOT_FOUND`, and creating a
+managed table of the same name again is `LOCATION_ALREADY_EXISTS`. Spark 4.2.0's Connect server and a plain
+`SparkSession.builder` do the same. A Spark session with Hive support, which `spark-shell` turns on when the Hive
+classes are present, keeps them in its metastore; Krishiv does not.
+
+To get a table back, register its files: `CREATE TABLE t USING parquet LOCATION '<warehouse>/t'`, with the table's
+own format. A table of a database other than `default` is under `<warehouse>/<database>.db/`; create the database again first. The table is now
+external, so `DROP TABLE` leaves its files. A partitioned table shows no rows until
+`MSCK REPAIR TABLE t` recovers its partitions. A view has to be created again.
 
 ## Zstandard text files under the Spark 3.5 and 4.0 profiles
 
@@ -108,7 +120,9 @@ Without `multiLine` a UTF-16 or UTF-32 read fails: for JSON with Spark's message
 and without `multiLine`, which Spark reads line by line, fails too (with `multiLine` it reads as in Spark), as do
 writes in these charsets. Under the 3.5 profile, or with
 `spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
-charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
+charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`. When a CSV read infers its schema and
+the first file starts with a UTF-16 byte order mark that the charset does not read, Krishiv logs a warning that names
+the file; a read with a schema of its own, and later files, log none.
 
 ## A string that fails inside a nested value of a JSON record
 
@@ -514,6 +528,12 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   (`KRISHIV_UNSUPPORTED_FEATURE`) until its rows are checked against a Spark run; an inner `JOIN LATERAL f(..) ON
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
+
+## `VARIANT` inputs to Python functions
+
+Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv refuses it, also inside arrays, structs and
+maps, with `KRISHIV_UNSUPPORTED_FEATURE`: this covers Python UDFs, UDTFs, the pandas and Arrow functions and Python
+data source writes. Pass `to_json(v)` to the function and parse the text there.
 
 ## Parquet `VARIANT` annotation settings
 

@@ -11125,8 +11125,9 @@ pub fn escape_text(s: &str) -> String { /* ... */ }
 #### Function `render_error`
 
 Renders an engine error as one JSON object: the error class, SQLSTATE,
-single-line message, and the SQL span as `position` plus `query_id`
-when known. Never echoes secrets: pass the redacted SQL text.
+single-line message, the messages of its causes as `caused_by` (nearest
+first, absent without one, in the form a client may see), and the SQL span as `position` plus
+`query_id` when known. Never echoes secrets: pass the redacted SQL text.
 
 ```rust
 pub fn render_error(error: &krishiv_common::error::KrishivError, source: Option<&ErrorSource<'_>>, query_id: Option<&str>) -> String { /* ... */ }

@@ -48,17 +48,19 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
+use super::staging::is_staging;
+
 /// What a descriptor-relative directory open asks for: `O_PATH` where it
 /// exists (no read permission needed on the way), else a plain read open.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-const DIR_FLAGS: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+pub(super) const DIR_FLAGS: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-const DIR_FLAGS: OFlags = OFlags::RDONLY
+pub(super) const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
 
 /// A readable directory descriptor (`O_PATH` ones cannot be listed).
-const LIST_FLAGS: OFlags = OFlags::RDONLY
+pub(super) const LIST_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
@@ -115,7 +117,7 @@ enum Walk {
 
 /// Whether this process can use `openat2` (probed once: `ENOSYS` before
 /// Linux 5.6, `EPERM` under some seccomp profiles).
-fn openat2_available() -> bool {
+pub(super) fn openat2_available() -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         static PROBE: OnceLock<bool> = OnceLock::new();
@@ -333,7 +335,7 @@ fn violation(location: &Path, why: &str) -> object_store::Error {
 /// Maps a failed system call on `location` to the store error the engine
 /// understands: a link, a mount crossing or a file in place of a directory
 /// is a violation (`PermissionDenied`).
-fn errno(location: &Path, e: Errno) -> object_store::Error {
+pub(super) fn errno(location: &Path, e: Errno) -> object_store::Error {
     match e {
         Errno::NOENT => object_store::Error::NotFound {
             path: location.to_string(),
@@ -423,13 +425,6 @@ fn meta_of(location: Path, st: &Stat) -> ObjectMeta {
         e_tag: Some(format!("\"{:x}-{:x}-{:x}\"", st.st_ino, micros, size)),
         version: None,
     }
-}
-
-/// A staging file name (`.<name>#<digits>`, or `<name>#<digits>` as older versions wrote it) of an upload in flight.
-pub(super) fn is_staging(name: &str) -> bool {
-    // As `LocalFileSystem` reads a name: the text after the first `#`.
-    name.split_once('#')
-        .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The object path of entry `name` under `rel` (below the anchor), `None` for a name no object
@@ -639,47 +634,9 @@ impl ObjectStore for BeneathStore {
         let location = location.clone();
         blocking(move || {
             let (parent, name) = store.parent_and_name(&location, true)?;
-            let (file, staging) =
-                create_staging(&parent, &name).map_err(|e| errno(&location, e))?;
-            let written = payload
-                .iter()
-                .try_fold(0_u64, |at, chunk| {
-                    file.write_all_at(chunk, at)?;
-                    Ok::<_, std::io::Error>(at.saturating_add(chunk.len() as u64))
-                })
-                .map_err(io_err);
-            let published = written.and_then(|_| {
-                if create {
-                    linkat(
-                        &parent,
-                        staging.as_str(),
-                        &parent,
-                        name.as_str(),
-                        AtFlags::empty(),
-                    )
-                    .map_err(|e| match e {
-                        // The file system cannot make hard links: put-if-absent is unsupported
-                        // here (the commit protocol then falls back or refuses by its setting).
-                        Errno::PERM | Errno::OPNOTSUPP | Errno::NOSYS => {
-                            object_store::Error::NotSupported {
-                                source: Box::new(std::io::Error::from(e)),
-                            }
-                        }
-                        e => errno(&location, e),
-                    })
-                } else {
-                    renameat(&parent, staging.as_str(), &parent, name.as_str())
-                        .map_err(|e| errno(&location, e))
-                }
-            });
-            if published.is_err() || create {
-                let _ = unlinkat(&parent, staging.as_str(), AtFlags::empty());
-            }
-            published.map(|()| PutResult {
-                e_tag: None,
-                version: None,
-                extensions: Default::default(),
-            })
+            Staged::create(parent, name, location.clone())
+                .map_err(|e| errno(&location, e))?
+                .put(&payload, create)
         })
         .await
     }
@@ -693,19 +650,9 @@ impl ObjectStore for BeneathStore {
         let location = location.clone();
         blocking(move || {
             let (parent, name) = store.parent_and_name(&location, true)?;
-            let (file, staging) =
-                create_staging(&parent, &name).map_err(|e| errno(&location, e))?;
-            Ok(Box::new(BeneathUpload {
-                shared: Arc::new(UploadShared {
-                    file,
-                    parent,
-                    name,
-                    staging,
-                    location,
-                    done: AtomicBool::new(false),
-                }),
-                offset: 0,
-            }) as Box<dyn MultipartUpload>)
+            let staged =
+                Staged::create(parent, name, location.clone()).map_err(|e| errno(&location, e))?;
+            Ok(staged.into_upload())
         })
         .await
     }
@@ -846,23 +793,121 @@ impl ObjectStore for BeneathStore {
     }
 }
 
+/// A write in progress: a staging file held open next to its final name. Everything goes through
+/// the two descriptors, so it ends in the directory it started in. Dropped before it is published,
+/// it removes the staging file.
 #[derive(Debug)]
-struct UploadShared {
+pub(super) struct Staged {
     file: File,
     parent: OwnedFd,
     name: String,
     staging: String,
     location: Path,
-    /// Completed or aborted: later calls fail.
+    /// Published or aborted: later calls fail.
     done: AtomicBool,
 }
 
-/// A multipart upload: one staging file held open (parts are written at
-/// their offsets through its own descriptor, so a swapped parent cannot
-/// redirect them), renamed into place within the held parent on completion.
+impl Staged {
+    /// Creates the staging file of `name` in `parent`; `location` is for errors.
+    pub(super) fn create(parent: OwnedFd, name: String, location: Path) -> Result<Self, Errno> {
+        let (file, staging) = create_staging(&parent, &name)?;
+        Ok(Self {
+            file,
+            parent,
+            name,
+            staging,
+            location,
+            done: AtomicBool::new(false),
+        })
+    }
+
+    /// Writes `payload` whole and publishes it.
+    pub(super) fn put(&self, payload: &PutPayload, create: bool) -> StoreResult<PutResult> {
+        self.write_at(payload, 0)?;
+        self.publish(create)
+    }
+
+    /// This write as a multipart upload that replaces an existing file.
+    pub(super) fn into_upload(self) -> Box<dyn MultipartUpload> {
+        Box::new(BeneathUpload {
+            staged: Arc::new(self),
+            offset: 0,
+        })
+    }
+
+    fn write_at(&self, data: &PutPayload, at: u64) -> StoreResult<()> {
+        if self.done.load(Ordering::SeqCst) {
+            return Err(io_err(std::io::Error::other("the upload is finished")));
+        }
+        data.iter()
+            .try_fold(at, |at, chunk| {
+                self.file.write_all_at(chunk, at)?;
+                Ok::<_, std::io::Error>(at.saturating_add(chunk.len() as u64))
+            })
+            .map(|_| ())
+            .map_err(io_err)
+    }
+
+    /// Gives the file its final name within the held directory: fails if the name exists when
+    /// `create` (a hard link), else replaces it.
+    fn publish(&self, create: bool) -> StoreResult<PutResult> {
+        if self.done.swap(true, Ordering::SeqCst) {
+            return Err(io_err(std::io::Error::other("the upload is finished")));
+        }
+        let (parent, staging, name) = (&self.parent, self.staging.as_str(), self.name.as_str());
+        let e_tag = rustix::fs::fstat(&self.file)
+            .ok()
+            .and_then(|st| meta_of(self.location.clone(), &st).e_tag);
+        let published = if create {
+            linkat(parent, staging, parent, name, AtFlags::empty()).map_err(|e| match e {
+                // The file system cannot make hard links: put-if-absent is unsupported here (the
+                // commit protocol then falls back or refuses by its setting).
+                Errno::PERM | Errno::OPNOTSUPP | Errno::NOSYS => {
+                    object_store::Error::NotSupported {
+                        source: Box::new(std::io::Error::from(e)),
+                    }
+                }
+                e => errno(&self.location, e),
+            })
+        } else {
+            renameat(parent, staging, parent, name).map_err(|e| errno(&self.location, e))
+        };
+        if published.is_err() || create {
+            let _ = self.unlink();
+        }
+        published.map(|()| PutResult {
+            e_tag,
+            version: None,
+            extensions: Default::default(),
+        })
+    }
+
+    fn abort(&self) -> StoreResult<()> {
+        if self.done.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        match self.unlink() {
+            Ok(()) | Err(Errno::NOENT) => Ok(()),
+            Err(e) => Err(errno(&self.location, e)),
+        }
+    }
+
+    fn unlink(&self) -> Result<(), Errno> {
+        unlinkat(&self.parent, self.staging.as_str(), AtFlags::empty())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = self.abort();
+    }
+}
+
+/// A multipart upload: parts are written at their offsets of one staging file, renamed into place
+/// on completion.
 #[derive(Debug)]
 struct BeneathUpload {
-    shared: Arc<UploadShared>,
+    staged: Arc<Staged>,
     offset: u64,
 }
 
@@ -871,59 +916,18 @@ impl MultipartUpload for BeneathUpload {
     fn put_part(&mut self, data: PutPayload) -> UploadPart {
         let at = self.offset;
         self.offset = self.offset.saturating_add(data.content_length() as u64);
-        let shared = Arc::clone(&self.shared);
-        async move {
-            blocking(move || {
-                if shared.done.load(Ordering::SeqCst) {
-                    return Err(io_err(std::io::Error::other("the upload is finished")));
-                }
-                data.iter()
-                    .try_fold(at, |at, chunk| {
-                        shared.file.write_all_at(chunk, at)?;
-                        Ok::<_, std::io::Error>(at.saturating_add(chunk.len() as u64))
-                    })
-                    .map(|_| ())
-                    .map_err(io_err)
-            })
-            .await
-        }
-        .boxed()
+        let staged = Arc::clone(&self.staged);
+        async move { blocking(move || staged.write_at(&data, at)).await }.boxed()
     }
 
     async fn complete(&mut self) -> StoreResult<PutResult> {
-        let shared = Arc::clone(&self.shared);
-        blocking(move || {
-            if shared.done.swap(true, Ordering::SeqCst) {
-                return Err(io_err(std::io::Error::other("the upload is finished")));
-            }
-            renameat(
-                &shared.parent,
-                shared.staging.as_str(),
-                &shared.parent,
-                shared.name.as_str(),
-            )
-            .map_err(|e| errno(&shared.location, e))?;
-            Ok(PutResult {
-                e_tag: None,
-                version: None,
-                extensions: Default::default(),
-            })
-        })
-        .await
+        let staged = Arc::clone(&self.staged);
+        blocking(move || staged.publish(false)).await
     }
 
     async fn abort(&mut self) -> StoreResult<()> {
-        let shared = Arc::clone(&self.shared);
-        blocking(move || {
-            if shared.done.swap(true, Ordering::SeqCst) {
-                return Ok(());
-            }
-            match unlinkat(&shared.parent, shared.staging.as_str(), AtFlags::empty()) {
-                Ok(()) | Err(Errno::NOENT) => Ok(()),
-                Err(e) => Err(errno(&shared.location, e)),
-            }
-        })
-        .await
+        let staged = Arc::clone(&self.staged);
+        blocking(move || staged.abort()).await
     }
 }
 

@@ -180,7 +180,7 @@ impl Upload {
                 .store
                 .put_multipart_opts(&self.path, opts)
                 .await
-                .map_err(|e| write_failed(&self.display, &e.to_string()))?;
+                .map_err(|e| self.ctx.write_error(&self.path, &self.display, &e))?;
             self.ctx.count(|c| &c.uploads_started, 1);
             self.multipart = Some(mp);
         }

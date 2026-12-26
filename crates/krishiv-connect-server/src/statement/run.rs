@@ -413,7 +413,7 @@ pub(super) async fn run_kept(
     let finisher = Finisher::new(&inner, &record);
     // Read before the session is given to the statement.
     let durable = session.durable_identity();
-    let outcome = kept(&inner, &record, session, &request).await;
+    let outcome = Box::pin(kept(&inner, &record, session, &request)).await;
     let outcome = match outcome {
         Ok((manifest, bytes)) => keep_remote(&inner, &record, durable, manifest, bytes).await,
         Err(e) => Err(e),

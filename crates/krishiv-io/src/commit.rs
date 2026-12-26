@@ -35,6 +35,7 @@ use object_store::path::Path;
 use crate::commit_log::{AddedFile, CommitLog, CommitMode, Keyed, LOG_DIR, LogEntry};
 use crate::error::{Result, internal};
 use crate::format::FileFormat;
+use crate::io::staging::is_part_name;
 use crate::io::{IoContext, StoreId};
 use crate::options::FormatOptions;
 use crate::write::{WriteOptions, WrittenFileInfo, spark_file_name};
@@ -116,10 +117,22 @@ struct LogState {
     /// Files visible in the log at that version, relative to the root.
     visible: Vec<String>,
     /// Data files of an overwrite's directory that no log entry lists and that are older than
-    /// [`UNLOGGED_GRACE`]: what a killed earlier write left (PY-054). Deleted after the commit.
-    stale: Vec<Path>,
+    /// [`UNLOGGED_GRACE`], and files of writers whose process is gone: what a killed earlier write
+    /// left (PY-054). Deleted after the commit (a dynamic overwrite's old files only in the
+    /// partitions it wrote).
+    stale: Vec<Stale>,
     /// The records of writes whose process is gone (PY-054), deleted with the commit.
     dead_records: Vec<Path>,
+}
+
+/// A file an overwrite sweeps after its commit.
+#[derive(Debug)]
+struct Stale {
+    path: Path,
+    /// Written by a writer whose process is gone: swept wherever it is. Otherwise an old unlogged
+    /// file, which a dynamic overwrite deletes only in a partition it writes (Spark 4.2.0 keeps the
+    /// other partitions' files, logged or not).
+    of_dead: bool,
 }
 
 /// How old an unlogged data file must be before an overwrite sweeps it: a younger one may be the
@@ -260,13 +273,10 @@ impl DirectoryWrite {
         let (dead_jobs, dead_records) = self.dead_writers(io).await?;
         if let Some(me) = writers::current() {
             // Best effort: without the record a killed write is swept after the grace only.
-            let _ = io
-                .put_object(
-                    &self.store,
-                    &writers::record_path(&self.dir, &self.job_uuid),
-                    Bytes::from(me),
-                )
-                .await;
+            let record = writers::record_path(&self.dir, &self.job_uuid);
+            if let Err(e) = io.put_object(&self.store, &record, Bytes::from(me)).await {
+                tracing::warn!(error = %e, path = %record, "could not record the writer");
+            }
         }
         // The staging files of an upload that never completed are hidden from listings (PY-054):
         // the store that staged them deletes those of a dead writer at once, and on an overwrite
@@ -276,11 +286,15 @@ impl DirectoryWrite {
         let clean = if dead_jobs.is_empty() && !self.overwrite {
             true
         } else {
-            let (dead, overwrite) = (dead_jobs.clone(), self.overwrite);
+            let (dead, overwrite, dynamic) = (dead_jobs.clone(), self.overwrite, self.dynamic);
             io.sweep_staging(&self.store, &self.dir, move |name, modified| {
                 let base = name.split_once('#').map_or(name, |(base, _)| base);
                 let base = base.strip_prefix('.').unwrap_or(base);
-                dead.iter().any(|j| is_job_file(base, j)) || (overwrite && modified <= cutoff)
+                // A dynamic overwrite keeps the partitions it does not write: only what an engine
+                // staged goes, not a hidden file somebody else named `.<name>#<digits>`.
+                let ours = !dynamic || is_part_name(base);
+                dead.iter().any(|j| is_job_file(base, j))
+                    || (overwrite && ours && modified <= cutoff)
             })
             .await
         };
@@ -293,7 +307,7 @@ impl DirectoryWrite {
                 let marker = self.dir.clone().join(SUCCESS_MARKER);
                 // Best effort: a marker that stays is rewritten by this write's commit.
                 if matches!(io.head(&self.store, &marker).await, Ok(Some(_))) {
-                    let _ = io.delete(&self.store, &marker).await;
+                    self.clean_up(io, &marker).await;
                 }
             }
             let seen: std::collections::HashSet<&str> =
@@ -303,7 +317,10 @@ impl DirectoryWrite {
                 if self.overwrite && !self.dynamic && rel != SUCCESS_MARKER && is_old_hidden(&rel) {
                     // Spark's static overwrite empties the directory: checksum files, `_`-prefixed
                     // markers and hidden directories of the old output go with it (QA2-24).
-                    stale.push(meta.location);
+                    stale.push(Stale {
+                        path: meta.location,
+                        of_dead: false,
+                    });
                     continue;
                 }
                 if rel.is_empty() || rel.split('/').any(is_hidden) || seen.contains(rel.as_str()) {
@@ -314,7 +331,10 @@ impl DirectoryWrite {
                     .filename()
                     .is_some_and(|n| dead_jobs.iter().any(|j| is_job_file(n, j)));
                 if of_dead || (self.overwrite && meta.last_modified <= cutoff) {
-                    stale.push(meta.location);
+                    stale.push(Stale {
+                        path: meta.location,
+                        of_dead,
+                    });
                 }
             }
         }
@@ -358,7 +378,7 @@ impl DirectoryWrite {
         let own = writers::record_path(&self.dir, &self.job_uuid);
         let dead = self.log.iter().flat_map(|l| l.dead_records.iter());
         for p in std::iter::once(&own).chain(dead) {
-            let _ = io.delete(&self.store, p).await;
+            self.clean_up(io, p).await;
         }
     }
 
@@ -680,12 +700,22 @@ impl DirectoryWrite {
             },
             _ => Some(std::collections::HashSet::new()),
         };
+        // A dynamic overwrite replaces only the partitions it wrote: an old unlogged file elsewhere
+        // stays, as Spark 4.2.0 keeps it.
+        let written = self.dynamic.then(|| self.written_dirs(&files));
         let swept: Vec<&Path> = match &committed_since {
             Some(committed) => self
                 .log
                 .as_ref()
                 .map_or(&[][..], |l| l.stale.as_slice())
                 .iter()
+                .filter(|s| {
+                    s.of_dead
+                        || written
+                            .as_ref()
+                            .is_none_or(|dirs| s.path.parent().is_some_and(|d| dirs.contains(&d)))
+                })
+                .map(|s| &s.path)
                 .filter(|p| !committed.contains(&self.relative(p)))
                 .collect(),
             None => Vec::new(),
@@ -757,17 +787,38 @@ impl DirectoryWrite {
         Ok(())
     }
 
+    /// The directory of each new file (its leaf partition) when it is
+    /// strictly below the write's root. Only leaves are replaced: with
+    /// `partitionBy(a, b)` a write of `a=1/b=2` leaves `a=1/b=3` alone,
+    /// and the listing of a leaf holds its data files only.
+    fn written_dirs(&self, files: &[WrittenFileInfo]) -> std::collections::BTreeSet<Path> {
+        files
+            .iter()
+            .filter_map(|f| f.path.parent())
+            .filter(|d| {
+                *d != self.dir && (self.dir.as_ref().is_empty() || d.prefix_matches(&self.dir))
+            })
+            .collect()
+    }
+
     /// Best effort: deletes the files this write produced, after a failure before anything is
     /// published. A delete that fails leaves the file to the next overwrite or orphan sweep.
     async fn delete_new_files(&self, io: &IoContext, files: &[WrittenFileInfo]) {
-        let deletes: Vec<_> = files
-            .iter()
-            .map(|f| io.delete(&self.store, &f.path))
-            .collect();
-        let _ = futures::stream::iter(deletes)
+        let deletes: Vec<_> = files.iter().map(|f| self.clean_up(io, &f.path)).collect();
+        futures::stream::iter(deletes)
             .buffer_unordered(PARALLEL_DELETES)
-            .collect::<Vec<_>>()
+            .collect::<()>()
             .await;
+    }
+
+    /// Deletes an object the write no longer needs. The write goes on when that fails: the object
+    /// stays on the store, so the failure is logged and counted (`cleanup_deletes_failed`).
+    async fn clean_up(&self, io: &IoContext, path: &Path) {
+        if let Err(e) = io.delete(&self.store, path).await {
+            let cause = e.cause().map(ToString::to_string);
+            tracing::warn!(error = %e, cause, %path, "could not delete a file while cleaning up");
+            io.count(|c| &c.cleanup_deletes_failed, 1);
+        }
     }
 
     /// The old objects a dynamic overwrite replaces: everything already
@@ -779,22 +830,8 @@ impl DirectoryWrite {
         io: &IoContext,
         files: &[WrittenFileInfo],
     ) -> Result<Vec<Path>> {
-        use std::collections::BTreeSet;
-        // The directory of each new file (its leaf partition) when it is
-        // strictly below the write's root. Only leaves are replaced: with
-        // `partitionBy(a, b)` a write of `a=1/b=2` leaves `a=1/b=3` alone,
-        // and the listing of a leaf holds its data files only.
-        let mut dirs: BTreeSet<Path> = BTreeSet::new();
-        for f in files {
-            if let Some(d) = f.path.parent()
-                && d != self.dir
-                && (self.dir.as_ref().is_empty() || d.prefix_matches(&self.dir))
-            {
-                dirs.insert(d);
-            }
-        }
         let mut out = Vec::new();
-        for dir in &dirs {
+        for dir in &self.written_dirs(files) {
             // A partition directory holds data files only; the write's own
             // `_SUCCESS` (at the root) is never listed here.
             let listed = io.list(&self.store, dir).await?;

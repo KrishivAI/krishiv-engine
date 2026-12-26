@@ -130,7 +130,7 @@ fn conv(kind: &Kind) -> Result<(&'static str, &'static str), String> {
         Kind::ColumnOrLiteral(Ty::Int) => ("Column | number | bigint", "s.int"),
         Kind::ColumnOrLiteral(Ty::Float) => ("Column | number", "s.double"),
         Kind::ColumnOrLiteral(Ty::Bool) => ("Column | boolean", "s.lit"),
-        Kind::ColumnOrLiteral(Ty::Str) => ("Column | string", "s.lit"),
+        Kind::ColumnOrLiteral(Ty::Str) | Kind::Schema { .. } => ("Column | string", "s.lit"),
         Kind::ColumnOrLiteral(Ty::Any) | Kind::Literal(Ty::Any) => ("Operand", "s.lit"),
         Kind::Literal(Ty::Int) => ("number | bigint", "s.int"),
         Kind::Literal(Ty::Str) => ("string", "s.lit"),

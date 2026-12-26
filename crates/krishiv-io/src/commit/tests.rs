@@ -496,6 +496,41 @@ fn a_partition_overwrite_whose_listing_fails_removes_its_new_files() {
     assert_eq!(env.names("t"), before);
 }
 
+/// A clean-up delete that fails does not change the write's own error, and it is counted.
+#[test]
+fn a_failed_clean_up_delete_is_counted() {
+    let inner = Arc::new(InMemory::new());
+    let fault = crate::io::FaultStore::new(Arc::clone(&inner) as Arc<dyn ObjectStore>);
+    let env = Env::new(Arc::clone(&fault) as Arc<dyn ObjectStore>, STORE);
+    env.write("t", SaveMode::Append, "old", 4).unwrap();
+    let w = env
+        .begin_dynamic("t", SaveMode::Overwrite, "new", true)
+        .unwrap()
+        .unwrap()
+        .replacing_under("p=1")
+        .unwrap();
+    let files = task_files(&env, &w, 3);
+    let left = files[0].path.to_string();
+    let failed = || crate::io::IoCounters::get(&env.io.counters().cleanup_deletes_failed);
+    assert_eq!(failed(), 0);
+    fault.fail_next_lists(1000);
+    fault.fail_next_deletes(1000);
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    let e = env
+        .rt
+        .block_on(w.commit(&env.io, &ParquetFormat, schema(), &o, files))
+        .unwrap_err();
+    fault.fail_next_lists(0);
+    fault.fail_next_deletes(0);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivObjectStoreRequestFailed,
+        "{e}"
+    );
+    assert_eq!(failed(), 1);
+    assert!(env.names("t").contains(&left));
+}
+
 /// A logged static partition overwrite empties its partition as Spark does, hidden files included
 /// (CodeRabbit on #1128), and leaves the other partitions' files and hidden files alone.
 #[test]
@@ -1112,6 +1147,10 @@ fn the_bucket_id_is_read_from_a_file_name_as_spark_reads_it() {
     assert_eq!(id("x_7a.parquet"), None);
     assert_eq!(id("a_1_22.c000"), Some(22));
     assert_eq!(id("a_1.b_22x"), Some(1));
+    // Spark parses the last match with `toInt`: past `i32::MAX` it throws, so no earlier hit stands in.
+    assert_eq!(id("a_2147483647.c"), Some(2_147_483_647));
+    assert_eq!(id("a_2147483648.c"), None);
+    assert_eq!(id("a_1_2147483648.c"), None);
 }
 
 #[test]

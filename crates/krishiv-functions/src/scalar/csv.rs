@@ -83,9 +83,11 @@ pub(super) fn struct_fields(ddl: &str) -> Result<Fields, KrishivError> {
 pub(super) fn struct_type(ddl: &str) -> Result<krishiv_types::StructType, KrishivError> {
     // The analyzer checked the schema under the session's grammar; a nanosecond type here was enabled.
     let grammar = krishiv_types::TypeGrammar::V4_3Nanos;
-    let parsed = krishiv_types::parse_data_type_in(ddl, grammar).or_else(|_: KrishivError| {
-        krishiv_types::parse_data_type_in(&format!("STRUCT<{ddl}>"), grammar)
-    })?;
+    let parsed = krishiv_types::parse_data_type_in(ddl, grammar)
+        .or_else(|_: KrishivError| {
+            krishiv_types::parse_data_type_in(&format!("STRUCT<{ddl}>"), grammar)
+        })
+        .or_else(|e| crate::registry::json_schema(ddl, grammar).ok_or(e))?;
     let krishiv_types::DataType::Struct(s) = parsed else {
         // The registry already rejected non-struct schemas; the binding
         // sees only structs.

@@ -425,10 +425,14 @@ fn describe(stmt: &str, line_offset: usize, error: &krishiv::Error) -> String {
     if !parse.is_empty() {
         return format!("{error}{parse}");
     }
-    shift_lines(
+    let mut shown = shift_lines(
         &krishiv_common::error::render_with_context(error, text),
         line_offset,
-    )
+    );
+    for cause in error.causes() {
+        shown.push_str(&format!("\nCaused by: {cause}"));
+    }
+    shown
 }
 
 /// `rendered` with every `== SQL (line N, ...)` header moved `line_offset`
@@ -944,6 +948,21 @@ mod tests {
         assert_eq!(
             krishiv_sql::parse_exception_suffix("select * from nope", 0, &e),
             ""
+        );
+    }
+
+    #[test]
+    fn describe_adds_the_causes() {
+        let cause = krishiv::Error::from(krishiv_common::error::KrishivFileNotDecoded {
+            reason: "bad magic".to_owned(),
+        });
+        let e = krishiv::Error::from(krishiv_common::error::FailedReadFileNoHint {
+            path: "file:/t".to_owned(),
+        })
+        .with_cause(cause.clone());
+        assert_eq!(
+            describe("select 1", 0, &e),
+            format!("{e}\nCaused by: {cause}")
         );
     }
 

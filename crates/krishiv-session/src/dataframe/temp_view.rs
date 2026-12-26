@@ -3,14 +3,55 @@
 //! so that it reads the frame's private fields and keeps `dataframe.rs` under the file-size limit
 //! (`cargo xtask file-size`).
 
+use std::sync::Arc;
+
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::TableColumn;
-use krishiv_plan::{PlanNode, ReadSource};
+use krishiv_plan::{LogicalPlan, PlanNode, ReadSource};
 
 use super::DataFrame;
 use crate::catalog::TempTable;
+use crate::session::{QueryEnv, Session};
 
 impl DataFrame {
+    /// The frame of `plan` over `session`, keeping the temporary views it reads: an invalid
+    /// frame when they cannot be kept.
+    pub(crate) fn over_temp_views(session: Session, plan: Arc<LogicalPlan>) -> Self {
+        DataFrame::new(session.clone(), Arc::clone(&plan))
+            .freeze_temp_reads()
+            .unwrap_or_else(|e| DataFrame::invalid(session, plan, e))
+    }
+
+    /// This frame keeping the temporary views its plan reads, as they are now
+    /// ([`crate::catalog::frozen_reads`]): what `Session::table` and `Session::sql` return.
+    pub(crate) fn freeze_temp_reads(mut self) -> Result<Self, KrishivError> {
+        if self.invalid.is_some() {
+            return Ok(self);
+        }
+        let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
+        for read in
+            crate::catalog::freeze_reads(&self.session.state.catalog, &self.plan, case_sensitive)?
+        {
+            self.keep.push(read);
+        }
+        Ok(self)
+    }
+
+    /// `plan` as the analysis in `env` reads it: a temporary view replaced or dropped since the
+    /// frame was made is read as it was.
+    pub(super) fn plan_over_frozen_reads(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+    ) -> Result<Arc<LogicalPlan>, KrishivError> {
+        crate::catalog::thaw(
+            &self.session.state.catalog,
+            plan,
+            &crate::catalog::frozen_reads(&self.keep),
+            env.analysis.conf.case_sensitive,
+        )
+    }
+
     /// Registers this DataFrame as the temporary view `name`, replacing any
     /// table or view of that name (PySpark's `createOrReplaceTempView`).
     /// A view over a read by path lists its files again at every query;
