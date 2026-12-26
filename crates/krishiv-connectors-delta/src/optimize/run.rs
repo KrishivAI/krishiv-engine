@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
@@ -87,6 +87,8 @@ pub struct OptimizeSpec {
     pub predicate: Option<Expr>,
     /// The condition as the commit's `operationParameters.predicate` shows it.
     pub predicate_text: Option<String>,
+    /// The condition as the statement wrote it, which errors quote.
+    pub raw_predicate: Option<String>,
     /// The commit's `userMetadata`.
     pub user_metadata: Option<String>,
 }
@@ -243,7 +245,11 @@ impl Optimize {
         }
         if clustered && spec.predicate.is_some() {
             return Err(DeltaClusteringWithPartitionPredicate {
-                predicates: spec.predicate_text.clone().unwrap_or_default(),
+                predicates: spec
+                    .raw_predicate
+                    .clone()
+                    .or_else(|| spec.predicate_text.clone())
+                    .unwrap_or_default(),
             }
             .into());
         }
@@ -428,33 +434,55 @@ impl Optimize {
                     .clone(),
             );
         }
-        let mut dvs = DvCounts::default();
-        for unit in inputs.iter().filter(|u| u.dv.has_vector()) {
-            dvs.vectors += 1;
-            let rows = unit
-                .dv
-                .cardinality()
-                .map_err(|e| from_kernel(&e, self.table.name()))?;
-            dvs.rows += rows.unwrap_or(0);
+        // Nothing is committed yet: a failure here leaves what the bins wrote to no one.
+        let prepared: Result<_, KrishivError> = async {
+            let mut dvs = DvCounts::default();
+            for unit in inputs.iter().filter(|u| u.dv.has_vector()) {
+                dvs.vectors += 1;
+                let rows = unit
+                    .dv
+                    .cardinality()
+                    .map_err(|e| from_kernel(&e, self.table.name()))?;
+                dvs.rows += rows.unwrap_or(0);
+            }
+            let added = sizes_of(&written.adds)?;
+            // By the path the `add` logs, which is what the committer looks up.
+            let mut cubes: HashMap<String, Cube> = HashMap::new();
+            for (adds, id) in written.adds.iter().zip(ids) {
+                let Some(id) = id else { continue };
+                let cube = Cube {
+                    id,
+                    columns: clustering::names(&self.clustering),
+                };
+                let paths = paths_of(adds)?.into_iter().flatten();
+                cubes.extend(paths.map(|p| (p, cube.clone())));
+            }
+            Ok((dvs, added, cubes))
         }
-        let added = sizes_of(&written.adds)?;
-        // By the path the `add` logs, which is what the committer looks up.
-        let mut cubes: HashMap<String, Cube> = HashMap::new();
-        for (adds, id) in written.adds.iter().zip(ids) {
-            let Some(id) = id else { continue };
-            let cube = Cube {
-                id,
-                columns: clustering::names(&self.clustering),
-            };
-            let paths = paths_of(adds)?.into_iter().flatten();
-            cubes.extend(paths.map(|p| (p, cube.clone())));
-        }
+        .await;
+        let (dvs, added, cubes) = match prepared {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                delete_files(self.table.engine(), &written.paths).await;
+                return Err(e);
+            }
+        };
         let removed: Vec<u64> = inputs.iter().map(|u| u.size).collect();
 
         let write_id = file_uuid();
         let mut table = self.table.clone();
+        let limits = table.retry_limits();
+        let started = Instant::now();
+        let mut restarted = 0;
         loop {
-            let (removes, files) = removes_of(&table, &inputs).await?;
+            // No commit of ours has landed when a pass starts.
+            let (removes, files) = match removes_of(&table, &inputs).await {
+                Ok(removes) => removes,
+                Err(e) => {
+                    delete_files(table.engine(), &written.paths).await;
+                    return Err(e);
+                }
+            };
             let staged = StagedCommit {
                 table: table.name().to_owned(),
                 write_id: write_id.clone(),
@@ -494,16 +522,31 @@ impl Optimize {
                     break;
                 }
                 Err(e) if restarts(&e) => {
-                    let latest = self.reopen().await?;
-                    if latest.version() <= table.version() || !still_live(&latest, &inputs) {
-                        return Err(e);
-                    }
+                    let latest = match self.reopen().await {
+                        Ok(latest)
+                            if restarted < limits.max_attempts
+                                && started.elapsed() < limits.timeout
+                                && latest.version() > table.version()
+                                && same_layout(&table, &latest)
+                                && still_live(&latest, &inputs) =>
+                        {
+                            latest
+                        }
+                        reopened => {
+                            delete_files(table.engine(), &written.paths).await;
+                            return Err(reopened.err().unwrap_or(e));
+                        }
+                    };
                     // The files were laid out by columns the table is no longer clustered by.
-                    if !self.spec.purge
-                        && latest.clustering().await?.unwrap_or_default() != self.clustering
-                    {
-                        return Err(e);
+                    if !self.spec.purge {
+                        let columns = latest.clustering().await;
+                        if !matches!(&columns, Ok(c) if c.clone().unwrap_or_default() == self.clustering)
+                        {
+                            delete_files(table.engine(), &written.paths).await;
+                            return Err(columns.err().unwrap_or(e));
+                        }
                     }
+                    restarted += 1;
                     table = latest;
                 }
                 Err(e) => return Err(e),
@@ -578,6 +621,18 @@ fn restarts(error: &KrishivError) -> bool {
         error.error_class(),
         ErrorClass::DeltaMetadataChanged | ErrorClass::DeltaProtocolChanged
     )
+}
+
+/// Whether files written for `before` can be committed to `after`: the same table, with the same
+/// column mapping mode and partition columns.
+fn same_layout(before: &DeltaTable, after: &DeltaTable) -> bool {
+    let (a, b) = (
+        before.snapshot().table_configuration(),
+        after.snapshot().table_configuration(),
+    );
+    a.metadata().id() == b.metadata().id()
+        && a.column_mapping_mode() == b.column_mapping_mode()
+        && before.partition_columns() == after.partition_columns()
 }
 
 /// Whether `table` still has every one of `inputs`, with the same deleted rows.

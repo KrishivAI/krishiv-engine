@@ -78,6 +78,20 @@ pub(super) fn plan_replace(
             .writer_features
             .is_some_and(|f| f.iter().any(|f| f == "allowColumnDefaults"));
     super::sink::check_defaults(new, column_defaults)?;
+    let clustered = WriteProtocol::of(snapshot)
+        .read
+        .writer_features
+        .is_some_and(|f| f.iter().any(|f| f == "clustering"));
+    if clustered && !new.partition_columns.is_empty() {
+        return Err(UnsupportedFeatureTableOperation {
+            table_name: name.to_owned(),
+            operation: format!(
+                "{} with PARTITIONED BY on a liquid-clustered Delta table",
+                rep.operation(false)
+            ),
+        }
+        .into());
+    }
     let ict = snapshot.table_properties().enable_in_commit_timestamps == Some(true)
         || new
             .properties

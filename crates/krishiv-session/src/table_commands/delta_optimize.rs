@@ -127,6 +127,7 @@ impl Session {
             let text = original.get(e.span.start..e.span.end).unwrap_or_default();
             let lowered = crate::functions::expr_with(text, &env.parser)?.expr;
             spec.predicate_text = Some(predicate_text(&lowered));
+            spec.raw_predicate = Some(text.to_owned());
             spec.predicate = Some(plain_dates(lowered));
         }
         spec.user_metadata = crate::conf::get(&env.config, USER_METADATA_CONF);
