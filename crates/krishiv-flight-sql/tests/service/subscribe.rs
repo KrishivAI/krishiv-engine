@@ -5,6 +5,7 @@ use arrow_flight::FlightData;
 use arrow_flight::sql::Any;
 use prost::Message;
 
+use super::ingest::with_grants;
 use super::updates::update;
 use super::*;
 
@@ -52,8 +53,7 @@ fn subscribe_since(relation: String, since: &str) -> FlightData {
 /// A commit made after the subscription opened arrives as a schema, then rows with a position.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_is_delivered_with_its_position() {
-    let mut h = start(FlightSqlConfig::default()).await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut h, dir) = with_grants().await;
     let path = dir.path().join("t").display().to_string();
     update(&mut h, OPS, None, &create_with_feed(&path))
         .await
@@ -107,8 +107,7 @@ async fn a_subscription_needs_authentication() {
 /// `CloseSession` ends the session's subscriptions: they deliver nothing more.
 #[tokio::test(flavor = "multi_thread")]
 async fn closing_the_session_ends_its_subscription() {
-    let mut h = start(FlightSqlConfig::default()).await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut h, dir) = with_grants().await;
     let path = dir.path().join("t").display().to_string();
     let (_, cookie) = update(&mut h, OPS, None, "SET spark.sql.ansi.enabled = true")
         .await
@@ -150,8 +149,7 @@ async fn closing_the_session_ends_its_subscription() {
 /// With no `since`, the current rows arrive as inserts, then the commits after them.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_current_rows_come_before_later_commits() {
-    let mut h = start(FlightSqlConfig::default()).await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut h, dir) = with_grants().await;
     let path = dir.path().join("t").display().to_string();
     for sql in [
         create_with_feed(&path),
@@ -205,10 +203,9 @@ async fn the_current_rows_come_before_later_commits() {
 /// older than it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_position_older_than_the_retention_is_refused() {
-    let mut h = start(FlightSqlConfig::default()).await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut h, dir) = with_grants().await;
     let path = dir.path().join("t").display().to_string();
-    let (_, cookie) = update(&mut h, OPS, None, "SET krishiv.subscribe.retention = '1ms'")
+    let (_, cookie) = update(&mut h, OPS, None, "SET krishiv.subscribe.retention = 1ms")
         .await
         .expect("set");
     let cookie = cookie.expect("cookie");

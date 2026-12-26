@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arrow_array::RecordBatch;
+use futures::StreamExt as _;
 use krishiv_common::config::{ConfigValue, SUBSCRIBE_RETENTION};
 use krishiv_connectors_delta::cdf::{Position, Since, SnapshotChanges, Subscription};
 use krishiv_exec::CancellationToken;
