@@ -9,20 +9,38 @@
 //!
 //! The file system and the file decoder are the caller's ([`FileStore`], [`FileDecoder`]); the
 //! source owns selection (hidden names, `maxFileAge`, identity, `latestFirst`, the read limits),
-//! the log and `cleanSource`. The log is in memory: [`FileSource::log`] and [`FileSource::restore`]
-//! are how the coordinator persists it under `sources/<id>/`.
+//! the log and `cleanSource`. With [`FileSource::with_log`] every batch is written to the
+//! [`SourceLog`] under the checkpoint before the cut returns, and [`FileSource::open`] reads the
+//! log back at a start; without it the log is in memory only.
+//!
+//! `cloudFiles.cleanSource` ([`CleanSource::Policy`]) needs the durable log: its [`Cleaner`] runs
+//! from the `committed` hook, by the time each entry was committed.
+//!
+//! Limits: the store reads a whole file into memory, and the set of seen files is never pruned.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow_schema::SchemaRef;
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
-use krishiv_common::error::{InternalError, KrishivError, KrishivInvalidFormatOptionValue};
+use krishiv_common::checksum::crc32c;
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivInvalidFormatOptionValue, KrishivStreamSourceOptionsChanged,
+};
 use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
+use serde::{Deserialize, Serialize};
 
+use super::clean_log::CleanLog;
+use super::clean_policy::{CleanPolicy, split_location};
+use super::cleaner::Cleaner;
+use super::path_glob::PathGlob;
+use super::source_log::{SourceLog, SourceLogEntry};
+use crate::checkpoint_file::WriterId;
+use crate::checkpoint_root::CheckpointRoot;
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 
 const FORMAT: &str = "file";
@@ -32,8 +50,9 @@ const UNIT_VERSION: u16 = 1;
 /// Spark's default `maxFileAge`: seven days.
 const DEFAULT_MAX_FILE_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
 
-/// One file of the input directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One file of the input directory. Part of the source log's format.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileEntry {
     /// The path (or key) as the store names it.
     pub path: String,
@@ -49,6 +68,9 @@ pub trait FileStore: Send + Sync + std::fmt::Debug {
     fn list(&self) -> BoxFuture<'_, Result<Vec<FileEntry>>>;
     /// A file's bytes.
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
+    /// The file at `path` as it is now, or `None` when there is none. `path` may lie outside the
+    /// input path: a move looks at its target.
+    fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>>>;
     /// Removes a file (`cleanSource = delete`).
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<()>>;
     /// Moves a file to `to` (`cleanSource = archive`).
@@ -67,6 +89,24 @@ pub enum CleanSource {
     Delete,
     /// Move the file under this directory, keeping its path.
     Archive(String),
+    /// Delete or move the file some time after its commit (`cloudFiles.cleanSource`).
+    Policy(CleanPolicy),
+}
+
+/// The time now, in milliseconds since the epoch.
+pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The cleaner while one commit works with it. Dropping returns it to its slot, also when the
+/// commit future is cancelled.
+struct TakenCleaner<'a> {
+    slot: &'a Mutex<Option<Cleaner>>,
+    cleaner: Option<Cleaner>,
+}
+
+impl Drop for TakenCleaner<'_> {
+    fn drop(&mut self) {
+        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = self.cleaner.take();
+    }
 }
 
 /// The file source's options, parsed with Spark's rules and messages.
@@ -76,14 +116,25 @@ pub struct FileSourceOptions {
     pub max_files: Option<u64>,
     /// `maxBytesPerTrigger`.
     pub max_bytes: Option<u64>,
+    /// Whether the file that crosses `max_bytes` is still taken. Spark stops before it.
+    pub soft_max_bytes: bool,
     /// `latestFirst`.
     pub latest_first: bool,
-    /// `maxFileAge`, milliseconds.
-    pub max_file_age_ms: i64,
+    /// `maxFileAge`, milliseconds; `None` for no limit.
+    pub max_file_age_ms: Option<i64>,
     /// `fileNameOnly`.
     pub file_name_only: bool,
     /// `cleanSource` and `sourceArchiveDir`.
     pub clean_source: CleanSource,
+    /// `cloudFiles.includeExistingFiles`: whether the files there at the first start are read.
+    /// `None` for Spark's formats, which have no such option and always read them.
+    pub include_existing_files: Option<bool>,
+    /// `cloudFiles.allowOverwrites`: whether a file with a new modification time is read again.
+    /// One overwritten between its selection and its reading can be read twice.
+    pub allow_overwrites: bool,
+    /// The pattern the files must match, from [`FileSourceOptions::glob_of`]; `None` when the
+    /// store does the matching. The store then lists everything under the pattern's base.
+    pub path_glob: Option<PathGlob>,
 }
 
 impl FileSourceOptions {
@@ -176,10 +227,14 @@ impl FileSourceOptions {
         Ok(Self {
             max_files,
             max_bytes,
+            soft_max_bytes: false,
             latest_first: flag("latestFirst")?,
-            max_file_age_ms,
+            max_file_age_ms: Some(max_file_age_ms),
             file_name_only: flag("fileNameOnly")?,
             clean_source,
+            include_existing_files: None,
+            allow_overwrites: false,
+            path_glob: None,
         })
     }
 }
@@ -210,12 +265,45 @@ impl FileSourceOptions {
         }
         Ok(())
     }
+
+    /// The pattern of `path`, or `None` when it names one place as written: no wildcards and no
+    /// escapes. It is over the path below the bucket or container, so that a file matches however
+    /// its scheme is written.
+    ///
+    /// # Errors
+    /// The reason a pattern cannot be read.
+    pub(super) fn glob_of(path: &str) -> std::result::Result<Option<PathGlob>, String> {
+        let key = path_key(path);
+        let glob = PathGlob::parse(&key).map_err(|e| e.to_string())?;
+        // An escaped path keeps its matcher: the listed directory holds files outside it.
+        Ok((glob.has_wildcards() || key.contains('\\')).then_some(glob))
+    }
+
+    /// The hash of what decides **which files belong** to a source over `input_path`. Limits,
+    /// order and age stay out: changing them must not refuse a start. An option counts only when
+    /// it is not at its default, so one added later leaves the hashes of older logs as they are.
+    fn identity_hash(&self, input_path: &str) -> String {
+        let mut parts = BTreeMap::from([("path", input_path.trim_end_matches('/'))]);
+        if self.file_name_only {
+            parts.insert("fileNameOnly", "true");
+        }
+        if self.allow_overwrites {
+            parts.insert("allowOverwrites", "true");
+        }
+        if self.path_glob.is_some() {
+            parts.insert("globber", "loose");
+        }
+        let text: String = parts.iter().map(|(k, v)| format!("{k}={v}\0")).collect();
+        format!("crc32c:{:08x}", crc32c(text.as_bytes()))
+    }
 }
 
-/// The source log: one batch per cut, in order.
+/// The source log: one entry per cut, in order.
 #[derive(Debug, Default)]
 struct Log {
-    batches: Vec<Vec<FileEntry>>,
+    entries: Vec<SourceLogEntry>,
+    /// The entries a later entry voids.
+    voided: HashSet<usize>,
     seen: HashSet<String>,
     /// The newest modification time of any file in the log.
     newest_ms: Option<i64>,
@@ -223,6 +311,8 @@ struct Log {
     committed: i64,
     /// The newest batch whose files `cleanSource` has handled.
     cleaned: i64,
+    /// Whether [`FileSource::open`] has read the durable log.
+    opened: bool,
 }
 
 impl Log {
@@ -235,7 +325,16 @@ impl Log {
     }
 
     fn last(&self) -> i64 {
-        i64::try_from(self.batches.len()).map_or(i64::MAX, |n| n - 1)
+        i64::try_from(self.entries.len()).map_or(i64::MAX, |n| n - 1)
+    }
+
+    /// The files of batch `id` that are read: none of a voided entry, nor of an entry 0 that only
+    /// names the files the first start left out. `None` when the log has no such batch.
+    fn read_files(&self, id: i64) -> Option<&[FileEntry]> {
+        let i = usize::try_from(id).ok()?;
+        let entry = self.entries.get(i)?;
+        let unread = self.voided.contains(&i) || entry.include_existing_files == Some(false);
+        Some(if unread { &[] } else { &entry.files })
     }
 }
 
@@ -248,6 +347,14 @@ pub struct FileSource {
     options: FileSourceOptions,
     /// The parts of the input path: names below it are tested for hiding, not the path itself.
     input_parts: Vec<String>,
+    /// [`FileSourceOptions::identity_hash`].
+    options_hash: String,
+    durable: Option<SourceLog>,
+    /// Where the progress of a [`CleanSource::Policy`] is kept: beside the durable log.
+    clean_log: Option<(CheckpointRoot, WriterId)>,
+    /// Built by [`Self::open`] for a [`CleanSource::Policy`]; out of its place while it runs.
+    cleaner: Mutex<Option<Cleaner>>,
+    clock: WallClock,
     log: Mutex<Log>,
 }
 
@@ -277,37 +384,128 @@ impl FileSource {
         input_path: &str,
     ) -> Result<Self> {
         options.check_archive_dir(input_path)?;
+        let options_hash = options.identity_hash(input_path);
+        let input_parts = match &options.path_glob {
+            Some(glob) => path_parts(glob.base()),
+            None => path_parts(input_path),
+        };
         Ok(Self {
             id,
             schema,
             store,
             decoder,
             options,
-            input_parts: path_parts(input_path),
+            input_parts,
+            options_hash,
+            durable: None,
+            clean_log: None,
+            cleaner: Mutex::new(None),
+            clock: Arc::new(system_time_ms),
             log: Mutex::new(Log::new()),
         })
     }
 
-    /// The log's batches, oldest first: what the coordinator persists.
+    /// The source with its log kept under `sources/<id>/` of `root`, written by `writer`. Call
+    /// [`Self::open`] before the first cut.
     #[must_use]
-    pub fn log(&self) -> Vec<Vec<FileEntry>> {
-        self.lock().batches.clone()
+    pub fn with_log(mut self, root: CheckpointRoot, writer: WriterId) -> Self {
+        self.durable = Some(SourceLog::new(root.clone(), self.id, writer));
+        self.clean_log = Some((root, writer));
+        self
     }
 
-    /// Replaces the log with the persisted `batches`, `committed` being the newest batch known
-    /// durable (`-1` for none). The identities of the files, and the newest time, are rebuilt.
-    pub fn restore(&self, batches: Vec<Vec<FileEntry>>, committed: i64) {
-        let mut log = Log::new();
-        for batch in &batches {
-            for file in batch {
-                log.seen.insert(self.identity(&file.path));
-                log.newest_ms = log.newest_ms.max(Some(file.modified_ms));
+    /// The source with `clock` in place of the system's time, for [`CleanSource::Policy`].
+    #[must_use]
+    pub fn with_clock(mut self, clock: WallClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Reads the durable log at a start whose restored position is `position` (`-1` for none).
+    /// Entries above it, left by a crash, are adopted by the next cut.
+    ///
+    /// # Errors
+    /// `KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED` when such an entry was selected under other
+    /// options; the errors of [`SourceLog::read_all`]; a position the log does not reach; a
+    /// source without a durable log.
+    pub async fn open(&self, position: i64) -> Result<()> {
+        let durable = self
+            .durable
+            .as_ref()
+            .ok_or_else(|| internal("the file source has no durable log to open"))?;
+        let entries = durable.read_all().await?;
+        let mut log = self.rebuild(entries, position);
+        if position > log.last() {
+            return Err(internal(&format!(
+                "the checkpoint is at entry {position} of the log of source {}, which ends at {}",
+                self.id,
+                log.last()
+            )));
+        }
+        for (i, entry) in log.entries.iter().enumerate() {
+            let above = i64::try_from(i).is_ok_and(|n| n > position);
+            if above && !log.voided.contains(&i) && entry.options_hash != self.options_hash {
+                return Err(KrishivStreamSourceOptionsChanged {
+                    source: self.id.to_string(),
+                    file: durable.path(i as u64),
+                }
+                .into());
             }
         }
-        log.batches = batches;
+        if let (CleanSource::Policy(policy), Some((root, writer))) =
+            (&self.options.clean_source, &self.clean_log)
+        {
+            let progress = CleanLog::open(root.clone(), self.id, *writer).await?;
+            let cleaner = Cleaner::new(policy.clone(), Arc::clone(&self.store), progress);
+            *self.lock_cleaner() = Some(cleaner);
+        }
+        log.opened = true;
+        *self.lock() = log;
+        Ok(())
+    }
+
+    /// The log's batches, oldest first.
+    #[must_use]
+    pub fn log(&self) -> Vec<Vec<FileEntry>> {
+        let log = self.lock();
+        log.entries.iter().map(|e| e.files.clone()).collect()
+    }
+
+    /// Replaces the in-memory log with `batches`, `committed` being the newest batch known
+    /// durable (`-1` for none). The identities of the files, and the newest time, are rebuilt.
+    pub fn restore(&self, batches: Vec<Vec<FileEntry>>, committed: i64) {
+        let entries = batches.into_iter().map(|files| SourceLogEntry {
+            files,
+            options_hash: self.options_hash.clone(),
+            ..SourceLogEntry::default()
+        });
+        let log = self.rebuild(entries.collect(), committed);
+        *self.lock() = log;
+    }
+
+    fn rebuild(&self, entries: Vec<SourceLogEntry>, committed: i64) -> Log {
+        let mut log = Log::new();
+        log.voided = entries
+            .iter()
+            .flat_map(|e| &e.voids)
+            .filter_map(|n| usize::try_from(*n).ok())
+            .collect();
+        for (i, entry) in entries.into_iter().enumerate() {
+            if !log.voided.contains(&i) {
+                self.mark_seen(&mut log, &entry.files);
+            }
+            log.entries.push(entry);
+        }
         log.committed = committed;
         log.cleaned = committed.min(log.last()) - 1;
-        *self.lock() = log;
+        log
+    }
+
+    fn mark_seen(&self, log: &mut Log, files: &[FileEntry]) {
+        for file in files {
+            log.seen.insert(self.identity(file));
+            log.newest_ms = log.newest_ms.max(Some(file.modified_ms));
+        }
     }
 
     /// An offset's rendering for `StreamingQueryProgress`: Spark's `{"logOffset":N}`.
@@ -322,35 +520,68 @@ impl FileSource {
         self.log.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn identity(&self, path: &str) -> String {
-        if self.options.file_name_only {
+    /// What a file is known by once read: two files of the same identity are read once.
+    fn identity(&self, file: &FileEntry) -> String {
+        let path = &file.path;
+        let name = if self.options.file_name_only {
             path.rsplit('/').next().unwrap_or(path).to_owned()
         } else {
-            path.to_owned()
+            path.clone()
+        };
+        if self.options.allow_overwrites {
+            format!("{name}\0{}", file.modified_ms)
+        } else {
+            name
         }
     }
 
-    /// Selects the next batch from `listed` and appends it; the newest batch id after.
-    fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<i64> {
-        let mut log = self.lock();
+    /// Whether a listed path belongs to the input: not hidden, and matched by the pattern if any.
+    fn is_input(&self, path: &str) -> bool {
+        match &self.options.path_glob {
+            Some(glob) => {
+                let key = path_key(path);
+                glob.matches(&key) && !is_hidden_path(&key, &self.input_parts)
+            }
+            None => !is_hidden_path(path, &self.input_parts),
+        }
+    }
+
+    /// The next entry selected from `listed`, with its number; `None` when there is nothing new.
+    /// The first entry of a `cloudFiles` source is made even without files: it fixes
+    /// `includeExistingFiles`.
+    fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Option<(usize, SourceLogEntry)> {
+        let log = self.lock();
+        let number = log.entries.len();
+        let include_existing_files = self.options.include_existing_files.filter(|_| number == 0);
+        let entry = |files| SourceLogEntry {
+            files,
+            include_existing_files,
+            options_hash: self.options_hash.clone(),
+            ..SourceLogEntry::default()
+        };
         // Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
         // (`FileStreamSource.scala:105-110`): the oldest files would never be read.
         let age_applies = !(self.options.latest_first && self.options.max_files.is_some());
         let threshold = log
             .newest_ms
             .filter(|_| age_applies)
-            .map(|newest| newest.saturating_sub(self.options.max_file_age_ms));
+            .zip(self.options.max_file_age_ms)
+            .map(|(newest, age)| newest.saturating_sub(age));
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                !is_hidden_path(&f.path, &self.input_parts)
-                    && !log.seen.contains(&self.identity(&f.path))
+                self.is_input(&f.path)
+                    && !log.seen.contains(&self.identity(f))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
             .collect();
         fresh.sort_by(|a, b| (a.modified_ms, &a.path).cmp(&(b.modified_ms, &b.path)));
         if self.options.latest_first {
             fresh.reverse();
+        }
+        if include_existing_files == Some(false) {
+            // Every file already there, whatever the limits: one left out would be read later.
+            return Some((number, entry(fresh)));
         }
         let (mut max_files, mut max_bytes) = (self.options.max_files, self.options.max_bytes);
         apply_limit(limit, &mut max_files, &mut max_bytes);
@@ -361,39 +592,61 @@ impl FileSource {
                 break;
             }
             let total = bytes.saturating_add(file.size);
-            if !taken.is_empty() && max_bytes.is_some_and(|m| total > m) {
+            let reached = |m| {
+                if self.options.soft_max_bytes {
+                    bytes >= m
+                } else {
+                    total > m
+                }
+            };
+            if !taken.is_empty() && max_bytes.is_some_and(reached) {
                 break;
             }
             bytes = total;
             taken.push(file);
         }
-        if !taken.is_empty() {
-            for file in &taken {
-                let identity = self.identity(&file.path);
-                log.seen.insert(identity);
-                log.newest_ms = log.newest_ms.max(Some(file.modified_ms));
-            }
-            log.batches.push(taken);
-        }
-        Ok(log.last())
+        let make = !taken.is_empty() || include_existing_files.is_some();
+        make.then(|| (number, entry(taken)))
     }
 
     async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
-        if start < self.lock().last() {
+        let (last, opened) = {
+            let log = self.lock();
+            (log.last(), log.opened)
+        };
+        if !opened && matches!(self.options.clean_source, CleanSource::Policy(_)) {
+            // Refused here, not at the commit: by then the rows are out.
+            return Err(internal(
+                "'cloudFiles.cleanSource' needs the source's durable log, and it is not open",
+            ));
+        }
+        if start < last {
             // Batches above the start exist already: adopt them, select nothing new.
-            return Ok(self.lock().last());
+            return Ok(last);
         }
         let listed = self.store.list().await?;
-        self.select(listed, limit)
+        let Some((number, entry)) = self.select(listed, limit) else {
+            return Ok(last);
+        };
+        // Durable first: no task may read a batch that a restart would select differently.
+        if let Some(durable) = &self.durable {
+            durable.create(number as u64, &entry).await?;
+        }
+        let mut log = self.lock();
+        if log.entries.len() != number {
+            return Err(internal("two cuts of one file source ran at the same time"));
+        }
+        self.mark_seen(&mut log, &entry.files);
+        log.entries.push(entry);
+        Ok(log.last())
     }
 
     fn units(&self, split: &SplitId, from: i64, to: i64) -> Result<Vec<ReadUnit>> {
         let log = self.lock();
         let mut units = Vec::new();
         for id in (from + 1)..=to {
-            let batch = usize::try_from(id)
-                .ok()
-                .and_then(|i| log.batches.get(i))
+            let batch = log
+                .read_files(id)
                 .ok_or_else(|| internal("a file offset names a batch the log lacks"))?;
             for file in batch {
                 let index = u32::try_from(units.len())
@@ -411,7 +664,43 @@ impl FileSource {
         Ok(units)
     }
 
+    fn lock_cleaner(&self) -> MutexGuard<'_, Option<Cleaner>> {
+        self.cleaner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records that batch `newest` is committed and cleans what the policy says is due.
+    async fn clean_by_policy(&self, newest: i64) -> Result<()> {
+        let Ok(n) = u64::try_from(newest) else {
+            return Ok(());
+        };
+        let taken = self
+            .lock_cleaner()
+            .take()
+            .ok_or_else(|| internal("the file source's cleaner is not open, or already runs"))?;
+        let mut taken = TakenCleaner {
+            slot: &self.cleaner,
+            cleaner: Some(taken),
+        };
+        let files = |entry: u64| {
+            let log = self.lock();
+            let entry = i64::try_from(entry).ok();
+            let files = entry.and_then(|i| log.read_files(i)).unwrap_or_default();
+            files.to_vec()
+        };
+        let Some(cleaner) = taken.cleaner.as_mut() else {
+            return Err(internal("the file source's cleaner is missing"));
+        };
+        cleaner.committed(n, (self.clock)(), files).await
+    }
+
     async fn clean(&self, newest_committed: i64) -> Result<()> {
+        if let CleanSource::Policy(_) = &self.options.clean_source {
+            {
+                let mut log = self.lock();
+                log.committed = log.committed.max(newest_committed);
+            }
+            return self.clean_by_policy(newest_committed).await;
+        }
         // Files of the batches before the newest committed one; the newest stays in place.
         let (files, upto) = {
             let mut log = self.lock();
@@ -419,7 +708,7 @@ impl FileSource {
             log.committed = log.committed.max(newest_committed);
             let from = log.cleaned + 1;
             let files: Vec<String> = (from..=prior)
-                .filter_map(|i| usize::try_from(i).ok().and_then(|i| log.batches.get(i)))
+                .filter_map(|i| log.read_files(i))
                 .flatten()
                 .map(|f| f.path.clone())
                 .collect();
@@ -427,7 +716,7 @@ impl FileSource {
         };
         for path in &files {
             let outcome = match &self.options.clean_source {
-                CleanSource::Off => Ok(()),
+                CleanSource::Off | CleanSource::Policy(_) => Ok(()),
                 CleanSource::Delete => self.store.delete(path).await,
                 CleanSource::Archive(dir) => {
                     let to = format!("{dir}/{}", path.trim_start_matches('/'));
@@ -443,6 +732,18 @@ impl FileSource {
         log.cleaned = log.cleaned.max(upto);
         Ok(())
     }
+}
+
+/// The system's time in milliseconds since the epoch.
+fn system_time_ms() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// `path` below its bucket or container, without empty parts and `.`: how patterns and files are
+/// compared.
+fn path_key(path: &str) -> String {
+    path_parts(split_location(path).1).join("/")
 }
 
 /// The parts of `path`, without empty parts and `.`.
@@ -479,7 +780,7 @@ fn apply_limit(limit: &ReadLimit, files: &mut Option<u64>, bytes: &mut Option<u6
 }
 
 /// Spark's `JavaUtils.timeStringAsMs`: a number with an optional unit, milliseconds by default.
-fn parse_duration_ms(text: &str) -> Option<i64> {
+pub(super) fn parse_duration_ms(text: &str) -> Option<i64> {
     let text = text.trim().to_ascii_lowercase();
     let split = text
         .find(|c: char| !c.is_ascii_digit())
@@ -647,10 +948,15 @@ fn decode(offset: &SourceOffset) -> Result<i64> {
 }
 
 fn invalid(option: &str, value: &str, reason: &str) -> KrishivError {
+    invalid_for(FORMAT, option, value, reason)
+}
+
+/// The error for a bad option of `format`.
+pub(super) fn invalid_for(format: &str, option: &str, value: &str, reason: &str) -> KrishivError {
     KrishivInvalidFormatOptionValue {
         value: format!("'{value}'"),
         option: format!("\"{option}\""),
-        format: format!("\"{FORMAT}\""),
+        format: format!("\"{format}\""),
         reason: reason.to_owned(),
     }
     .into()

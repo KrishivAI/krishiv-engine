@@ -1108,12 +1108,52 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
 ~~~
 
+## KRISHIV_STREAM_COLUMNS_ADDED
+
+SQLSTATE `55000`.
+
+~~~text
+Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself.
+~~~
+
+## KRISHIV_STREAM_COLUMNS_NOT_ADDABLE
+
+SQLSTATE `55000`.
+
+~~~text
+Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files.
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_NEW_COLUMNS
+
+SQLSTATE `55000`.
+
+~~~text
+Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With "cloudFiles.schemaEvolutionMode" failOnNewColumns the query fails until the schema includes them or the files are removed.
+~~~
+
+## KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE
+
+SQLSTATE `55000`.
+
+~~~text
+Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
+~~~
+
+## KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The streaming query refused to start: the options that decide which files belong to source <source> (such as its path) have changed, but its log entry <file> was selected under the old ones and no checkpoint covers it yet. Start the query with the old options until a checkpoint completes, or give the changed source a new id.
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
@@ -1210,6 +1250,14 @@ SQLSTATE `42K0I`.
 
 ~~~text
 The config <key> is not a known Krishiv config. Verify the spelling, or see the configuration reference.
+~~~
+
+## KRISHIV_UNKNOWN_FIELD_IN_RECORD
+
+SQLSTATE `22000`.
+
+~~~text
+A record has the field <field> that is not in the schema of the read. Add it to the schema, or read without the check for unknown fields to ignore it.
 ~~~
 
 ## KRISHIV_UNKNOWN_FORMAT_OPTION

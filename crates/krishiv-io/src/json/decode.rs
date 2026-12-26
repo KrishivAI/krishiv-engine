@@ -1245,6 +1245,8 @@ pub(crate) struct JsonDecoder {
     text: NonString,
     /// The record being read holds a string that cannot be decoded.
     undecoded: bool,
+    /// Set when a field outside the table schema fails the read.
+    unknown: Option<super::unknown::UnknownFields>,
     /// What a malformed record held before its syntax error.
     cut: Option<JVal>,
     /// Reads the lines before a split that starts after byte 0, to count
@@ -1337,6 +1339,9 @@ impl JsonDecoder {
                 )
             });
         let compact = opts.charset_named || !opts.exact_strings;
+        let unknown = (o.unknown_fields_error())
+            .then(|| super::unknown::UnknownFields::new(req, &opts))
+            .transpose()?;
         Ok(Self {
             syntax: Syntax::from(&opts),
             o: opts,
@@ -1349,6 +1354,7 @@ impl JsonDecoder {
             prefix,
             row_no: 0,
             undecoded: false,
+            unknown,
             cut: None,
             text: if compact {
                 NonString::Compact
@@ -1533,6 +1539,9 @@ impl JsonDecoder {
             self.raise_before_cut(text)?;
             return self.malformed(raw, None);
         };
+        if let Some(unknown) = self.unknown.as_ref().filter(|_| !self.undecoded) {
+            unknown.check(top)?;
+        }
         match top {
             Top::Object(o) => {
                 let Some((vals, bad)) = self.row(&o.fields, text)? else {

@@ -122,6 +122,15 @@ impl FileStore for MemStore {
             .and_then(|f| f.get(path).map(|v| v.2));
         ready(Ok(value.unwrap_or(-1).to_string().into_bytes())).boxed()
     }
+    fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<Option<FileEntry>>> {
+        let found = self.files.lock().ok().and_then(|f| f.get(path).copied());
+        ready(Ok(found.map(|(size, modified_ms, _)| FileEntry {
+            path: path.to_owned(),
+            size,
+            modified_ms,
+        })))
+        .boxed()
+    }
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<()>> {
         if let Ok(mut f) = self.files.lock() {
             f.remove(path);

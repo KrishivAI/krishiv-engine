@@ -237,7 +237,7 @@ fn safe_header(tokens: &[Token], null_value: &str) -> Vec<String> {
 }
 
 /// The column names: the header's (made safe), else `_c0`, `_c1`...
-fn column_names(o: &CsvOptions, first: &[Token]) -> Vec<String> {
+pub(super) fn column_names(o: &CsvOptions, first: &[Token]) -> Vec<String> {
     if o.header {
         safe_header(first, &o.null_value)
     } else {
@@ -632,11 +632,69 @@ fn sampling_ratio(o: &FormatOptions) -> FormatResult<f64> {
 }
 
 /// The schema of CSV `files`.
+///
+/// With [`FormatOptions::with_columns_by_header`] and a header, each file's
+/// columns are typed on their own and joined by name, a new name at the end.
+/// The types join before a column without a value becomes a string, so a file
+/// that leaves a column empty does not change its type.
 pub(crate) fn infer<'a>(
     io: &'a IoContext,
     files: &'a [FileRef],
     o: &'a FormatOptions,
 ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
+    Box::pin(async move {
+        let by_name = o.columns_by_header() && CsvOptions::new(o, false)?.header;
+        let columns = if by_name {
+            let mut merged = Columns::default();
+            // One group at a time, so that a long listing does not hold a future per file.
+            for group in files.chunks(FILES_AT_ONCE) {
+                let each: Vec<_> = group
+                    .iter()
+                    .map(|file| columns(io, std::slice::from_ref(file), o))
+                    .collect();
+                for file in futures::future::try_join_all(each).await? {
+                    merged.join(file);
+                }
+            }
+            merged
+        } else {
+            columns(io, files, o).await?
+        };
+        let fields: Vec<Field> = columns
+            .0
+            .iter()
+            .map(|(n, t)| Field::new(n, arrow_type(*t), true))
+            .collect();
+        Ok(Arc::new(Schema::new(fields)))
+    })
+}
+
+/// The files whose columns are inferred at once when they join by name.
+const FILES_AT_ONCE: usize = 8;
+
+/// Inferred columns in order: name and type.
+#[derive(Default)]
+struct Columns(Vec<(String, T)>);
+
+impl Columns {
+    /// Adds the columns of another file, matched by their exact names.
+    fn join(&mut self, file: Self) {
+        for (name, t) in file.0 {
+            match self.0.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, old)) => *old = compatible(*old, t),
+                None => self.0.push((name, t)),
+            }
+        }
+    }
+}
+
+/// The columns of `files` as one table by position, named by the first line;
+/// none when there is no line.
+fn columns<'a>(
+    io: &'a IoContext,
+    files: &'a [FileRef],
+    o: &'a FormatOptions,
+) -> BoxFuture<'a, FormatResult<Columns>> {
     Box::pin(async move {
         let opts = CsvOptions::new(o, false)?;
         for f in files {
@@ -728,7 +786,7 @@ pub(crate) fn infer<'a>(
                 }
             }
             let Some(first_line) = first.clone() else {
-                return Ok(Arc::new(Schema::empty()));
+                return Ok(Columns::default());
             };
             let tokens = tokenize(&first_line).unwrap_or_default();
             names = column_names(&opts, &tokens);
@@ -778,14 +836,6 @@ pub(crate) fn infer<'a>(
                 types = merged;
             }
         }
-        if first.is_none() {
-            return Ok(Arc::new(Schema::empty()));
-        }
-        let fields: Vec<Field> = names
-            .iter()
-            .zip(&types)
-            .map(|(n, t)| Field::new(n, arrow_type(*t), true))
-            .collect();
-        Ok(Arc::new(Schema::new(fields)))
+        Ok(Columns(names.into_iter().zip(types).collect()))
     })
 }

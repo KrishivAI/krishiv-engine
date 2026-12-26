@@ -250,7 +250,7 @@ fn slice<'a>(bytes: &'a [u8], range: &std::ops::Range<u64>) -> &'a [u8] {
 }
 
 /// Runs a decoder over `bytes` for `split`.
-fn read_split(
+pub(super) fn read_split(
     bytes: &[u8],
     o: &FormatOptions,
     req: &ScanRequest,
