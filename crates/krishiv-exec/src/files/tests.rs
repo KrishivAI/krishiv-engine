@@ -433,3 +433,68 @@ fn merge_schema_reads_the_option_then_the_session_conf() {
             .unwrap()
     );
 }
+
+/// vortex-spark merges unless `vortex.mergeSchema` says no, and does not read `mergeSchema` or a conf.
+#[test]
+fn vortex_merges_schemas_unless_its_own_option_says_no() {
+    let mut session = Config::new();
+    session
+        .set("spark.sql.vortex.mergeSchema", "false")
+        .unwrap();
+    let reads = reads_with(session);
+    let own = |v: &str| {
+        BTreeMap::from([(
+            "VORTEX.MERGESCHEMA".to_owned(),
+            OptionValue::Plain(v.to_owned()),
+        )])
+    };
+    assert!(reads.merges_schemas("vortex", &BTreeMap::new()).unwrap());
+    assert!(
+        reads
+            .merges_schemas("vortex", &merge_option("false"))
+            .unwrap()
+    );
+    assert!(!reads.merges_schemas("vortex", &own("FALSE")).unwrap());
+    let refused = reads.merges_schemas("vortex", &own("maybe")).unwrap_err();
+    assert!(refused.to_string().contains("vortex.mergeSchema"));
+}
+
+#[test]
+fn vortex_schemas_merge_by_exact_name_and_one_type() {
+    use arrow_schema::DataType as Arrow;
+    let of = |columns: &[(&str, Arrow)]| -> SchemaRef {
+        let fields = columns
+            .iter()
+            .map(|(n, t)| arrow_schema::Field::new(*n, t.clone(), true));
+        Arc::new(arrow_schema::Schema::new(fields.collect::<Vec<_>>()))
+    };
+    let one = |t: Arrow| of(&[("c", t)]);
+    let structs = |name: &str| {
+        let field = arrow_schema::Field::new(name, Arrow::Int32, true);
+        one(Arrow::Struct(vec![field].into()))
+    };
+    let merged = merge_file_schemas(
+        "vortex",
+        &of(&[("id", Arrow::Int32), ("l", Arrow::Utf8)]),
+        &of(&[
+            ("r", Arrow::Utf8),
+            ("ID", Arrow::Int32),
+            ("id", Arrow::Int32),
+        ]),
+        false,
+    )
+    .unwrap();
+    let names: Vec<_> = merged.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["id", "l", "r", "ID"]);
+    let twice = no_duplicate_columns(&merged, false).unwrap_err();
+    assert_eq!(twice.error_class().name(), "COLUMN_ALREADY_EXISTS");
+    no_duplicate_columns(&merged, true).unwrap();
+    for (a, b) in [
+        (one(Arrow::Int32), one(Arrow::Int64)),
+        (one(Arrow::Decimal64(3, 2)), one(Arrow::Decimal64(7, 2))),
+        (structs("a"), structs("b")),
+    ] {
+        let refused = merge_file_schemas("vortex", &a, &b, false).unwrap_err();
+        assert_eq!(refused.error_class().name(), "CANNOT_MERGE_SCHEMAS");
+    }
+}

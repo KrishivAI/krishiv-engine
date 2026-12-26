@@ -298,6 +298,10 @@ pub struct Capabilities {
     /// it. The row index is then positional: its value doesn't depend on
     /// how much of the file was read before, so a split may be cut finer.
     pub random_access: Option<Granularity>,
+    /// Whether an `INT` column reads as `DATE` and the other way round (days
+    /// since 1970), and a timestamp as `BIGINT` (its microseconds). Vortex
+    /// reads them so in Spark, Parquet does not.
+    pub dates_as_numbers: bool,
     /// Which file suffixes name a codec, for [`Splittable::ByCodec`].
     pub(crate) suffixes: CompressionSuffixes,
 }
@@ -330,6 +334,7 @@ impl Capabilities {
             variant_requests: false,
             fixed_schema: false,
             random_access: None,
+            dates_as_numbers: false,
             suffixes: CompressionSuffixes::default(),
         }
     }

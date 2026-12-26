@@ -3,6 +3,38 @@
 
 use super::*;
 
+/// Refuses to `save` rows without columns, or with a struct column without fields at any depth of structs, in
+/// any file format (Spark 4.2.0 and 4.3.0 runs; an empty struct in an array or a map is not looked for).
+///
+/// # Errors
+/// `EMPTY_SCHEMA_NOT_SUPPORTED_FOR_DATASOURCE`.
+pub(super) fn check_not_empty(format: &str, types: &[DataType]) -> Result<(), KrishivError> {
+    fn is_empty_struct(t: &DataType) -> bool {
+        matches!(t, DataType::Struct(s) if s.fields().is_empty()
+            || s.fields().iter().any(|f| is_empty_struct(f.data_type())))
+    }
+    if !types.is_empty() && !types.iter().any(is_empty_struct) {
+        return Ok(());
+    }
+    let format = match format {
+        "parquet" => "Parquet",
+        "orc" => "ORC",
+        "json" => "JSON",
+        "csv" => "CSV",
+        "text" => "Text",
+        "xml" => "XML",
+        "avro" => "Avro",
+        "vortex" => "Vortex",
+        other => other,
+    };
+    Err(
+        krishiv_common::error::EmptySchemaNotSupportedForDatasource {
+            format: format.to_owned(),
+        }
+        .into(),
+    )
+}
+
 /// Whether the write overwrites dynamically: the `partitionOverwriteMode`
 /// write option (any case), else `spark.sql.sources.partitionOverwriteMode`,
 /// is `DYNAMIC`.

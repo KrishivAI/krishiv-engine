@@ -1,0 +1,22 @@
+name: Set up the Vortex build
+description: >-
+  Installs a C++ compiler and libclang on a Linux runner. Builds with krishiv-format-vortex's `vortex` feature need
+  them: Vortex's `vortex-io` depends on `custom-labels` on Linux, whose build script compiles C++17 and runs bindgen
+  (libclang). Default builds leave the feature off and need neither (owner 2026-12-17, option B).
+runs:
+  using: composite
+  steps:
+    - name: Install g++ and libclang-dev
+      shell: bash
+      run: |
+        set -euo pipefail
+        [ "$RUNNER_OS" = Linux ] || { echo "not Linux: custom-labels is Linux-only"; exit 0; }
+        for attempt in 1 2 3; do
+          if sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends g++ libclang-dev; then
+            break
+          fi
+          [ "$attempt" = 3 ] && exit 1
+          sleep $((attempt * 10))
+        done
+        c++ --version | head -1
+        ls /usr/lib/llvm-*/lib/libclang.so* | head -3

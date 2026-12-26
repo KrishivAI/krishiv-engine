@@ -9,6 +9,16 @@ pub const SPDX_TAG: &str = "SPDX-License-Identifier: Apache-2.0";
 /// crate's `object_store` feature is banned, so these adapters cannot exist).
 pub const BANNED_IDENTS: &[&str] = &["ParquetObjectReader", "ParquetObjectWriter"];
 
+/// Vortex calls that must not appear in the source (design `0.4-vortex-V1.md`
+/// D5, D6): a runtime of Vortex's own, its own object store adapters, files
+/// outside the pinned edition, and unknown encodings read as opaque data.
+pub const BANNED_VORTEX: &[&str] = &[
+    "vortex_io::object_store",
+    "with_tokio",
+    "disable_editions",
+    "allow_unknown",
+];
+
 fn code_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().filter(|l| !l.trim_start().starts_with('#'))
 }
@@ -349,6 +359,44 @@ pub fn unjustified_admin_arms(text: &str) -> Vec<usize> {
     out
 }
 
+/// `jiff`'s global zone database: it prefers the host's tzdata as soon as
+/// any crate in the build turns on `jiff`'s `tzdb-zoneinfo` (Vortex does, by
+/// its default features), so zone results would depend on the host (ADR
+/// 0028). Zone names resolve through `TimeZoneDatabase::bundled()`
+/// (`krishiv_kernels::datetime::bundled_db`). `Zone::get(` also matches
+/// `TimeZone::get(` and an alias of it. The rest are the jiff 1.1.1 calls
+/// that read the global database or the host's zone (`in_tz` on
+/// timestamps, civil and zoned values; the zoned parsers of `fmt::temporal`
+/// and `fmt::rfc2822`; `BrokenDownTime::to_zoned_datetime()` without a
+/// zone; `ZonedDateTime::now`; the system zone). `to_zoned_datetime(tz)`
+/// with a zone reads no database and is allowed.
+pub const GLOBAL_TZ_LOOKUPS: &[&str] = &[
+    "Zone::get(",
+    "tz::db()",
+    ".in_tz(",
+    "parse_zoned_datetime(",
+    "parse::<ZonedDateTime>",
+    "parse::<jiff::ZonedDateTime>",
+    "to_zoned_datetime()",
+    "ZonedDateTime::now(",
+    "TimeZone::system(",
+    "TimeZone::try_system(",
+];
+
+/// Uses of `jiff`'s global zone database in `text`, as `(line, pattern)`.
+#[must_use]
+pub fn global_tz_lookups_in(text: &str) -> Vec<(usize, &'static str)> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        for pattern in GLOBAL_TZ_LOOKUPS {
+            if line.contains(pattern) {
+                out.push((n + 1, *pattern));
+            }
+        }
+    }
+    out
+}
+
 /// Banned identifiers found in `text` as `(line number, identifier)`.
 #[must_use]
 pub fn banned_idents_in(text: &str) -> Vec<(usize, &'static str)> {
@@ -357,6 +405,24 @@ pub fn banned_idents_in(text: &str) -> Vec<(usize, &'static str)> {
         for ident in BANNED_IDENTS {
             if line.contains(ident) {
                 out.push((n + 1, *ident));
+            }
+        }
+    }
+    out
+}
+
+/// Banned Vortex calls in a file that names a Vortex crate, as
+/// `(line number, call)`. Other crates may have a `with_tokio` of their own.
+#[must_use]
+pub fn banned_vortex_in(text: &str) -> Vec<(usize, &'static str)> {
+    if !text.contains("vortex") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        for call in BANNED_VORTEX {
+            if line.contains(call) {
+                out.push((n + 1, *call));
             }
         }
     }

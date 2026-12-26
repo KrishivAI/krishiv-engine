@@ -354,6 +354,16 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
                 "{rel}:{line}: `{ident}` is banned (parquet's object_store feature is off; ADR 0028)"
             ));
         }
+        for (line, call) in lint::banned_vortex_in(&text) {
+            hits.push(format!(
+                "{rel}:{line}: `{call}` is banned: Vortex runs on the scan's own executor, reads through `IoContext`, and refuses unknown encodings (design 0.4-vortex-V1, D5 and D6)"
+            ));
+        }
+        for (line, pattern) in lint::global_tz_lookups_in(&text) {
+            hits.push(format!(
+                "{rel}:{line}: `{pattern}` reads jiff's global zone database, which can be the host's: use `krishiv_kernels::datetime::bundled_db` (ADR 0028)"
+            ));
+        }
         for (line, ident) in lint::confined_idents_in(&rel, &text) {
             hits.push(format!(
                 "{rel}:{line}: `{ident}` is for the SQL token redactor only (ADR 0038): use `krishiv_sql::redact_sql`"

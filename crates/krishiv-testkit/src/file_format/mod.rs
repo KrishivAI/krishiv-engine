@@ -785,10 +785,12 @@ pub fn pruning_soundness(fx: &dyn FormatFixture) -> SuiteResult {
             }
         }
     }
-    // Not vacuous: statistics pruned some units (footerless formats
-    // store none and skip this).
+    // Not vacuous: statistics pruned some units. A format that declares no
+    // statistics has nothing to prune with; the soundness above still holds
+    // for it.
+    let prunes = !fx.footerless() && fx.format().capabilities(&env.options(fx, &[])?).statistics;
     ensure!(
-        fx.footerless() || returned_rows < 150 * input.num_rows(),
+        !prunes || returned_rows < 150 * input.num_rows(),
         "no predicate pruned anything"
     );
     nan_behind_float_bounds(&env, fx)

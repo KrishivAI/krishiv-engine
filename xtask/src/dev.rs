@@ -491,11 +491,110 @@ fn host_checks(root: &Path, checks: &mut Vec<Check>) {
     }
 }
 
+/// Whether `name` is a libclang shared library as `clang-sys` (bindgen's
+/// loader) accepts one on Linux: `libclang.so`, `libclang.so.N`,
+/// `libclang-N.so` or `libclang-N.so.M`; never `libclang-cpp`.
+#[must_use]
+pub fn is_libclang_file(name: &str) -> bool {
+    if name == "libclang.so" || name.starts_with("libclang.so.") {
+        return true;
+    }
+    name.strip_prefix("libclang-").is_some_and(|rest| {
+        !rest.starts_with("cpp") && (rest.ends_with(".so") || rest.contains(".so."))
+    })
+}
+
+/// The first libclang under `dir` and up to `depth` directory levels below.
+fn libclang_under(dir: &Path, depth: u32) -> Option<PathBuf> {
+    let entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().collect();
+    if let Some(e) = entries
+        .iter()
+        .find(|e| e.file_name().to_str().is_some_and(is_libclang_file))
+    {
+        return Some(e.path());
+    }
+    if depth == 0 {
+        return None;
+    }
+    entries
+        .iter()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .find_map(|e| libclang_under(&e.path(), depth - 1))
+}
+
+/// What `LIBCLANG_PATH` names: a libclang file, or a directory holding one.
+fn libclang_at(path: PathBuf) -> Option<PathBuf> {
+    if path.is_file() {
+        let named = path.file_name().and_then(|n| n.to_str());
+        return named.is_some_and(is_libclang_file).then_some(path);
+    }
+    libclang_under(&path, 0)
+}
+
+/// libclang where `clang-sys` looks for it on Linux: `LIBCLANG_PATH`, then
+/// `llvm-config --libdir`, then `/usr/lib*` and `/usr/local/lib*` and two
+/// levels below them.
+fn find_libclang(root: &Path) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("LIBCLANG_PATH").map(PathBuf::from) {
+        return libclang_at(p);
+    }
+    if let Some(dir) = probe("llvm-config", &["--libdir"], root)
+        && let Some(found) = libclang_under(Path::new(dir.trim()), 0)
+    {
+        return Some(found);
+    }
+    ["/usr", "/usr/local"].iter().find_map(|base| {
+        let mut libs: Vec<PathBuf> = std::fs::read_dir(base)
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("lib")))
+            .map(|e| e.path())
+            .collect();
+        libs.sort();
+        libs.iter().find_map(|d| libclang_under(d, 2))
+    })
+}
+
+/// Linux builds with `krishiv-format-vortex`'s `vortex` feature (off by
+/// default; `--all-features`) compile `custom-labels` through Vortex's
+/// `vortex-io`: its build script needs a C++17 compiler and runs bindgen,
+/// which loads libclang. Default builds need neither, so a miss is a warning.
+fn native_build_checks(root: &Path, checks: &mut Vec<Check>) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".to_owned());
+    match probe(&cxx, &["--version"], root) {
+        Some(v) => checks.push(Check::ok(
+            "C++ compiler",
+            v.lines().next().unwrap_or_default().to_owned(),
+        )),
+        None => checks.push(Check::missing(
+            "C++ compiler",
+            Status::Warn,
+            format!("`{cxx}` not found; needed only for the `vortex` feature (custom-labels compiles C++17)"),
+            "install a C++ compiler (for example: sudo apt install g++), or set CXX",
+            None,
+        )),
+    }
+    match find_libclang(root) {
+        Some(p) => checks.push(Check::ok("libclang", p.display().to_string())),
+        None => checks.push(Check::missing(
+            "libclang",
+            Status::Warn,
+            "not found; needed only for the `vortex` feature (bindgen in custom-labels loads it)",
+            "install it (for example: sudo apt install libclang-dev), or set LIBCLANG_PATH to its directory",
+            None,
+        )),
+    }
+}
+
 /// Runs every doctor check against the workspace at `root`.
 #[must_use]
 pub fn run_checks(root: &Path) -> Vec<Check> {
     let mut checks = Vec::new();
     host_checks(root, &mut checks);
+    native_build_checks(root, &mut checks);
     toolchain_checks(root, &mut checks);
     python_checks(root, &mut checks);
     checks
@@ -624,6 +723,43 @@ mod tests {
         assert!(!has_toolchain(l, "1.9"));
         assert!(!has_toolchain(l, "1.99.2"));
         assert!(has_toolchain("1.97.0-x86_64-unknown-linux-gnu\n", "1.97"));
+    }
+
+    #[test]
+    fn libclang_file_names() {
+        for ok in [
+            "libclang.so",
+            "libclang.so.1",
+            "libclang-18.so.18",
+            "libclang-21.so",
+            "libclang-17.so.17.0.6",
+        ] {
+            assert!(is_libclang_file(ok), "{ok}");
+        }
+        for no in [
+            "libclang-cpp.so.18.1",
+            "libclang.a",
+            "libclangBasic.a",
+            "libclang-18.a",
+            "clang",
+        ] {
+            assert!(!is_libclang_file(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn libclang_path_naming_a_file_must_name_libclang() {
+        let dir = std::env::temp_dir().join(format!("krishiv-libclang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cpp = dir.join("libclang-cpp.so.18.1");
+        std::fs::write(&cpp, "").unwrap();
+        assert_eq!(libclang_at(cpp), None);
+        assert_eq!(libclang_at(dir.clone()), None);
+        let c = dir.join("libclang.so");
+        std::fs::write(&c, "").unwrap();
+        assert_eq!(libclang_at(c.clone()), Some(c.clone()));
+        assert_eq!(libclang_at(dir.clone()), Some(c));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

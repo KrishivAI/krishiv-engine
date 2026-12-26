@@ -8,6 +8,7 @@ krishiv-udf-sandbox
 krishiv-memory
 krishiv-store
 krishiv-io
+krishiv-format-vortex
 krishiv-functions
 krishiv-plan
 krishiv-optimizer

@@ -1,0 +1,458 @@
+{
+ "spark": "4.3.0",
+ "steps": {
+  "write": {
+   "files": [
+    "a/_SUCCESS",
+    "a/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "write_again": {
+   "exception": "AnalysisException",
+   "condition": "PATH_ALREADY_EXISTS",
+   "message": "[PATH_ALREADY_EXISTS] Path file:ROOT/a already exists. Set mode as \"overwrite\" to overwrite the existing path. SQLSTATE: 42K04",
+   "files": [
+    "a/_SUCCESS",
+    "a/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "write_ignore": {
+   "files": [
+    "a/_SUCCESS",
+    "a/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "write_append": {
+   "files": [
+    "a/_SUCCESS",
+    "a/part-00000-UUID-c000.vortex",
+    "a/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "read_appended": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\"}",
+    "{\"id\": 0, \"name\": \"n0\"}",
+    "{\"id\": 1, \"name\": \"n1\"}",
+    "{\"id\": 1, \"name\": \"n1\"}",
+    "{\"id\": 2, \"name\": \"n2\"}",
+    "{\"id\": 2, \"name\": \"n2\"}",
+    "{\"id\": 3, \"name\": \"n3\"}",
+    "{\"id\": 3, \"name\": \"n3\"}"
+   ]
+  },
+  "write_overwrite": {
+   "files": [
+    "a/_SUCCESS",
+    "a/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "read_overwritten": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\"}"
+   ]
+  },
+  "read_upper_case_name": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\"}"
+   ]
+  },
+  "write_append_new": {
+   "files": [
+    "new_append/_SUCCESS",
+    "new_append/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "write_ignore_new": {
+   "files": [
+    "new_ignore/_SUCCESS",
+    "new_ignore/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "write_append_other_schema": {
+   "files": [
+    "a/_SUCCESS",
+    "a/part-00000-UUID-c000.vortex",
+    "a/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "read_other_schema": {
+   "schema": "struct<id:bigint,name:string,p:bigint>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\", \"p\": 0}",
+    "{\"id\": 0, \"name\": \"n0\", \"p\": null}",
+    "{\"id\": 1, \"name\": \"n1\", \"p\": 1}",
+    "{\"id\": 2, \"name\": \"n2\", \"p\": 0}",
+    "{\"id\": 3, \"name\": \"n3\", \"p\": 1}"
+   ]
+  },
+  "read_merged": {
+   "schema": "struct<id:int,l:string,r:string>",
+   "rows": [
+    "{\"id\": 1, \"l\": \"l\", \"r\": null}",
+    "{\"id\": 2, \"l\": null, \"r\": \"r\"}"
+   ]
+  },
+  "read_merged_reversed": {
+   "schema": "struct<id:int,r:string,l:string>",
+   "rows": [
+    "{\"id\": 1, \"r\": null, \"l\": \"l\"}",
+    "{\"id\": 2, \"r\": \"r\", \"l\": null}"
+   ]
+  },
+  "read_merged_int_bigint": {
+   "exception": "IllegalArgumentException",
+   "condition": null,
+   "message": "Cannot merge the schema of file:ROOT/merge_left_wide/1.vortex with the schemas of the files before it: field id is int in one file and bigint in another. Set the vortex.mergeSchema option to false to read the dataset with one file's schema."
+  },
+  "read_merged_bigint_int": {
+   "exception": "IllegalArgumentException",
+   "condition": null,
+   "message": "Cannot merge the schema of file:ROOT/merge_wide_left/1.vortex with the schemas of the files before it: field id is bigint in one file and int in another. Set the vortex.mergeSchema option to false to read the dataset with one file's schema."
+  },
+  "read_merged_int_string": {
+   "exception": "IllegalArgumentException",
+   "condition": null,
+   "message": "Cannot merge the schema of file:ROOT/merge_left_other/1.vortex with the schemas of the files before it: field id is int in one file and string in another. Set the vortex.mergeSchema option to false to read the dataset with one file's schema."
+  },
+  "read_merged_case": {
+   "exception": "AnalysisException",
+   "condition": "COLUMN_ALREADY_EXISTS",
+   "message": "[COLUMN_ALREADY_EXISTS] The column `id` already exists. Choose another name or rename the existing column. SQLSTATE: 42711"
+  },
+  "read_merged_case_sensitive": {
+   "schema": "struct<id:int,l:string,ID:int>",
+   "rows": [
+    "{\"id\": 1, \"l\": \"l\", \"ID\": null}",
+    "{\"id\": null, \"l\": null, \"ID\": 4}"
+   ]
+  },
+  "read_merged_decimals": {
+   "exception": "IllegalArgumentException",
+   "condition": null,
+   "message": "Cannot merge the schema of file:ROOT/merge_dec5_dec7/1.vortex with the schemas of the files before it: field d is decimal(3,2) in one file and decimal(7,2) in another. Set the vortex.mergeSchema option to false to read the dataset with one file's schema."
+  },
+  "read_merged_structs": {
+   "exception": "IllegalArgumentException",
+   "condition": null,
+   "message": "Cannot merge the schema of file:ROOT/merge_sa_sb/1.vortex with the schemas of the files before it: nested field s holds struct<a:int> in one file and struct<b:int> in another, and a struct that gained or lost a field cannot be merged. Set the vortex.mergeSchema option to false to read the dataset with one file's schema."
+  },
+  "read_merged_arrays": {
+   "exception": "IllegalArgumentException",
+   "condition": null,
+   "message": "Cannot merge the schema of file:ROOT/merge_ai_al/1.vortex with the schemas of the files before it: field a is int in one file and bigint in another. Set the vortex.mergeSchema option to false to read the dataset with one file's schema."
+  },
+  "read_not_merged_other_type": {
+   "schema": "struct<id:int,l:string>",
+   "exception": "Py4JJavaError",
+   "condition": null,
+   "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file://ROOT/merge_left_wide/1.vortex.  SQLSTATE: KD001"
+  },
+  "read_declared_schema_merge": {
+   "schema": "struct<id:bigint>",
+   "exception": "Py4JJavaError",
+   "condition": null,
+   "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file://ROOT/merge_left_wide/0.vortex.  SQLSTATE: KD001"
+  },
+  "sql_create_interval": {
+   "exception": "AnalysisException",
+   "condition": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+   "message": "[UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE] The Vortex datasource doesn't support the column `i` of the type \"INTERVAL\". SQLSTATE: 0A000"
+  },
+  "sql_create_day_interval": {
+   "exception": "AnalysisException",
+   "condition": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+   "message": "[UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE] The Vortex datasource doesn't support the column `i` of the type \"INTERVAL DAY\". SQLSTATE: 0A000"
+  },
+  "sql_create_variant": {
+   "exception": "AnalysisException",
+   "condition": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+   "message": "[UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE] The Vortex datasource doesn't support the column `v` of the type \"VARIANT\". SQLSTATE: 0A000"
+  },
+  "sql_create_upper_case": {
+   "schema": "struct<>",
+   "rows": []
+  },
+  "read_not_merged": {
+   "schema": "struct<id:int,l:string>",
+   "rows": [
+    "{\"id\": 1, \"l\": \"l\"}",
+    "{\"id\": 2, \"l\": null}"
+   ]
+  },
+  "read_not_merged_reversed": {
+   "schema": "struct<id:int,r:string>",
+   "rows": [
+    "{\"id\": 1, \"r\": null}",
+    "{\"id\": 2, \"r\": \"r\"}"
+   ]
+  },
+  "read_merge_schema_option": {
+   "schema": "struct<id:int,l:string,r:string>",
+   "rows": [
+    "{\"id\": 1, \"l\": \"l\", \"r\": null}",
+    "{\"id\": 2, \"l\": null, \"r\": \"r\"}"
+   ]
+  },
+  "read_merge_option_case": {
+   "schema": "struct<id:int,l:string>",
+   "rows": [
+    "{\"id\": 1, \"l\": \"l\"}",
+    "{\"id\": 2, \"l\": null}"
+   ]
+  },
+  "read_merge_option_bad": {
+   "exception": "IllegalArgumentException",
+   "condition": null,
+   "message": "vortex.mergeSchema must be true or false, got 'maybe'"
+  },
+  "sql_merge_option": {
+   "schema": "struct<id:int,l:string>",
+   "rows": [
+    "{\"id\": 1, \"l\": \"l\"}",
+    "{\"id\": 2, \"l\": null}"
+   ]
+  },
+  "write_partitioned": {
+   "files": [
+    "part/_SUCCESS",
+    "part/p=0/part-00000-UUID.c000.vortex",
+    "part/p=1/part-00000-UUID.c000.vortex"
+   ]
+  },
+  "read_partitioned": {
+   "schema": "struct<id:bigint,name:string,p:int>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\", \"p\": 0}",
+    "{\"id\": 1, \"name\": \"n1\", \"p\": 1}",
+    "{\"id\": 2, \"name\": \"n2\", \"p\": 0}",
+    "{\"id\": 3, \"name\": \"n3\", \"p\": 1}"
+   ]
+  },
+  "read_partition_filter": {
+   "schema": "struct<id:bigint,name:string,p:int>",
+   "rows": [
+    "{\"id\": 1, \"name\": \"n1\", \"p\": 1}",
+    "{\"id\": 3, \"name\": \"n3\", \"p\": 1}"
+   ]
+  },
+  "write_empty": {
+   "files": [
+    "empty/_SUCCESS",
+    "empty/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "read_empty": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": []
+  },
+  "read_missing": {
+   "exception": "AnalysisException",
+   "condition": "PATH_NOT_FOUND",
+   "message": "[PATH_NOT_FOUND] Path does not exist: file:ROOT/missing. SQLSTATE: 42K03"
+  },
+  "read_glob": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\"}",
+    "{\"id\": 1, \"name\": \"n1\"}",
+    "{\"id\": 2, \"name\": \"n2\"}",
+    "{\"id\": 3, \"name\": \"n3\"}"
+   ]
+  },
+  "read_schema_subset": {
+   "schema": "struct<name:string>",
+   "rows": [
+    "{\"name\": \"n0\"}",
+    "{\"name\": \"n1\"}",
+    "{\"name\": \"n2\"}",
+    "{\"name\": \"n3\"}"
+   ]
+  },
+  "read_schema_extra": {
+   "schema": "struct<id:bigint,more:int>",
+   "rows": [
+    "{\"id\": 0, \"more\": null}",
+    "{\"id\": 1, \"more\": null}",
+    "{\"id\": 2, \"more\": null}",
+    "{\"id\": 3, \"more\": null}"
+   ]
+  },
+  "read_schema_other_type": {
+   "schema": "struct<id:string>",
+   "exception": "Py4JJavaError",
+   "condition": null,
+   "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file://ROOT/new_append/part-00000-UUID-c000.vortex.  SQLSTATE: KD001"
+  },
+  "read_unknown_option": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\"}",
+    "{\"id\": 1, \"name\": \"n1\"}",
+    "{\"id\": 2, \"name\": \"n2\"}",
+    "{\"id\": 3, \"name\": \"n3\"}"
+   ]
+  },
+  "write_unknown_option": {
+   "files": [
+    "opt/_SUCCESS",
+    "opt/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "read_metadata_column": {
+   "exception": "AnalysisException",
+   "condition": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "message": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `_metadata`.`file_name` cannot be resolved. Did you mean one of the following? [`name`, `id`]. SQLSTATE: 42703; line 1 pos 0;\n'Project ['_metadata.file_name]\n+- RelationV2[id#168L, name#169] vortex file:ROOT/new_append\n"
+  },
+  "sql_path": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\"}",
+    "{\"id\": 1, \"name\": \"n1\"}",
+    "{\"id\": 2, \"name\": \"n2\"}",
+    "{\"id\": 3, \"name\": \"n3\"}"
+   ]
+  },
+  "sql_view": {
+   "schema": "struct<>",
+   "rows": []
+  },
+  "sql_view_read": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\"}",
+    "{\"id\": 1, \"name\": \"n1\"}",
+    "{\"id\": 2, \"name\": \"n2\"}",
+    "{\"id\": 3, \"name\": \"n3\"}"
+   ]
+  },
+  "sql_create": {
+   "schema": "struct<>",
+   "rows": [],
+   "files": []
+  },
+  "sql_insert": {
+   "schema": "struct<>",
+   "rows": [],
+   "files": [
+    "wh/t/_SUCCESS",
+    "wh/t/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "sql_select": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 1, \"name\": \"x\"}",
+    "{\"id\": 2, \"name\": null}"
+   ]
+  },
+  "sql_insert_overwrite": {
+   "schema": "struct<>",
+   "rows": [],
+   "files": [
+    "wh/t/_SUCCESS",
+    "wh/t/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "sql_select_overwritten": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 3, \"name\": \"y\"}"
+   ]
+  },
+  "sql_ctas": {
+   "schema": "struct<>",
+   "rows": [],
+   "files": [
+    "wh/c/_SUCCESS",
+    "wh/c/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "sql_ctas_select": {
+   "schema": "struct<id:bigint,d:bigint>",
+   "rows": [
+    "{\"id\": 0, \"d\": 0}",
+    "{\"id\": 1, \"d\": 2}",
+    "{\"id\": 2, \"d\": 4}"
+   ]
+  },
+  "sql_ctas_part": {
+   "schema": "struct<>",
+   "rows": [],
+   "files": [
+    "wh/cp/_SUCCESS",
+    "wh/cp/p=0/part-00000-UUID.c000.vortex",
+    "wh/cp/p=1/part-00000-UUID.c000.vortex"
+   ]
+  },
+  "sql_ctas_part_select": {
+   "schema": "struct<id:bigint,p:bigint>",
+   "rows": [
+    "{\"id\": 0, \"p\": 0}",
+    "{\"id\": 1, \"p\": 1}",
+    "{\"id\": 2, \"p\": 0}"
+   ]
+  },
+  "sql_location": {
+   "schema": "struct<>",
+   "rows": []
+  },
+  "sql_location_select": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\"}",
+    "{\"id\": 1, \"name\": \"n1\"}",
+    "{\"id\": 2, \"name\": \"n2\"}",
+    "{\"id\": 3, \"name\": \"n3\"}"
+   ]
+  },
+  "save_as_table": {
+   "files": [
+    "wh/s/_SUCCESS",
+    "wh/s/part-00000-UUID-c000.vortex"
+   ]
+  },
+  "save_as_table_select": {
+   "schema": "struct<id:bigint,name:string>",
+   "rows": [
+    "{\"id\": 0, \"name\": \"n0\"}",
+    "{\"id\": 1, \"name\": \"n1\"}",
+    "{\"id\": 2, \"name\": \"n2\"}",
+    "{\"id\": 3, \"name\": \"n3\"}"
+   ]
+  },
+  "write_interval": {
+   "exception": "AnalysisException",
+   "condition": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+   "message": "[UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE] The Vortex datasource doesn't support the column `i` of the type \"INTERVAL DAY\". SQLSTATE: 0A000",
+   "files": []
+  },
+  "write_variant": {
+   "exception": "AnalysisException",
+   "condition": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+   "message": "[UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE] The Vortex datasource doesn't support the column `v` of the type \"VARIANT\". SQLSTATE: 0A000",
+   "files": []
+  },
+  "write_void": {
+   "exception": "AnalysisException",
+   "condition": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+   "message": "[UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE] The Vortex datasource doesn't support the column `n` of the type \"VOID\". SQLSTATE: 0A000",
+   "files": []
+  },
+  "write_duplicate_columns": {
+   "exception": "AnalysisException",
+   "condition": "COLUMN_ALREADY_EXISTS",
+   "message": "[COLUMN_ALREADY_EXISTS] The column `a` already exists. Choose another name or rename the existing column. SQLSTATE: 42711",
+   "files": []
+  },
+  "write_no_columns": {
+   "exception": "AnalysisException",
+   "condition": "EMPTY_SCHEMA_NOT_SUPPORTED_FOR_DATASOURCE",
+   "message": "[EMPTY_SCHEMA_NOT_SUPPORTED_FOR_DATASOURCE] The Vortex datasource does not support writing empty or nested empty schemas. Please make sure the data schema has at least one or more column(s). SQLSTATE: 0A000",
+   "files": []
+  }
+ }
+}

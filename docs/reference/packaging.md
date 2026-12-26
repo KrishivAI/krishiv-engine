@@ -10,6 +10,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Feature | Python wheel (`pip install krishiv`) | Free-threaded wheel (cp314t) | CLI release binaries (install.sh, GitHub releases) | Container image | `cargo install krishiv-cli` | `krishiv` crate (default features) | `krishiv` crate (`full`) | npm addon (`npm install krishiv`) |
 |---|---|---|---|---|---|---|---|---|
 | Delta Lake tables (read, write, DML, MERGE) | yes | yes | yes | yes | no | no | yes | yes |
+| Vortex files (read and write) | no | no | no | no | no | no | no | no |
 | Iceberg tables through declared `iceberg-rest` catalogs | yes | yes | yes | yes | no | no | yes | no |
 | Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg) | yes | yes | yes | yes | no | no | no | no |
 | Unity Catalog | yes | yes | yes | yes | no | no | yes | no |
@@ -34,6 +35,16 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 - `cargo install krishiv-cli`: the CLI's default features have no `delta`; `cargo install krishiv-cli --features delta`.
 - `krishiv` crate (default features): opt-in feature `delta`.
+
+### Vortex files (read and write)
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang.
+- CLI release binaries (install.sh, GitHub releases): `vortex` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang).
+- Container image: `vortex` is not in the image's `KRISHIV_FEATURES` yet.
+- `cargo install krishiv-cli`: the CLI's default features have no `vortex`; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang).
+- `krishiv` crate (default features): opt-in feature `vortex`.
+- `krishiv` crate (`full`): `full` does not include `vortex`, which on Linux needs a C++17 compiler and libclang; enable it by name.
+- npm addon (`npm install krishiv`): the addon does not enable `vortex` yet.
 
 ### Iceberg tables through declared `iceberg-rest` catalogs
 
