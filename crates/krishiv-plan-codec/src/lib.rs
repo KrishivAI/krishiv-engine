@@ -78,6 +78,7 @@ mod decode_udt;
 mod decode_variant;
 mod encode;
 mod encode_filter;
+mod encode_mode;
 mod encode_sketch;
 mod encode_stream;
 mod encode_units;

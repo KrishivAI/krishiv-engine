@@ -402,36 +402,49 @@ pub fn to_bytes<V: Value>(sketch: &Compact<V>) -> Vec<u8> {
     bytes
 }
 
-/// [`to_bytes`] for a sketch of `lg_nom`: below the library's smallest size (5) the sketch is built at 5, so a result
-/// of more than 16 entries is cut to the 16 smallest hashes with theta the 17th, as Java's `lgNomEntries` 4 sketch is.
-/// Entries come out in hash order (Java's are in table order).
+/// [`to_bytes`] for a set operation's result of `lg_nom`: below the library's smallest size (5) the sketch is built at
+/// 5, so a result of more than 16 entries is cut as Java's `lgNomEntries` 4 sketch is ([`to_bytes_cut`]). A larger
+/// size is the library's own cut, or none (an intersection keeps what its inputs share).
 #[must_use]
 pub fn to_bytes_at<V: Value>(sketch: &Compact<V>, lg_nom: i32) -> Vec<u8> {
-    const K: usize = 16;
-    let bytes = to_bytes(sketch);
-    if lg_nom >= 5 || sketch.num_retained() <= K {
-        return bytes;
+    if lg_nom >= 5 {
+        return to_bytes(sketch);
     }
-    let pre = usize::from(bytes.first().copied().unwrap_or(0)) * 8;
+    to_bytes_cut(sketch, 4)
+}
+
+/// [`to_bytes`] of the sketch cut to its `2^lg_nom` smallest hashes, with theta the next one, as merging it into an
+/// empty sketch of that size leaves it in Java. A sketch of no more entries is written as it is. The entries keep the
+/// table's order.
+#[must_use]
+pub fn to_bytes_cut<V: Value>(sketch: &Compact<V>, lg_nom: u8) -> Vec<u8> {
+    let bytes = to_bytes(sketch);
     let n = sketch.num_retained();
-    let Some(body) = bytes.get(pre..).filter(|b| b.len() % n == 0) else {
+    let Some(k) = 1_usize.checked_shl(u32::from(lg_nom)).filter(|k| *k < n) else {
         return bytes;
     };
-    let width = body.len() / n;
-    let mut entries: Vec<&[u8]> = body.chunks_exact(width).collect();
-    let hash = |e: &[u8]| {
-        e.get(..8)
-            .map_or(0, |h| u64::from_le_bytes(h.try_into().unwrap_or([0; 8])))
+    let pre = usize::from(bytes.first().copied().unwrap_or(0)) * 8;
+    let (Some(head), Some(body), Ok(count)) = (
+        bytes.get(..8),
+        bytes.get(pre..).filter(|b| b.len() % n == 0),
+        u32::try_from(k),
+    ) else {
+        return bytes;
     };
-    entries.sort_unstable_by_key(|e| hash(e));
-    let theta = hash(entries[K]);
-    let mut out = bytes[..8].to_vec();
-    out[0] = 3;
-    out[5] &= !0x10;
-    out.extend_from_slice(&16u32.to_le_bytes());
+    let hash = |e: &[u8]| e.first_chunk::<8>().map_or(0, |h| u64::from_le_bytes(*h));
+    let width = body.len() / n;
+    let mut hashes: Vec<u64> = body.chunks_exact(width).map(hash).collect();
+    let (_, &mut theta, _) = hashes.select_nth_unstable(k);
+    let mut out = Vec::with_capacity(24 + k * width);
+    out.extend_from_slice(head);
+    // The preamble of an estimating sketch: three longs, the entry count, an unused `p` and theta.
+    if let Some(longs) = out.first_mut() {
+        *longs = 3;
+    }
+    out.extend_from_slice(&count.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&theta.to_le_bytes());
-    for e in &entries[..K] {
+    for e in body.chunks_exact(width).filter(|e| hash(e) < theta) {
         out.extend_from_slice(e);
     }
     out

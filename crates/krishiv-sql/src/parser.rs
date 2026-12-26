@@ -191,6 +191,9 @@ pub(crate) struct Parser<'s> {
     /// The `CASE` token a simple `CASE`'s operand must read as a column,
     /// set while that operand is read again (`CASE case - 1 WHEN 0 ...`).
     case_column_at: Option<usize>,
+    /// Inside the condition of `INSERT ... REPLACE ON`, which the rows follow with nothing between:
+    /// a name before `(SELECT ...)` may be the condition's last column.
+    in_replace_on: bool,
     /// How many script statements enclose the cursor (compounds, branches and loop bodies).
     script_depth: usize,
     /// The first error Spark raises after parsing (in `AstBuilder`) that
@@ -493,6 +496,9 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         .find(|t| t.kind == TokenKind::UnclosedComment)
         .map(|t| t.span);
     toks.retain(|t| !t.kind.is_trivia() && t.kind != TokenKind::UnclosedComment);
+    if opts.spark_3_5_grammar {
+        toks = split_pipe_operators(toks);
+    }
     let parsed = parse_tokens::<R>(src, toks, opts);
     // Spark raises its post-parse (`AstBuilder`) errors only after the
     // unclosed-comment check, so that error wins over them.
@@ -504,6 +510,27 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         (Ok(_), Some(span)) => Err(error::unclosed_comment(span)),
         (Ok(parsed), None) => Ok(parsed),
     }
+}
+
+/// Each `|>` as the two symbols `|` and `>`: the Spark 3.5 lexer has no pipe operator.
+fn split_pipe_operators(toks: Vec<Token>) -> Vec<Token> {
+    let mut out = Vec::with_capacity(toks.len());
+    for t in toks {
+        if t.kind == TokenKind::Sym(Sym::PipeGt) {
+            let middle = t.span.start + 1;
+            out.push(Token {
+                kind: TokenKind::Sym(Sym::Pipe),
+                span: Span::new(t.span.start, middle),
+            });
+            out.push(Token {
+                kind: TokenKind::Sym(Sym::Gt),
+                span: Span::new(middle, t.span.end),
+            });
+        } else {
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// A failed parse, and whether Spark raises it after parsing.
@@ -1036,6 +1063,7 @@ impl<'s> Parser<'s> {
             case_part: None,
             case_memo: HashMap::new(),
             case_column_at: None,
+            in_replace_on: false,
             script_depth: 0,
             deferred: None,
             cast_types: vec![],

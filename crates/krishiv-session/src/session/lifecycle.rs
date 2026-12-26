@@ -125,6 +125,22 @@ impl Session {
         // A server runtime's catalogs are declared at startup only (design P3-T067 §2.2).
         seed.conf.static_catalogs =
             runtime.catalogs.mode() == crate::catalog_decl::DeclMode::Server;
+        let tenant = parts.principal.tenant.as_deref();
+        let visible: Vec<String> = runtime
+            .catalogs
+            .visible(tenant)
+            .map(|d| d.name.clone())
+            .collect();
+        seed.conf.start_catalog = Some(Arc::new(crate::conf::StartCatalog {
+            // As `on_runtime` chose it.
+            start: runtime
+                .catalogs
+                .default_catalog()
+                .filter(|d| visible.iter().any(|c| c.eq_ignore_ascii_case(d)))
+                .unwrap_or(crate::catalog::CATALOG)
+                .to_owned(),
+            visible,
+        }));
         let config = seed.conf.snapshot();
         let runtime_admission = runtime.admission.clone();
         let queries = Arc::new(crate::system::QueryLog::new(

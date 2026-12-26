@@ -4,6 +4,12 @@
 use super::*;
 
 impl RowTable {
+    /// [`Accumulator::takes_turns`] of any of its accumulators.
+    pub(crate) fn takes_turns(&self) -> bool {
+        let mut accs = self.parts.iter().flat_map(|p| &p.accs);
+        accs.any(Accumulator::takes_turns)
+    }
+
     /// The references of the rows at positions `range` (see [`ids`](Self::ids)), cut where their partial states
     /// pass [`STATE_BATCH_BYTES`](super::super::accumulator::STATE_BATCH_BYTES): at least one row.
     pub(crate) fn state_ids(&self, range: Range<usize>) -> Vec<u32> {

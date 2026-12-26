@@ -86,6 +86,33 @@ fn collate_expressions() {
     assert_eq!(e.error.error_class().name(), "COLLATION_INVALID_NAME");
 }
 
+/// Spark 3.5 has no pipe operator, in either spelling (Spark 3.5.9 run,
+/// `tests/fixtures/spark-3.5.9/ignored-settings-goldens.json`).
+#[test]
+fn there_is_no_pipe_operator_in_the_spark_3_5_grammar() {
+    for operator_pipe_syntax in [true, false] {
+        let v35 = ParserOptions {
+            spark_3_5_grammar: true,
+            single_character_pipe_operator: true,
+            operator_pipe_syntax,
+            ..ParserOptions::default()
+        };
+        for sql in [
+            "FROM t |> WHERE a > 1",
+            "TABLE t |> SELECT a",
+            "SELECT a FROM t | SELECT a",
+        ] {
+            let e = err(sql, &v35);
+            assert_eq!(e.error.error_class().name(), "PARSE_SYNTAX_ERROR", "{sql}");
+            assert!(e.error.to_string().contains("'|'"), "{sql}: {}", e.error);
+        }
+        // After an expression the `|` is the bitwise operator, so the `>` is the error.
+        let e = err("SELECT a FROM t WHERE a |> SELECT a", &v35);
+        assert!(e.error.to_string().contains("'>'"), "{}", e.error);
+        let _ = parse_query("SELECT 1 | 2", &v35).unwrap();
+    }
+}
+
 /// Spark 3.5 has no `collateClause`: `COLLATE` is an identifier (S2C-2; outputs of a Spark 3.5.7
 /// run in `research/qa/2026-11-26-acceptance-0.3.1-issues.md`).
 #[test]

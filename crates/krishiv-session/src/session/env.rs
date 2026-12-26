@@ -4,7 +4,7 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 24] = [
+pub(super) const PARSER_KEYS: [&str; 26] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
@@ -27,6 +27,8 @@ pub(super) const PARSER_KEYS: [&str; 24] = [
     "spark.sql.join.asofJoin.enabled",
     "spark.sql.timeTravel.atSyntax.enabled",
     "spark.sql.crossJoin.enabled",
+    "spark.sql.operatorPipeSyntaxEnabled",
+    "spark.sql.allowNamedFunctionArguments",
     "krishiv.experimental.streaming.temporalJoin.enabled",
     "krishiv.experimental.streaming.lookupJoin.enabled",
 ];
@@ -83,7 +85,9 @@ pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOp
     ParserOptions {
         spark_4_3,
         spark_4_3_grammar: spark_4_3,
+        spark_4_1_grammar: profile < SparkProfile::V4_2,
         spark_3_5_grammar: profile < SparkProfile::V4_0,
+        table_constraints: profile >= SparkProfile::V4_1,
         qualified_temp_functions: profile >= SparkProfile::V4_2,
         ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
     }

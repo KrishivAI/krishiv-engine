@@ -556,6 +556,7 @@ mod distinct_count;
 mod heavy_group;
 mod merged_partial;
 mod misc;
+mod mode_turns;
 mod output_filter;
 mod simple;
 mod sorted_runs;

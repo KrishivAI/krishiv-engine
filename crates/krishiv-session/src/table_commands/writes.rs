@@ -100,7 +100,10 @@ impl Session {
             .into());
         }
         // ALTER TABLE resolves a table only, so its path has no `system.builtin` (Spark's goldens).
-        let path = if matches!(operation, "ALTER TABLE" | "COMMENT ON TABLE") {
+        let path = if matches!(
+            operation,
+            "ALTER TABLE" | "ALTER TABLE ... DROP CONSTRAINT" | "COMMENT ON TABLE"
+        ) {
             self.table_search_path()
         } else {
             self.search_path()

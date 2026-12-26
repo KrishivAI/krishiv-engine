@@ -88,7 +88,11 @@ pub(crate) const USER_METADATA_CONF: &str = "spark.databricks.delta.commitInfo.u
 /// `insertInto` reaches here with no `userMetadata` option even when the writer set one: it
 /// reads no Delta write option, so its options were dropped before
 /// (`insert_into.option_and_conf_user_metadata` records the conf's value).
-pub(crate) fn with_conf_user_metadata(
+///
+/// `spark.sql.files.maxRecordsPerFile` is added as `maxRecordsPerFile` the same way: delta-spark
+/// writes its files with Spark's `FileFormatWriter`, which falls back to it for every write,
+/// `DELETE`, `UPDATE` and `MERGE` included (delta-spark 4.4.1 run).
+pub(crate) fn with_conf_write_options(
     mut options: std::collections::BTreeMap<String, String>,
     conf: &krishiv_common::config::Config,
 ) -> std::collections::BTreeMap<String, String> {
@@ -98,6 +102,13 @@ pub(crate) fn with_conf_user_metadata(
         && let Some(v) = crate::conf::get(conf, USER_METADATA_CONF)
     {
         options.insert("userMetadata".to_owned(), v);
+    }
+    if !options
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("maxRecordsPerFile"))
+        && let Some(v) = crate::conf::get(conf, crate::conf::MAX_RECORDS_PER_FILE_CONF)
+    {
+        options.insert("maxRecordsPerFile".to_owned(), v.trim().to_owned());
     }
     options
 }
@@ -563,7 +574,7 @@ impl Session {
             .options
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         request.options =
-            with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
+            with_conf_write_options(std::mem::take(&mut request.options), &analysis.env.config);
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
@@ -653,7 +664,7 @@ impl Session {
             .options
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         request.options =
-            with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
+            with_conf_write_options(std::mem::take(&mut request.options), &analysis.env.config);
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let mut stream = self.run(&plan, &analysis.env).await?;

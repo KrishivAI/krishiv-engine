@@ -3,10 +3,35 @@
 //! `percentile_disc`, `approx_count_distinct`, `histogram_numeric`) and of an aggregate UDF's call, checked on decode
 //! (moved out of `decode.rs` to keep it under 2,000 lines).
 
-use krishiv_exec::aggregate::{AggregateFunction, UdafCall};
+use krishiv_exec::aggregate::{AggregateFunction, BuiltValue, UdafCall};
 
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
+
+/// The `mode` of a value that its call makes.
+pub(crate) fn mode_built_function(a: &pb::AggregateExpr) -> Result<AggregateFunction> {
+    let value = a.mode_value.as_ref();
+    match built_value(value.ok_or_else(|| corrupt("a built mode without its value"))?)? {
+        BuiltValue::Read => Err(corrupt("a built mode of a value that is read")),
+        value => Ok(AggregateFunction::ModeBuilt { value }),
+    }
+}
+
+fn built_value(v: &pb::ModeValue) -> Result<BuiltValue> {
+    use pb::ModeValueKind as Kind;
+    let kind = Kind::try_from(v.kind).unwrap_or(Kind::Unspecified);
+    match kind {
+        Kind::Parts => {
+            let parts = v.parts.iter().map(built_value);
+            Ok(BuiltValue::Parts(parts.collect::<Result<_>>()?))
+        }
+        Kind::Read if v.parts.is_empty() => Ok(BuiltValue::Read),
+        Kind::Literal if v.parts.is_empty() => Ok(BuiltValue::Literal),
+        _ => Err(corrupt(
+            "a built mode value of an unknown kind or with parts",
+        )),
+    }
+}
 
 /// A `percentile` function from its wire form: the percentages must be
 /// present, finite and in `[0.0, 1.0]` (the analyzer folds them), and no

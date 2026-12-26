@@ -110,6 +110,8 @@ pub(super) struct ChainedRows {
     groups: Vec<Chain>,
     /// The bytes of the batches: values, links and handles.
     heap: usize,
+    /// The most values a group holds.
+    longest: u32,
 }
 
 impl ChainedRows {
@@ -120,6 +122,11 @@ impl ChainedRows {
             self.groups.capacity(),
             size_of::<Chain>(),
         )]
+    }
+
+    /// The most values a group holds.
+    pub(super) fn longest(&self) -> usize {
+        self.longest as usize
     }
 
     /// Bytes held.
@@ -201,6 +208,7 @@ impl ChainedRows {
             .get_mut(g as usize)
             .ok_or_else(|| internal(format!("aggregate group {g} out of range")))?;
         let len = chain.len.checked_add(rows).ok_or_else(too_many)?;
+        self.longest = self.longest.max(len);
         if chain.len > 0 {
             let tail = run_mut(&mut self.batches, chain.tail)?;
             if tail.len != chain.tail_len || tail.next != NONE {
@@ -275,6 +283,11 @@ impl ChainedRows {
             self.scattered(&runs, rows, t)?
         };
         Ok((offsets, child))
+    }
+
+    /// How many values group `g` holds.
+    pub(super) fn values_of(&self, g: u32) -> Result<usize> {
+        Ok(self.chain(g)?.len as usize)
     }
 
     /// Calls `f` with every run of group `g` in order: its batch, its first

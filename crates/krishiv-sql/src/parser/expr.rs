@@ -1153,7 +1153,21 @@ impl Parser<'_> {
                 span: self.span_from(start),
                 parts,
             };
-            return self.function_call(name, start);
+            if !(self.in_replace_on && self.any_kw_at(1, QUERY_START)) {
+                return self.function_call(name, start);
+            }
+            // `REPLACE ON t.a = s.a (SELECT ...) AS s`: Spark reads a call when one parses, and
+            // otherwise a column that ends the condition, with the rows in the parentheses.
+            let at = self.checkpoint();
+            match self.function_call(name.clone(), start) {
+                Ok(call) => {
+                    self.commit(at);
+                    return Ok(call);
+                }
+                Err(Fail::Syntax) => self.restore_keeping_far(at),
+                Err(fatal) => return Err(fatal),
+            }
+            parts = name.parts;
         }
         // Under `spark.sql.parser.quotedRegexColumnNames` a backquoted name in a select item is a
         // regular expression over the column names (the last part; the rest is its table).

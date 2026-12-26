@@ -930,6 +930,17 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
+    /// `ADD [CONSTRAINT name] CHECK | PRIMARY KEY | UNIQUE | FOREIGN KEY ...` (Spark 4.1).
+    AddConstraint(TableConstraint),
+    /// `DROP CONSTRAINT [IF EXISTS] name [RESTRICT | CASCADE]` (Spark 4.1).
+    DropConstraint {
+        /// The constraint.
+        name: Ident,
+        /// `IF EXISTS` was written.
+        if_exists: bool,
+        /// Source range.
+        span: Span,
+    },
 }
 
 /// How a `CREATE`/`REPLACE BRANCH|TAG` treats a ref that exists or does not.
@@ -1130,7 +1141,7 @@ pub struct InsertClause {
     /// The target table.
     pub name: DdlName,
     /// Its alias, if written (only with `REPLACE`).
-    pub target_alias: Option<Ident>,
+    pub target_alias: Option<TableAlias>,
     /// `WITH (...)` target options.
     pub target_options: Vec<TableOption>,
     /// The target columns; empty for none.
@@ -1152,6 +1163,9 @@ pub struct InsertClause {
     pub by_name: bool,
     /// The rows to write.
     pub query: Box<Query>,
+    /// The alias after parenthesized rows, `(SELECT ..) AS s(a)`. Spark drops it and its columns
+    /// (nothing is renamed); `REPLACE ON` refuses the columns.
+    pub query_alias: Option<TableAlias>,
     /// Source text of the clause head, from `INSERT` to the query.
     pub head_span: Span,
     /// Source text, from `INSERT` to the end of the clause.

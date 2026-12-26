@@ -148,8 +148,13 @@ pub struct ParserOptions {
     /// ordering there is `PARSE_SYNTAX_ERROR`. There is also no `collateClause`, so `COLLATE`
     /// after an expression or a `STRING`/`CHAR`/`VARCHAR` type is an ordinary identifier
     /// (`SELECT 'a' COLLATE` names the column `COLLATE`; `CAST('a' AS STRING COLLATE x)` is
-    /// `PARSE_SYNTAX_ERROR` at `COLLATE`).
+    /// `PARSE_SYNTAX_ERROR` at `COLLATE`). Nor is there a pipe operator: `|>` is a `|` and a `>`,
+    /// so a pipe query is `PARSE_SYNTAX_ERROR` at the `|`.
     pub spark_3_5_grammar: bool,
+    /// Whether the grammar has table constraints (`CHECK`, `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`,
+    /// `ALTER TABLE .. ADD | DROP CONSTRAINT`), as Spark 4.1 and later. Off, their words are names. Not a Spark
+    /// config: the session sets it from its profile.
+    pub table_constraints: bool,
     /// `spark.sql.timestampNanosTypes.enabled` (internal in Spark 4.3, off): Spark builds the
     /// nanosecond timestamp types when on; Krishiv has none yet, so under [`Self::spark_4_3`]
     /// a nanosecond type is `KRISHIV_UNSUPPORTED_FEATURE` instead of `FEATURE_NOT_ENABLED`.
@@ -172,6 +177,13 @@ pub struct ParserOptions {
     /// `spark.sql.crossJoin.enabled` (on by default): off, a `NEAREST BY` join (a bounded cross product
     /// inside) is `NEAREST_BY_JOIN.CROSS_JOIN_NOT_ENABLED`.
     pub cross_join: bool,
+    /// `spark.sql.operatorPipeSyntaxEnabled` (on by default): off, a query with a pipe operator is
+    /// `_LEGACY_ERROR_TEMP_0035`. Spark 3.5 has neither the setting nor the operator, so it
+    /// has no effect under [`spark_3_5_grammar`](Self::spark_3_5_grammar).
+    pub operator_pipe_syntax: bool,
+    /// `spark.sql.allowNamedFunctionArguments` (on by default): off, a named argument (`f(a => 1)`)
+    /// of a function or table function is `NAMED_PARAMETER_SUPPORT_DISABLED`.
+    pub named_function_arguments: bool,
     /// Spark 4.3 grammar: `UNNEST(..)` in `FROM` (off, it is an ordinary table function),
     /// `SHOW TABLES | TABLE EXTENDED | PARTITIONS ... AS JSON` (off, `PARSE_SYNTAX_ERROR`) and
     /// `INSERT INTO t (columns) REPLACE ...` takes a column list before `REPLACE`; the as-of branch of
@@ -181,6 +193,10 @@ pub struct ParserOptions {
     /// Off (Spark 4.2), the list is the insert's own and the statement fails at `REPLACE` with
     /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
     pub spark_4_3_grammar: bool,
+    /// The `INSERT` grammar of Spark 4.1 and before: no alias on the target or after the rows, no
+    /// `REPLACE ON` or `REPLACE USING`, no `BY NAME` before `REPLACE`, no `WITH SCHEMA EVOLUTION`; each is
+    /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
+    pub spark_4_1_grammar: bool,
     /// Spark 4.2 names of temporary functions: one may be qualified with `session` or
     /// `system.session`, and any other qualifier is `INVALID_TEMP_OBJ_QUALIFIER`. Off, a
     /// temporary function's name has one part. `CREATE TEMPORARY VIEW` takes the same two
@@ -239,13 +255,17 @@ impl ParserOptions {
             schema_level_collations: on("spark.sql.collation.schemaLevel.enabled", false),
             spark_4_3: true,
             spark_3_5_grammar: false,
+            table_constraints: true,
             timestamp_nanos_types: on("spark.sql.timestampNanosTypes.enabled", false),
             asof_join: on("spark.sql.join.asofJoin.enabled", false),
             time_travel_at_syntax: on("spark.sql.timeTravel.atSyntax.enabled", true),
             temporal_join: on("krishiv.experimental.streaming.temporalJoin.enabled", false),
             lookup_join: on("krishiv.experimental.streaming.lookupJoin.enabled", false),
             cross_join: on("spark.sql.crossJoin.enabled", true),
+            operator_pipe_syntax: on("spark.sql.operatorPipeSyntaxEnabled", true),
+            named_function_arguments: on("spark.sql.allowNamedFunctionArguments", true),
             spark_4_3_grammar: false,
+            spark_4_1_grammar: false,
             qualified_temp_functions: true,
         }
     }

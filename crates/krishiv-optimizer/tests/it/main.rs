@@ -10,6 +10,7 @@
 
 mod as_of;
 mod barrier;
+mod cartesian;
 mod cse;
 mod dependent_keys;
 mod derived_keys;

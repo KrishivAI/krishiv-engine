@@ -1,0 +1,787 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_insert_query_alias_goldens.py",
+ "spark_version": "4.1.0",
+ "cases": [
+  {
+   "name": "on_plain",
+   "sql": "insert into insert_alias_missing replace on a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_parens",
+   "sql": "insert into insert_alias_missing replace on a = 1 (select 1 as a)",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_alias",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (select 1 as a) s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_as_alias",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_quoted_alias",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = `s x`.a (select 1 as a) as `s x`",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_both_aliases",
+   "sql": "insert into insert_alias_missing as t replace on t.a = s.a (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_target_alias",
+   "sql": "insert into insert_alias_missing as t replace on t.a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_alias_columns",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.b (select 1 as a) as s(b)",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_target_alias_columns",
+   "sql": "insert into insert_alias_missing as t(b) replace on t.b = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_by_name_alias",
+   "sql": "insert into insert_alias_missing by name replace on insert_alias_missing.a = s.a (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'replace'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_evolution_alias",
+   "sql": "insert with schema evolution into insert_alias_missing replace on insert_alias_missing.a = s.a (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'with'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_values_alias",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.col1 (values (1)) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_closed_values_alias",
+   "sql": "insert into insert_alias_missing replace on (insert_alias_missing.a = s.col1) (values (1)) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_closed_nested_parens_alias",
+   "sql": "insert into insert_alias_missing replace on (insert_alias_missing.a = s.a) ((select 1 as a)) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_table_alias",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (table src) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_nested_parens_alias",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a ((select 1 as a)) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_union_alias",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (select 1 as a union all select 2) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_parens_union",
+   "sql": "insert into insert_alias_missing replace on a = 1 (select 1 as a) union all (select 1 as a)",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_parens_union_alias",
+   "sql": "insert into insert_alias_missing replace on a = 1 (select 1 as a) union all (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_parens_order_by",
+   "sql": "insert into insert_alias_missing replace on a = 1 (select 1 as a) order by a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_alias_then_order_by",
+   "sql": "insert into insert_alias_missing replace on a = 1 (select 1 as a) as s order by a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_no_parens_alias",
+   "sql": "insert into insert_alias_missing replace on a = 1 select 1 as a as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_values_no_parens_alias",
+   "sql": "insert into insert_alias_missing replace on a = 1 values (1) as s(a)",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_cte_alias",
+   "sql": "with c as (select 1 as a) insert into insert_alias_missing replace on insert_alias_missing.a = s.a (select * from c) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_column_then_from",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (from src select a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_column_then_with",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (with c as (select 1 as a) select * from c) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_column_then_two_columns",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (select a, b from src) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_column_then_star",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (select * from src) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_and_column_then_query",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = 1 and s.a (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_call_of_select",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (select (1)) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_call_of_select_minus",
+   "sql": "insert into insert_alias_missing replace on insert_alias_missing.a = s.a (select -1) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "on_column_then_query_then_query",
+   "sql": "insert into insert_alias_missing replace on f(select a) select 1",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'on'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "using_target_alias_columns",
+   "sql": "insert into insert_alias_missing as t (a, b) replace using (a) select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_target_alias_columns",
+   "sql": "insert into insert_alias_missing as t (a, b) replace where a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_target_columns_unclosed",
+   "sql": "insert into insert_alias_missing x(a replace where true select 1",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'x'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_target_columns_unclosed",
+   "sql": "insert into insert_alias_missing x(a replace on x.a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'x'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_as_target_columns_unclosed",
+   "sql": "insert into insert_alias_missing as x(a replace on x.a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_target_columns_literal",
+   "sql": "insert into insert_alias_missing x(1) replace where true select 1",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'x'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_target_columns_empty",
+   "sql": "insert into insert_alias_missing x() replace where true select 1",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'x'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_bare_target_alias_columns",
+   "sql": "insert into insert_alias_missing x(b) replace on x.b = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'x'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "on_bare_target_alias",
+   "sql": "insert into insert_alias_missing x replace on x.a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'x'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "into_values",
+   "sql": "insert into insert_alias_missing values (1)",
+   "error": {
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "sql_state": "42P01"
+   }
+  },
+  {
+   "name": "into_values_two_rows",
+   "sql": "insert into insert_alias_missing values (1), (2)",
+   "error": {
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "sql_state": "42P01"
+   }
+  },
+  {
+   "name": "into_values_unclosed",
+   "sql": "insert into insert_alias_missing values (1",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "end of input",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "into_values_then_word",
+   "sql": "insert into insert_alias_missing values (1) replace where true",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'where'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "using_plain",
+   "sql": "insert into insert_alias_missing replace using (a) select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'using'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "using_alias",
+   "sql": "insert into insert_alias_missing replace using (a) (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'using'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "using_alias_columns",
+   "sql": "insert into insert_alias_missing replace using (a) (select 1 as a) as s(b)",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'using'",
+     "hint": ": missing 'WHERE'"
+    }
+   }
+  },
+  {
+   "name": "using_target_alias",
+   "sql": "insert into insert_alias_missing as t replace using (a) select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "using_by_name",
+   "sql": "insert into insert_alias_missing by name replace using (a) select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'replace'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_plain",
+   "sql": "insert into insert_alias_missing replace where a = 1 select 1 as a",
+   "error": {
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "sql_state": "42P01"
+   }
+  },
+  {
+   "name": "where_alias",
+   "sql": "insert into insert_alias_missing replace where a = 1 (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_alias_columns",
+   "sql": "insert into insert_alias_missing replace where a = 1 (select 1 as a) as s(b)",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_target_alias",
+   "sql": "insert into insert_alias_missing as t replace where a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_by_name",
+   "sql": "insert into insert_alias_missing by name replace where a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'replace'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "where_evolution",
+   "sql": "insert with schema evolution into insert_alias_missing replace where a = 1 select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'with'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "into_alias",
+   "sql": "insert into insert_alias_missing (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "into_bare_alias",
+   "sql": "insert into insert_alias_missing (select 1 as a) s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'s'",
+     "hint": ": extra input 's'"
+    }
+   }
+  },
+  {
+   "name": "into_alias_columns",
+   "sql": "insert into insert_alias_missing (select 1 as a) as s(b)",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "into_columns_alias",
+   "sql": "insert into insert_alias_missing (a) (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "into_by_name_alias",
+   "sql": "insert into insert_alias_missing by name (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "into_partition_alias",
+   "sql": "insert into insert_alias_missing partition (p = 1) (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "into_evolution",
+   "sql": "insert with schema evolution into insert_alias_missing select 1 as a",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'with'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "overwrite_alias",
+   "sql": "insert overwrite insert_alias_missing (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "overwrite_dir_alias",
+   "sql": "insert overwrite directory '/nosuchdir' using nosuchformat (select 1 as a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'as'",
+     "hint": ""
+    }
+   }
+  },
+  {
+   "name": "multi_alias",
+   "sql": "from (select 1 as a) insert into insert_alias_missing select a insert into insert_alias_missing (select a) as s",
+   "error": {
+    "class": "PARSE_SYNTAX_ERROR",
+    "sql_state": "42601",
+    "parameters": {
+     "error": "'('",
+     "hint": ""
+    }
+   }
+  }
+ ]
+}

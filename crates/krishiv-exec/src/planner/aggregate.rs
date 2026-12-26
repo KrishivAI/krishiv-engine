@@ -29,7 +29,7 @@ use krishiv_plan::{
 use super::build::{Planned, Planner, column_of, internal, list, unsupported};
 use super::properties::Distribution;
 use crate::aggregate::{
-    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall, arity,
+    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, BuiltValue, UdafCall, arity,
 };
 use crate::error::Result;
 use crate::physical::{
@@ -1131,7 +1131,10 @@ pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
 fn mode_lower(f: &ResolvedFunction) -> Option<(AggregateFunction, Vec<Arc<Expr>>)> {
     let value = Arc::clone(f.args.first()?);
     Some(match f.args.get(1).map(|a| &a.node) {
-        None => (AggregateFunction::Mode, vec![value]),
+        None => match built(&value, BuiltValue::MAX_DEPTH) {
+            BuiltValue::Read => (AggregateFunction::Mode, vec![value]),
+            made => (AggregateFunction::ModeBuilt { value: made }, vec![value]),
+        },
         Some(ExprNode::Literal(Literal::Boolean(largest))) => (
             if *largest {
                 AggregateFunction::ModeMax
@@ -1142,6 +1145,50 @@ fn mode_lower(f: &ResolvedFunction) -> Option<(AggregateFunction, Vec<Arc<Expr>>
         ),
         _ => return None,
     })
+}
+
+/// How `e`, the value of a `mode`, makes a struct or an array. What isn't
+/// known to make one as Spark's `CreateNamedStruct` and `CreateArray` do
+/// counts as read, and so does one made below `levels` others. A cast that
+/// changes only what may be NULL is the analyzer's: it gives the items of an
+/// `array` one type, where Spark compares types without their nullability
+/// and adds no cast.
+fn built(e: &Expr, levels: usize) -> BuiltValue {
+    match &e.node {
+        ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) => built(expr, levels),
+        ExprNode::Cast { expr, to, .. }
+            if made_type(expr).is_some_and(|from| from.equals_ignore_nullability(to)) =>
+        {
+            built(expr, levels)
+        }
+        ExprNode::Literal(Literal::Struct { .. } | Literal::Array { .. }) => BuiltValue::Literal,
+        ExprNode::Resolved(ResolvedExpr::Function(f)) => {
+            let (FunctionId::Registry { name, .. }, Some(below)) = (&f.id, levels.checked_sub(1))
+            else {
+                return BuiltValue::Read;
+            };
+            let parts = |args: &mut dyn Iterator<Item = &Arc<Expr>>| {
+                BuiltValue::Parts(args.map(|a| built(a, below)).collect())
+            };
+            match name.as_str() {
+                "named_struct" => parts(&mut f.args.iter().skip(1).step_by(2)),
+                "struct" | "array" => parts(&mut f.args.iter()),
+                _ => BuiltValue::Read,
+            }
+        }
+        _ => BuiltValue::Read,
+    }
+}
+
+/// The type of `e` when it is a literal or a function's result, the only
+/// expressions that make a struct or an array.
+fn made_type(e: &Expr) -> Option<krishiv_types::DataType> {
+    match &e.node {
+        ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) => made_type(expr),
+        ExprNode::Resolved(ResolvedExpr::Function(f)) => Some(f.data_type.clone()),
+        ExprNode::Literal(l) => l.data_type(),
+        _ => None,
+    }
 }
 
 /// `listagg(expr[, delimiter])` with its `WITHIN GROUP` ordering: the
@@ -1542,5 +1589,97 @@ mod udaf_arg_type_tests {
         assert_eq!(c.arg_types, vec![krishiv_types::DataType::Long]);
         let e = build("not a type").unwrap_err();
         assert!(e.to_string().contains("aggregate UDF argument"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod built_tests {
+    use super::*;
+
+    fn built(e: &Expr) -> BuiltValue {
+        super::built(e, BuiltValue::MAX_DEPTH)
+    }
+
+    fn call(name: &str, args: Vec<Expr>) -> Expr {
+        typed(name, args, krishiv_types::DataType::Null)
+    }
+
+    fn typed(name: &str, args: Vec<Expr>, data_type: krishiv_types::DataType) -> Expr {
+        Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+            ResolvedFunction {
+                id: FunctionId::Registry {
+                    name: name.to_owned(),
+                    id: 0,
+                },
+                kind: FunctionKind::Scalar,
+                args: args.into_iter().map(Arc::new).collect(),
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type,
+                nullable: true,
+                deterministic: true,
+            },
+        )))
+    }
+
+    /// The analyzer's cast of an array to the same type with items that may
+    /// be NULL makes nothing; a cast to another type does.
+    #[test]
+    fn a_mode_s_value_is_made_under_a_cast_of_nullability_only() {
+        use krishiv_types::{ArrayType, DataType};
+        let of = |item, nullable| DataType::Array(Arc::new(ArrayType::new(item, nullable)));
+        let array = || {
+            typed(
+                "array",
+                vec![Expr::column(["a"])],
+                of(DataType::Long, false),
+            )
+        };
+        let made = BuiltValue::Parts(vec![BuiltValue::Read]);
+        let nullable = array().cast(of(DataType::Long, true));
+        assert_eq!(built(&nullable), made);
+        assert_eq!(
+            built(&call("array", vec![nullable])),
+            BuiltValue::Parts(vec![made])
+        );
+        let other = array().cast(of(DataType::String, true));
+        assert_eq!(built(&other), BuiltValue::Read);
+        let column = Expr::column(["a"]).cast(of(DataType::Long, true));
+        assert_eq!(built(&column), BuiltValue::Read);
+    }
+
+    /// The parts of a made value are those of its values, not of its field
+    /// names; what another function returns counts as read.
+    #[test]
+    fn a_mode_s_value_is_made_by_struct_and_array_only() {
+        let col = || Expr::column(["a"]);
+        let name = || Expr::new(ExprNode::Literal(Literal::String("n".to_owned())));
+        let read = || BuiltValue::Read;
+        assert_eq!(built(&col()), read());
+        assert_eq!(
+            built(&call("coalesce", vec![call("array", vec![])])),
+            read()
+        );
+        assert_eq!(
+            built(&call(
+                "named_struct",
+                vec![name(), col(), name(), call("array", vec![col(), col()])]
+            )),
+            BuiltValue::Parts(vec![read(), BuiltValue::Parts(vec![read(), read()])])
+        );
+        assert_eq!(
+            built(&call("struct", vec![call("if", vec![col()]), col()])),
+            BuiltValue::Parts(vec![read(), read()])
+        );
+    }
+
+    /// The planner makes nothing that `BuiltValue::fits` refuses.
+    #[test]
+    fn a_mode_s_value_made_deeper_than_the_limit_counts_as_read() {
+        let e = (0..100).fold(Expr::column(["a"]), |e, _| call("array", vec![e]));
+        let made =
+            (0..BuiltValue::MAX_DEPTH).fold(BuiltValue::Read, |v, _| BuiltValue::Parts(vec![v]));
+        assert_eq!(built(&e), made);
     }
 }

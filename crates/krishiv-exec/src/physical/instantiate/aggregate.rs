@@ -83,6 +83,35 @@ pub(super) struct PendingFilter {
     columns: Vec<usize>,
 }
 
+/// Whether `keys`, columns of `input`, are there and all constants of the
+/// plan: Spark keeps the two phases of such an aggregation apart
+/// (`aggregate/one_phase.rs`).
+pub(super) fn constant_keys(input: &PhysNode, keys: &[usize]) -> bool {
+    !keys.is_empty() && keys.iter().all(|&k| constant_column(input, k))
+}
+
+/// Whether a projection below `node` makes its column `at` from a literal.
+fn constant_column(mut node: &PhysNode, mut at: usize) -> bool {
+    loop {
+        match node {
+            PhysNode::Project { input, items, .. } => match items.get(at) {
+                Some(ProjectItemPlan::Column { index, .. }) => {
+                    at = *index;
+                    node = input.as_ref();
+                }
+                Some(ProjectItemPlan::Expr { expr, .. }) => {
+                    return is_literal(expr);
+                }
+                _ => return false,
+            },
+            PhysNode::Filter { input, .. } | PhysNode::Limit { input, .. } => {
+                node = input.as_ref();
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// The aggregate (by node address) that a `Filter` over `input` with
 /// `predicate` over `layout` may hand its predicate, and what it hands: a
 /// final grouped aggregate without `DISTINCT` aggregates below plain column

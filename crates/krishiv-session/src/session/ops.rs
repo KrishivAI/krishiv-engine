@@ -420,7 +420,7 @@ impl Session {
         let user = format.options().without_session_confs(options);
         let (parsed, _) = format.options().parse(&user, &env.config)?;
         // The framework options the format schema skips (`maxRecordsPerFile`).
-        max_records_per_file(options, format.name())?;
+        max_records_per_file(options, format.name(), &env.config)?;
         // What the writer would refuse once it exists (a Parquet codec that is not one, a CSV
         // option combination, a schema the format cannot hold): the same check `write` makes.
         format
@@ -555,7 +555,7 @@ impl Session {
                     Some(decided) => decided,
                     None => partition_overwrite_is_dynamic(&env.config, &options)?,
                 };
-        let max_records = max_records_per_file(&options, format.name())?;
+        let max_records = max_records_per_file(&options, format.name(), &env.config)?;
         self.authorize_write_options(&options, &table_options)
             .await?;
         let checked = self.locate_write_path(text, &options, env)?;

@@ -109,7 +109,7 @@ impl<'a> Numbering<'a> {
     }
 
     /// Whether the output at `o` is Spark's `SinglePartition`.
-    fn single(&self, o: Origin) -> bool {
+    pub(crate) fn single(&self, o: Origin) -> bool {
         let below = if o.level == 0 {
             self.member(o.pipeline).is_some_and(|m| m.single_source)
         } else {

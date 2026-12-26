@@ -212,6 +212,8 @@ impl Session {
                 };
                 Ask::Column { path, change }
             }
+            AlterTableAction::AddConstraint(_) => return Err(refused("ADD CONSTRAINT")),
+            AlterTableAction::DropConstraint { .. } => return Err(refused("DROP CONSTRAINT")),
             _ => return Err(refused("ALTER TABLE")),
         };
         let request = AlterRequest {

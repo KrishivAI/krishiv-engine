@@ -1362,6 +1362,7 @@ impl Session {
                 .alter_delta_table(a, &name, &table, original, &env)
                 .await;
         }
+        refuse_constraint(&a.action, &name, self.state.profile)?;
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
@@ -1583,62 +1584,6 @@ impl Session {
         self.empty_frame().await
     }
 
-    /// `ALTER TABLE ... CHANGE | ALTER COLUMN` on a file-source table (`ResolveSessionCatalog` and
-    /// `AlterTableChangeColumnCommand`): only the comment changes, and the default can be dropped; the type
-    /// must stay the same, positions and nullability are refused, and partition columns cannot change.
-    fn change_column(
-        &self,
-        table: &mut CatalogTable,
-        column: &ColumnName,
-        change: ColumnChange,
-        env: &QueryEnv,
-    ) -> Result<(), KrishivError> {
-        let at = resolve_column(table, column, env)?;
-        let name = TableName {
-            namespace: table.namespace.clone(),
-            name: table.name.clone(),
-            written: String::new(),
-            bare: false,
-            session_view: false,
-        };
-        match change {
-            ColumnChange::Position => {
-                return Err(table_operation(&name, "ALTER COLUMN ... FIRST | AFTER"));
-            }
-            ColumnChange::Nullability => {
-                return Err(table_operation(&name, "ALTER COLUMN ... SET NOT NULL"));
-            }
-            _ => {}
-        }
-        let written = match column {
-            ColumnName::Ident(i) => i.value.clone(),
-            _ => table.columns[at].name.clone(),
-        };
-        if table
-            .layout
-            .partition_columns
-            .contains(&table.columns[at].name)
-        {
-            return Err(krishiv_common::error::CannotAlterPartitionColumn {
-                table_name: name.quoted(),
-                column_name: format!("`{}`", written.replace('`', "``")),
-            }
-            .into());
-        }
-        let current = &mut table.columns[at];
-        match change {
-            ColumnChange::Type(t, declared)
-                if t != current.data_type || declared != current.char_varchar =>
-            {
-                return Err(current.change_type_error(name.quoted(), &t, declared.as_deref()));
-            }
-            ColumnChange::Comment(c) => current.comment = c,
-            ColumnChange::DropDefault => current.default = None,
-            _ => {}
-        }
-        Ok(())
-    }
-
     /// The table an `ALTER TABLE` changes, and its name: a view is refused (`ALTER VIEW` changes it), as
     /// is a temporary view or a missing table (`table_for_write`). The run's first step, and analyze's.
     pub(super) fn altered_table(
@@ -1690,6 +1635,7 @@ impl Session {
                     Some("ALTER TABLE ... SET LOCATION ...")
                 }
                 AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
+                AlterTableAction::DropConstraint { .. } => Some("ALTER TABLE ... DROP CONSTRAINT"),
                 _ => None,
             };
             // Spark 4.2.0 refuses these on a plain view the same way (goldens `view_partition_actions`).
@@ -1742,6 +1688,11 @@ impl Session {
             }
         } else if matches!(a.action, AlterTableAction::SetComment(_)) {
             "COMMENT ON TABLE"
+        } else if matches!(a.action, AlterTableAction::AddConstraint(_)) {
+            // Its own operation also gives the missing table the full search path (Spark 4.2.0).
+            "ALTER TABLE ... ADD CONSTRAINT"
+        } else if matches!(a.action, AlterTableAction::DropConstraint { .. }) {
+            "ALTER TABLE ... DROP CONSTRAINT"
         } else {
             "ALTER TABLE"
         };
@@ -1791,17 +1742,6 @@ impl Session {
         }
         Ok(to)
     }
-}
-
-/// What an `ALTER TABLE ... CHANGE | ALTER COLUMN` asks for.
-enum ColumnChange {
-    /// The type and the `CHAR(n)` / `VARCHAR(n)` string the new type was written with.
-    Type(DataType, Option<String>),
-    /// The new comment; `None` removes it.
-    Comment(Option<String>),
-    Position,
-    Nullability,
-    DropDefault,
 }
 
 fn explicit_key<'a, V: 'a>(
@@ -1910,10 +1850,12 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+mod change_column;
 mod partition_fields;
 mod rename;
 mod resolve_column;
 use crate::catalog::TempRename;
+use change_column::{ColumnChange, refuse_constraint};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};

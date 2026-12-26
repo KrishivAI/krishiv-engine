@@ -433,6 +433,11 @@ pub struct ResolutionConf {
     /// `spark.sql.function.concatBinaryAsString`: `concat` of binaries
     /// returns a string.
     pub concat_binary_as_string: bool,
+    /// `spark.sql.function.eltOutputAsString`: `elt` of binaries returns a string.
+    pub elt_output_as_string: bool,
+    /// `spark.sql.jsonGenerator.ignoreNullFields`: `to_json` leaves out a field that is null
+    /// when its options do not say.
+    pub json_ignore_null_fields: bool,
     /// `spark.sql.legacy.allowHashOnMapType`: `hash` and `xxhash64` accept
     /// an argument holding a map (otherwise
     /// `DATATYPE_MISMATCH.HASH_MAP_TYPE`).
@@ -532,6 +537,8 @@ impl Default for ResolutionConf {
             legacy_interval: false,
             legacy_null_in_empty_list: false,
             concat_binary_as_string: false,
+            elt_output_as_string: false,
+            json_ignore_null_fields: true,
             allow_hash_on_map: false,
             legacy_exists_in_count: false,
             legacy_scalar_count: false,
@@ -554,7 +561,7 @@ impl Default for ResolutionConf {
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 39] = [
+    pub const KEYS: [&'static str; 41] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -594,6 +601,8 @@ impl ResolutionConf {
         "spark.sql.optimizer.optimizeOneRowRelationSubquery",
         "spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled",
         "spark.sql.legacy.allowHashOnMapType",
+        "spark.sql.function.eltOutputAsString",
+        "spark.sql.jsonGenerator.ignoreNullFields",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -676,6 +685,9 @@ impl ResolutionConf {
             insert_map_sort_in_distinct: conf(Self::KEYS[37])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             allow_hash_on_map: on(Self::KEYS[38]),
+            elt_output_as_string: on(Self::KEYS[39]),
+            json_ignore_null_fields: conf(Self::KEYS[40])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
 
@@ -850,6 +862,8 @@ impl ContextFingerprint {
             c.legacy_interval,
             c.legacy_null_in_empty_list,
             c.concat_binary_as_string,
+            c.elt_output_as_string,
+            c.json_ignore_null_fields,
             c.legacy_percentile_disc,
             c.legacy_exists_in_count,
             c.legacy_scalar_count,

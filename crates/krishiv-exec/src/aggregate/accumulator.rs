@@ -724,7 +724,7 @@ impl Accumulator {
                     "an aggregate UDF where the session's UDFs are not available".to_owned(),
                 ));
             }
-            (f @ (F::Mode | F::ModeMin | F::ModeMax), _) => {
+            (f @ (F::Mode | F::ModeBuilt { .. } | F::ModeMin | F::ModeMax), _) => {
                 Kind::Mode(ModeAcc::new(expr.arg_type.clone(), f)?)
             }
             (F::ListAgg { delimiter, orders }, _) => {
@@ -793,11 +793,14 @@ impl Accumulator {
 
     /// The accumulator of an aggregation, not of a window frame: Spark runs
     /// it in two phases, which decides its pick among the tied values of
-    /// `mode`; the other aggregates ignore it.
+    /// `mode` and cuts a Tuple sketch to its nominal size; the other
+    /// aggregates ignore it.
     #[must_use]
     pub(crate) fn in_phases(mut self) -> Self {
-        if let Kind::Mode(m) = &mut self.kind {
-            m.in_phases();
+        match &mut self.kind {
+            Kind::Mode(m) => m.in_phases(),
+            Kind::TupleSketch(t) => t.in_phases(),
+            _ => {}
         }
         self
     }
@@ -959,6 +962,12 @@ impl Accumulator {
             | Kind::TupleSketch(_)
             | Kind::Udf(_) => Vec::new(),
         }
+    }
+
+    /// Whether making its result may wait for another reader's (a large
+    /// replay of `mode`): a job for the blocking pool, not a worker.
+    pub(crate) fn takes_turns(&self) -> bool {
+        matches!(&self.kind, Kind::Mode(m) if m.takes_turns())
     }
 
     /// Bytes held.

@@ -55,6 +55,10 @@ Delta write options delta-spark reads from the DataFrame writers of a catalog ta
 ``commitInfo.userMetadata`` delta-spark gives ``DELETE``, ``UPDATE`` and ``MERGE`` commits from that
 session conf, and ``insertInto``'s error for a frame with an extra column.
 
+``... /out max-records-conf`` writes ``MAX-RECORDS-CONF.json`` (``max_records_conf``): the records
+in each file ``CREATE TABLE AS``, ``INSERT``, ``UPDATE``, ``DELETE`` and ``MERGE`` add with
+``spark.sql.files.maxRecordsPerFile`` set in the session.
+
 ``... /out ddl`` writes ``DDL.json`` (``ddl_cases``, DBT-E3): the ``COMMENT``, ``ALTER TABLE ... ADD
 COLUMNS``, ``ALTER COLUMN ... SET | DROP NOT NULL`` and ``COMMENT ON`` statements dbt-spark sends
 (``persist_docs``, ``on_schema_change``), each on a catalog table of its own: the oracle's error, the
@@ -3239,10 +3243,98 @@ def ddl_cases(spark: SparkSession, out: str) -> None:
         f.write("\n")
 
 
+MAX_RECORDS_CONF = "spark.sql.files.maxRecordsPerFile"
+MAX_RECORDS_CONF_STEPS = [
+    ("ctas", "3", None, "CREATE TABLE {t} USING delta LOCATION '{path}' AS SELECT id FROM src"),
+    ("insert", "3", 0, "INSERT INTO {t} SELECT id FROM src"),
+    ("insert_overwrite", "3", 10, "INSERT OVERWRITE {t} SELECT id FROM src"),
+    ("update", "3", 10, "UPDATE {t} SET id = id + 100"),
+    ("delete", "3", 10, "DELETE FROM {t} WHERE id = 4"),
+    (
+        "merge",
+        "3",
+        10,
+        "MERGE INTO {t} t USING (SELECT id + 5 AS id FROM src) r ON t.id = r.id "
+        "WHEN MATCHED THEN UPDATE SET id = r.id + 100 WHEN NOT MATCHED THEN INSERT (id) VALUES (r.id)",
+    ),
+    ("insert_zero", "0", 0, "INSERT INTO {t} SELECT id FROM src"),
+    ("insert_negative", "-1", 0, "INSERT INTO {t} SELECT id FROM src"),
+]
+
+
+def max_records_conf(spark: SparkSession, out: str) -> None:
+    """``MAX-RECORDS-CONF.json``: the records in each file added by one statement
+    (``MAX_RECORDS_CONF_STEPS``) with ``spark.sql.files.maxRecordsPerFile`` set in the session.
+    ``src`` holds the ids 0 to 9 in one partition; the target holds the first ``rows`` of them
+    in one file, written without the setting (``null``: the statement creates the table).
+    ``append_option`` is a ``saveAsTable`` append under the setting 3 with the writer's own
+    ``maxRecordsPerFile``."""
+    base = "/tmp/krishiv-max-records-conf"
+    spark.conf.set("spark.sql.shuffle.partitions", "1")
+    spark.range(0, 10, 1, 1).createOrReplaceTempView("src")
+    record: dict = {
+        "format_version": FORMAT_VERSION,
+        "spark": spark.version,
+        "delta_spark": "4.4.1",
+        "generator": "gen_delta_fixtures.py max-records-conf",
+        "steps": [],
+        "append_option": {},
+    }
+
+    def fresh(name: str, rows: int | None) -> str:
+        path = os.path.join(base, name)
+        shutil.rmtree(path, ignore_errors=True)
+        spark.sql("DROP TABLE IF EXISTS mrc")
+        if rows is not None:
+            spark.sql(f"CREATE TABLE mrc (id BIGINT) USING delta LOCATION '{path}'")
+        if rows:
+            spark.sql(f"INSERT INTO mrc SELECT id FROM src WHERE id < {rows}")
+        return path
+
+    def added(path: str) -> list[int]:
+        return sorted(json.loads(a["stats"])["numRecords"] for a in added_files(path))
+
+    for name, conf, rows, sql in MAX_RECORDS_CONF_STEPS:
+        path = fresh(name, rows)
+        spark.conf.set(MAX_RECORDS_CONF, conf)
+        try:
+            spark.sql(sql.format(t="mrc", path=path))
+        finally:
+            spark.conf.unset(MAX_RECORDS_CONF)
+        ids = [r[0] for r in spark.sql("SELECT id FROM mrc ORDER BY id").collect()]
+        record["steps"].append({"step": name, "conf": conf, "rows": rows, "sql": sql, "added": added(path), "ids": ids})
+    for option in ["0", "5"]:
+        path = fresh(f"option-{option}", 0)
+        spark.conf.set(MAX_RECORDS_CONF, "3")
+        try:
+            spark.table("src").write.format("delta").mode("append").option("maxRecordsPerFile", option).saveAsTable(
+                "mrc"
+            )
+        finally:
+            spark.conf.unset(MAX_RECORDS_CONF)
+        record["append_option"][option] = added(path)
+    spark.sql("DROP TABLE IF EXISTS mrc")
+    with open(os.path.join(out, "MAX-RECORDS-CONF.json"), "w") as f:
+        json.dump(record, f, indent=1)
+        f.write("\n")
+
+
+def added_files(path: str) -> list[dict]:
+    """The ``add`` actions of the latest commit of the table at ``path``."""
+    log = os.path.join(path, "_delta_log")
+    last = max(n for n in os.listdir(log) if n.endswith(".json"))
+    with open(os.path.join(log, last)) as f:
+        return [a["add"] for a in map(json.loads, f) if "add" in a]
+
+
 def main(out: str, which: str = "checkpoint", src: str = "") -> None:
     spark = session()
     if which == "ddl":
         ddl_cases(spark, out)
+        spark.stop()
+        return
+    if which == "max-records-conf":
+        max_records_conf(spark, out)
         spark.stop()
         return
     if which == "dml-user-metadata":

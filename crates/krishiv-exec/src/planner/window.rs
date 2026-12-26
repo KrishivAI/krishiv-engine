@@ -370,8 +370,12 @@ impl Planner<'_> {
                 other => return Err(unsupported(&format!("the window function {other}"))),
             });
         }
-        let lowered =
+        let mut lowered =
             lower(c.f).ok_or_else(|| unsupported(&format!("the window aggregate {name}")))?;
+        // A window's input is binary rows in Spark, whatever made them.
+        if matches!(lowered.function, AggregateFunction::ModeBuilt { .. }) {
+            lowered.function = AggregateFunction::Mode;
+        }
         if matches!(
             lowered.function,
             AggregateFunction::HistogramNumeric { .. }

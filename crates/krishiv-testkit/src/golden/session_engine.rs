@@ -199,8 +199,12 @@ impl SessionEngine {
         options.spark_4_3 =
             self.profile.unwrap_or_default() >= krishiv_plan::analyzer::SparkProfile::V4_3;
         options.spark_4_3_grammar = options.spark_4_3;
+        options.spark_4_1_grammar =
+            self.profile.unwrap_or_default() < krishiv_plan::analyzer::SparkProfile::V4_2;
         options.spark_3_5_grammar =
             self.profile.unwrap_or_default() == krishiv_plan::analyzer::SparkProfile::V3_5;
+        options.table_constraints =
+            self.profile.unwrap_or_default() >= krishiv_plan::analyzer::SparkProfile::V4_1;
         options
     }
 
@@ -1291,8 +1295,10 @@ mod tests {
         // The grammar follows the tag's profile, as the session's does.
         let e = e.with_tag("v3.5.9");
         assert!(e.options().spark_3_5_grammar && !e.options().spark_4_3_grammar);
+        assert!(e.options().spark_4_1_grammar);
         let e = e.with_tag("v4.3.0");
         assert!(!e.options().spark_3_5_grammar && e.options().spark_4_3_grammar);
+        assert!(!e.options().spark_4_1_grammar);
         Ok(())
     }
 

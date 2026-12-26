@@ -156,6 +156,65 @@ pub(super) fn options_index(name: &str, n: usize) -> Option<usize> {
     }
 }
 
+impl Resolver<'_> {
+    /// The pairs of the options argument of `name`, when analysis can read them.
+    ///
+    /// For `to_json` this is Spark's `convertToMapData`: the options must be a `map()` call
+    /// (`INVALID_OPTIONS.NON_MAP_FUNCTION`) that is evaluated at analysis
+    /// (`FAILED_FUNCTION_CALL` when it cannot be), a NULL key is `NULL_MAP_KEY` and a NULL value
+    /// is the text `null`.
+    pub(in crate::analyzer) fn options_pairs(
+        &self,
+        name: &str,
+        options: &Bound,
+        origin: Origin,
+    ) -> Result<Option<Vec<(String, String)>>, AnalysisError> {
+        let string_map = matches!(
+            &options.ty.data_type,
+            Some(DataType::Map(m))
+                if *m.key_type() == DataType::String && *m.value_type() == DataType::String
+        );
+        let ExprNode::Resolved(ResolvedExpr::Function(call)) = &options.expr.node else {
+            return Ok(literal_map_pairs(&options.expr));
+        };
+        // Another map type is `NON_STRING_TYPE`, which the result type rule raises.
+        if name != "to_json" || !string_map {
+            return Ok(literal_map_pairs(&options.expr));
+        }
+        if call.id.name() != "map" {
+            return Err(AnalysisError::new(InvalidOptionsNonMapFunction {}, origin));
+        }
+        if !call.args.iter().all(|a| self.foldable(a)) {
+            return Err(AnalysisError::new(
+                FailedFunctionCall {
+                    func_name: format!("`{name}`"),
+                },
+                origin,
+            ));
+        }
+        let mut pairs = Vec::with_capacity(call.args.len() / 2);
+        for kv in call.args.as_chunks::<2>().0 {
+            let mut texts = [None, None];
+            for (i, (text, arg)) in texts.iter_mut().zip(kv).enumerate() {
+                *text = match self.fold(arg, self.ctx.conf.ansi) {
+                    Some(Constant::String(s)) => Some(s),
+                    Some(Constant::Null) if i == 0 => {
+                        return Err(AnalysisError::new(NullMapKey {}, origin));
+                    }
+                    Some(Constant::Null) => Some("null".to_owned()),
+                    Some(Constant::Error(e)) => return Err(AnalysisError::new(e, origin)),
+                    // Not a value the folder knows: the call keeps its argument.
+                    _ => return Ok(None),
+                };
+            }
+            if let [Some(key), Some(value)] = texts {
+                pairs.push((key, value));
+            }
+        }
+        Ok(Some(pairs))
+    }
+}
+
 /// The pairs of a `map('k', 'v', ...)` call whose arguments are all `STRING`
 /// literals, if `e` is one (a call with any other argument keeps its call).
 pub(super) fn literal_map_pairs(e: &Expr) -> Option<Vec<(String, String)>> {
@@ -493,6 +552,7 @@ impl Resolver<'_> {
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
             .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string)
+            .with_elt_output_as_string(self.ctx.conf.elt_output_as_string)
             .with_allow_hash_on_map(self.ctx.conf.allow_hash_on_map);
         let coerced: Vec<Arg<'_>> = kids.iter().map(arg_of).collect();
         let casts = coerce::inputs(&entry.inputs, &coerced, &call).map_err(|m| {
@@ -527,6 +587,7 @@ impl Resolver<'_> {
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
             .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string)
+            .with_elt_output_as_string(self.ctx.conf.elt_output_as_string)
             .with_allow_hash_on_map(self.ctx.conf.allow_hash_on_map);
         let ty = (entry.result)(&call).map_err(|err| {
             // An error folding an argument is Spark's, cited at the argument.

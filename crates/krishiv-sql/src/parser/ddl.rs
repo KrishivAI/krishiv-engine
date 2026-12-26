@@ -23,7 +23,7 @@ use crate::ast::{
     PartitionSpec, PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef,
     RefMode, Refresh, RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType,
     SchemaBinding, SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span,
-    SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
+    SqlSecurity, Statement, TableAlias, Truncate, Update, UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -338,6 +338,9 @@ impl<'s> Parser<'s> {
             if self.eat_kw("COLUMN") || self.eat_kw("COLUMNS") {
                 return self.alter_add_columns();
             }
+            if self.at_constraint() {
+                return self.table_constraint().map(AlterTableAction::AddConstraint);
+            }
             let if_not_exists = self.eat_if_not_exists();
             let mut parts = Vec::new();
             loop {
@@ -387,6 +390,17 @@ impl<'s> Parser<'s> {
             // ..., PARTITION ... [PURGE]`.
             if self.eat_kw("COLUMN") || self.eat_kw("COLUMNS") {
                 return self.alter_drop_columns();
+            }
+            if self.opts.table_constraints && self.eat_kw("CONSTRAINT") {
+                let if_exists = self.eat_if_exists();
+                let name = self.name_part(true)?;
+                // No constraint depends on another here, so both words mean the same.
+                let _ = self.eat_kw("RESTRICT") || self.eat_kw("CASCADE");
+                return Ok(AlterTableAction::DropConstraint {
+                    name,
+                    if_exists,
+                    span: self.span_from(start),
+                });
             }
             let if_exists = self.eat_if_exists();
             let specs = self.comma_sep(Self::partition_spec)?;

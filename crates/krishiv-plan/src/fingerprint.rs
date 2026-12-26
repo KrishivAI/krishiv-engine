@@ -23,7 +23,8 @@
 //! The fingerprint starts with [`FINGERPRINT_VERSION`]. A change to what the walk writes bumps
 //! it, and the deploy then reads both the old and the new walk (design §3.2: N and N-1) or treats
 //! the difference as `analyzer_changed`. [`ResolutionConf`] is destructured without `..`, so a
-//! new flag does not compile until it is written here and the version is considered. The golden
+//! new flag does not compile until it is written here and the version is considered (a flag
+//! written only when it is not the default leaves every recorded value as it was). The golden
 //! values in `tests/fingerprint.rs` pin what version 1 writes.
 //!
 //! Scan columns are pruned to the referenced ones only when every node of the plan is one the
@@ -113,7 +114,8 @@ fn write_flags(out: &mut Vec<u8>, flags: &[bool]) {
 }
 
 /// Writes every field of `conf`. Booleans go in declaration order; the others by their `Debug`
-/// text (small closed enums and the zone). Destructured without `..` on purpose.
+/// text (small closed enums and the zone); a flag newer than version 1 only when it is not the
+/// default. Destructured without `..` on purpose.
 fn write_conf(out: &mut Vec<u8>, conf: &ResolutionConf) {
     let ResolutionConf {
         case_sensitive,
@@ -156,6 +158,8 @@ fn write_conf(out: &mut Vec<u8>, conf: &ResolutionConf) {
         prioritize_ordinal_in_sort,
         optimize_one_row_subquery,
         insert_map_sort_in_distinct,
+        elt_output_as_string,
+        json_ignore_null_fields,
     } = conf;
     write_flags(
         out,
@@ -202,6 +206,25 @@ fn write_conf(out: &mut Vec<u8>, conf: &ResolutionConf) {
     write_text(out, &format!("{session_zone:?}"));
     write_text(out, &format!("{cte_precedence:?}"));
     write_text(out, &format!("{default_collation:?}"));
+    // Flags added after version 1 was pinned: written by name, and only when they differ from
+    // the default, so a value recorded before the flag existed still compares equal.
+    let defaults = ResolutionConf::default();
+    for (name, value, default) in [
+        (
+            "elt_output_as_string",
+            *elt_output_as_string,
+            defaults.elt_output_as_string,
+        ),
+        (
+            "json_ignore_null_fields",
+            *json_ignore_null_fields,
+            defaults.json_ignore_null_fields,
+        ),
+    ] {
+        if value != default {
+            write_text(out, name);
+        }
+    }
 }
 
 /// The raw ids of the scan columns the plan references, or `None` when the walk meets a node it

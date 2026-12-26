@@ -613,7 +613,7 @@ impl Resolver<'_> {
     /// scalar call or cast over foldable arguments (`array(1, 1)`,
     /// `struct(1, 'a')`, `map('1', 1)`), which the constant folder may not
     /// value.
-    fn foldable(&self, e: &Arc<Expr>) -> bool {
+    pub(in crate::analyzer) fn foldable(&self, e: &Arc<Expr>) -> bool {
         match &e.node {
             ExprNode::Literal(_) => true,
             ExprNode::Cast { expr, .. }

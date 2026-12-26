@@ -30,6 +30,8 @@ pub struct ParseOnlyEngine {
     conf: HashMap<String, String>,
     /// Whether the files come from Spark 4.3 or later.
     spark_4_3: bool,
+    /// Whether the files come from Spark 4.1 or before.
+    spark_4_1: bool,
 }
 
 impl ParseOnlyEngine {
@@ -38,8 +40,9 @@ impl ParseOnlyEngine {
     pub fn with_tag(mut self, tag: &str) -> Self {
         let mut parts = tag.trim_start_matches('v').split('.');
         if let (Some(major), Some(minor)) = (parts.next(), parts.next()) {
-            self.spark_4_3 = SparkProfile::from_line(&format!("{major}.{minor}"))
-                .is_some_and(|p| p >= SparkProfile::V4_3);
+            let profile = SparkProfile::from_line(&format!("{major}.{minor}"));
+            self.spark_4_3 = profile.is_some_and(|p| p >= SparkProfile::V4_3);
+            self.spark_4_1 = profile.is_some_and(|p| p < SparkProfile::V4_2);
         }
         self
     }
@@ -50,6 +53,7 @@ impl ParseOnlyEngine {
         ParserOptions {
             spark_4_3: self.spark_4_3,
             spark_4_3_grammar: self.spark_4_3,
+            spark_4_1_grammar: self.spark_4_1,
             ..ParserOptions::from_conf(|k| self.conf.get(k).map(String::as_str))
         }
     }
@@ -228,6 +232,10 @@ mod tests {
             let options = ParseOnlyEngine::default().with_tag(tag).options();
             assert_eq!(options.spark_4_3, spark_4_3, "{tag}");
             assert_eq!(options.spark_4_3_grammar, spark_4_3, "{tag}");
+        }
+        for (tag, spark_4_1) in [("v4.1.4", true), ("v4.2.0", false), ("v4.3.0", false)] {
+            let options = ParseOnlyEngine::default().with_tag(tag).options();
+            assert_eq!(options.spark_4_1_grammar, spark_4_1, "{tag}");
         }
     }
 

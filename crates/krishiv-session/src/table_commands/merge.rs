@@ -707,7 +707,7 @@ impl Session {
         for (k, v) in options {
             request.options.insert(k.to_owned(), v);
         }
-        request.options = super::row_level::with_conf_user_metadata(
+        request.options = super::row_level::with_conf_write_options(
             std::mem::take(&mut request.options),
             &analysis.env.config,
         );

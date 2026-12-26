@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the file writer's helpers: committed files and the records-per-file limit.
 
-use super::{committed_files, max_records_per_file};
+use super::committed_files;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_array::{Int32Array, Int64Array, RecordBatch, StringViewArray};
 use arrow_schema::{DataType, Field, Schema};
+use krishiv_common::config::Config;
+use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 
 fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, OptionValue> {
@@ -14,6 +16,31 @@ fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, OptionValue> {
         .iter()
         .map(|(k, v)| ((*k).to_owned(), OptionValue::from_user(k, *v)))
         .collect()
+}
+
+/// The limit under a session that sets nothing.
+fn max_records_per_file(
+    options: &BTreeMap<String, OptionValue>,
+    format: &str,
+) -> Result<u64, KrishivError> {
+    super::max_records_per_file(options, format, &Config::default())
+}
+
+/// `spark.sql.files.maxRecordsPerFile` is the limit of a write that names none.
+#[test]
+fn max_records_per_file_falls_back_to_the_setting() {
+    let limit = |conf: &str, pairs: &[(&str, &str)]| {
+        let mut config = Config::default();
+        config
+            .set(crate::conf::MAX_RECORDS_PER_FILE_CONF, conf)
+            .unwrap();
+        super::max_records_per_file(&options(pairs), "parquet", &config).unwrap()
+    };
+    assert_eq!(limit("3", &[]), 3);
+    assert_eq!(limit("3", &[("maxrecordsperfile", "5")]), 5);
+    assert_eq!(limit("3", &[("maxRecordsPerFile", "0")]), 0);
+    assert_eq!(limit("0", &[]), 0);
+    assert_eq!(limit("-1", &[]), 0);
 }
 
 /// The access policy is asked about the qualified path: a cloud URL

@@ -1673,7 +1673,10 @@ impl Instantiation<'_> {
         let input = self.node(below)?;
         let spec = aggregate_spec(&input.schema, fused, &self.env, self.spill.clone());
         let schema = spec.output_schema()?;
-        let agg = self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?;
+        let mut agg = self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?;
+        if !aggregate::constant_keys(below, &fused.group_by) {
+            agg = HashAggregate::combining_phases(agg);
+        }
         let node = Arc::new(FusedAggregateNode {
             partial: self.ids.get(&std::ptr::from_ref(partial).addr()).copied(),
             input: input.node,

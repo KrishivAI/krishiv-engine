@@ -133,32 +133,118 @@ fn an_intersection_that_saw_nothing_is_empty_bytes_and_a_sketch_group_is_not_cut
         .unwrap()
         .value(0);
     let c = tuple::from_bytes::<f64>(bytes, "t").unwrap();
-    // A never-merged accumulator is not reachable from a query (the final stage always merges and cuts), so
-    // this pins only the accumulator: its result is not cut to 2^lgNomEntries.
+    // A window's accumulator never merges, so its result is not cut to 2^lgNomEntries.
     assert!(c.num_retained() > 16, "{}", c.num_retained());
 }
 
-#[test]
-fn a_never_merged_sketch_keeps_its_estimation_mode_entries() {
-    // Spark 4.3.0: tuple_sketch_agg_double(id, 1.0D, 5) over range(100) keeps 51 entries (more than 2^5).
-    let mut acc = sketch_acc(5);
-    let ks: Vec<i64> = (0..100).collect();
-    acc.update(&[0; 100], &[&keys(&ks), &doubles(&[1.0; 100])], |_| true)
+/// (bytes, entries, estimate, theta) of `tuple_sketch_agg_double(id, 1.0D, lg)` over `range(n)`.
+fn measured(lg: u8, n: i64, phases: bool) -> (usize, usize, f64, f64) {
+    let mut acc = sketch_acc(lg);
+    if phases {
+        acc.in_phases();
+    }
+    let ks: Vec<i64> = (0..n).collect();
+    let ones = vec![1.0; ks.len()];
+    acc.update(&vec![0; ks.len()], &[&keys(&ks), &doubles(&ones)], |_| true)
         .unwrap();
     let out = acc.evaluate(&[0]).unwrap();
-    let bytes = out
-        .as_any()
-        .downcast_ref::<BinaryViewArray>()
-        .unwrap()
-        .value(0);
-    let c = tuple::from_bytes::<f64>(bytes, "t").unwrap();
-    // Spark keeps 51 entries at theta 0.3564956426418521 (the library's rebuild threshold decides both).
-    assert_eq!(c.num_retained(), 51);
-    assert!(
-        (c.theta() - 0.356_495_642_641_852_1).abs() < 1e-15,
-        "{}",
-        c.theta()
-    );
+    let view = out.as_any().downcast_ref::<BinaryViewArray>().unwrap();
+    let c = tuple::from_bytes::<f64>(view.value(0), "t").unwrap();
+    (
+        view.value(0).len(),
+        c.num_retained(),
+        tuple::estimate(&c),
+        c.theta(),
+    )
+}
+
+/// An accumulator that merges nothing keeps every entry, as Spark's `OVER ()` does (the planner refuses that window
+/// today). At `lgNomEntries` 4 it keeps the entries of a sketch of 5, the smallest the library builds; Spark's window
+/// keeps 23 here.
+#[test]
+fn a_windows_sketch_keeps_every_entry() {
+    for (lg, n, want) in [
+        (
+            4,
+            100,
+            (891, 51, 143.059_252_062_826_4, 0.356_495_642_641_852_1),
+        ),
+        (
+            5,
+            100,
+            (891, 51, 143.059_252_062_826_4, 0.356_495_642_641_852_1),
+        ),
+        (
+            8,
+            20_000,
+            (7708, 452, 21_884.248_368_916_742, 0.020_654_124_938_647_538),
+        ),
+    ] {
+        assert_eq!(measured(lg, n, false), want, "lgNomEntries {lg}");
+    }
+}
+
+/// Spark 4.2.0 and 4.2.1 over one partition, and 4.3.0 over several: the final phase merges, which cuts to
+/// 2^lgNomEntries.
+#[test]
+fn an_aggregations_sketch_is_cut_to_the_nominal_size() {
+    for (lg, n, want) in [
+        (
+            4,
+            100,
+            (296, 16, 134.955_252_633_006_38, 0.118_557_815_926_660_97),
+        ),
+        (
+            5,
+            100,
+            (568, 32, 130.209_545_982_599_96, 0.245_757_711_222_464_4),
+        ),
+        (
+            8,
+            20_000,
+            (4376, 256, 22_362.115_921_286_848, 0.011_447_932_785_122_072),
+        ),
+        (
+            12,
+            10_000,
+            (
+                69_656,
+                4096,
+                9_897.762_845_698_651,
+                0.413_830_889_247_869_87,
+            ),
+        ),
+        // No more entries than the nominal size: nothing to cut.
+        (5, 32, (560, 32, 32.0, 1.0)),
+    ] {
+        assert_eq!(measured(lg, n, true), want, "lgNomEntries {lg}");
+    }
+    // More than the nominal size, and no rebuild yet: the cut makes an exact sketch an estimating one.
+    let (bytes, entries, _, theta) = measured(5, 40, true);
+    assert_eq!((bytes, entries), (568, 32));
+    assert!(theta < 1.0, "{theta}");
+    assert_eq!(measured(5, 40, false).1, 40);
+}
+
+/// A cut partial state merges to the sketch an uncut one gives.
+#[test]
+fn a_cut_state_merges_to_the_same_sketch() {
+    let result = |phases: bool| {
+        let mut fin = sketch_acc(5);
+        for part in 0..3_i64 {
+            let mut acc = sketch_acc(5);
+            if phases {
+                acc.in_phases();
+            }
+            let ks: Vec<i64> = (part * 50..part * 50 + 100).collect();
+            acc.update(&[0; 100], &[&keys(&ks), &doubles(&[1.0; 100])], |_| true)
+                .unwrap();
+            fin.merge(&[0], &state_of(&acc)).unwrap();
+        }
+        let out = fin.evaluate(&[0]).unwrap();
+        (estimate(&out, 0), summary_sum(&out, 0))
+    };
+    assert_eq!(result(true), result(false));
 }
 
 #[test]

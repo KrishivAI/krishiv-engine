@@ -311,19 +311,24 @@ pub(super) async fn uses_commit_log(
     Ok(supported)
 }
 
-/// The `maxRecordsPerFile` write option (`FILE_SOURCE_OPTIONS`), case
-/// insensitive; 0 (unlimited) when unset. Spark reads a long and limits only
-/// above 0, so a negative value means unlimited too (Spark 4.0.0 run: -1 and 0
-/// both write one file).
+/// The `maxRecordsPerFile` write option (`FILE_SOURCE_OPTIONS`), case insensitive, else
+/// `spark.sql.files.maxRecordsPerFile`; 0 (unlimited) when neither is set. Spark reads a long and limits only above 0,
+/// so a negative value means unlimited too (Spark 4.0.0 run: -1 and 0 both write one file).
 pub(super) fn max_records_per_file(
     options: &BTreeMap<String, OptionValue>,
     format: &str,
+    config: &krishiv_common::config::Config,
 ) -> Result<u64, KrishivError> {
     let Some((key, value)) = options
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("maxRecordsPerFile"))
     else {
-        return Ok(0);
+        // `Config::set` refused a value that is not a long.
+        let conf = crate::conf::get(config, crate::conf::MAX_RECORDS_PER_FILE_CONF);
+        return Ok(conf
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .and_then(|v| u64::try_from(v).ok())
+            .unwrap_or(0));
     };
     let Some(raw) = value.as_plain() else {
         return Err(krishiv_common::error::KrishivInvalidFormatOptionValue {

@@ -43,6 +43,9 @@ pub(crate) struct AggCore {
     /// The bound of a top-N above on one value, tested before the keys are
     /// decoded (`output_filter.rs`); set by instantiation, `None` by default.
     pub(crate) output_bound: Option<super::output_filter::OutputBound>,
+    /// Whether Spark runs both phases as one (`one_phase.rs`); set by
+    /// instantiation, never by default.
+    pub(super) one_phase: super::one_phase::OnePhase,
 }
 
 impl AggCore {
@@ -89,6 +92,7 @@ impl AggCore {
             pairs,
             output_filter: None,
             output_bound: None,
+            one_phase: super::one_phase::OnePhase::default(),
         })
     }
 
@@ -103,7 +107,12 @@ impl AggCore {
             return Accumulator::udf(a, acc);
         }
         let acc = Accumulator::new(a, self.spec.ansi)?;
-        Ok(acc.moment_rules(self.spec.moments).in_phases())
+        let acc = acc.moment_rules(self.spec.moments);
+        Ok(if self.one_phase.now() {
+            acc
+        } else {
+            acc.in_phases()
+        })
     }
 
     /// Row indices of a state batch per spill partition at `level` (level 0
@@ -361,6 +370,11 @@ impl AggTable {
             cols.extend(a.state(ids)?);
         }
         batch(&self.core.state_schema, cols, ids.len())
+    }
+
+    /// [`Accumulator::takes_turns`] of any of its accumulators.
+    pub(crate) fn takes_turns(&self) -> bool {
+        self.accs.iter().any(Accumulator::takes_turns)
     }
 
     /// The node's output for groups `ids`: final values or partial states.
@@ -678,6 +692,15 @@ impl Table {
         match self {
             Self::Keys(t) => t.state_batch(ids),
             Self::Rows(t) => t.state_batch(ids),
+        }
+    }
+
+    /// Whether [`output_batch`](Self::output_batch) may wait for another
+    /// reader's: never call it on a worker then.
+    pub(crate) fn takes_turns(&self) -> bool {
+        match self {
+            Self::Keys(t) => t.takes_turns(),
+            Self::Rows(t) => t.takes_turns(),
         }
     }
 

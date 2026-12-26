@@ -3,7 +3,66 @@
 
 use super::*;
 
+/// The JSON writer's option that leaves out null struct fields.
+const IGNORE_NULL_FIELDS: &str = "ignoreNullFields";
+
+/// The arguments of `to_json(s)` under `spark.sql.jsonGenerator.ignoreNullFields=false`: the options naming it, then
+/// the call's filter. Out of line: the recursive resolver calls it, and its frame must stay small.
+#[inline(never)]
+fn with_null_fields_option(kids: &[Bound], n: usize, origin: Origin) -> Vec<Bound> {
+    let mut args = kids[..n].to_vec();
+    args.push(default_argument(
+        Literal::Map(vec![(IGNORE_NULL_FIELDS.to_owned(), "false".to_owned())]),
+        DataType::Map(
+            krishiv_types::MapType::new(DataType::String, DataType::String, false).into(),
+        ),
+        false,
+        origin,
+    ));
+    if let Some(filter) = kids.get(n) {
+        args.push(filter.clone());
+    }
+    args
+}
+
 impl Resolver<'_> {
+    /// The options of a literal `map(...)`. Spark evaluates it: a repeated key is `DUPLICATED_MAP_KEY` unless the
+    /// session keeps the last one. `keeps_null_fields` adds `ignoreNullFields=false` when no key names it. Out of
+    /// line: the recursive resolver calls it, and its frame must stay small.
+    #[inline(never)]
+    fn option_pairs(
+        &self,
+        pairs: Vec<(String, String)>,
+        keeps_null_fields: bool,
+        origin: Origin,
+    ) -> Result<Vec<(String, String)>, AnalysisError> {
+        let mut distinct: Vec<(String, String)> = Vec::new();
+        for (key, value) in pairs {
+            if let Some(seen) = distinct.iter_mut().find(|(k, _)| *k == key) {
+                if !self.ctx.conf.map_key_dedup_last_win {
+                    return Err(AnalysisError::new(
+                        DuplicatedMapKey {
+                            key,
+                            map_key_dedup_policy: "\"spark.sql.mapKeyDedupPolicy\"".to_owned(),
+                        },
+                        origin,
+                    ));
+                }
+                seen.1 = value;
+            } else {
+                distinct.push((key, value));
+            }
+        }
+        if keeps_null_fields
+            && !distinct
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(IGNORE_NULL_FIELDS))
+        {
+            distinct.push((IGNORE_NULL_FIELDS.to_owned(), "false".to_owned()));
+        }
+        Ok(distinct)
+    }
+
     pub(super) fn expr_node_inner(
         &mut self,
         e: &Arc<Expr>,
@@ -842,6 +901,10 @@ impl Resolver<'_> {
                         e.origin,
                     ));
                 }
+                // `spark.sql.jsonGenerator.ignoreNullFields=false`, for a `to_json` that names no such option.
+                let keeps_null_fields = !self.ctx.conf.json_ignore_null_fields
+                    && is_builtin_entry(&entry)
+                    && entry.id.name() == "to_json";
                 let mut owned: Vec<Bound>;
                 let (kids, n) = if is_builtin_entry(&entry)
                     && entry.id.name() == "assert_true"
@@ -1024,33 +1087,12 @@ impl Resolver<'_> {
                 } else if is_builtin_entry(&entry)
                     && let Some(at) = options_index(entry.id.name(), n)
                     && n > at
-                    && let Some(pairs) = literal_map_pairs(&kids[at].expr)
+                    && let Some(pairs) = self.options_pairs(entry.id.name(), &kids[at], e.origin)?
                 {
                     // A `map('k', 'v', ...)` of string literals is the
                     // options literal Spark's `convertToMapData` reads at
                     // analysis; the executor binds it as a literal.
-                    // Spark evaluates the options `map(...)`: a repeated key
-                    // is `DUPLICATED_MAP_KEY` unless the session keeps the
-                    // last one.
-                    let mut distinct_pairs: Vec<(String, String)> = Vec::new();
-                    for (key, value) in pairs {
-                        if let Some(seen) = distinct_pairs.iter_mut().find(|(k, _)| *k == key) {
-                            if !self.ctx.conf.map_key_dedup_last_win {
-                                return Err(AnalysisError::new(
-                                    DuplicatedMapKey {
-                                        key,
-                                        map_key_dedup_policy: "\"spark.sql.mapKeyDedupPolicy\""
-                                            .to_owned(),
-                                    },
-                                    e.origin,
-                                ));
-                            }
-                            seen.1 = value;
-                        } else {
-                            distinct_pairs.push((key, value));
-                        }
-                    }
-                    let pairs = distinct_pairs;
+                    let pairs = self.option_pairs(pairs, keeps_null_fields, e.origin)?;
                     owned = kids[..n].to_vec();
                     let original = Arc::clone(&owned[at].expr);
                     owned[at].shown = Some(Arc::clone(&original));
@@ -1062,6 +1104,9 @@ impl Resolver<'_> {
                         owned.push(filter.clone());
                     }
                     (&owned[..], n)
+                } else if keeps_null_fields && n == 1 {
+                    owned = with_null_fields_option(&kids, n, e.origin);
+                    (&owned[..], 2)
                 } else if is_builtin_entry(&entry)
                     && matches!(entry.id.name(), "vector_norm" | "vector_normalize")
                     && n == 1

@@ -12,13 +12,18 @@ use krishiv_common::config::{
     PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, VARIANT_PUSH_INTO_SCAN, ValueType, lookup,
 };
 use krishiv_common::error::{
-    CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
-    InvalidConfValueTimeZone, InvalidConfValueTypeMismatch, KrishivError,
+    CannotModifyConfig, CannotModifyStaticConfig, CatalogNotFound,
+    InvalidConfValueOutOfRangeOfOptions, InvalidConfValueRequirement, InvalidConfValueTimeZone,
+    InvalidConfValueTypeMismatch, KrishivError, KrishivUnsupportedFeature,
 };
 use krishiv_common::redact::{REDACTED, is_redacted_option, is_redacted_setting};
 use krishiv_kernels::cast::FixedOffset;
 use krishiv_kernels::datetime::{resolve_zone, zone_id};
 use krishiv_plan::analyzer::SparkProfile;
+
+/// The session's default of the `maxRecordsPerFile` write option
+/// (`SQLConf.MAX_RECORDS_PER_FILE`; a value not above 0 is no limit).
+pub(crate) const MAX_RECORDS_PER_FILE_CONF: &str = "spark.sql.files.maxRecordsPerFile";
 
 /// Session-scope keys fixed when the session is built (its memory pool): `SET` of one fails like
 /// a static config, a builder option sets it. Every other session-scope key is read per query, so
@@ -44,9 +49,55 @@ pub(crate) struct ConfStore {
     /// Whether the catalog declaration keys are startup only (a server runtime, design P3-T067
     /// §2.2, decisions 1 and 7): set when the session is built, never changed.
     pub(crate) static_catalogs: bool,
+    /// The catalogs a `spark.sql.defaultCatalog` is checked against, set when the session is built. `None`
+    /// for a store that belongs to no session: its catalogs are not known, so nothing is checked.
+    pub(crate) start_catalog: Option<Arc<StartCatalog>>,
     /// The session's Spark profile: the default of an entry whose Spark default differs by release
     /// ([`profile_default`]).
     profile: SparkProfile,
+}
+
+/// Spark's name of the catalog a session starts in.
+pub(crate) const DEFAULT_CATALOG: &str = "spark.sql.defaultCatalog";
+
+/// The catalog a session started in and the others it sees.
+#[derive(Debug)]
+pub(crate) struct StartCatalog {
+    pub(crate) start: String,
+    pub(crate) visible: Vec<String>,
+}
+
+impl StartCatalog {
+    /// Refuses a `spark.sql.defaultCatalog` that would be ignored: a session's start catalog is
+    /// chosen when it is built. Spark takes any name and fails at the first use of the catalog.
+    fn check(&self, name: &str) -> Result<(), KrishivError> {
+        if self.start.eq_ignore_ascii_case(name) {
+            return Ok(());
+        }
+        if name.eq_ignore_ascii_case(crate::catalog::CATALOG)
+            || self.visible.iter().any(|c| c.eq_ignore_ascii_case(name))
+        {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "changing {DEFAULT_CATALOG} to `{}` in a running session (run `USE` with the \
+                     catalog's name, or set it when the session is built)",
+                    name.replace('`', "``")
+                ),
+            }
+            .into());
+        }
+        Err(default_catalog_not_found(name))
+    }
+}
+
+/// `CATALOG_NOT_FOUND` for a `spark.sql.defaultCatalog` that names no catalog.
+pub(crate) fn default_catalog_not_found(name: &str) -> KrishivError {
+    CatalogNotFound {
+        catalog_name: krishiv_common::names::to_sql_id(name)
+            .unwrap_or_else(|_| format!("`{}`", name.replace('`', "``"))),
+        config: format!("\"spark.sql.catalog.{name}\""),
+    }
+    .into()
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
@@ -175,6 +226,33 @@ pub(crate) fn check_pairs(pairs: &[(String, String)]) -> Result<(), KrishivError
     })
 }
 
+/// Whether `key` is one the Spark of `profile` does not know, so that it takes any text: 3.5 has no pipe syntax.
+pub(crate) fn unknown_to(key: &str, profile: SparkProfile) -> bool {
+    key == "spark.sql.operatorPipeSyntaxEnabled" && profile < SparkProfile::V4_0
+}
+
+/// `spark.sql.error.messageFormat` takes `DEBUG` since Spark 4.2; the shared check in `krishiv-common` knows no profile
+/// and has 4.2's options.
+pub(crate) fn check_message_format(
+    key: &str,
+    value: &str,
+    profile: SparkProfile,
+) -> Result<(), KrishivError> {
+    const OPTIONS: [&str; 3] = ["PRETTY", "MINIMAL", "STANDARD"];
+    if key != "spark.sql.error.messageFormat"
+        || profile >= SparkProfile::V4_2
+        || OPTIONS.iter().any(|o| value.eq_ignore_ascii_case(o))
+    {
+        return Ok(());
+    }
+    Err(InvalidConfValueOutOfRangeOfOptions {
+        conf_value: value.to_owned(),
+        conf_name: key.to_owned(),
+        conf_options: OPTIONS.join(", "),
+    }
+    .into())
+}
+
 /// `INVALID_CONF_VALUE.TIME_ZONE` when `key` is a time zone setting (its
 /// canonical key or the Spark alias) and `value`, as given, is no zone.
 fn check_time_zone(key: &str, value: &str) -> Result<(), KrishivError> {
@@ -224,6 +302,7 @@ impl ConfStore {
             initial,
             local_zone: Arc::clone(&self.local_zone),
             static_catalogs: self.static_catalogs,
+            start_catalog: self.start_catalog.clone(),
             profile: self.profile,
         }
     }
@@ -234,6 +313,7 @@ impl ConfStore {
             initial: config,
             local_zone: Arc::from(local_zone),
             static_catalogs: false,
+            start_catalog: None,
             profile: SparkProfile::default(),
         }
     }
@@ -1023,6 +1103,12 @@ impl RuntimeConf {
         // which `krishiv-common` has not: the text as given, as Spark's
         // `ZoneId.of` takes it.
         check_time_zone(key, value)?;
+        check_message_format(key, value, self.store.profile)?;
+        if key == DEFAULT_CATALOG
+            && let Some(catalogs) = &self.store.start_catalog
+        {
+            catalogs.check(value)?;
+        }
         if lookup(key).is_some_and(|e| std::ptr::eq(e, &krishiv_common::config::SQL_DEFAULT_PATH))
             && krishiv_common::sql_path::parse_conf(value).is_none()
         {
@@ -1034,6 +1120,12 @@ impl RuntimeConf {
                     .to_owned(),
             }
             .into());
+        }
+        if unknown_to(key, self.store.profile) {
+            return self.store.update(|c| {
+                c.set_unchecked_text(key, value);
+                Ok(())
+            });
         }
         self.store.update(|c| c.set(key, value).map(drop))
     }
