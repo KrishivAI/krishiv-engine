@@ -74,7 +74,8 @@ impl Mapper {
     fn run(&self, event: &QueryEvent) -> Option<[Value; 2]> {
         let (end, usage, reads, writes, error_class): (_, &UsageRecord, &[_], &[_], _) =
             match &event.kind {
-                QueryEventKind::Finished(f) => {
+                // A refused query never ran, so it has no run.
+                QueryEventKind::Finished(f) if !f.refused => {
                     let end = match f.state.as_str() {
                         "finished" => "COMPLETE",
                         "failed" => "FAIL",

@@ -1026,7 +1026,7 @@ impl Session {
                 })
             }
             Err(error) => {
-                self.state.queries.record_failed_row(log_id, &error);
+                self.state.queries.record_unadmitted_row(log_id, &error);
                 Err(error)
             }
         }

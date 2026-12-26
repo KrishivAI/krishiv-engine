@@ -82,6 +82,7 @@ fn finished(seq: u64) -> EngineEvent {
             }],
             writes: Vec::new(),
             result_cache_hit: false,
+            refused: false,
         })),
         seq,
     )

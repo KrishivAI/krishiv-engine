@@ -710,6 +710,8 @@ pub(crate) struct QueryRow {
     pub(crate) files_written: Option<i64>,
     /// Answered from the result cache, with no execution.
     pub(crate) result_cache_hit: bool,
+    /// Admission refused the query, so it never ran (for events; not a column).
+    pub(crate) refused: bool,
     pub(crate) bytes_written: Option<i64>,
     pub(crate) spill_bytes: Option<i64>,
     pub(crate) spill_files: Option<i64>,
@@ -1024,6 +1026,7 @@ impl QueryLog {
             files_read: None,
             files_written: None,
             result_cache_hit: false,
+            refused: false,
             bytes_written: None,
             spill_bytes: None,
             spill_files: None,
@@ -1106,6 +1109,14 @@ impl QueryLog {
         let state = outcome_state(class);
         self.note_error(id, error);
         self.close_unrun(id, state, (state != "cancelled").then_some(class));
+    }
+
+    /// [`Self::record_failed_row`] for a query that admission refused: its events say it
+    /// never ran.
+    pub(crate) fn record_unadmitted_row(&self, id: &str, error: &KrishivError) {
+        self.history
+            .update(&self.session_id, id, |row| row.refused = true);
+        self.record_failed_row(id, error);
     }
 
     /// Closes the live row `id` of a query that never ran (refused, cancelled while queued,

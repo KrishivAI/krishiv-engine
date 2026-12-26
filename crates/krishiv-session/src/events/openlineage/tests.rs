@@ -194,6 +194,7 @@ fn finished(state: &str, reads: Vec<SecurableRef>, writes: Vec<SecurableRef>) ->
         reads,
         writes,
         result_cache_hit: false,
+        refused: false,
     })))
 }
 
@@ -338,6 +339,11 @@ fn what_says_nothing_of_lineage_is_not_sent() {
     assert_eq!(run(&cancelled(false)), None);
     assert_eq!(run(&finished("denied", a(), Vec::new())), None);
     assert_eq!(run(&finished("finished", Vec::new(), Vec::new())), None);
+    let mut refused = finished("failed", a(), Vec::new());
+    if let QueryEventKind::Finished(f) = &mut refused.kind {
+        f.refused = true;
+    }
+    assert_eq!(run(&refused), None);
     let function = SecurableRef {
         kind: "function".into(),
         ..table("f", "s3://lake/f")

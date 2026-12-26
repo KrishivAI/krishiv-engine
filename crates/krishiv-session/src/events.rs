@@ -167,6 +167,9 @@ pub struct FinishedEvent {
     pub writes: Vec<SecurableRef>,
     /// Answered from the result cache, with no execution.
     pub result_cache_hit: bool,
+    /// Admission refused the query (a full queue, a queue timeout, a quota), so it never
+    /// ran.
+    pub refused: bool,
 }
 
 /// Whether a usage record is a sample or the exact end figure.
@@ -616,6 +619,7 @@ impl QueryEvent {
                 "reads": f.reads.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
                 "writes": f.writes.iter().map(SecurableRef::to_json).collect::<Vec<_>>(),
                 "result_cache_hit": f.result_cache_hit,
+                "refused": f.refused,
             }),
             QueryEventKind::Cancelled {
                 reason,
@@ -645,8 +649,9 @@ pub trait EventSink: Send + Sync + 'static {
     /// The sink's name, a label of its metrics.
     fn name(&self) -> &str;
 
-    /// Whether the sink wants events of `kind`. It is asked on the sink's own thread after an event is dequeued, so a
-    /// queue holds (and its drops count) events the sink would reject; keep it cheap, a panic here costs the batch.
+    /// Whether the sink wants events of `kind`; the answer for a kind must not change. It is asked once per kind when
+    /// the sink starts, so a kind it rejects takes no place in its queue, and again on the sink's own thread before a
+    /// delivery, where a panic costs the batch. Keep it cheap.
     fn accept(&self, _kind: EventKindTag) -> bool {
         true
     }
@@ -762,6 +767,8 @@ struct SinkHandle {
     queue: Arc<Queue>,
     thread: Mutex<Option<JoinHandle<()>>>,
     done: Mutex<mpsc::Receiver<()>>,
+    /// One bit per [`EventKindTag`] the sink accepts, read once at the start.
+    wanted: u32,
 }
 
 /// The most events one delivery call gets.
@@ -774,6 +781,14 @@ impl SinkHandle {
             wake: Condvar::new(),
             capacity: capacity.max(1),
             drops: Drops::default(),
+        });
+        // Asked once, here, so that a kind the sink ignores never takes a place in its
+        // bounded queue and `emit` never runs sink code. A panic keeps the kind.
+        let wanted = EventKindTag::ALL.into_iter().fold(0, |mask, tag| {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink.accept(tag))) {
+                Ok(false) => mask,
+                _ => mask | 1 << tag as u32,
+            }
         });
         let (done_tx, done_rx) = mpsc::channel();
         let worker_queue = Arc::clone(&queue);
@@ -838,6 +853,7 @@ impl SinkHandle {
             queue,
             thread: Mutex::new(thread),
             done: Mutex::new(done_rx),
+            wanted,
         }
     }
 
@@ -966,8 +982,11 @@ impl EventBus {
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
         {
-            // The sink's filter runs on its own thread, never here (this may hold the history lock).
-            h.queue.push(&event);
+            // The mask was read at the start, so no sink code runs here (this may hold the history
+            // lock), and a kind the sink does not accept takes no place in its queue.
+            if h.wanted & (1 << event.tag() as u32) != 0 {
+                h.queue.push(&event);
+            }
         }
     }
 
@@ -1089,6 +1108,7 @@ impl EventBus {
                 reads: row.used.reads.to_vec(),
                 writes: row.used.writes.to_vec(),
                 result_cache_hit: row.result_cache_hit,
+                refused: row.refused,
             })),
         };
         EngineEvent::Query(QueryEvent {
