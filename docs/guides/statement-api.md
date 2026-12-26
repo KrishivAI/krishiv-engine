@@ -41,6 +41,9 @@ Body fields (only `statement` is required): `catalog`, `schema`, `tags` (as Spar
 or `stream`) and `format` (`arrow_stream`, the default, or `json`). A statement is one SQL statement or a script.
 Each statement runs in a fresh session, so temporary views and variables live only inside one script.
 
+The statement's query has the same id in `system.queries`, written as a UUID: statement `00112233445566778899aabbccddeeff`
+is `query_id` `00112233-4455-6677-8899-aabbccddeeff`.
+
 ### Parameters
 
 Write values as markers and send them in `parameters`, never spliced into the text. An array fills `?` markers in

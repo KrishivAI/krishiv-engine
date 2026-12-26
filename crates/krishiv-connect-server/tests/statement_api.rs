@@ -1275,6 +1275,37 @@ async fn a_script_runs_as_one_statement() {
     assert_eq!(s["result"]["rows"], json!([[2]]));
 }
 
+/// E3: the id a caller is given names its query in `system.queries`, for a query and a script.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_id_is_its_query_id() {
+    let api = api();
+    for text in ["SELECT 41 + 1", "BEGIN SELECT 43; END"] {
+        let s = submit(
+            &api,
+            OPERATOR,
+            json!({"statement": text, "wait_timeout": 30}),
+        )
+        .await
+        .json();
+        assert_eq!(s["state"], "succeeded", "{s}");
+        let q = submit(
+            &api,
+            OPERATOR,
+            json!({
+                "statement": "SELECT DISTINCT replace(query_id, '-', '') FROM system.queries \
+                              WHERE query_text = :text",
+                "parameters": {"text": text},
+                "format": "json",
+                "wait_timeout": 30,
+            }),
+        )
+        .await
+        .json();
+        assert_eq!(q["state"], "succeeded", "{q}");
+        assert_eq!(q["result"]["rows"], json!([[s["statement_id"]]]), "{q}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tags_reach_system_queries() {
     let api = api();

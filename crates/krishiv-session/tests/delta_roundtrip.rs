@@ -4,9 +4,9 @@
 //! 4.2.0 with delta-spark 4.4.1 makes (`tests/scripts/gen_delta_roundtrip.py create`), Krishiv runs
 //! an `INSERT` by path (data files and statistics from its Delta writer), a copy-on-write `DELETE` and
 //! `UPDATE` that rewrite Spark's files and its own (on `sql_dv` a Spark file with a deletion
-//! vector), on `sql_part` a whole-file `DELETE` of a partition, and a second `INSERT`
-//! ([`krishiv_sql_on_spark_tables`], `KRISHIV-SQL.json`); Spark reads every version back, with
-//! each commit's history entry and metrics, and runs `DELETE`, `UPDATE`, `MERGE` and an append on
+//! vector), on `sql_part` a whole-file `DELETE` of a partition, a `MERGE` that updates, deletes and
+//! inserts, and a second `INSERT` ([`krishiv_sql_on_spark_tables`], `KRISHIV-SQL.json`); Spark reads
+//! every version back, with each commit's history entry and metrics, and runs `DELETE`, `UPDATE`, `MERGE` and an append on
 //! top (`readback`); [`krishiv_reads_spark_sql_on_top`] compares the two engines' records.
 //!
 //! Both tests are `#[ignore]`d steps of `tests/scripts/delta_roundtrip.sh` (Docker), run with
@@ -176,6 +176,18 @@ fn krishiv_sql_on_spark_tables() {
             // A partition-only condition: whole files of Spark's and Krishiv's go.
             statements.push(("delete", format!("DELETE FROM {t} WHERE x = 2")));
         }
+        // All three clauses, on rows of Spark's first file (4, 6) and of Krishiv's (103, 106).
+        statements.push((
+            "merge",
+            format!(
+                "MERGE INTO {t} AS d USING (SELECT * FROM VALUES (4, 1, 'm'), (103, 1, 'm'), \
+                 (6, 0, 'd'), (106, 1, 'd'), (120, 0, 'n120'), (121, 1, 'n121') \
+                 AS v(id, x, name)) AS s ON d.id = s.id \
+                 WHEN MATCHED AND s.name = 'd' THEN DELETE \
+                 WHEN MATCHED THEN UPDATE SET name = s.name \
+                 WHEN NOT MATCHED THEN INSERT (id, x, name) VALUES (s.id, s.x, s.name)"
+            ),
+        ));
         statements.push((
             "insert",
             format!(
@@ -236,7 +248,7 @@ fn krishiv_reads_spark_sql_on_top() {
         );
         assert_eq!(
             steps.len(),
-            if partitioned { 5 } else { 4 },
+            if partitioned { 6 } else { 5 },
             "{name}: steps"
         );
         assert_eq!(
@@ -337,6 +349,33 @@ fn krishiv_reads_spark_sql_on_top() {
                         affected,
                         Some(new),
                         "{name}: Krishiv's UPDATE output at {v}"
+                    );
+                }
+                "merge" => {
+                    assert_eq!(h["operation"], "MERGE", "{name}: operation of {v}");
+                    assert_eq!(
+                        h["isBlindAppend"],
+                        Value::Null,
+                        "{name}: isBlindAppend of {v}"
+                    );
+                    // An updated row is one whose id is both gone and new.
+                    let updated = previous
+                        .iter()
+                        .filter(|r| !rows.contains(r) && rows.iter().any(|n| n[0] == r[0]))
+                        .count() as i64;
+                    let (deleted, inserted) = (gone - updated, new - updated);
+                    for (key, n) in [
+                        ("numTargetRowsUpdated", updated),
+                        ("numTargetRowsDeleted", deleted),
+                        ("numTargetRowsInserted", inserted),
+                    ] {
+                        assert!(n > 0, "{name}: the MERGE at {v} has no {key}");
+                        assert_eq!(metric(h, key), Some(n), "{name}: {key} at {v}");
+                    }
+                    assert_eq!(
+                        affected,
+                        Some(updated + deleted + inserted),
+                        "{name}: Krishiv's MERGE output at {v}"
                     );
                 }
                 other => panic!("{other}"),

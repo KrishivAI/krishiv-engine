@@ -49,6 +49,35 @@ fn merge(
     clauses: &str,
     write_id: &str,
 ) -> Result<Arc<dyn RowLevelTable>, KrishivError> {
+    merge_with(
+        env,
+        table,
+        schema,
+        touched,
+        batches,
+        counts,
+        clauses,
+        write_id,
+        &[],
+    )
+}
+
+/// [`merge`] with `extra` options on the request.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper: the request's parts"
+)]
+fn merge_with(
+    env: &Env,
+    table: &DeltaTable,
+    schema: SchemaRef,
+    touched: Vec<Vec<u8>>,
+    batches: Vec<RecordBatch>,
+    counts: &str,
+    clauses: &str,
+    write_id: &str,
+    extra: &[(&str, &str)],
+) -> Result<Arc<dyn RowLevelTable>, KrishivError> {
     let rl = table.row_level(RowLevelOperation::Merge).unwrap();
     // A `MERGE` reads an append-only or change-data-feed table: it may only insert.
     rl.scan()?;
@@ -66,7 +95,10 @@ fn merge(
         (ROW_LEVEL_CONDITION_OPTION, "t.id = s.id"),
         (ROW_LEVEL_SCAN_MS_OPTION, "2"),
         (ROW_LEVEL_ALIAS_OPTION, "t"),
-    ] {
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    {
         request.options.insert(k.to_owned(), v.to_owned());
     }
     let sink = rl.rewriter(&request)?;
@@ -88,7 +120,12 @@ fn merge(
 }
 
 fn result_row(rl: &Arc<dyn RowLevelTable>) -> Vec<i64> {
-    let b = rl.output(&RowLevelCounts::default()).unwrap();
+    result_row_of(rl, &RowLevelCounts::default())
+}
+
+/// The result row of a rewrite the executor counted as `counts`.
+fn result_row_of(rl: &Arc<dyn RowLevelTable>, counts: &RowLevelCounts) -> Vec<i64> {
+    let b = rl.output(counts).unwrap();
     let names: Vec<String> = b
         .schema()
         .fields()
@@ -185,6 +222,46 @@ fn a_merge_removes_the_touched_file_and_adds_its_rows_and_the_inserts() {
     got.sort_by_key(id);
     assert_eq!(got, want);
     assert_eq!(result_row(&rl), [2, 1, 0, 1]);
+}
+
+/// E34: an attempt whose key an earlier attempt committed after this one opened the table (so the
+/// session's lookup missed it) commits nothing, and its result row claims no rows.
+#[test]
+fn a_keyed_merge_deduplicated_at_its_commit_claims_no_rows() {
+    let env = Env::new();
+    two_file_table(&env, &[]);
+    let table = env.open().unwrap();
+    let touched = the_file_of(&row_files(&env, &table, RowLevelOperation::Merge), 2);
+    let attempt = |write_id: &str| {
+        merge_with(
+            &env,
+            &table,
+            modes_schema(),
+            vec![touched.clone()],
+            rows(&[
+                (1, "a", Some("x")),
+                (2, "B", Some("x")),
+                (3, "c", Some("y")),
+                (7, "g", None),
+            ]),
+            r#"{"source_rows":2,"matched_updated":1,"inserted":1,"materialize_ms":1}"#,
+            UPSERT,
+            write_id,
+            &[("krishiv.write.idempotencyKey", "job-1")],
+        )
+        .unwrap()
+    };
+    assert_eq!(result_row(&attempt("merge-key-1")), [2, 1, 0, 1]);
+    let version = env.latest();
+    // The counts of the attempt itself: the row must not fall back to them.
+    let mut counted = RowLevelCounts::affected(2);
+    counted.updated = 1;
+    counted.inserted = 1;
+    assert_eq!(
+        result_row_of(&attempt("merge-key-2"), &counted),
+        [0, 0, 0, 0]
+    );
+    assert_eq!(env.latest(), version, "the retry committed nothing");
 }
 
 #[test]

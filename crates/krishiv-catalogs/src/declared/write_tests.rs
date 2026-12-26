@@ -46,9 +46,25 @@ pub(super) struct Lake {
     root: String,
     version: u32,
     script: VecDeque<Fault>,
+    pub(super) rival: Option<Version>,
 }
 
+/// A version of the table: its metadata and the metadata file's location.
+pub(super) type Version = (serde_json::Value, String);
+
 impl Lake {
+    pub(super) fn version(&self) -> Version {
+        (self.metadata.clone(), self.location.clone())
+    }
+
+    /// Serves `before` again until the next commit arrives, and puts the current version back
+    /// just before that commit is applied: whatever moved the table from `before` to here commits
+    /// between the next statement's read and its commit.
+    pub(super) fn race_from(&mut self, before: Version) {
+        self.rival = Some(self.version());
+        (self.metadata, self.location) = before;
+    }
+
     fn load_body(&self) -> String {
         serde_json::json!({
             "metadata-location": self.location,
@@ -59,6 +75,9 @@ impl Lake {
     }
 
     fn commit(&mut self, body: &[u8]) -> Reply {
+        if let Some(rival) = self.rival.take() {
+            (self.metadata, self.location) = rival;
+        }
         let fault = self.script.pop_front().unwrap_or(Fault::Answer);
         self.version += 1;
         let next = format!(
@@ -87,6 +106,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         root: table.location.clone(),
         version: 100,
         script: script.iter().copied().collect(),
+        rival: None,
     }));
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {

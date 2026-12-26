@@ -243,6 +243,20 @@ pub(crate) fn new_id() -> Result<String, KrishivError> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The id of statement `id`'s query in `system.queries`: the same 32 digits, in a UUID's groups
+/// (the engine names queries by UUIDs, ADR 0067 §3 a statement by its digits alone).
+#[must_use]
+pub(crate) fn query_id(id: &str) -> String {
+    let mut out = String::with_capacity(36);
+    for (i, c) in id.chars().enumerate() {
+        if matches!(i, 8 | 12 | 16 | 20) {
+            out.push('-');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     records: HashMap<String, Arc<Record>>,
@@ -667,6 +681,14 @@ mod tests {
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         );
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_query_id_is_the_statement_id_in_uuid_groups() {
+        assert_eq!(
+            query_id("00112233445566778899aabbccddeeff"),
+            "00112233-4455-6677-8899-aabbccddeeff"
+        );
     }
 
     #[test]

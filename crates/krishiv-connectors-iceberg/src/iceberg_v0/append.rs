@@ -90,6 +90,16 @@ pub(crate) const WRITE_ID_PROP: &str = "krishiv.write-id";
 /// The summary key of the caller's idempotency key (`krishiv.write.idempotencyKey`, E34).
 pub(crate) const IDEMPOTENCY_KEY_PROP: &str = "krishiv.idempotency-key";
 
+/// Whether a snapshot `base` still holds was committed with the idempotency key `key` (E34).
+pub(crate) fn records_idempotency_key(base: &TableMetadata, key: &str) -> bool {
+    base.snapshots().any(|s| {
+        s.summary()
+            .additional_properties
+            .get(IDEMPOTENCY_KEY_PROP)
+            .is_some_and(|v| v == key)
+    })
+}
+
 /// The summary key of the query that wrote a snapshot.
 pub(crate) const QUERY_ID_PROP: &str = "krishiv.query-id";
 
