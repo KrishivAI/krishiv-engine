@@ -105,6 +105,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `bm25` (`design/lance.md` section 8): the Okapi BM25 score of a text match over plain numbers, for every full-text index
   (Lance, the AI index). `idf` is `ln(1 + (n - df + 0.5) / (df + 0.5))`, never negative. A loop builds one `Bm25Term` per query term and
   calls `score(term_freq, doc_len)` per document; `max_score` bounds it for top-k skipping. No NULLs, no Lance types, not Spark-observable.
+- `pq` (AI index, version 2): `ProductQuantizer` over a stored codebook; `train` takes the clustering as a closure, `encode` writes one
+  byte per part, `l2_table`/`inner_product_table` give a `DistanceTable` whose `estimate` ranks codes. Estimates choose candidates only.
+- `rank_fusion` (AI index, version 2): `reciprocal_rank_fusion` of weighted rankings, ties by item, for hybrid search.
   Contradictory or missing statistics give a finite score, never NaN; `Bm25Params::new` refuses constants out of range.
 - `binary_style`: `spark.sql.binaryOutputStyle` printing (`write`/`render`) and Spark 4.1+'s `getBinaryParser` read-back (`parse`: lenient Java decoders, `None` is a miss; source-derived, no Spark run yet).
 - `string/collation_key.rs` (ADR 0043): the collation key of a string (`UTF8_LCASE` is Spark's `lowerCaseCodePoints`, checked for every code point

@@ -40,6 +40,7 @@ lance-select.workspace = true
 lance-table.workspace = true
 lance-table-runtime.workspace = true
 object_store.workspace = true
+roaring.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 url.workspace = true
@@ -48,7 +49,6 @@ url.workspace = true
 arrow-buffer.workspace = true
 arrow-schema-59.workspace = true
 prost-types.workspace = true
-roaring.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 uuid = { workspace = true, features = ["v4"] }
