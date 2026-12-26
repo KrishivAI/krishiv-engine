@@ -761,7 +761,7 @@ impl QueryContext {
     /// Completes once no blocking closure of the query is running (they
     /// may hold memory; a cancelled query's closures stop at their next
     /// cancellation check).
-    pub(crate) async fn blocking_done(&self) {
+    pub async fn blocking_done(&self) {
         loop {
             let listener = self.blocking_idle.listen();
             if self.blocking.load(Ordering::Acquire) == 0 {
@@ -771,8 +771,11 @@ impl QueryContext {
         }
     }
 
-    /// Counts a blocking closure until the returned guard drops.
-    pub(crate) fn blocking_started(self: &Arc<Self>) -> InFlight {
+    /// Counts a blocking closure, or a task that can still change data after
+    /// its caller went away, until the returned guard drops.
+    /// [`blocking_done`](Self::blocking_done) waits for it.
+    #[must_use]
+    pub fn blocking_started(self: &Arc<Self>) -> InFlight {
         self.blocking.fetch_add(1, Ordering::AcqRel);
         InFlight(Arc::clone(self))
     }
@@ -1178,9 +1181,10 @@ impl TaskContext {
     }
 }
 
-/// One blocking closure in flight (dropped with the closure, or with the
-/// waiting future if the closure never started).
-pub(crate) struct InFlight(Arc<QueryContext>);
+/// One blocking closure or outliving task in flight (dropped with the
+/// closure, or with the waiting future if the closure never started).
+#[derive(Debug)]
+pub struct InFlight(Arc<QueryContext>);
 
 impl Drop for InFlight {
     fn drop(&mut self) {

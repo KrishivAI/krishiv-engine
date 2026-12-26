@@ -7,12 +7,9 @@
 //!   [`FileWriteSink`](krishiv_exec::FileWriteSink)): `sink` stays sync and
 //!   bounded, hands the batch over a bounded channel and reports
 //!   [`SinkStatus::Blocked`] while the channel is full. The task is spawned
-//!   on the query's compute runtime ([`krishiv_exec::console::spawn_named`]).
-//!   **Gap:** `FileWriteSink`'s tasks count as the query's blocking work, so
-//!   the query ends only after them; that counter
-//!   (`QueryContext::blocking_started`) is private to `krishiv-exec`, so a
-//!   cancelled or failed write's task may still be aborting (deleting files,
-//!   releasing its memory) for a moment after the query ended.
+//!   on the query's compute runtime ([`krishiv_exec::console::spawn_named`]). It counts as the query's
+//!   blocking work (`QueryContext::blocking_started`) until it ends, its
+//!   abort included.
 //! - **Nothing of a failed or cancelled write stays visible, and nothing is
 //!   committed.** A batch's write that fails aborts the task's writer
 //!   (deleting its files) and fails the next `sink` or `combine`. A driver
@@ -748,12 +745,16 @@ impl Sink for IcebergWriteSink {
             file_io: self.target.file_io.clone(),
         };
         // Detached: it ends on its own once its channels close.
+        let in_flight = ctx.query().blocking_started();
         drop(krishiv_exec::console::spawn_named(
             ctx.executor(),
             ctx.query(),
             ctx.query().class(),
             &krishiv_exec::console::io_task_name("iceberg-write"),
-            Box::pin(task.run()),
+            Box::pin(async move {
+                let _in_flight = in_flight;
+                task.run().await;
+            }),
         ));
         Ok(Box::new(SinkLocal {
             batches: batches_tx,
