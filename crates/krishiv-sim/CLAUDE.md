@@ -22,7 +22,8 @@ Paths are relative to this crate.
 - `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child}.rs`; CHAOS-1, Unix only) a streaming query in
   a real child process (this test binary again), stopped at a named point of its epoch or restart, killed with SIGKILL
   and restarted on the same directory; the sink's committed files must equal the output computed without the engine;
-  two controls (a sink that appends, a sink that skips recovered epochs) must fail. `STREAM_KILL_SEED` /
+  two controls (a sink that appends, a sink that skips recovered epochs) must fail; a checkpoint damaged after
+  the kill makes the next start fall back past it, also with a second kill during the fall-back. `STREAM_KILL_SEED` /
   `STREAM_KILL_COUNT`: the random plans (nightly: 1,000)
 - `src/wire.rs` the length-prefixed request/reply messages (`Reply::Done` carries a map task's partials and the bytes it read; the worker counts them with a `ReadBudget` of the task's own set on the task's `QueryContext`, which its scans charge through `IoContext::charging`, and the coordinator charges them to the query's `QueryContext::read_budget`, AGN2); `src/task.rs` the `krishiv.task.v1alpha` task descriptor
   (with the file splits the coordinator dealt, `Coordinator::deal_scans`; relation batches are refused)

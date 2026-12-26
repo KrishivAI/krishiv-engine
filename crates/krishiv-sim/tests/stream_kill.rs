@@ -34,6 +34,8 @@ use std::time::Duration;
 use child::Job;
 use kill::{FINISHED, Kill, PARKED, Point, Trap};
 use krishiv_stream::WriterId;
+use krishiv_stream::generation::GenerationRestore;
+use krishiv_stream::log_entry::{EntryKind, decode_entry, entry_path, entry_slot};
 use query::{Kind, expected_sink};
 use sink::{Mode, names, staged_prefix};
 
@@ -241,6 +243,104 @@ fn staged_files_of_a_dead_generation_are_removed() {
     process(dir.path(), query, 2, 4, None);
     assert_eq!(names(&staged), [stray(9, 77)]);
     assert_eq!(output(dir.path()), expected_sink(Kind::Count, 4));
+}
+
+/// Damages the body of the newest checkpoint in the query's log and returns its epoch. The header stays readable: a log
+/// whose head has no header needs an operator, not a fall-back.
+fn damage_newest_checkpoint(dir: &Path) -> u64 {
+    let root = dir.join("q");
+    let slots = names(&root.join("log"));
+    let newest = slots
+        .iter()
+        .filter_map(|name| entry_slot(name))
+        .filter_map(|slot| {
+            let bytes = std::fs::read(root.join(entry_path(slot))).unwrap();
+            let entry = decode_entry(&bytes).unwrap();
+            (entry.kind == EntryKind::Checkpoint).then_some((slot, entry.header.epoch.unwrap()))
+        })
+        .max();
+    let (slot, epoch) = newest.unwrap();
+    let path = root.join(entry_path(slot));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() - 3;
+    bytes[at] ^= 1;
+    assert!(decode_entry(&bytes).unwrap().body.is_err());
+    std::fs::write(path, bytes).unwrap();
+    epoch
+}
+
+/// The fall-backs of the query's starts, oldest first: the epoch restored and the highest epoch skipped.
+fn fall_backs(dir: &Path) -> Vec<(Option<u64>, u64)> {
+    let generations = dir.join("q/generations");
+    let restores = names(&generations)
+        .into_iter()
+        .filter(|name| name.ends_with(".restore"));
+    restores
+        .filter_map(|name| {
+            let bytes = std::fs::read(generations.join(name)).unwrap();
+            let restore = GenerationRestore::decode(&bytes).unwrap();
+            restore.fall_back.map(|f| (restore.restored_from, f.b_max))
+        })
+        .collect()
+}
+
+/// Kills the query at `first` in epoch 2, damages that epoch's checkpoint, and runs it through `then` and to its end.
+/// Every start that finds no newer checkpoint restores epoch 1 and runs epoch 2 again: `expected` of them.
+fn check_fall_back(kind: Kind, first: Point, then: &[Kill], expected: usize) {
+    let dir = new_query();
+    let query = (kind, Mode::Correct);
+    process(dir.path(), query, 1, 4, Some(at(first, 2)));
+    let what = format!("{kind:?} damaged after {first:?}, then kills {then:?}");
+    assert_eq!(damage_newest_checkpoint(dir.path()), 2, "{what}");
+    for (n, kill) in then.iter().copied().map(Some).chain([None]).enumerate() {
+        process(dir.path(), query, n + 2, 4, kill);
+    }
+    assert_eq!(
+        fall_backs(dir.path()),
+        vec![(Some(1), 2); expected],
+        "{what}"
+    );
+    assert_eq!(output(dir.path()), expected_sink(kind, 4), "{what}");
+    // Staged files of the epochs that ran twice may stay: the damaged checkpoint could have named them.
+    let dead = |name: &String| (0..=2).any(|e| name.contains(&format!("-e{e}-")));
+    let staged = names(&dir.path().join("sink/staged"));
+    assert!(staged.iter().all(dead), "{what} left {staged:?}");
+}
+
+/// The damaged checkpoint's output may be unpublished, half published, published or marked.
+#[test]
+fn a_query_falls_back_past_a_damaged_checkpoint() {
+    for kind in [Kind::Count, Kind::Join] {
+        for first in [
+            Point::AfterManifest,
+            Point::BetweenRenames,
+            Point::AfterRenames,
+            Point::AfterMark,
+            Point::AfterMarker,
+        ] {
+            check_fall_back(kind, first, &[], 1);
+        }
+    }
+}
+
+/// The second kill hits the fall-back: before a checkpoint is durable past the damaged one it is done again.
+#[test]
+fn a_query_survives_a_kill_during_its_fall_back() {
+    for first in [Point::BetweenRenames, Point::AfterMarker] {
+        for (second, epoch, expected) in [
+            (Point::MidEpoch, 2, 2),
+            (Point::MidEpoch, 3, 2),
+            (Point::BeforeManifest, 3, 2),
+            (Point::AfterManifest, 3, 1),
+            (Point::BeforeRecover, 3, 1),
+            (Point::AfterRecover, 3, 1),
+            (Point::BetweenRenames, 3, 1),
+            (Point::AfterMark, 3, 1),
+            (Point::AfterMarker, 3, 1),
+        ] {
+            check_fall_back(Kind::Count, first, &[at(second, epoch)], expected);
+        }
+    }
 }
 
 /// The comparison sees a duplicate: a sink that ignores what it already committed writes an epoch twice.
