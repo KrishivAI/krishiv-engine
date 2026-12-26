@@ -370,13 +370,14 @@ impl Cost {
                 },
                 (Some(FieldCost::Map { each, sub }), raw) => match (sub, raw) {
                     (Some(sub), Raw::Len(entry)) => {
-                        let mut value = 0usize;
+                        let mut value: Option<usize> = None;
                         let _ = each_value(entry, |n, _, r| {
                             if let (2, Raw::Len(v)) = (n, r) {
-                                value = value.saturating_add(sub.walk(v));
+                                value = Some(value.unwrap_or(0).saturating_add(sub.walk(v)));
                             }
                         });
-                        each.saturating_add(value)
+                        // An entry with no value takes the message's defaults.
+                        each.saturating_add(value.unwrap_or_else(|| sub.walk(&[])))
                     }
                     _ => *each,
                 },

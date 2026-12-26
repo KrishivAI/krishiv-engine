@@ -867,6 +867,36 @@ fn the_memory_bound_counts_each_piece_of_a_singular_message() {
 }
 
 #[test]
+fn the_memory_bound_counts_a_default_a_map_value_takes() {
+    // proto2 `message I { optional string s = 1 [default = "<5000 bytes>"]; } message M { map<string, I> m = 1; }`:
+    // an entry with no value reads a whole default `I`.
+    let default = "d".repeat(5_000);
+    let mut field = build::field("s", 1, 1, 9, "");
+    field.extend(build::len(7, default.as_bytes()));
+    let i = build::message("I", &[field], &[], false);
+    let key = build::field("key", 1, 1, 9, "");
+    let value = build::field("value", 2, 1, 11, ".t.I");
+    let entry = build::message("E", &[key, value], &[], true);
+    let map = build::field("m", 1, 3, 11, ".t.M.E");
+    let m = build::message("M", &[map], &[entry], false);
+    let mut file = build::len(1, b"a.proto");
+    file.extend(build::len(2, b"t"));
+    file.extend(build::len(4, &i));
+    file.extend(build::len(4, &m));
+    let set = DescriptorSet::parse(&build::len(1, &file)).unwrap();
+    let d = super::Decoder::new(&set, "M", std::iter::empty()).unwrap();
+    let payload: Vec<u8> = [b"a", b"b", b"c"]
+        .iter()
+        .flat_map(|k| build::len(1, &build::len(1, *k)))
+        .collect();
+    assert!(
+        d.decode_bytes(&payload) >= 3 * 5_000,
+        "{}",
+        d.decode_bytes(&payload)
+    );
+}
+
+#[test]
 fn the_memory_bound_counts_a_string_default_an_absent_field_takes() {
     // proto2 `message M { optional string s = 1 [default = "<5000 bytes>"]; }`: an empty message reads the default.
     let default = "d".repeat(5_000);
