@@ -340,6 +340,7 @@ impl Tokens {
     /// Whether a retry after `refused` was answered 401 could send another token: for a token file, only when the
     /// file now holds a different one (a token that is simply wrong costs one request, not two); a file that cannot
     /// be read is retried, so its failure is the answer. Every other refreshable source fetches anew.
+    #[cfg(feature = "iceberg-rest")]
     pub(crate) fn worth_retry(&self, refused: &SecretString) -> bool {
         match self {
             Self::Reread(source) => source

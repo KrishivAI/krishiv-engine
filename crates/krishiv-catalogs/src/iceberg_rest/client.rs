@@ -962,6 +962,7 @@ impl RestClient {
         }
     }
 
+    #[cfg(feature = "session")]
     /// The signer URL for `endpoint` under `uri` (the catalog URI when absent). The catalog token
     /// goes there, so it has to be on the catalog's own origin.
     pub(crate) fn signer_url(&self, uri: Option<&str>, endpoint: &str) -> Result<Url, RestError> {
@@ -981,6 +982,7 @@ impl RestClient {
         }
     }
 
+    #[cfg(feature = "session")]
     /// Asks the signer at `url` to sign a storage request, as `caller`. Returns the answer's body
     /// and whether it may be cached.
     pub(crate) fn sign_storage(
@@ -1023,6 +1025,7 @@ impl RestClient {
         }
     }
 
+    #[cfg(feature = "session")]
     /// `error` as the engine error for `relation` in this catalog.
     pub(crate) fn signing_error(&self, error: RestError, relation: &str) -> KrishivError {
         error.into_error(&self.name, relation, &self.config.limits)

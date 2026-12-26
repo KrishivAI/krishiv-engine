@@ -24,8 +24,10 @@ use std::time::{Duration, Instant};
 use crate::sigv4;
 use krishiv_common::secret::{SecretString, wipe};
 use krishiv_store::PolicyConnector;
+#[cfg(feature = "iceberg-rest")]
+use reqwest::header::HeaderName;
 use reqwest::header::{
-    ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HeaderName, HeaderValue,
+    ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue,
 };
 use url::Url;
 
@@ -75,7 +77,7 @@ pub(crate) struct Response {
     pub(crate) retry_after: Option<Duration>,
     /// Whether `Cache-Control` says `private`.
     #[cfg_attr(
-        not(feature = "iceberg-rest"),
+        not(feature = "session"),
         expect(dead_code, reason = "only the remote signer reads it")
     )]
     pub(crate) cache_private: bool,
@@ -127,6 +129,7 @@ const REPLY_GRACE: Duration = Duration::from_millis(500);
 
 impl Transport {
     /// Starts the client thread, named `thread`; requests go out on `connector`'s catalog client.
+    #[cfg(feature = "unity")]
     pub(crate) fn start(
         thread: &str,
         connector: &PolicyConnector,
@@ -137,7 +140,7 @@ impl Transport {
         Self::start_with(thread, connector, allow_http, timeout, max_bytes, None)
     }
 
-    /// As [`Transport::start`], signing every request with `signer` when one is given.
+    /// Starts the client thread, named `thread`, signing every request with `signer` when one is given.
     pub(crate) fn start_with(
         thread: &str,
         connector: &PolicyConnector,
@@ -422,6 +425,10 @@ async fn send(
     if let Some(json) = json {
         builder = builder.header(CONTENT_TYPE, "application/json").body(json);
     }
+    #[cfg_attr(
+        not(feature = "iceberg-rest"),
+        expect(unused_mut, reason = "only request signing changes it")
+    )]
     let mut built = builder
         .build()
         .map_err(|e| SendFailure::unsent(transport_error(e)))?;
