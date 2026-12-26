@@ -1506,7 +1506,7 @@ impl Session {
                 resolve_column(&changed, from, &env)?;
                 return Err(table_operation(&name, "RENAME COLUMN"));
             }
-            AlterTableAction::DropColumns(columns) => {
+            AlterTableAction::DropColumns(columns, _) => {
                 for c in columns {
                     resolve_column(&changed, c, &env)?;
                 }
