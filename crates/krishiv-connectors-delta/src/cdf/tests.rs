@@ -594,10 +594,55 @@ mod subscriptions {
             let e = open(Since::Position(p), FOREVER).unwrap_err();
             assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired);
         }
-        // The fixture's commits are older than one second.
+        // The copy gave the commit files today's modification time: date them back.
+        super::commit_times(&env, [0; 7]);
         let first: Position = format!("ks1:0:{id}").parse().unwrap();
         let mut old = open(Since::Position(first), Duration::from_secs(1)).unwrap();
         let e = env.block_on(old.next()).unwrap_err();
         assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired);
     }
+}
+
+/// Sets the modification time of `cdf/basic`'s commit `i` to `seconds[i]` past 2026-01-01.
+fn commit_times(env: &Env, seconds: [i64; 7]) {
+    let base = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();
+    for (v, after) in seconds.into_iter().enumerate() {
+        std::fs::File::options()
+            .write(true)
+            .open(env.dir.join(format!("_delta_log/{v:020}.json")))
+            .unwrap()
+            .set_modified((base + Duration::seconds(after)).into())
+            .unwrap();
+    }
+}
+
+/// Without in-commit timestamps a commit's time is its file's modification time, which the
+/// kernel makes increasing: of two commits at one instant the later one reads as 1 ms after.
+/// (The kernel does this over the whole visible history; delta-spark's
+/// `monotonizeCommitTimestamps` over the listed range only, so after log cleanup they can
+/// differ.)
+#[test]
+fn delta_cdf_commits_at_one_modification_time() {
+    let env = Env::fixture("cdf/basic");
+    commit_times(&env, [0, 10, 10, 20, 30, 40, 50]);
+    let versions = |start: &str, end: &str| {
+        let bound = |ms: &str| {
+            ChangeBound::parse_timestamp(&format!("2026-01-01 00:00:{ms}"), &UTC, 0).unwrap()
+        };
+        let range = ChangeRange {
+            start: bound(start),
+            end: Some(bound(end)),
+            zone: UTC,
+        };
+        let (_, batches) = read(&env, range).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for b in &batches {
+            let column = b.column_by_name("_commit_version").unwrap();
+            seen.extend(column.as_primitive::<Int64Type>().values().iter().copied());
+        }
+        seen.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(versions("10.000", "10.000"), [1]);
+    assert_eq!(versions("10.001", "10.001"), [2]);
+    assert_eq!(versions("10.000", "10.001"), [1, 2]);
 }
