@@ -51,7 +51,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 37 | cached_remote_relation | done |  | a read of the reserved table `__krishiv_cached_remote.<id>`; the server resolves the id in its session (DATAFRAME_NOT_FOUND when absent) and splices the frame's plan in (`Session::from_plan_over`); a lazy checkpoint's rows are taken by the first analysis that reads it, AnalyzePlan included (Spark runs no job on analysis: a recorded difference); tests/cache.rs | P3-T083 | 7 |
 | 38 | common_inline_user_defined_table_function | partial | TABLE arguments (SubqueryExpression TABLE_ARG, df.asTable()), eval types other than 300/301/302 | TableFunction over the session's encoded name of an unregistered UDTF (the host's inline_python_udtf: krishiv_session::python_udtf_call_name, the definition in the name, no entry in the session's UDTF library), analyzed and planned as SQL's FROM f(..); the resolved call shows the client's function_name in lower case; named arguments as Alias, a plain alias unwrapped to a positional argument (Spark's builder); Usage on System(udf) before it runs, and before AnalyzePlan when it has no return type (analyze runs Python) | P3-T014 | 6 |
 | 39 | as_of_join | partial | using_columns, the nearest direction, tolerance | PlanNode::AsOfJoin, shared with the ASOF JOIN SQL syntax (Spark 4.3): inner and left, backward and forward, allow_exact_matches; run as the sort-merge as-of join; refused: floating-point values, TIMESTAMP values matched within a DST fallback's reach in the session time zone (away from one, a fixed offset such as UTC, or TIMESTAMP_NTZ, runs), and an integral or inexact decimal distance without ANSI | P3-T012 | 8 |
-| 40 | common_inline_user_defined_data_source | missing |  | the Python data source scan (T040) | P3-T040 | 6 |
+| 40 | common_inline_user_defined_data_source | missing |  | PySpark sends it only inside register_data_source; as a relation it is refused | P3-T040 | 6 |
 | 41 | with_relations | partial | references around anything but SQL text (lateral joins, subqueries) | Sql with DataFrame references → WithCte over the text; errors INVALID_WITH_RELATION_REFERENCE; a cached_remote_relation inside a subquery is recorded by the translator but not spliced by Session::from_plan_over (it walks plan nodes, not expression subqueries): T012 must splice it | P3-T012 | 4 |
 | 42 | transpose | missing |  | new Transpose (output schema depends on data; Spark resolves it in the analyzer) | P3-T012 | 3 |
 | 43 | unresolved_table_valued_function | missing |  | TableFunction | P3-T012 | 4 |
@@ -107,7 +107,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Command.command_type
 
-20 arms: 3 done, 6 partial, 5 missing, 6 out of scope.
+20 arms: 3 done, 7 partial, 4 missing, 6 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -122,7 +122,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 9 | streaming_query_manager_command | out of scope |  | P4 |  | 0 |
 | 10 | register_table_function | partial | eval types other than 300/301/302 (Spark passes any to its worker) | Session::register_python_udtf (the eval type as sent; no return type = analyze) plus the payload on the session's UDF workers (translate_command; run by the server) | P3-T014 | 6 |
 | 11 | streaming_query_listener_bus_command | out of scope |  | P4 |  | 0 |
-| 12 | register_data_source | missing |  | T040 | P3-T040 | 6 |
+| 12 | register_data_source | partial | writes through the source; SQL that names it (USING); streaming | SessionPython::register_data_source (a built-in name is DATA_SOURCE_ALREADY_EXISTS); a Read of the name, in any case, constructs the class on the session's UDF workers while the plan is translated, AnalyzePlan included, after Usage on System(udf) | P3-T040 | 6 |
 | 13 | create_resource_profile_command | missing |  | refusal: Krishiv has no stage-level resource profiles (an unsupported row; no IR) | P3-T012 | 4 |
 | 14 | checkpoint_command | done |  | `DataFrame::checkpoint` / `local_checkpoint` (translate_command reads the flags; the server runs it and answers `checkpoint_command_result` with the id it holds the frame under; the operator floor of ADR 0046 §3b applies; the query carries no operation id or tags: an interrupt by operation id ends the command, one by tag does not reach it); tests/cache.rs, tests/auth.rs | P3-T083 | 7 |
 | 15 | remove_cached_remote_relation_command | done |  | drops the session's frame under the id (an unknown id is not an error); tests/cache.rs | P3-T083 | 7 |

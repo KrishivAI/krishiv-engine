@@ -9,7 +9,7 @@ the server's descriptor limit where that call is missing (some CPython builds im
 loop over every number, minutes for ``2**31``). Only then does it put ``DIR`` on ``sys.path`` and call
 :func:`main`. ``DIR`` holds this package under a stub ``krishiv/__init__.py`` (``_host``).
 
-Wire ``krishiv.udf.wire.v1`` over the control socket (``AF_UNIX``/``SOCK_SEQPACKET``, the worker's stdin): one
+Wire ``krishiv.udf.wire.v2`` over the control socket (``AF_UNIX``/``SOCK_SEQPACKET``, the worker's stdin): one
 message is one JSON object, ``t`` naming its kind, with any descriptors attached as ``SCM_RIGHTS``. Data never
 crosses the socket: an Arrow IPC stream in a memfd does.
 
@@ -39,8 +39,20 @@ crosses the socket: an Arrow IPC stream in a memfd does.
 - a Python data source (``source.py``) is a ``udf`` with eval type -1, its command the cloudpickled class alone.
   server → worker: ``source`` ``{step, udf, blob, len}`` + a sealed memfd holding ``blob`` bytes (nothing, the
   pickled instance, or the planned read) and then ``len`` bytes of JSON, the request; ``step`` is ``create``,
-  ``plan`` or ``read``; answered by ``sourced`` ``{blob, len}`` + a memfd of the same shape, or ``error``. A
-  ``create`` or ``plan`` error carries ``action`` and ``type``, Spark's names for the step that failed.
+  ``plan`` or ``read``. ``create`` and ``plan`` are answered by ``sourced`` ``{blob, len}`` + a memfd of the same
+  shape, or by ``error`` with ``action`` and ``type``, Spark's names for the step that failed. ``read`` reads one
+  partition: each batch is a ``result`` ``{len}`` + a memfd holding an Arrow stream, after which the worker waits
+  for ``next`` ``{}``; it ends with ``done`` ``{}`` or ``error``.
+- a streaming read of one (``stream_source.py``) adds four steps. ``stream_open`` (blob: the pickled instance) makes
+  the query's planning reader, which stays in this worker; ``stream_call`` (no blob) runs one of its calls. Both
+  are answered by ``sourced``, or by ``error`` with the failed call as ``action`` and no ``type`` (after a failure to
+  make the reader, with both). ``stream_rows`` (no blob) sends what a simple reader read ahead and ``stream_read``
+  (blob: the instance, then the partition) one partition, both as ``read`` does.
+- a streaming write to one (``stream_sink.py``) adds three steps, all answered by ``sourced`` or ``error``:
+  ``stream_writer`` (blob: the pickled instance) makes a batch's writer, the answer's bytes; ``stream_write`` (blob:
+  that writer) writes one partition, asking for its rows with ``want`` as a ``task`` does (``frame`` or ``end``), and
+  answers with the pickled commit message; ``stream_finish`` (blob: the instance, then the messages) commits or
+  aborts the batch, its error with ``action`` alone.
 - EOF on the socket: the worker exits 0.
 
 ``error`` is ``{kind, message}``: ``kind`` ``python`` is an exception raised while loading or running the UDF
@@ -59,7 +71,7 @@ import traceback
 from typing import Any
 
 #: The wire version; the server refuses a ``hello`` with another.
-WIRE = 1
+WIRE = 2
 #: The largest control message either side sends (the server's receive buffer is larger).
 MAX_MESSAGE = 1 << 17
 #: A traceback longer than this is cut, keeping its end (the exception line).
@@ -212,6 +224,19 @@ class _Udtf:
 
 #: The eval type a Python data source's class is loaded under (none of Spark's).
 SOURCE_EVAL_TYPE = -1
+#: The steps of a ``source`` message.
+SOURCE_STEPS = (
+    "create",
+    "plan",
+    "read",
+    "stream_open",
+    "stream_call",
+    "stream_rows",
+    "stream_read",
+    "stream_writer",
+    "stream_write",
+    "stream_finish",
+)
 
 
 class _Source:
@@ -309,6 +334,8 @@ class _Worker:
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
         self.udfs: dict[int, Any] = {}
+        #: The planning reader of a streaming query (``stream_source.Planner``), while the server holds this worker.
+        self.planner: Any = None
 
     def load_udf(self, msg: dict[str, Any], fd: int) -> None:
         from pyspark import cloudpickle  # ty: ignore[unresolved-import]  # pool workers only
@@ -406,9 +433,9 @@ class _Worker:
             raise PySparkValueError(f"the analyze result of {len(data)} bytes is over the limit of {limit} bytes")
         return _write_memfd(memoryview(data))
 
-    def source(self, msg: dict[str, Any], fd: int) -> tuple[int, int, int]:
+    def source(self, msg: dict[str, Any], fd: int) -> tuple[int, int, int] | None:
         """Runs one step of a loaded Python data source (``source.py``); returns a memfd holding the answer's
-        bytes, then its JSON, and the length of each."""
+        bytes, then its JSON, and the length of each. A ``read`` sends its batches itself and returns ``None``."""
         from krishiv._udf import source as steps
         from krishiv._udf._host import set_runner_conf
 
@@ -418,7 +445,7 @@ class _Worker:
             blob_len, length = int(msg["blob"]), int(msg["len"])
         except (KeyError, TypeError, ValueError) as e:
             raise _ProtocolError(f"an unreadable data source message: {e!r}") from None
-        if not isinstance(loaded, _Source) or step not in ("create", "plan", "read"):
+        if not isinstance(loaded, _Source) or step not in SOURCE_STEPS:
             raise _ProtocolError(f"step {step!r} of a UDF that is not a data source, or no step of one")
         data = _read_memfd(fd, blob_len + length)
         try:
@@ -428,36 +455,88 @@ class _Worker:
             raise _ProtocolError(f"an unreadable data source request: {e!r}") from None
         set_runner_conf(conf)
         blob = data.slice(0, blob_len).to_pybytes()
+        if step.startswith("stream_"):
+            from krishiv._udf import stream_sink as sinks
+            from krishiv._udf import stream_source as streams
+
+            if step in ("stream_call", "stream_rows") and self.planner is None:
+                raise _ProtocolError(f"step {step!r} without an open stream reader")
+        batches = None
         if step == "read":
-            result_fd = os.memfd_create("krishiv-udf-result", os.MFD_CLOEXEC)
-            try:
-                return result_fd, steps.read(blob, request, result_fd), 0
-            except BaseException:
-                os.close(result_fd)
-                raise
-        answer, made = steps.create(loaded.load, request) if step == "create" else steps.plan(blob, request)
+            batches = steps.read(blob, request)
+        elif step == "stream_read":
+            batches = streams.read(blob, request)
+        elif step == "stream_rows":
+            batches = self.planner.rows(request)
+        if batches is not None:
+            for batch in batches:
+                self._send_partition_batch(batch)
+            _send(self.sock, {"t": "done"})
+            return None
+        if step == "create":
+            answer, made = steps.create(loaded.load, request)
+        elif step == "plan":
+            answer, made = steps.plan(blob, request)
+        elif step == "stream_open":
+            self.planner = streams.Planner(blob, request)
+            answer, made = {}, b""
+        elif step == "stream_writer":
+            answer, made = {}, sinks.make(blob, request)
+        elif step == "stream_write":
+            # The writer sends no batches of its own, so nothing waits in these results.
+            frames = _Frames(self.sock, _Results(self.sock, 0, False))
+            answer, made = {}, sinks.write(blob, request, frames.next)
+        elif step == "stream_finish":
+            sinks.finish(blob, request)
+            answer, made = {}, b""
+        else:
+            answer, made = self.planner.call(request)
         text = json.dumps(answer, separators=(",", ":")).encode()
         result_fd, _ = _write_memfd(memoryview(made + text))
         return result_fd, len(made), len(text)
 
+    def _send_partition_batch(self, batch: Any) -> None:
+        """Sends one batch of a partition and waits until the server asks for the next."""
+        result_fd, length = _write_batch(batch)
+        try:
+            _send(self.sock, {"t": "result", "len": length}, [result_fd])
+        finally:
+            os.close(result_fd)
+        data, fds, flags, _addr = socket.recv_fds(self.sock, MAX_MESSAGE, 1)
+        for extra in fds:
+            os.close(extra)
+        if not data:
+            raise _ProtocolError("the server closed the socket inside a read")
+        try:
+            kind = json.loads(data)["t"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise _ProtocolError(f"unreadable message inside a read: {e}") from None
+        if kind != "next" or fds or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            raise _ProtocolError(f"unexpected message {kind!r} inside a read")
+
     def serve_source(self, msg: dict[str, Any], fd: int) -> bool:
         """Answers a ``source`` message; whether the worker can go on."""
-        from krishiv._udf.source import SourceError, SourceLimitError
+        from krishiv._udf.source import SourceError
+        from krishiv._udf.stream_source import StreamError
 
         try:
-            result_fd, blob_len, length = self.source(msg, fd)
+            answer = self.source(msg, fd)
         except _ProtocolError as e:
             _error(self.sock, "protocol", str(e))
             return False
         except SourceError as e:
             _error(self.sock, "python", _traceback(e.__cause__ or e), action=e.step[0], type=e.step[1])
             return True
-        except SourceLimitError as e:
-            _error(self.sock, "limit", str(e.held))
+        except StreamError as e:
+            self.planner = None
+            _error(self.sock, "python", _traceback(e.__cause__ or e), action=e.action)
             return True
         except BaseException as e:  # a read's user code; Spark reports `SystemExit` too
             _error(self.sock, "python", _traceback(e))
             return True
+        if answer is None:
+            return True
+        result_fd, blob_len, length = answer
         try:
             _send(self.sock, {"t": "sourced", "blob": blob_len, "len": length}, [result_fd])
         finally:

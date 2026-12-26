@@ -41,15 +41,43 @@ Paths are relative to this crate.
   memfd too (`udtf_len`)
 - `src/sources.rs` (P4 I6, IE-11c; design P3-T040 part 2 §5.3) a Connect client's Python data sources:
   `SourcePayload` (one per registration: a worker loads its class once), `SessionUdfs::source_class`, then
-  `SourceClass::create` -> `SourceInstance::plan` (filters offered, partitions; no rows) -> `SourceRead::read`
-  (every partition in turn), each a future on a call thread, its worker killed when it is dropped (wire
-  `source`/`sourced`; the class loads under eval type -1). Pickled state stays opaque bytes here, so steps may run on
+  `SourceClass::create` -> `SourceInstance::plan` (filters offered, partitions; no rows) -> `SourceRead::open`
+  (one partition, a `PartitionRead` stream; `count()` of them, read in parallel as far as the pool's caps allow),
+  each on a call thread, its worker killed when it is dropped (wire `source`/`sourced`; a read sends `result` per
+  batch and waits for `next`; the class loads under eval type -1). Pickled state stays opaque bytes here, so steps may run on
   different workers; the reader is pickled before `partitions()` and each partition reads with a reader of its own, as
   in Spark. A `create`/`plan` failure is `PYTHON_DATA_SOURCE_ERROR` with Spark's action and type, a `read` one
-  `PYTHON_EXCEPTION`, a read over `SourceReadLimits::max_bytes` `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The server's own bounds on an answer: 16 MiB pickled (no reservation counts it)
+  `PYTHON_EXCEPTION`, a stalled read over `SourceReadLimits::max_spill_bytes` on disk `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The server's own bounds on an answer: 16 MiB pickled (no reservation counts it)
   and 1 MiB of typed JSON. Python side:
-  `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of the result (the caller's
+  `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of a batch (the caller's
   scan reserves it), writes. No caller yet: Connect register and read come next
+- `src/streams.rs` (P4, `pyds-streaming`) the planning reader of a streaming query over such a source:
+  `SourceInstance::open_stream` -> `PythonStream` (`initial_offset`, `latest_offset`, `plan_batch`, `commit`; `read` of a
+  partition, `fetched_rows` of a simple reader). Spark keeps one reader object per query and sources keep state on it,
+  so the planner holds its worker, and one relation task slot, until it is dropped or a call fails (after the reader's
+  `stop()`); that worker is never reused. Offsets are Python's JSON text, never parsed here. Failures:
+  `PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR` with Spark's action, `PYTHON_DATA_SOURCE_ERROR` (`plan`, `initialize source`) for a
+  source without a reader. Python side: `python/krishiv/_udf/stream_source.py`; tests in `tests/sources.rs`
+- `src/stream_adapter.rs` (feature `streaming`) `PythonStreamSource`, a `PythonStream` as `krishiv-stream`'s `StreamSource`:
+  one split; `commit` is deferred to the next batch's planning and a restart first plans the empty batch at its start,
+  both as Spark does. No session starts such a query yet
+- `src/stream_writes.rs` (P4, `pyds-streaming`) one batch of a streaming write to such a source:
+  `SourceInstance::stream_writer` -> `StreamWriter::write` per partition -> `commit` or `abort` with the pickled
+  messages, each step a call of its own with a writer of its own, as in Spark. `StreamWriteRows` collects a partition's
+  rows first (16 MiB in memory, not reserved, then an unlinked temporary file up to `max_spill_bytes`), so no worker
+  waits for rows that another call of the session has to make. The worker asks for them with `want` (`Worker::source_write`).
+  Python side: `python/krishiv/_udf/stream_sink.py`; tests in `tests/sources.rs`
+- `src/stream_sink.rs` (feature `streaming`) `PythonStreamSink`, the same as `krishiv-stream`'s `StreamSink`, at least once per
+  batch: the messages stay in the sink and `commit` comes before the epoch's manifest, so a failed epoch is written
+  again under its batch id. A failed `write` or `commit` aborts the epoch once; a failed `abort` too gives Spark's
+  "Writing job failed.". No session starts such a query yet
+- `src/source_read.rs` `PartitionRead` and its `BatchSender`: one batch waits in memory for the consumer, and the
+  worker makes the next only when that one was taken. A read stalled for `GRACE` while others wait for the pool
+  (`CallThreads::contended`) writes its batches to an unlinked temporary file instead, so reads that nobody takes
+  from never hold every worker (a merge or a join that drains one partition first would hang). Spilled batches are
+  read back in `poll_next`, on the consumer's thread, and their disk is given back by whole file-system blocks from
+  where the last hole ended (`Spill::given_back`: a punch frees no part of a block, so small batches add up first);
+  the file is created outside the state lock
 - Spark 4.1+'s result-schema check of the map kinds under
   `spark.sql.execution.arrow.pyspark.validateSchema.enabled` lives in `krishiv-exec`
   `src/python_relation/schema_check.rs` (`ARROW_TYPE_MISMATCH`, compatible nullability), shared by both runtimes

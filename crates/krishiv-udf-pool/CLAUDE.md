@@ -7,7 +7,7 @@ never by the PyO3 module (`krishiv-python` keeps the in-process runtime, and the
 ## Purpose
 The isolated Python UDF worker pool of server mode (P3-T014, PR-26b; design `design/P3-T014-connect-udfs-sandbox.md`
 §3 in krishiv-internal). Workers are separate Python processes, one principal and one session each, started through
-the sandbox trampoline, talking wire `krishiv.udf.wire.v1` over a `SOCK_SEQPACKET` socket with data in memfds.
+the sandbox trampoline, talking wire `krishiv.udf.wire.v2` over a `SOCK_SEQPACKET` socket with data in memfds.
 
 **Before you change a file, read its full entry in `MAP.md`** (`grep -n '<file name>' crates/krishiv-udf-pool/MAP.md`):
 the entries hold rules and limits that the lines here leave out. Add or change an entry there, and its line here.
@@ -23,7 +23,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/runtime.rs` `SessionUdfs`: a session's payload store keyed by `(name, version)` as a `UdfRuntime`
 - `src/relation.rs` the relation kinds: `prepare_relation` checks the payload's eval type
 - `src/udtf.rs` `UdfRuntime::analyze_udtf` on the pool
+- `src/source_read.rs` `PartitionRead`, a partition's batches one at a time, and its `BatchSender`
 - `src/sources.rs` a Connect client's Python data sources
+- `src/streams.rs` `PythonStream`: the planning reader of a streaming query over one
+- `src/stream_adapter.rs` `PythonStreamSource`, the same as a `StreamSource` (feature `streaming`)
+- `src/stream_writes.rs` `StreamWriter`: one batch of a streaming write to one
+- `src/stream_sink.rs` `PythonStreamSink`, the same as a `StreamSink` (feature `streaming`)
 - Spark 4.1+'s result-schema check of the map kinds under `spark.sql.execution.arrow.pyspark.validateSchema.enabled` lives in `krishiv-exec` (`src/python_relation/schema_check.rs`)
 - `src/calls.rs` `CallThreads`: the bounded call threads, and the relation task slots
 - `src/artifacts.rs` a session's pyfiles and archives

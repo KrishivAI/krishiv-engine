@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Wire `krishiv.udf.wire.v1` (design `P3-T014-connect-udfs-sandbox.md` §3.3; the worker side is
+//! Wire `krishiv.udf.wire.v2` (design `P3-T014-connect-udfs-sandbox.md` §3.3; the worker side is
 //! `python/krishiv/_udf/pool_worker.py`, whose module doc lists the messages).
 //!
 //! Control messages are JSON objects, one per `SOCK_SEQPACKET` message, with descriptors attached as
@@ -22,7 +22,7 @@ use rustix::net::{
 use serde_json::Value;
 
 /// The wire version both sides speak; a worker greeting with another is refused.
-pub(crate) const WIRE_VERSION: u64 = 1;
+pub(crate) const WIRE_VERSION: u64 = 2;
 
 /// The largest control message the server reads; the worker sends at most 128 KiB.
 const MAX_MESSAGE: usize = 256 * 1024;

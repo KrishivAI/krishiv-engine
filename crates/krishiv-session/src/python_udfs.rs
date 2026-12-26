@@ -633,15 +633,8 @@ pub fn run_python_source_call<T: Send + 'static>(
 pub async fn python_source_call<T: Send + 'static>(
     call: impl FnOnce() -> Result<T, KrishivError> + Send + 'static,
 ) -> Result<T, KrishivError> {
-    use std::sync::OnceLock;
-    use tokio::sync::{Semaphore, oneshot};
-    static PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    let permits =
-        Arc::clone(PERMITS.get_or_init(|| Arc::new(Semaphore::new(MAX_PYTHON_SOURCE_CALLS))));
-    let permit = permits
-        .acquire_owned()
-        .await
-        .map_err(|_| internal_error("the Python source call limit closed"))?;
+    use tokio::sync::oneshot;
+    let permit = python_source_permit().await?;
     let (tx, rx) = oneshot::channel();
     std::thread::Builder::new()
         .name("krishiv-pysrc".to_owned())
@@ -654,6 +647,61 @@ pub async fn python_source_call<T: Send + 'static>(
         .map_err(|e| internal_error(&format!("a Python source call thread did not start: {e}")))?;
     rx.await
         .map_err(|_| internal_error("a Python source call ended without an answer"))?
+}
+
+/// One of the process's [`MAX_PYTHON_SOURCE_CALLS`] permits.
+async fn python_source_permit() -> Result<tokio::sync::OwnedSemaphorePermit, KrishivError> {
+    use std::sync::OnceLock;
+    use tokio::sync::Semaphore;
+    static PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    Arc::clone(PERMITS.get_or_init(|| Arc::new(Semaphore::new(MAX_PYTHON_SOURCE_CALLS))))
+        .acquire_owned()
+        .await
+        .map_err(|_| internal_error("the Python source call limit closed"))
+}
+
+/// A `krishiv-pysrc` thread that runs the steps of one user object, all on the same thread. A step holds one of
+/// the [`MAX_PYTHON_SOURCE_CALLS`] permits, the wait between two steps none. Dropping this ends the thread after
+/// the step it is in; what the steps own is dropped there, on that thread.
+pub(crate) struct UserThread<T> {
+    steps: std::sync::mpsc::Sender<UserStep<T>>,
+}
+
+/// The permit of a step and where its result goes.
+type UserStep<T> = (
+    tokio::sync::OwnedSemaphorePermit,
+    tokio::sync::oneshot::Sender<Result<T, KrishivError>>,
+);
+
+impl<T: Send + 'static> UserThread<T> {
+    /// Starts the thread; it waits for the first [`Self::step`].
+    pub(crate) fn start(
+        mut step: impl FnMut() -> Result<T, KrishivError> + Send + 'static,
+    ) -> Result<Self, KrishivError> {
+        let (steps, asked) = std::sync::mpsc::channel::<UserStep<T>>();
+        std::thread::Builder::new()
+            .name("krishiv-pysrc".to_owned())
+            .spawn(move || {
+                while let Ok((permit, answer)) = asked.recv() {
+                    let result = step();
+                    drop(permit);
+                    let _ = answer.send(result);
+                }
+            })
+            .map_err(|e| {
+                internal_error(&format!("a Python source call thread did not start: {e}"))
+            })?;
+        Ok(Self { steps })
+    }
+
+    /// Runs the next step on the thread.
+    pub(crate) async fn step(&self) -> Result<T, KrishivError> {
+        let ended = || internal_error("a Python source call ended without an answer");
+        let permit = python_source_permit().await?;
+        let (answer, result) = tokio::sync::oneshot::channel();
+        self.steps.send((permit, answer)).map_err(|_| ended())?;
+        result.await.map_err(|_| ended())?
+    }
 }
 
 fn internal_error(message: &str) -> KrishivError {

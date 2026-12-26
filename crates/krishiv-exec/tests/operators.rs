@@ -28,6 +28,9 @@ use krishiv_io::ColumnPath;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_types::batch::{Batch, Weights};
 
+#[path = "operators/partitioned_scan.rs"]
+mod partitioned_scan;
+
 fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
         Field::new("a", DataType::Int64, false),

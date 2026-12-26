@@ -159,11 +159,11 @@ pub use operators::{
     BoundScan, BoundScanId, BoundsRefusal, DEFAULT_MAX_MERGE_FAN_IN, DecidedScan, ExecutionReads,
     Expand, FetchSlot, FileScan, FileScanMetrics, FileScanSource, FileSelections, FileWrite,
     FileWriteSink, Filter, FilterPushdown, FnPredicate, Generate, LateFetch, Limit,
-    METADATA_COLUMN, MemoryScan, NullOf, OfferedConjunct, PathRoots, Predicate, Project,
-    ProjectItem, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ReplicateRows,
-    RowStageSettings, RuntimeFilters, Sample, ScalarExpr, ScanDecision, ScanPushdown,
-    ScanPushdowns, Sort, SortKey, SortMetrics, SortedBounds, SortedBoundsTarget, SourceConjunct,
-    SourceFilter, SourceRows, SpilledScan, TakeRows, TopN, UnionAlign,
+    METADATA_COLUMN, MemoryScan, NullOf, OfferedConjunct, PartitionedRead, PartitionedScan,
+    PathRoots, Predicate, Project, ProjectItem, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN,
+    ReplicateRows, RowStageSettings, RuntimeFilters, Sample, ScalarExpr, ScanDecision,
+    ScanPushdown, ScanPushdowns, Sort, SortKey, SortMetrics, SortedBounds, SortedBoundsTarget,
+    SourceConjunct, SourceFilter, SourceRows, SpilledScan, TakeRows, TopN, UnionAlign,
 };
 pub use pipeline::{ExecNode, PipelineBuilder};
 pub use runner::{QueryRunner, Scheduler};

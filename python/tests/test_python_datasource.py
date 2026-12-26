@@ -260,7 +260,7 @@ def test_empty_iterator_and_missing_partitions_default(spark: SparkSession) -> N
     assert spark.read.format("Empty").load().count() == 0
 
 
-def test_partitions_are_planned_for_every_execution(spark: SparkSession) -> None:
+def test_partitions_are_planned_once_per_load(spark: SparkSession) -> None:
     calls = {"n": 0, "partitions": 0, "reads": 0}
 
     class Growing(DataSource):
@@ -288,9 +288,12 @@ def test_partitions_are_planned_for_every_execution(spark: SparkSession) -> None
     assert (calls["n"], calls["partitions"], calls["reads"]) == (0, 0, 0)
     first = df.count()
     second = df.count()
-    assert (first, second) == (1, 2)  # a second action sees a source that grew
-    # One reader(), one partitions() and one read() per partition, per action (not one more for planning).
-    assert (calls["n"], calls["partitions"], calls["reads"]) == (2, 2, 3)
+    # As Spark (call_counts["explain_count_show|no filter"] in python-datasource-pushdown/classic.json): the first
+    # action plans, later ones read the same partitions.
+    assert (first, second) == (1, 1)
+    assert (calls["n"], calls["partitions"], calls["reads"]) == (1, 1, 2)
+    assert spark.read.format("Growing").load().count() == 2  # a new load sees a source that grew
+    assert (calls["n"], calls["partitions"], calls["reads"]) == (2, 2, 4)
 
 
 def test_reregistering_a_name_replaces_the_class(spark: SparkSession) -> None:
@@ -376,27 +379,28 @@ def test_a_load_has_no_name_a_user_sees_or_drops(spark: SparkSession) -> None:
     assert df.count() == 2
 
 
-def test_builtin_format_wins_over_a_python_source_of_the_same_name(spark: SparkSession, tmp_path: Path) -> None:
-    class Shadow(Fixed):
-        @classmethod
-        def name(cls) -> str:
-            return "parquet"
+@pytest.mark.parametrize(
+    "builtin", ["parquet", "csv", "json", "jdbc", "rate", "noop", "xml", "Parquet", "org.apache.spark.sql.parquet"]
+)
+def test_register_refuses_a_builtin_name(spark: SparkSession, tmp_path: Path, builtin: str) -> None:
+    """Spark 4.2.0, classic (``tests/fixtures/spark-4.2.0/python-datasource-registration``); ``xml``, the mixed
+    case and the class name are not in the recording."""
 
-    spark.dataSource.register(Shadow)
-    target = str(tmp_path / "t")
-    spark.createDataFrame([(5, 6)], "a int, b int").write.parquet(target)
-    assert rows(spark.read.format("parquet").load(target)) == [(5, 6)]
-
-
-@pytest.mark.parametrize("builtin", ["xml", "jdbc", "noop", "rate", "org.apache.spark.sql.parquet"])
-def test_every_spark_registered_short_name_wins_over_a_python_source(spark: SparkSession, builtin: str) -> None:
     class Shadow(Fixed):
         @classmethod
         def name(cls) -> str:
             return builtin
 
-    spark.dataSource.register(Shadow)
+    with pytest.raises(AnalysisException) as e:
+        spark.dataSource.register(Shadow)
+    assert e.value.getCondition() == "DATA_SOURCE_ALREADY_EXISTS"
+    assert e.value.getSqlState() == "42710"
+    assert e.value.getMessageParameters() == {"provider": builtin}
+    assert str(e.value).startswith(f"[DATA_SOURCE_ALREADY_EXISTS] Data source '{builtin}' already exists.")
     assert datasource.registered(spark, builtin) is None
+    target = str(tmp_path / "t")
+    spark.createDataFrame([(5, 6)], "a int, b int").write.parquet(target)
+    assert rows(spark.read.format("parquet").load(target)) == [(5, 6)]
 
 
 def test_sessions_do_not_share_registrations(spark: SparkSession) -> None:
@@ -607,6 +611,15 @@ def test_pushfilters_receives_the_serializable_conjuncts(pushdown: SparkSession)
     assert [r.x for r in df.collect()] == [2]
     assert Recording.seen == [[IsNotNull(("x",)), IsNotNull(("y",)), EqualTo(("x",), 2), GreaterThan(("y",), 5)]]
     assert Recording.calls == ["reader", "pushFilters"]
+
+
+def test_every_filtered_action_plans_its_own_read(pushdown: SparkSession) -> None:
+    # Classic Spark plans again for `count` then `show`, but reuses the plan when `collect()` is repeated on one
+    # DataFrame (call_counts["collect_collect|filter x=1"] in python-datasource-pushdown/classic.json).
+    df = pushdown.read.format("recording").load().filter("x = 2")
+    assert [r.x for r in df.collect()] == [2]
+    assert [r.x for r in df.collect()] == [2]
+    assert Recording.calls == ["reader", "pushFilters"] * 2
 
 
 def test_no_filter_never_calls_pushfilters(pushdown: SparkSession) -> None:
@@ -936,37 +949,6 @@ def test_engine_error_in_a_write_reaches_the_caller_unchanged(spark: SparkSessio
         df.write.format("sink").mode("append").save()
     assert e.value.getCondition() == "DIVIDE_BY_ZERO"
     assert ("abort", [None]) in Log.events
-
-
-def test_a_source_over_the_byte_limit_fails_before_it_is_read_whole(
-    spark: SparkSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from krishiv.sql import datasource
-
-    monkeypatch.setattr(datasource, "MAX_SOURCE_BYTES", 1000)
-    pulled: list[int] = []
-
-    class Big(DataSource):
-        def schema(self) -> str:
-            return "a BIGINT"
-
-        def reader(self, schema: Any) -> DataSourceReader:
-            class R(DataSourceReader):
-                def read(self, partition: InputPartition) -> Any:
-                    for i in range(1000):
-                        pulled.append(i)
-                        yield pa.RecordBatch.from_pydict({"a": pa.array([i] * 100, type=pa.int64())})
-
-            return R()
-
-    spark.dataSource.register(Big)
-    with pytest.raises(PySparkException) as e:
-        spark.read.format("Big").load().collect()
-    assert e.value.getCondition() == "KRISHIV_PYTHON_DATA_SOURCE_LIMIT"
-    params = e.value.getMessageParameters()
-    assert params is not None
-    assert params["source"] == "Big"
-    assert len(pulled) < 10  # stopped at the first batches over the limit
 
 
 def test_no_active_session_message_is_sparks() -> None:

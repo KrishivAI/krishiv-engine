@@ -1510,7 +1510,6 @@ LessThan.value: Any
 LessThanOrEqual.attribute: ColumnPath
 LessThanOrEqual.value: Any
 MAX_BATCH_ROWS
-MAX_SOURCE_BYTES
 Not.child: Filter
 PUSHDOWN_CONF
 StringContains.attribute: ColumnPath

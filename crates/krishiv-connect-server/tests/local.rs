@@ -5,6 +5,7 @@
 #![expect(clippy::expect_used, reason = "integration tests")]
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::sync::Arc;
 
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect_server::{LocalServer, ProfileChoice};
@@ -356,4 +357,224 @@ fn a_pinned_spark_profile_sets_the_sessions_ansi_default() {
         assert_eq!(got, ansi, "profile {line}");
         server.stop().expect("stop");
     }
+}
+
+/// What the client and the source of [`a_source_that_plans_slowly_leaves_the_server_answering`] tell each other.
+#[derive(Debug)]
+struct SlowPlan {
+    entered: std::sync::mpsc::Sender<()>,
+    go_on: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl krishiv_session::SourcePlanner for SlowPlan {
+    fn plan(
+        &self,
+        filters: &[krishiv_exec::SourceFilter],
+    ) -> Result<krishiv_session::PlannedRead, krishiv_common::error::KrishivError> {
+        let _ = self.entered.send(());
+        // Ends by itself, so a server that does stall fails the test and does not hang it.
+        if let Ok(go_on) = self.go_on.lock() {
+            let _ = go_on.recv_timeout(std::time::Duration::from_secs(30));
+        }
+        Ok(krishiv_session::PlannedRead {
+            pushed: vec![false; filters.len()],
+            read: krishiv_session::SourceRead::Partitions(Arc::new(Empty)),
+        })
+    }
+}
+
+/// A read without rows.
+struct Empty;
+
+impl krishiv_session::PartitionedSource for Empty {
+    fn plan(
+        &self,
+    ) -> Result<Arc<dyn krishiv_session::PlannedPartitions>, krishiv_common::error::KrishivError>
+    {
+        Ok(Arc::new(Self))
+    }
+}
+
+impl krishiv_session::PlannedPartitions for Empty {
+    fn count(&self) -> usize {
+        1
+    }
+
+    fn open(
+        &self,
+        _: usize,
+    ) -> Result<krishiv_session::PartitionBatches, krishiv_common::error::KrishivError> {
+        Ok(Box::new(std::iter::empty()))
+    }
+}
+
+/// A host whose every data source is planned by one [`SlowPlan`].
+#[derive(Debug, Clone)]
+struct SlowHost(Arc<SlowPlan>);
+
+impl krishiv_exec::python_eval::UdfRuntime for SlowHost {
+    fn prepare(
+        &self,
+        spec: &krishiv_exec::python_eval::UdfCallSpec,
+    ) -> krishiv_exec::Result<Arc<dyn krishiv_exec::python_eval::PreparedUdf>> {
+        NoRuntime.prepare(spec)
+    }
+}
+
+impl krishiv_connect_server::SessionUdfRuntime for SlowHost {
+    fn register(&self, _: &str, _: u32, _: &krishiv_connect::translate::PythonUdf) {}
+    fn release(&self) {}
+    fn load_source(
+        &self,
+        _: &krishiv_connect_server::RegisteredSource,
+        _: krishiv_connect_server::SourceSpec,
+    ) -> futures::future::BoxFuture<
+        'static,
+        Result<krishiv_connect_server::LoadedSource, krishiv_common::error::KrishivError>,
+    > {
+        let planner = Arc::clone(&self.0);
+        Box::pin(async move {
+            Ok(krishiv_connect_server::LoadedSource {
+                schema: Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+                    "s",
+                    arrow_schema::DataType::Utf8,
+                    true,
+                )])),
+                source: krishiv_session::SourceRead::Partitions(Arc::new(Empty)),
+                planner: Some(planner as Arc<dyn krishiv_session::SourcePlanner>),
+            })
+        })
+    }
+}
+
+impl krishiv_connect_server::UdfHost for SlowHost {
+    fn session_runtime(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: bool,
+        _: &str,
+        _: krishiv_connect_server::RunnerConf,
+    ) -> Arc<dyn krishiv_connect_server::SessionUdfRuntime> {
+        Arc::new(self.clone())
+    }
+}
+
+/// Runs `plan` to its end over the ExecutePlan RPC.
+async fn execute(addr: SocketAddr, token: String, plan: pb::Plan) -> Result<(), tonic::Status> {
+    let channel = Channel::from_shared(format!("http://{addr}"))
+        .expect("uri")
+        .connect()
+        .await
+        .expect("connect");
+    let mut request = tonic::Request::new(pb::ExecutePlanRequest {
+        session_id: SESSION.to_owned(),
+        user_context: Some(pb::UserContext::default()),
+        plan: Some(plan),
+        ..Default::default()
+    });
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {token}").parse().expect("ascii"),
+    );
+    let mut grpc = tonic::client::Grpc::new(channel);
+    grpc.ready().await.expect("ready");
+    let mut answers = grpc
+        .server_streaming(
+            request,
+            "/spark.connect.SparkConnectService/ExecutePlan"
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
+        )
+        .await?
+        .into_inner();
+    while answers.message().await?.is_some() {}
+    Ok(())
+}
+
+/// `spark.dataSource.register` of a source named `slow`.
+fn register_slow() -> pb::Plan {
+    use pb::common_inline_user_defined_data_source::DataSource;
+    pb::Plan {
+        op_type: Some(pb::plan::OpType::Command(Box::new(pb::Command {
+            command_type: Some(pb::command::CommandType::RegisterDataSource(Box::new(
+                pb::CommonInlineUserDefinedDataSource {
+                    name: "slow".to_owned(),
+                    data_source: Some(DataSource::PythonDataSource(pb::PythonDataSource {
+                        command: b"never run".to_vec(),
+                        python_ver: "3.13".to_owned(),
+                    })),
+                },
+            ))),
+        }))),
+    }
+}
+
+/// `spark.read.format("slow").load().where("s > 'a'")`.
+fn read_slow_filtered() -> pb::Plan {
+    let relation = |rel_type| pb::Relation {
+        rel_type: Some(rel_type),
+        ..Default::default()
+    };
+    let read = relation(pb::relation::RelType::Read(pb::Read {
+        read_type: Some(pb::read::ReadType::DataSource(pb::read::DataSource {
+            format: Some("slow".to_owned()),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }));
+    let condition = pb::Expression {
+        expr_type: Some(pb::expression::ExprType::ExpressionString(
+            pb::expression::ExpressionString {
+                expression: "s > 'a'".to_owned(),
+            },
+        )),
+        ..Default::default()
+    };
+    pb::Plan {
+        op_type: Some(pb::plan::OpType::Root(Box::new(relation(
+            pb::relation::RelType::Filter(Box::new(pb::Filter {
+                input: Some(Box::new(read)),
+                condition: Some(condition),
+            })),
+        )))),
+    }
+}
+
+/// Offering a source its filters runs user code while a statement is planned. That is the session's
+/// executor, not the server's one thread, which still answers other calls meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_that_plans_slowly_leaves_the_server_answering() {
+    let (entered, planning) = std::sync::mpsc::channel();
+    let (go_on, released) = std::sync::mpsc::channel();
+    let host = SlowHost(Arc::new(SlowPlan {
+        entered,
+        go_on: std::sync::Mutex::new(released),
+    }));
+    let mut server =
+        LocalServer::start_with_udf_host(Session::new().expect("session"), Arc::new(host))
+            .expect("start");
+    let (addr, token) = (server.addr(), server.token().to_owned());
+    execute(addr, token.clone(), register_slow())
+        .await
+        .expect("register");
+    let query = tokio::spawn(execute(addr, token.clone(), read_slow_filtered()));
+    tokio::task::spawn_blocking(move || planning.recv_timeout(std::time::Duration::from_secs(60)))
+        .await
+        .expect("join")
+        .expect("the source is asked about the filter");
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        config_rpc(addr, Some(&token)),
+    )
+    .await;
+    go_on.send(()).expect("the source still waits");
+    answered
+        .expect("the server answers while the source plans")
+        .expect("config");
+    query.await.expect("join").expect("the query ends");
+    tokio::task::spawn_blocking(move || server.stop().expect("stop"))
+        .await
+        .expect("join");
 }
