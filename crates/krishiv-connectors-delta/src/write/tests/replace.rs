@@ -13,6 +13,7 @@ use krishiv_exec::planner::WriteMode;
 use serde_json::{Value, json};
 
 use super::super::NewDeltaTable;
+use super::lifecycle::dropped_while_parked;
 use super::streaming::{data_files, new_table};
 use super::{Env, adds, commit_info, ids, modes_schema, removes, rows};
 
@@ -366,4 +367,14 @@ fn a_new_table_with_column_defaults_needs_the_feature() {
     // A replaced table that already supports the feature covers a replacement without the property.
     let bare = defaulted(&env, false).replacing(env.open().unwrap(), true, true);
     env.write(&bare, WriteMode::Append, one(3), &[]).unwrap();
+}
+
+/// The same for `CREATE OR REPLACE TABLE` with no rows, whose replace commits in its own closure.
+#[test]
+fn a_dropped_replace_by_an_empty_table_stays_registered_until_its_commit_returns() {
+    let env = Env::new();
+    two_versions(&env);
+    let table = replacing(&env, &[], true);
+    dropped_while_parked(&env, &table, "parked-replace-empty");
+    assert_eq!(env.latest(), 2);
 }

@@ -261,6 +261,8 @@ impl NewDeltaTable {
                 .engine
                 .clone()
                 .delta_blocking(move |e| -> Result<(), KrishivError> {
+                    #[cfg(test)]
+                    super::test_hooks::parked(&write_id);
                     let um = user_metadata.as_deref();
                     match plan_replace(e, &rep, &write_id, None, um, FileLimits::default())? {
                         Planned::Landed => Ok(()),
