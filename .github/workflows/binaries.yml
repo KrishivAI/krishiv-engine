@@ -113,6 +113,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ matrix.artifact }}
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/setup-uv
@@ -219,6 +220,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: krishiv-linux-aarch64
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/setup-uv
@@ -274,6 +276,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: krishiv-macos-arm64
       - uses: $/.github/actions/setup-uv
       - name: Build
@@ -322,6 +325,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: krishiv-windows-x86_64
       - uses: $/.github/actions/setup-uv
       - name: Build
@@ -373,6 +377,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: artifact-sizes
       - uses: $/.github/actions/setup-mold
       - name: Measure the binaries
