@@ -28,7 +28,7 @@
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
 //!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
-//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue, and iceberg-rest with option.signingName for SigV4; the secrets env:NAME | file:/path)
 //! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 //! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
@@ -153,7 +153,16 @@ impl CatalogType {
     /// The `option.<key>` names this type takes (§2.1: anything else fails startup).
     fn options(self) -> &'static [&'static str] {
         match self {
-            Self::IcebergRest => &["prefix", "write", "actAsUser"],
+            Self::IcebergRest => &[
+                "prefix",
+                "write",
+                "actAsUser",
+                "signingName",
+                "region",
+                "accessKeyId",
+                "secretAccessKey",
+                "sessionToken",
+            ],
             Self::Hive => &[
                 "requestTimeout",
                 "write",

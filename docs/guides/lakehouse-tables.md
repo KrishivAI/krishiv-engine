@@ -98,7 +98,8 @@ and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` t
 for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writer's append) and a
 maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
 the table they change, and only for that table: a statement the caller may not write fails before it reads or writes a file,
-and the other tables it reads keep read credentials. A catalog that answers with remote signing instead of credentials is refused
+and the other tables it reads keep read credentials. A table whose catalog answers with remote signing instead of credentials is read
+through the catalog's signer under vended storage; writing it or running a procedure on it is refused
 with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
 (its file is local), so `storage = vended` on it is refused.
 

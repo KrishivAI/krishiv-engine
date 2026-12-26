@@ -17,6 +17,7 @@ hive = ["dep:thrift", "dep:krishiv-plan", "dep:krishiv-types", "dep:krishiv-stor
 # The Iceberg REST catalog client (async reqwest over rustls on a thread of its own, every request on krishiv-store's
 # egress policy client). Off by default.
 iceberg-rest = [
+    "dep:sha2",
     "dep:reqwest",
     "dep:serde_json",
     "dep:tokio",

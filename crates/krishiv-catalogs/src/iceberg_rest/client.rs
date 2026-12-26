@@ -41,14 +41,14 @@ use serde_json::Value;
 use url::Url;
 
 use super::auth::Tokens;
-use super::config::RestConfig;
+use super::config::{RestAuth, RestConfig};
 use super::delegated::RestCaller;
 use super::encode::{
     DEFAULT_NAMESPACE_SEPARATOR, namespace_path, namespace_query, path_segment, prefix_is_safe,
     separator_is_safe,
 };
 use super::error::{RestError, RestLimit, quoted};
-use super::transport::{Request, Transport};
+use super::transport::{Request, Signer, Transport};
 use super::types::{self, CatalogConfig, LoadedTable, Page, StorageCredential, TableIdent};
 use crate::location::{LocationPolicy, check_location, check_scheme};
 
@@ -321,12 +321,28 @@ impl RestClient {
     ) -> Result<Self, KrishivError> {
         config.validate()?;
         let start = || -> Result<(Transport, Tokens), RestError> {
-            let http = Transport::start(
+            let http = Transport::start_with(
                 "krishiv-iceberg-rest",
                 &config.connector(),
                 config.allow_http,
                 config.limits.request_timeout,
                 config.limits.max_response_bytes,
+                match &config.auth {
+                    RestAuth::SigV4 {
+                        region,
+                        service,
+                        access_key_id,
+                        secret_access_key,
+                        session_token,
+                    } => Some(Signer {
+                        region: region.clone(),
+                        service: service.clone(),
+                        access_key_id: access_key_id.clone(),
+                        secret: secret_access_key.clone(),
+                        session_token: session_token.clone(),
+                    }),
+                    _ => None,
+                },
             )?;
             let mut tokens = Tokens::new(
                 &name,

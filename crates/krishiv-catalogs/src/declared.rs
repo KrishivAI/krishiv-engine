@@ -63,6 +63,55 @@ fn bool_option(decl: &CatalogDecl, name: &str, default: bool) -> Result<bool, Kr
     }
 }
 
+/// `AWS` SigV4 request signing, asked for by `option.signingName`.
+fn sigv4_auth(decl: &CatalogDecl, resolve: bool) -> Result<RestAuth, KrishivError> {
+    let option = |field: &str| {
+        decl.options
+            .get(field)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+    };
+    let required = |field: &str| {
+        option(field).ok_or_else(|| {
+            KrishivError::from(KrishivInvalidConfigValue {
+                value: "(not set)".to_owned(),
+                key: format!("\"{}\"", key_of(decl, &format!("option.{field}"))),
+                reason: "SigV4 request signing needs this option".to_owned(),
+            })
+        })
+    };
+    let secret = |field: &str, raw: &str| -> Result<_, KrishivError> {
+        let key = key_of(decl, &format!("option.{field}"));
+        let reference = krishiv_session::auth::SecretRef::parse(&key, raw, false)?;
+        if resolve {
+            reference.resolve(&key)
+        } else {
+            Ok(krishiv_common::secret::SecretString::new("placeholder"))
+        }
+    };
+    let access_key = required("accessKeyId")?;
+    let access_key_id = if access_key.starts_with("env:") || access_key.starts_with("file:") {
+        if resolve {
+            secret("accessKeyId", access_key)?
+                .expose_secret()
+                .to_owned()
+        } else {
+            "AKIDPLACEHOLDER".to_owned()
+        }
+    } else {
+        access_key.to_owned()
+    };
+    Ok(RestAuth::SigV4 {
+        region: required("region")?.to_owned(),
+        service: required("signingName")?.to_owned(),
+        access_key_id,
+        secret_access_key: secret("secretAccessKey", required("secretAccessKey")?)?,
+        session_token: option("sessionToken")
+            .map(|raw| secret("sessionToken", raw))
+            .transpose()?,
+    })
+}
+
 /// The REST authentication `decl` declares, the same for every REST catalog type; secrets are
 /// resolved only with `resolve`.
 fn rest_auth(
@@ -70,6 +119,16 @@ fn rest_auth(
     deps: &CatalogDeps,
     resolve: bool,
 ) -> Result<RestAuth, KrishivError> {
+    // SigV4 is chosen by `option.signingName` and replaces every other auth
+    // kind, so declaring both is refused rather than silently ignoring one.
+    if !matches!(decl.auth, CatalogAuth::None) && decl.options.contains_key("signingName") {
+        return Err(KrishivInvalidConfigValue {
+            value: "(not shown)".to_owned(),
+            key: format!("\"{}\"", key_of(decl, "option.signingName")),
+            reason: "cannot be combined with another auth setting".to_owned(),
+        }
+        .into());
+    }
     let endpoint = |e: &str| -> Result<Url, KrishivError> {
         Url::parse(e).map_err(|_| -> KrishivError {
             KrishivInvalidConfigValue {
@@ -88,6 +147,7 @@ fn rest_auth(
         }
     };
     Ok(match &decl.auth {
+        CatalogAuth::None if decl.options.contains_key("signingName") => sigv4_auth(decl, resolve)?,
         CatalogAuth::None => RestAuth::None,
         // A token file is read again for every request, so a token its issuer rotates is used at
         // once; it is read here too, so a missing or unreadable file still stops the start.
