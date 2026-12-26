@@ -940,6 +940,14 @@ SQLSTATE `42501`.
 This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows.
 ~~~
 
+## KRISHIV_SINK_WRITER_CONFLICT
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
+~~~
+
 ## KRISHIV_SPILL_CAP_EXCEEDED
 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1108,12 +1116,44 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
 ~~~
 
+## KRISHIV_STREAM_COMMIT_MARK_LOST
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. Group <group> was not committed, because its rows may be in the table already. The table or its mark row was restored, replaced or changed by hand. Check the table, then set the option onLostCommitMark to skip (leave the group out) or, with an upsertKey, to commit (write it again).
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The upsertKey of the streaming sink has no usable unique index on the table <table>. Create one, or name the columns of an existing one: <sql>
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_UNPROVEN
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The query does not prove that its rows for the table <table> are unique by the upsertKey<hint>, so which row stays could depend on the order of tasks. Choose a key that it proves, or set the option allowUnprovenKey to true to write anyway.
+~~~
+
+## KRISHIV_STREAM_SINK_MARK_TABLE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The streaming sink cannot use its mark table <table>: <reason>. Have its owner run: <sql>
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT

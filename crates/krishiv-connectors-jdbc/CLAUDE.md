@@ -38,6 +38,12 @@ ADR 0068 (krishiv-internal).
 - `write/transaction.rs` (feature `driver`): one partition's inserts in one transaction over a session, and its commit, which is sent once. Dropping it closes the connection.
 - `write/postgres/wire.rs`, `write/postgres/server.rs`: a parameter's binary form; the server the sink dials.
 - `mysql/` (feature `mysql`), `sqlserver/` (feature `sqlserver`): `url.rs` reads the URL and properties as that database's JDBC driver, `session.rs` is its `Session`, `server.rs` what the sink dials. `sqlserver/value.rs`: typed parameters.
+- `write/postgres/unnamed.rs`: the transactions of the streaming sink on a PostgreSQL session, through unnamed statements only, so that it works behind PgBouncer.
+- `stream/` (feature `postgres`), the streaming sink `format("postgresql")`, design `design/0.4-stream-pg-sink.md`:
+  - `sink.rs`: the engine's `StreamSink`; staging in the tasks, one transaction per commit group in the coordinator.
+  - `options.rs`: its options. `checks.rs`: what is checked on the target before the first epoch. `types.rs`: which column type takes which field, and the value checks in the task.
+  - `mark.rs`: the mark row, who may change it, and what a group does given what it says. `group.rs`: a group and its mark in one transaction. `retry.rs`: which failures are tried again, and how an unknown `COMMIT` is settled from the mark.
+  - `stage.rs`: the staged files under the checkpoint root. `statement.rs`: the upsert and delete text and parameters. `server.rs`: what the sink dials.
 - `write/postgres_golden_tests.rs`: the write against what real Spark ran (`tests/scripts/gen_jdbc_write_postgres_goldens.py`).
 - `partition.rs`: Spark's partition `WHERE` clauses (`decimal.rs`: its `BigDecimal` rounding).
 - `java.rs`: Java's text parsing rules.
@@ -46,6 +52,7 @@ ADR 0068 (krishiv-internal).
 ## Rules
 - The driver answers any sign-in request, so it never reads the server's first message before `signin.rs` passed it.
 - Text the caller wrote goes only through the extended protocol, and is parsed alone before the `COPY` that holds it.
-- A `COMMIT` whose result is unknown is never retried.
+- A `COMMIT` whose result is unknown is never retried in a batch write. The streaming sink reads its mark row first: only a group the mark does not hold is applied again.
+- The rows of a commit group and its mark change in one transaction, never apart.
 - A refusal writes no byte, and no error or log holds the password or the URL's parameters.
-- Driver, decoders and SQL text take plain data and Arrow; only `write/sink.rs` and the `server.rs` files may name engine types.
+- Driver, decoders and SQL text take plain data and Arrow; only `write/sink.rs`, `stream/sink.rs`, `stream/stage.rs` and the `server.rs` files may name engine types.

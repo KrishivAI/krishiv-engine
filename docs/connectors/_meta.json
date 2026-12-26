@@ -9,6 +9,7 @@
   "object-stores": "Object stores: S3, GCS, Azure, HTTP",
   "python-data-sources": "Python data sources",
   "jdbc": "JDBC (PostgreSQL, MySQL, SQL Server)",
+  "postgresql-streaming-sink": "PostgreSQL streaming sink",
   "sdk": "Connector SDK (Rust)",
   "kafka": "Kafka",
   "cdc": "Change data capture"
