@@ -1645,6 +1645,7 @@ impl Instantiation<'_> {
                 s.data_type.clone(),
                 Arc::clone(&self.values),
                 self.worker.producer,
+                s.site,
             );
             plans.push((plan.node, sink));
             values.push((

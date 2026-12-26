@@ -237,6 +237,13 @@ impl Session {
             env.catalog
                 .open_files_unsampled(analyzed.plan.root())
                 .await?;
+            env.catalog
+                .open_connectors(
+                    analyzed.plan.root(),
+                    &self.state.connectors,
+                    krishiv_common::experimental::is_enabled(&env.config, "connectorSdk"),
+                )
+                .await?;
             crate::explain::withheld::resolver(
                 Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
             )
@@ -246,6 +253,13 @@ impl Session {
             // as long as its analysis lives).
             env.catalog
                 .open_files(analyzed.plan.root(), !inspected && decisions)
+                .await?;
+            env.catalog
+                .open_connectors(
+                    analyzed.plan.root(),
+                    &self.state.connectors,
+                    krishiv_common::experimental::is_enabled(&env.config, "connectorSdk"),
+                )
                 .await?;
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };

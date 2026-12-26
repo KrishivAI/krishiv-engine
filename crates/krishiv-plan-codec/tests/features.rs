@@ -203,6 +203,7 @@ fn the_header_lists_exactly_the_features_in_use() {
         Some(true)
     );
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
+    assert_eq!(message("aggregate_product").features, ["product_aggregate"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
         message("collated_exchange_source").features,
@@ -1388,6 +1389,7 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
         ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
         ("aggregate_count_min_sketch", "count_min_sketch_aggregate"),
         ("aggregate_moments", "moment_aggregates"),
+        ("aggregate_product", "product_aggregate"),
         ("aggregate_any_value", "any_value_by_aggregates"),
         ("aggregate_max_min_by", "any_value_by_aggregates"),
     ] {
@@ -2894,6 +2896,28 @@ fn a_python_udf_needs_its_feature() {
     );
 }
 
+/// A Python UDF call with arguments passed by name also lists
+/// `python_udf_named_args`: a reader without it refuses the plan, which it
+/// would run with the arguments in the wrong places.
+#[test]
+fn named_arguments_of_a_python_udf_need_their_feature() {
+    let message = message("python_udf_named_args");
+    assert_eq!(message.features, ["python_udf", "python_udf_named_args"]);
+    assert_eq!(Feature::PythonUdfNamedArgs.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::PythonUdfNamedArgs),
+    );
+    assert_eq!(
+        decode_with(&message.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["python_udf_named_args".to_owned()]
+        }
+    );
+}
+
 /// A plan observing metrics lists `observe`; a reader without it refuses
 /// the plan naming the feature.
 #[test]
@@ -4055,6 +4079,46 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(PhysNode::OneRow, legacy()));
     assert!(!lists(files("json"), inventory::env()));
     assert!(!lists(write("csv"), inventory::env()));
+}
+
+/// A connector read is local only in 0.4 (IE-11d E7): encoding it fails with
+/// `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
+#[test]
+fn a_connector_read_is_refused_at_encode() {
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "token".to_owned(),
+        krishiv_common::secret::OptionValue::from_user("token", "canary-value"),
+    );
+    table.source = krishiv_plan::ReadSource::connector("range", options);
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::ConnectorUnavailable {
+            connector: "range".to_owned()
+        }
+    );
+    assert!(!err.to_string().contains("canary-value"));
+    let e = err.krishiv_error().unwrap();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivConnectorUnavailable
+    );
+    assert!(
+        CodecError::Corrupt("x".to_owned())
+            .krishiv_error()
+            .is_none()
+    );
 }
 
 /// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists

@@ -35,7 +35,7 @@ def run_rtm(c, secs, dur="5 seconds", feeder=True):
     def feed():
         while not stop[0]:
             produce(5); time.sleep(0.5)
-    th = threading.Thread(target=feed); 
+    th = threading.Thread(target=feed);
     q = kread().writeStream.format("console").option("numRows", 1).outputMode("update").option("checkpointLocation", c).trigger(realTime=dur).start()
     if feeder: th.start()
     snaps = []

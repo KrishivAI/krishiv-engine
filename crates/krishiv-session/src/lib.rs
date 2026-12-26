@@ -66,6 +66,7 @@ mod config_defaults;
 mod dataframe;
 mod dead_letters;
 mod delta;
+mod durable_file;
 pub mod egress;
 pub mod events;
 mod execute_immediate;

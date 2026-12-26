@@ -161,12 +161,60 @@ SQLSTATE `40001`. Only operators see its details: a server sends a client the me
 The write to <root> conflicts with a commit made after it started (log version <version>). Another writer changed the directory; retry the write.
 ~~~
 
+## KRISHIV_CONNECTOR_CANCELLED
+
+SQLSTATE `57014`.
+
+~~~text
+The connector <connector> stopped because the query was cancelled.
+~~~
+
+## KRISHIV_CONNECTOR_INVALID_OPTION
+
+SQLSTATE `42000`.
+
+~~~text
+The connector <connector> rejected its options: <message>
+~~~
+
+## KRISHIV_CONNECTOR_IO
+
+SQLSTATE `58030`.
+
+~~~text
+The connector <connector> failed while reading or writing: <message>
+~~~
+
+## KRISHIV_CONNECTOR_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+The connector <connector> did not find what was asked for: <message>
+~~~
+
+## KRISHIV_CONNECTOR_UNAVAILABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
+~~~
+
 ## KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE
 
 SQLSTATE `22003`.
 
 ~~~text
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
+~~~
+
+## KRISHIV_EXPERIMENTAL_FEATURE_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+The feature <feature> is experimental and off. Set "<key>" to "true" to use it.
 ~~~
 
 ## KRISHIV_FILE_CHANGED_DURING_READ
@@ -588,12 +636,28 @@ SQLSTATE `22018`.
 The JSON string <json> is malformed. Provide valid JSON.
 ~~~
 
+## KRISHIV_MCP_COST_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The estimated cost of this query, <cost>, is over the limit <maxCost> of the MCP server, so it was not run. Read fewer rows or columns, or add a filter.
+~~~
+
 ## KRISHIV_MCP_QUEUE_FULL
 
 SQLSTATE `53400`.
 
 ~~~text
 The MCP server already has <maxQueued> calls waiting behind the running query, so this call is refused. Retry when one of them has finished.
+~~~
+
+## KRISHIV_MCP_RESULT_TOO_WIDE
+
+SQLSTATE `54000`.
+
+~~~text
+The statement was cancelled: its first <rows> rows are more than the MCP server holds for one answer. Select fewer columns, shorten long values with substr, or lower max_rows.
 ~~~
 
 ## KRISHIV_MCP_STATEMENT_NOT_ALLOWED
@@ -650,6 +714,14 @@ SQLSTATE `42K0E`.
 
 ~~~text
 The observation <name> was read before a DataFrame was observed with it. Call `DataFrame.observe` with it first. (PySpark's `NO_OBSERVE_BEFORE_GET`.)
+~~~
+
+## KRISHIV_OBJECT_STORE_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
 ~~~
 
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
