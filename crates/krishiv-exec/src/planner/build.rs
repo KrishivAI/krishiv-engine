@@ -1091,7 +1091,8 @@ impl<'a> Planner<'a> {
             values: Vec::new(),
             explain: Vec::new(),
         };
-        for (key, kind, plan) in found {
+        for f in found {
+            let (key, kind, plan, site) = (f.key, f.kind, f.plan, f.site);
             if by_plan.contains_key(&key) {
                 continue;
             }
@@ -1130,6 +1131,7 @@ impl<'a> Planner<'a> {
                 kind,
                 data_type: arrow.clone(),
                 plan: planned.node,
+                site,
             });
             prepared.values.push((
                 id.attr(),
