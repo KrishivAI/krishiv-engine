@@ -1415,7 +1415,7 @@ impl AvroDecoder {
                             &format!("{reason}; records of the block dropped with it: {lost}"),
                             None,
                         );
-                        BadRecord::new(open.bytes[open.last..].to_vec(), &e).at(file_row)
+                        BadRecord::new(open.bytes[open.last..].to_vec(), &e).at(&file_row)
                     })?;
                 }
                 Ok(false)

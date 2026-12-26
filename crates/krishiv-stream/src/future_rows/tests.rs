@@ -166,8 +166,10 @@ fn capped_rows_move_the_watermark_to_the_limit_and_keep_their_time() {
         .judge(rows(&[Some(NOW), Some(YEAR_2099)]), NOW)
         .unwrap();
     assert_eq!((judged.stats.max_us, judged.stats.count), (NOW + 60 * S, 2));
-    let times = judged.rows.data().column(1).clone();
-    let times = times
+    let times = judged
+        .rows
+        .data()
+        .column(1)
         .as_any()
         .downcast_ref::<TimestampMicrosecondArray>()
         .unwrap();

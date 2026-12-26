@@ -88,6 +88,10 @@ pub struct ContinuousStart {
 }
 
 /// What one turn of the loop's `select` yielded.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one short-lived value per turn of the loop, matched at once and never stored"
+)]
 enum Turn {
     Event(CoordinatorEvent),
     Write(WriteDone),

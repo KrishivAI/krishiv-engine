@@ -90,6 +90,10 @@ impl Handover {
 }
 
 /// What the `select` yielded.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one short-lived value per turn of the loop, matched at once and never stored"
+)]
 pub(crate) enum Step {
     Event(CoordinatorEvent),
     Write(WriteDone),
