@@ -27,7 +27,7 @@ use std::sync::Arc;
 use krishiv_common::error::{
     DataSourceNotFound, InternalError, InvalidAttributeNameSyntax, InvalidSchemaOrRelationName,
     KrishivError, KrishivUnsupportedFeature, LocationAlreadyExists,
-    NotSupportedCommandWithoutHiveSupport, SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound,
+    NotSupportedCommandWithoutHiveSupport, SchemaAlreadyExists, SchemaNotEmpty,
     TableOrViewNotFound, UnresolvedColumnWithSuggestion, UnsupportedFeatureDropDatabase,
     UnsupportedFeatureTableOperation, UnsupportedOverwriteTable, WrongCommandForObjectType,
 };
@@ -40,7 +40,7 @@ use krishiv_sql::ast::{
     AlterView, AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, ChangeColumnAction,
     ColumnName, CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike, CreateView,
     DdlName, DropBehavior, DropNamespace, DropPermanentView, DropTable, Ident, Insert,
-    InsertClause, Query, TableElement, Truncate, Use, ViewColumn,
+    InsertClause, Query, TableElement, Truncate, ViewColumn,
 };
 use krishiv_types::DataType;
 
@@ -459,113 +459,6 @@ impl Session {
         self.empty_frame().await
     }
 
-    /// `USE` of `namespace` in the declared catalog `catalog` (canonical): `SCHEMA_NOT_FOUND` when
-    /// the catalog lacks it or the principal may not list it (ADR 0046 §8). A catalog that lists
-    /// no namespaces takes any, as Spark's `CatalogManager` checks only a `SupportsNamespaces` one.
-    async fn use_declared(
-        &self,
-        catalog: &str,
-        namespace: Vec<String>,
-    ) -> Result<DataFrame, KrishivError> {
-        match self.declared_namespaces(catalog, &namespace).await {
-            Some(Ok(_)) => {}
-            Some(Err(e)) if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" => {}
-            Some(Err(e)) => return Err(e),
-            None => {
-                return Err(crate::catalog_registry::schema_not_found(
-                    catalog, &namespace,
-                ));
-            }
-        }
-        self.state.catalog.use_declared_position(catalog, namespace);
-        self.empty_frame().await
-    }
-
-    /// `USE [NAMESPACE|DATABASE|SCHEMA] name`.
-    pub(crate) async fn exec_use(&self, u: &Use) -> Result<DataFrame, KrishivError> {
-        let env = self.query_env();
-        // Spark's catalog-first rule: unless the statement says NAMESPACE, a
-        // first part that names a catalog is the catalog.
-        let parts = crate::access::ddl_parts(&u.name, &env)?;
-        // A declared catalog counts only when the principal sees it (design P3-T067 §2.4): a
-        // hidden one is a namespace name like any other.
-        let declared = self.declared_catalogs();
-        let canonical = |p: &str| -> Option<String> {
-            if crate::system::is_system(p) {
-                Some("system".to_owned())
-            } else if p.eq_ignore_ascii_case(crate::catalog::CATALOG) {
-                Some(crate::catalog::CATALOG.to_owned())
-            } else {
-                declared.canonical(p)
-            }
-        };
-        let quoted = |ps: &[String]| format!("`{}`", ps.join("`.`"));
-        if u.kind.is_none()
-            && let Some(catalog) = parts.first().and_then(|p| canonical(p))
-        {
-            match (catalog.as_str(), &parts[1..]) {
-                (_, []) => {
-                    self.state.catalog.use_catalog(&catalog);
-                    return self.empty_frame().await;
-                }
-                (c, rest) if c != "system" && c != crate::catalog::CATALOG => {
-                    // A declared catalog's namespaces are its own, any number of parts.
-                    return self.use_declared(c, rest.to_vec()).await;
-                }
-                ("system", rest) => {
-                    return Err(SchemaNotFound {
-                        schema_name: quoted(&[vec!["system".to_owned()], rest.to_vec()].concat()),
-                    }
-                    .into());
-                }
-                (_, [_]) => {}
-                (_, rest) => {
-                    return Err(SchemaNotFound {
-                        schema_name: quoted(
-                            &[vec![crate::catalog::CATALOG.to_owned()], rest.to_vec()].concat(),
-                        ),
-                    }
-                    .into());
-                }
-            }
-        } else if let Some(current) = self.declared_current() {
-            // Under a declared catalog every part is one of its namespaces (Spark 4.1:
-            // `USE db` and `USE nocat.db` in `ice` name `ice`.`db` and `ice`.`nocat`.`db`).
-            return self.use_declared(&current, parts).await;
-        } else if self.names_a_system_namespace() {
-            return Err(SchemaNotFound {
-                schema_name: quoted(&[vec!["system".to_owned()], parts].concat()),
-            }
-            .into());
-        } else if parts.len() > 1
-            && (u.kind.is_some() || parts.first().and_then(|p| canonical(p)).is_none())
-        {
-            // No catalog has the first part's name, or the statement has a namespace keyword
-            // (NAMESPACE, SCHEMA or DATABASE), under which no part is a catalog: every part is a
-            // namespace of the session catalog, which has none that deep. Spark 4.3.0: `USE dummy.x`
-            // and `USE NAMESPACE a.b.c` name `spark_catalog`.`dummy`.`x` and
-            // `spark_catalog`.`a`.`b`.`c`; `USE SCHEMA spark_catalog.default` names
-            // `spark_catalog`.`spark_catalog`.`default`, though `USE spark_catalog.default` works.
-            // Under a declared catalog the name is a namespace of that catalog: refused, as the
-            // one-part form is.
-            self.refuse_declared_current()?;
-            return Err(SchemaNotFound {
-                schema_name: quoted(&[vec![crate::catalog::CATALOG.to_owned()], parts].concat()),
-            }
-            .into());
-        }
-        let name = self.namespace_name(&u.name, &env)?;
-        // One the principal may not list reads as missing (review r2 R4).
-        if !self.state.catalog.store.has_namespace(&name) || self.namespace_hidden(&name).await {
-            let written = written_namespace(&u.name, &env)?;
-            return Err(crate::catalog::schema_not_found(&written));
-        }
-        self.state
-            .catalog
-            .use_position(crate::catalog::CATALOG, &name);
-        self.empty_frame().await
-    }
-
     /// `CREATE [OR REPLACE] VIEW ...` for a permanent view.
     pub(crate) async fn exec_create_permanent_view(
         &self,
@@ -585,7 +478,7 @@ impl Session {
             .first()
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
-        if v.temporary && !v.global && v.using.is_some() && v.query.is_none() {
+        if (v.temporary || v.global) && v.using.is_some() && v.query.is_none() {
             return self.create_datasource_temp_view(v, &env, original).await;
         }
         if v.temporary || v.global {
@@ -832,15 +725,12 @@ impl Session {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
         // The parser rejects IF NOT EXISTS on temporary views, as Spark does.
-        let exists = self
-            .state
-            .catalog
-            .exists(name, env.analysis.conf.case_sensitive);
-        if exists && !v.or_replace {
-            return Err(krishiv_common::error::TempTableOrViewAlreadyExists {
-                relation_name: format!("`{name}`"),
-            }
-            .into());
+        let case_sensitive = env.analysis.conf.case_sensitive;
+        let (key, relation_name) = view_insert::datasource_view_key(name, v.global, case_sensitive);
+        if self.state.catalog.exists(&key, case_sensitive) && !v.or_replace {
+            return Err(
+                krishiv_common::error::TempTableOrViewAlreadyExists { relation_name }.into(),
+            );
         }
         #[cfg(feature = "delta")]
         {
@@ -852,6 +742,9 @@ impl Session {
                     .join(".")
             });
             if written.is_some_and(|w| crate::delta::handles(&short_provider(&w))) {
+                if v.global {
+                    return Err(unsupported("global temporary views of Delta tables"));
+                }
                 self.create_delta_temp_view(v, name, env, original).await?;
                 return self.empty_frame().await;
             }
@@ -872,6 +765,18 @@ impl Session {
                 ))
             })
             .collect::<Result<Vec<_>, KrishivError>>()?;
+        let using = v.using.as_ref().map(|u| {
+            u.parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".")
+        });
+        if let Some(connector) = using.and_then(|u| self.connector_named(&u)) {
+            self.create_connector_temp_view(v, name, connector, &columns, env, original)
+                .await?;
+            return self.empty_frame().await;
+        }
         // No column list: Spark reads the schema from the files when the view is created (SQL-19, RS-8).
         let infer = columns.is_empty();
         let mut options = options_of(refuse_secret_options(&v.options, original)?, original);
@@ -940,6 +845,9 @@ impl Session {
         };
         // A view with no `path` has no files to list: it stays an empty relation of its declared columns.
         let has_files = !paths.is_empty();
+        if v.global && !has_files {
+            return Err(unsupported("global datasource views without a path"));
+        }
         let options: BTreeMap<String, OptionValue> = options
             .into_iter()
             .map(|(k, val)| {
@@ -980,6 +888,15 @@ impl Session {
             Some(schema) => source.with_schema(schema),
             None => source,
         };
+        if v.global {
+            // As `createGlobalTempView` over a read of the files keeps it.
+            self.state.catalog.put(
+                &key,
+                view_insert::global_files_view(source, columns),
+                case_sensitive,
+            );
+            return self.empty_frame().await;
+        }
         self.state.catalog.put(
             name,
             crate::catalog::TempTable::Files {
@@ -1735,7 +1652,23 @@ impl Session {
         if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
             return Ok((name, table));
         }
-        let table = self.table_for_write(&name, operation, env)?;
+        // A connector's table takes a comment and properties, which change its entry alone.
+        let entry_only = matches!(
+            a.action,
+            AlterTableAction::SetComment(_)
+                | AlterTableAction::SetTblProperties(_)
+                | AlterTableAction::UnsetTblProperties { .. }
+        ) && self
+            .state
+            .catalog
+            .store
+            .table(&name.namespace, &name.name)
+            .is_some_and(|t| connector_tables::is_connector_table(&t));
+        let table = if entry_only {
+            self.table_for_read_command(&name, operation, env)?
+        } else {
+            self.table_for_write(&name, operation, env)?
+        };
         Ok((name, table))
     }
 
@@ -1838,6 +1771,8 @@ struct InsertTarget<'a> {
     sql_options: &'a [(String, String)],
     /// A declared catalog's table (W1 step 2), written by its own writer.
     declared: Option<&'a declared_writes::DeclaredTarget>,
+    /// The file-backed temporary view the rows go through: its folder is written, no table.
+    view: Option<&'a view_insert::FileView>,
 }
 
 /// A clause of a multi-table insert as a single-table one: its query reads `FROM source`, as
@@ -1901,7 +1836,8 @@ use crate::catalog::TempRename;
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
-mod provider;
+pub(crate) mod provider;
+pub(crate) use provider::is_reserved_source;
 pub(crate) use provider::short_provider;
 mod assign;
 use assign::{Source, assign, can_store, overflow_in_table_insert};
@@ -1920,6 +1856,7 @@ mod tests;
 
 mod namespace_names;
 mod temp_view_names;
+mod use_statement;
 pub(crate) use namespace_names::nested_namespace;
 mod owned_directory;
 pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
@@ -1928,6 +1865,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+pub(crate) mod connector_tables;
 mod connector_writes;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
@@ -1935,6 +1873,7 @@ mod declared_ddl;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
+mod view_insert;
 mod writes;
 
 mod create;

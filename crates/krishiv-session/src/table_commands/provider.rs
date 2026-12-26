@@ -69,7 +69,7 @@ const PROVIDER_CLASSES: &[(&str, &str)] = &[
 
 /// The short names of the sources Spark (or an engine feature) registers; a written name is matched to
 /// them ignoring case, and to nothing else.
-const SHORT_NAMES: &[&str] = &[
+pub(crate) const SHORT_NAMES: &[&str] = &[
     "parquet",
     "csv",
     "json",
@@ -106,6 +106,18 @@ pub(crate) fn short_provider(written: &str) -> String {
     } else {
         written.to_owned()
     }
+}
+
+/// Whether `written` names an engine source: a connector may not take the name, and `USING` never
+/// looks it up in the session's connectors.
+pub(crate) fn is_reserved_source(written: &str) -> bool {
+    let lower = written.to_lowercase();
+    PROVIDER_CLASSES
+        .iter()
+        .any(|(class, _)| class.eq_ignore_ascii_case(written))
+        || SHORT_NAMES.contains(&lower.as_str())
+        || PROVIDERS.contains(&lower.as_str())
+        || lower == "rate-micro-batch"
 }
 
 /// The file formats a table can have.

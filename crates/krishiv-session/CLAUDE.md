@@ -27,14 +27,24 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/action.rs` the cancellation of an action before its query exists
 - `src/history.rs` the runtime-wide `system.queries` rows, the public `QueryId` and `QueryOptions`
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`
+- `src/extensions.rs` `INSTALL`, `LOAD` and `SHOW EXTENSIONS`
 - `src/partition_advice.rs` partition advice from the persisted history
 - `src/profile_history.rs` the persisted query history
 - `src/sessions.rs` the runtime's session registry
 - `src/streams.rs` the runtime's streaming query registry behind `system.streams`
+- `src/stream/mod.rs` (feature `streaming`) `StreamingQuery`, its status and progress, `Session::streams`
+- `src/stream/registry.rs` the process's active streaming queries: admission, the query's thread, how a run ends
+- `src/stream/manager.rs` `StreamingQueryManager`, the queries of one session
+- `src/stream/run.rs` `start`: one query from its lowered plan to its handle, with the temporary checkpoint
+- `src/stream/env.rs` the driver's `DriverEnv` over a query's handle
+- `src/stream/rights.rs` `Rights`, a running query's rights checked again between epochs
 - `src/information_schema.rs` `information_schema.catalogs|schemata|tables|columns|views|routines` of `spark_catalog`
 - `src/conf.rs` configuration snapshot taken per query
 - `src/spark_catalog.rs` `Session::catalog()`: `Database`/`Table`/`Column`/`Function` structs
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
+- `src/streaming.rs`, `src/streaming/{reader,writer}.rs` (feature `streaming`, DS-2) `Session::read_stream` / `DataFrame::{is_streaming,write_stream}`: `DataStreamReader` and `DataStreamWriter` with Spark's refusals
+- `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
+- `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
 - `src/catalog.rs` session catalog
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``
 - `src/carrier.rs` decimals and calendar intervals at the session's edges
@@ -68,6 +78,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
+- `src/table_commands/connector_tables.rs` SQL `USING name` for a connector SDK source
+- `src/table_commands/use_statement.rs` `USE`: the current catalog and namespace.
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/files.rs` a managed table's directory
 - `src/table_commands/assign.rs` an `INSERT`'s column matching, `can_store` and `overflow_in_table_insert`

@@ -615,6 +615,7 @@ impl Session {
             delta_writer_options: false,
             sql_options: &[],
             declared: Some(&target),
+            view: None,
         };
         self.ensure_declared_writable(&target, env).await?;
         self.insert_rows(&name, &table, df, &insert).await?;

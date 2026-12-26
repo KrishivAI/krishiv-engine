@@ -58,12 +58,16 @@ pub(crate) fn internal(message: String) -> KrishivError {
 }
 
 /// Spark's `quoteIdentifier`.
-fn quote_identifier(name: &str) -> String {
+pub(crate) fn quote_identifier(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
 /// Spark's `toSQLId` of a table's `quotedString` (`spark_catalog`.`ns`.`name`).
-fn table_sql_id(t: &CatalogTable) -> String {
+pub(crate) fn table_sql_id(t: &CatalogTable) -> String {
+    // The folder of a file-backed temporary view (`table_commands::view_insert`) is in no catalog.
+    if t.namespace.is_empty() {
+        return quote_identifier(&t.name);
+    }
     format!(
         "{}.{}.{}",
         quote_identifier(crate::catalog::CATALOG),
@@ -1844,6 +1848,14 @@ impl Session {
         spec: Option<&PartitionSpec>,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if crate::table_commands::connector_tables::is_connector_table(table) {
+            return Err(
+                krishiv_common::error::InvalidPartitionOperationPartitionManagementIsUnsupported {
+                    name: table_sql_id(table),
+                }
+                .into(),
+            );
+        }
         if !table.is_partitioned() {
             return Err(InvalidPartitionOperationPartitionSchemaIsEmpty {
                 name: table_sql_id(table),

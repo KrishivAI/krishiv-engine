@@ -130,6 +130,10 @@ impl Project {
 }
 
 impl Operator for Project {
+    fn stream_safe(&self) -> bool {
+        true
+    }
+
     fn keeps_partitioning(&self) -> bool {
         true
     }

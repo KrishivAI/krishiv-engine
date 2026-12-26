@@ -18,6 +18,7 @@ TOPICS = {
     "file-source": ["4.2.0"],
     "python-source": ["4.0.0", "4.1.0", "4.2.0"],
     "rate": ["4.2.0"],
+    "refusals": ["4.2.0"],
     "sinks": ["4.2.0"],
 }
 

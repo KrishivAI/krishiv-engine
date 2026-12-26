@@ -117,6 +117,9 @@ pub enum SplitEvent {
     Idle,
     /// The unit is read.
     End,
+    /// The unit is read and its split has ended: the source will never have more rows for it (a
+    /// bounded split, a removed partition). The engine stops assigning the split.
+    SplitEnd,
 }
 
 /// Reads one [`ReadUnit`].
@@ -173,6 +176,51 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         start: &'a BTreeMap<SplitId, SourceOffset>,
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>, ConnectorError>>;
+
+    /// Whether the source refuses the triggers that stop by themselves (`AvailableNow`, `Once`). A
+    /// source whose messages are still at the outside system when such a run starts says so: the run
+    /// would succeed and read nothing.
+    fn refuses_bounded_triggers(&self) -> bool {
+        false
+    }
+
+    /// Whether an `AvailableNow` run reads this source in epochs of its read limit, up to targets
+    /// fixed at the run's start. Such a source also has
+    /// [`prepare_available_now`](Self::prepare_available_now) and
+    /// [`latest_offset_until`](Self::latest_offset_until).
+    fn supports_available_now(&self) -> bool {
+        false
+    }
+
+    /// The targets of an `AvailableNow` run for each split in `start`, asked once at the run's start
+    /// and only of a source that [supports](Self::supports_available_now) it. Only this source reads
+    /// them back, in [`latest_offset_until`](Self::latest_offset_until).
+    ///
+    /// # Errors
+    /// The outside system could not be asked; by default the source does not support it.
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>, ConnectorError>> {
+        let _ = start;
+        Box::pin(async { Err(ConnectorError::unsupported("AvailableNow targets")) })
+    }
+
+    /// [`latest_offset`](Self::latest_offset), never past `until`, the targets of
+    /// [`prepare_available_now`](Self::prepare_available_now). A split without a target keeps its
+    /// start.
+    ///
+    /// # Errors
+    /// As `latest_offset`; by default the source does not support it.
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>, ConnectorError>> {
+        let _ = (start, limit, until);
+        Box::pin(async { Err(ConnectorError::unsupported("reading up to a target")) })
+    }
 
     /// The units of `from..to` of one split; without `to` the read has no end. Deterministic: the
     /// same range gives the same units, also in another process.
@@ -326,6 +374,17 @@ mod tests {
             ]
         );
         assert!(!Plain.may_lose());
+    }
+
+    #[test]
+    fn a_source_has_no_available_now_targets_by_default() {
+        assert!(!Plain.supports_available_now() && !Plain.refuses_bounded_triggers());
+        let none = BTreeMap::new();
+        let prepared = block_on(Plain.prepare_available_now(&none)).unwrap_err();
+        let read = block_on(Plain.latest_offset_until(&none, &ReadLimit::All, &none)).unwrap_err();
+        for e in [prepared, read] {
+            assert_eq!(e.kind, crate::ConnectorErrorKind::Unsupported);
+        }
     }
 
     #[test]

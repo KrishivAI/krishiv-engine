@@ -10,8 +10,8 @@ bundle from Maven Central:
         --packages org.lance:lance-spark-bundle-4.2_2.13:0.9.0 --conf spark.jars.ivy=/tmp/ivy \
         /scripts/gen_lance_fixtures.py /out <mode>
 
-``<mode>`` is one of ``types``, ``write``, ``saves``, ``refs``, ``alter``, ``dml``, ``maintain``, ``stream``.
-Each writes ``<MODE>.json`` and leaves its tables under ``/out/wh``. The JSON maps a case to its
+``<mode>`` is one of ``types``, ``write``, ``saves``, ``refs``, ``alter``, ``dml``, ``maintain``, ``stream``,
+``search``, ``vector``. Each writes ``<MODE>.json`` and leaves its tables under ``/out/wh``. The JSON maps a case to its
 steps; a step has the statement, and either ``schema`` and ``rows`` or ``error``, and for steps that
 name a table its ``state`` afterwards: the version and the number of files of each kind on disk. An
 error is recorded as the oracle gave it, never replaced by a hand-written value.
@@ -751,6 +751,219 @@ def stream():
     step("writeStream.start(path)", lambda: sink("path"))
 
 
+def search():
+    """Full-text search: the table functions, the documented predicates, and the index behind them."""
+    docs = (
+        "(1,'red fox','the quick brown fox jumps over the lazy dog'),(2,'blue dog','a lazy dog sleeps'),"
+        "(3,'fox','fox fox fox'),(4,null,null),(5,'Red','brown bread and brown butter'),(6,'','Foxes running, FOX!')"
+    )
+
+    def find(args, table="d", what="*", tail=""):
+        sql(f"SELECT {what} FROM SEARCH(table => 'lance.db.{table}', {args}){tail}")
+
+    body = "search_columns => array('body')"
+    case("SEARCH without an index")
+    make("n", "id INT, title STRING, body STRING", rows=docs)
+    find(f"query => 'fox', {body}", "n")
+    find(f"query => 'lazy dog', {body}", "n")
+    find("query => 'fox', search_columns => array('title', 'body')", "n")
+    find("query => 'fox', search_columns => array('id')", "n")
+    case("index")
+    make("d", "id INT, title STRING, body STRING", rows=docs)
+    sql("ALTER TABLE lance.db.d CREATE INDEX fb USING fts (body) WITH (with_position = true)", "d")
+    sql("ALTER TABLE lance.db.d CREATE INDEX ft USING fts (title)", "d")
+    sql("SHOW INDEXES FROM lance.db.d")
+    make("o", "id INT, body STRING", rows="(1,'the Running foxes'),(2,'caf\u00e9 fox')")
+    for i, opt in enumerate(
+        (
+            "nosuch = 1",
+            "base_tokenizer = 'whitespace'",
+            "base_tokenizer = 'nosuch'",
+            "language = 'Klingon'",
+            "stem = 'maybe'",
+            "stem = false, remove_stop_words = false, lower_case = false, ascii_folding = false",
+        )
+    ):
+        sql(f"ALTER TABLE lance.db.o CREATE INDEX o{i} USING fts (body) WITH ({opt})", "o")
+        for word in ("the", "running", "Running", "fox", "cafe"):
+            find(f"query => '{word}', {body}", "o", "id")
+        sql(f"ALTER TABLE lance.db.o DROP INDEX o{i}", "o")
+    sql("ALTER TABLE lance.db.d CREATE INDEX bad USING fts (id)", "d")
+    sql("ALTER TABLE lance.db.d CREATE INDEX bad USING fts (title, body)", "d")
+    case("SEARCH")
+    for q in ("fox", "FOX", "fox dog", "brown", "the", "nosuch", "", '"lazy dog"', "+fox -quick"):
+        find(f"query => '{q}', {body}")
+    find(f"query => null, {body}")
+    find(f"query => concat('f', 'ox'), {body}")
+    find("query => 'fox'")
+    find("query => 'fox', search_columns => array()")
+    find("query => 'fox', search_columns => 'body'")
+    find("query => 'fox', search_columns => array('nosuch')")
+    find("query => 'fox', search_columns => array('title', 'body')")
+    find(body)
+    find(f"query => 'fox', {body}, nosuch => 1")
+    find(f"query => 'fox', {body}, query => 'dog'")
+    for n in ("1", "0", "-1", "'2'", "null", "1 + 1"):
+        find(f"query => 'fox', {body}, num_results => {n}")
+    sql("SELECT * FROM SEARCH()")
+    sql("SELECT * FROM SEARCH('lance.db.d', 'fox', array('body'))")
+    sql(f"SELECT * FROM SEARCH(table => 'lance.db.nosuch', query => 'fox', {body})")
+    sql(f"SELECT * FROM SEARCH(table => lance.db.d, query => 'fox', {body})")
+    sql(f"SELECT * FROM SEARCH(table => TABLE(lance.db.d), query => 'fox', {body})")
+    case("SEARCH in a query")
+    find(f"query => 'fox', {body}", what="id, _score", tail=" WHERE id > 1 ORDER BY id")
+    find(f"query => 'fox', {body}, num_results => 1", what="id", tail=" WHERE id = 1")
+    find(f"query => 'fox', {body}", what="count(*), max(_score)")
+    find(f"query => 'fox', {body}", what="s.id, d.title", tail=" s JOIN lance.db.d d ON s.id = d.id ORDER BY s.id")
+    case("ties and the default number of rows")
+    make("many", "id INT, body STRING")
+    sql("INSERT INTO lance.db.many SELECT cast(id as int), 'fox' FROM range(0, 12, 1, 1)", "many")
+    sql("ALTER TABLE lance.db.many CREATE INDEX m USING fts (body)", "many")
+    find(f"query => 'fox', {body}", "many", "count(*), min(_score), max(_score)")
+    find(f"query => 'fox', {body}, num_results => 100", "many", "id, _score", " ORDER BY id")
+    case("rows written after the index")
+    sql("INSERT INTO lance.db.d VALUES (7, 'late', 'a late fox')", "d")
+    find(f"query => 'fox', {body}", what="id", tail=" ORDER BY id")
+    sql("DELETE FROM lance.db.d WHERE id = 3", "d")
+    find(f"query => 'fox', {body}", what="id", tail=" ORDER BY id")
+    sql("ALTER TABLE lance.db.d OPTIMIZE INDEX fb", "d")
+    find(f"query => 'fox', {body}", what="id, _score", tail=" ORDER BY id")
+    case("documented predicates")
+    sql("SHOW FUNCTIONS LIKE '*lance*'")
+    sql("SHOW FUNCTIONS LIKE '*search*'")
+    sql("SHOW USER FUNCTIONS IN lance.db")
+    for f in (
+        "lance_match(body, 'fox')",
+        "lance_match_phrase(body, 'lazy dog')",
+        "lance_multi_match('fox', title, body)",
+    ):
+        for prefix in ("", "lance.", "lance.db.", "lance.system."):
+            sql(f"SELECT id FROM lance.db.d WHERE {prefix}{f} ORDER BY id")
+    sql("USE lance.db")
+    sql("SELECT id FROM d WHERE lance_match(body, 'fox')")
+    sql("USE spark_catalog.default")
+    case("qualified predicates in a query")
+    for cond in (
+        "lance.lance_match(body, 'fox dog')",
+        "lance.lance_match(body, 'fox dog', 'operator=and')",
+        "lance.lance_match(body, 'fx', 'fuzziness=2')",
+        "lance.lance_match(body, 'fox', 'nosuch=1')",
+        "lance.lance_match(body, 'fox', 'nosuch')",
+        "lance.lance_match(body, '')",
+        "lance.lance_match(body, null)",
+        "lance.lance_match(body, title)",
+        "lance.lance_match(id, 'fox')",
+        "lance.lance_match(body)",
+        "lance.lance_match(upper(body), 'fox')",
+        "lance.lance_match_phrase(body, 'dog lazy')",
+        "lance.lance_match_phrase(body, 'quick fox')",
+        "lance.lance_match_phrase(body, 'quick fox', 'slop=1')",
+        "lance.lance_match_phrase(body, 'quick fox', 1)",
+        "lance.lance_match_phrase(title, 'red fox')",
+        "lance.lance_multi_match('fox dog', title, body)",
+        "lance.lance_multi_match('fox')",
+        "lance.lance_match(body, 'fox') AND id > 1",
+        "lance.lance_match(body, 'fox') OR id = 5",
+        "NOT lance.lance_match(body, 'fox')",
+        "lance.lance_match(body, 'fox') AND lance.lance_match(title, 'red')",
+    ):
+        sql(f"SELECT id FROM lance.db.d WHERE {cond} ORDER BY id")
+    sql("SELECT id, _score FROM lance.db.d WHERE lance.lance_match(body, 'fox') ORDER BY id")
+    sql("SELECT id, _score FROM lance.db.d ORDER BY id")
+    sql("SELECT id, lance.lance_match(body, 'fox') FROM lance.db.d ORDER BY id")
+    sql("SELECT id FROM lance.db.n WHERE lance.lance_match(body, 'fox') ORDER BY id")
+    sql("SELECT id FROM lance.db.n WHERE lance.lance_match_phrase(body, 'lazy dog') ORDER BY id")
+    sql("SELECT id FROM VALUES (1, 'fox') t(id, body) WHERE lance.lance_match(body, 'fox')")
+
+
+def vector():
+    """Vector and hybrid search. lance-spark's SQL cannot create a vector index, so every search here scans."""
+    point = "array(cast(3 as float), cast(3 as float))"
+
+    def near(args, table="v", what="*", tail=""):
+        sql(f"SELECT {what} FROM VECTOR_SEARCH(table => 'lance.db.{table}', {args}){tail}")
+
+    case("VECTOR_SEARCH")
+    size = "'v.arrow.fixed-size-list.size'='2'"
+    make("v", "id INT, s STRING, v ARRAY<FLOAT>", size)
+    sql(
+        "INSERT INTO lance.db.v SELECT cast(id as int), concat('w', id % 5), "
+        "array(cast(id as float), cast(id * id % 7 as float)) FROM range(0, 40, 1, 1)",
+        "v",
+    )
+    q, on = f"query_vector => {point}", "vector_column => 'v'"
+    near(f"{q}, {on}", what="id, _distance", tail=" ORDER BY _distance, id")
+    near(f"{q}, {on}, num_results => 2")
+    near(f"{q}, {on}, num_results => 2, bypass_vector_index => true")
+    near(f"{q}, {on}, num_results => 2, nosuch => 1")
+    near(f"{q}, num_results => 2")
+    near(f"{on}, num_results => 2")
+    near(f"{q}, vector_column => 'nosuch', num_results => 2")
+    near(f"{q}, vector_column => 's', num_results => 2")
+    for n in ("0", "-1", "'2'", "null", "1 + 1"):
+        near(f"{q}, {on}, num_results => {n}", what="id, _distance")
+    for vec in (
+        "array(3, 3)",
+        "array(3.0, 3.0)",
+        "array(3.0D, 3.0D)",
+        "array(cast(3 as float))",
+        "array()",
+        "null",
+        "array(cast(3 as float), null)",
+        "array(cast('NaN' as float), cast(3 as float))",
+        "'[3, 3]'",
+    ):
+        near(f"query_vector => {vec}, {on}, num_results => 2", what="id, _distance")
+    for name in ("metric", "distance_type", "metric_type", "distance_metric"):
+        for metric in ("l2", "cosine", "dot", "hamming", "nosuch"):
+            near(f"{q}, {on}, num_results => 2, {name} => '{metric}'", what="id, _distance")
+    for arg in ("nprobes => 1", "refine_factor => 1", "ef => 1", "k => 1", "filter => 'id > 9'", "where => 'id > 9'"):
+        near(f"{q}, {on}, num_results => 2, {arg}")
+    sql("SELECT * FROM VECTOR_SEARCH()")
+    sql(f"SELECT * FROM VECTOR_SEARCH('lance.db.v', {point}, 'v', 3)")
+    sql(f"SELECT * FROM VECTOR_SEARCH(table => 'lance.db.nosuch', {q}, {on})")
+    near(f"{q}, {on}, num_results => 2", what="id", tail=" WHERE id > 3")
+    case("vectors of other shapes")
+    make("w", "id INT, v ARRAY<FLOAT>", size, "(1, array(1f, 1f)), (2, null), (3, array(5f, 5f))")
+    near(f"{q}, {on}", "w", "id, _distance", " ORDER BY id")
+    make("dbl", "id INT, v ARRAY<DOUBLE>", size, "(1, array(1d, 1d)), (2, array(5d, 5d))")
+    near(f"{q}, {on}", "dbl", "id, _distance", " ORDER BY id")
+    make("var", "id INT, v ARRAY<FLOAT>", "", "(1, array(1f, 1f)), (2, array(5f, 5f))")
+    near(f"{q}, {on}", "var", "id, _distance", " ORDER BY id")
+    make("e", "id INT, v ARRAY<FLOAT>", size)
+    near(f"{q}, {on}", "e")
+    case("vector index")
+    for m in ("ivf_flat", "ivf_pq", "ivf_sq", "ivf_hnsw_pq", "ivf_hnsw_sq", "ivf_rq", "hnsw", "vector", "nosuch"):
+        sql(f"ALTER TABLE lance.db.v CREATE INDEX vi USING {m} (v)", "v")
+    sql("SHOW INDEXES FROM lance.db.v")
+    case("HYBRID_SEARCH")
+    make(
+        "h",
+        "id INT, body STRING, v ARRAY<FLOAT>",
+        size,
+        "(1,'red fox',array(3f,3f)),(2,'fox fox',array(9f,9f)),(3,'dog',array(3f,4f)),"
+        "(4,null,array(4f,4f)),(5,'fox',null)",
+    )
+
+    def both(args, what="*", tail=""):
+        sql(f"SELECT {what} FROM HYBRID_SEARCH(table => 'lance.db.h', {args}){tail}")
+
+    text = "query => 'fox', search_columns => array('body')"
+    both(f"{q}, {on}, {text}")
+    sql("ALTER TABLE lance.db.h CREATE INDEX hb USING fts (body)", "h")
+    both(f"{q}, {on}, {text}")
+    both(f"{q}, {on}, {text}, num_results => 2")
+    both(f"{q}, {on}, {text}, num_results => 1")
+    for k in ("1", "0", "-1", "1.5"):
+        both(f"{q}, {on}, {text}, rrf_k => {k}", "id, _relevance_score", " ORDER BY id")
+    both(f"{q}, {on}, {text}, nosuch => 1")
+    both(f"{q}, {on}")
+    both(text)
+    both(f"{q}, {on}, query => 'nosuch', search_columns => array('body')")
+    both(f"{q}, {on}, {text}", "id, _relevance_score", " WHERE id > 1 ORDER BY id")
+    sql("SELECT * FROM HYBRID_SEARCH()")
+
+
 os.makedirs(WH, exist_ok=True)
 spark.sql("CREATE NAMESPACE IF NOT EXISTS lance.db")
 {
@@ -762,6 +975,8 @@ spark.sql("CREATE NAMESPACE IF NOT EXISTS lance.db")
     "dml": dml,
     "maintain": maintain,
     "stream": stream,
+    "search": search,
+    "vector": vector,
 }[MODE]()
 with open(os.path.join(OUT, MODE.upper() + ".json"), "w") as f:
     json.dump(cases, f, indent=1, ensure_ascii=False, sort_keys=True)

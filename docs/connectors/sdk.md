@@ -1,10 +1,10 @@
 ---
-description: "Write a batch source or sink in Rust against the Krishiv connector SDK: the traits, the gate, pushdown and writes. Experimental."
+description: "Write a source or sink in Rust against the Krishiv connector SDK: the traits, the gate, pushdown and writes. Experimental."
 ---
 
 # Connector SDK
 
-**Source: yes. Sink: yes.** Batch only, local execution. **Status:** experimental, behind `krishiv.experimental.connectorSdk`. The crate is `krishiv-connector-sdk` (re-exported as `krishiv::connector`), version line `0.0.x`; a trait change bumps it and there is no semver promise yet. This is the way to add a system in Rust that Krishiv has no connector for.
+**Source: yes. Sink: yes.** Batch and `readStream`, local execution. **Status:** experimental, behind `krishiv.experimental.connectorSdk`. The crate is `krishiv-connector-sdk` (re-exported as `krishiv::connector`), version line `0.0.x`; a trait change bumps it and there is no semver promise yet. This is the way to add a system in Rust that Krishiv has no connector for.
 
 ## The shape
 
@@ -30,8 +30,54 @@ The complete connector is `crates/krishiv/examples/connector_range.rs`; run it w
 - **Schemas.** A batch a read returns is checked against the schema `Table::schema` declared (column count, names, types, and no null in a `NOT NULL` column); a batch that breaks it fails the query with `KRISHIV_CONNECTOR_IO` naming the connector. Only the top-level `NOT NULL` of a read and of a write is enforced; a null inside a nested field declared `NOT NULL` is not checked: nested field names and nullability (a list's `item`, a struct's inner fields) are the connector's choice, and a map is compared exactly, entry field names included. In 0.0.x a write takes exact schemas: the frame's columns are the table's, by name (case-insensitively) and in order, each of the table's logical type (the engine's `Utf8View` or `Decimal64` are not a difference); the connector gets the table's schema and arrays of its types. A frame of another column count (`INSERT_COLUMN_ARITY_MISMATCH`), a name the table lacks, in any order (`INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA`) or a type that differs (`INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST`: cast the frame first) is refused before `begin_write`, and a null for a `NOT NULL` column fails the write (`NOT_NULL_ASSERT_VIOLATION`). Spark's by-name reordering and ANSI store assignment of a write are not done yet.
 - **Access policy.** A session's access policy sees the statement (`read().format(name)`, `write().format(name)`), not what the connector reads or writes: a connector enforces its own authorization.
 - **Memory.** A queued write batch is charged by `get_array_memory_size` of the batch as the connector receives it (after the conversion to the table's types), which counts the whole buffers behind a sliced batch; hand the engine compact batches when it matters.
-- **Errors and secrets.** A `ConnectorError` is reported by its kind: `KRISHIV_UNSUPPORTED_FEATURE`, `KRISHIV_CONNECTOR_INVALID_OPTION`, `KRISHIV_CONNECTOR_NOT_FOUND`, `KRISHIV_CONNECTOR_CANCELLED`, or `KRISHIV_CONNECTOR_IO` for `Io` and for an error with a class of the connector's own (its message is kept; its class and SQLSTATE are not). Every secret option value is removed from the message. A `Secret` has no `Display` and prints as `Secret(..)`.
+- **Errors and secrets.** A `ConnectorError` is reported by its kind: `KRISHIV_UNSUPPORTED_FEATURE`, `KRISHIV_CONNECTOR_INVALID_OPTION`, `KRISHIV_CONNECTOR_NOT_FOUND`, `KRISHIV_CONNECTOR_CANCELLED`, or `KRISHIV_CONNECTOR_IO` for `Io` and for an error with a class of the connector's own (its message is kept; its class and SQLSTATE are not). Every secret option value is removed from the message; for a connector with no option schema, every option value is removed. A `Secret` has no `Display` and prints as `Secret(..)`.
+
+## SQL: `USING name`
+
+With the key on, a registered connector is also reached from SQL.
+
+| Statement | What it does |
+|---|---|
+| `CREATE [OR REPLACE] TEMPORARY VIEW v [(cols)] USING name [OPTIONS (..)]` | reads the connector under the view's name |
+| `CREATE TABLE [IF NOT EXISTS] t [(cols)] USING name [OPTIONS (..)]` | stores the name, the options and the schema in the catalog |
+| `SELECT` from either | the same read as `read().format(name).load()` |
+| `INSERT INTO t`, `INSERT OVERWRITE t`, `insertInto`, `writeTo(..).append()` | the usual resolution of an insert, then the connector's write |
+| `DROP TABLE t` | removes the catalog entry; the connector is not called |
+
+- A table keeps its options and passes them to `open` on every read and insert. Spark 4.2.0 passes a `CREATE TABLE` of a third-party source no options, only a temporary view; Krishiv differs on purpose.
+- The schema is fixed when the table is created. A column list must be the connector's schema (names, order, types). Spark 4.2.0 accepts another list and may fail at the first read.
+- `spark.sql.sources.default` does not name a connector: write `USING name`.
+- **Secrets are refused** in `OPTIONS`, because the catalog stores them as plain text: `secret(...)`, a key that looks like a credential and a URL that carries one. A connector's other option values are stored unencrypted. To pass a secret, use `read().format(name).option(..)`. A store setting that only an administrator may change (an endpoint, a region, an account, a key file) is refused too.
+- A connector's option values are all treated as sensitive: `DESCRIBE`, `SHOW CREATE TABLE`, `EXPLAIN` and the query history show `*********(redacted)` or the keys only.
+- Refused: `CREATE TABLE ... AS SELECT`, `REPLACE TABLE`, `saveAsTable`, `PARTITIONED BY`, `CLUSTER BY`, buckets, `LOCATION` (use `OPTIONS (path ..)`), `TRUNCATE TABLE`, `ANALYZE TABLE`, `DELETE`, `UPDATE`, `MERGE` and an `INSERT` into the temporary view.
+
+## Streams: `readStream`
+
+A connector that implements `open_stream` is also a `readStream` source under its registered name, behind the same key.
+
+```rust
+session.conf().set("krishiv.experimental.connectorSdk", "true")?;
+let events = session.read_stream().format("three").load()?;
+```
+
+`Connector::open_stream(request, context)` returns an `Arc<dyn StreamSource>`, which gives the schema and a `SplitReader` per split. Connect on first use, not in `open_stream`: it runs while the query is being analysed, where there is no task, so work on a blocking thread and query memory are refused there. When an egress policy is enforced, the query is refused: Krishiv cannot hold the connector's client to the policy. A registered Krishiv stream source and a built-in format name come first.
+
+## Manifest, test and discovery
+
+A connector describes itself and can be tried out before a query uses it. All three are Rust calls on a session, need the key, and are not reachable from SQL or Python.
+
+```rust
+let limit = Duration::from_secs(30);
+let manifest = session.connector_manifest("range")?;
+let steps = session.test_connector("range", &[("n", "10")], limit).await?;
+let tables = session.discover_connector("range", &[("n", "10")], &[], 100, limit).await?;
+```
+
+- **Manifest.** `connector_manifest` returns a versioned `Manifest`: the options (name, type, required, default, help, secret or not) and the `ConnectorProfile` the connector declares with `profile()` (status, authentication methods, network paths, read and write, the checks it has). It opens nothing.
+- **Test.** `test_connector` checks the options (a required one that is missing, a value of the wrong type), then runs `check`. The result is one step per check: passed, failed or not run, with a message and, for a failure, a fix. A connector that declares no check is tested by opening it. A failed step is a result, not an error.
+- **Discovery.** `discover_connector` lists at most the number of objects asked for, under a namespace or at the top level. A connector that does not implement `discover` answers with an error.
+- **Limits.** Each call ends after the time limit given, and a secret option value is removed from every message, step and name it returns. A read-only session refuses a test and a discovery: both run the connector's code.
 
 ## Limits
 
-No SQL `USING name` or `CREATE TABLE` routing yet: use `read().format(name)` and `write().format(name)`. No streaming, no distributed execution, no Python egress. See [Stability](../concepts/stability.md).
+No streaming sinks, no distributed execution, no Python egress. See [Stability](../concepts/stability.md).

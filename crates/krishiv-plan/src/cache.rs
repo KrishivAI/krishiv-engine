@@ -845,6 +845,14 @@ impl Encoder {
                 self.text(name);
                 self.exprs(args, bias);
             }
+            PlanNode::StreamScan(s) => {
+                self.tag("StreamScan");
+                self.source(&s.source, bias);
+                self.num(s.output.len() as u64);
+                for c in &s.output {
+                    self.bound(c, bias);
+                }
+            }
             PlanNode::Range {
                 start,
                 end,

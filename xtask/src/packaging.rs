@@ -244,12 +244,30 @@ const ROWS: &[Row] = &[
     },
     Row {
         key: "kafka",
-        name: "Kafka sources and sinks",
+        name: "Kafka source for `readStream` (preview)",
         source: Source::Crate("krishiv-connectors-kafka"),
-        everywhere: Some(
-            "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)",
-        ),
-        reasons: &[],
+        everywhere: None,
+        reasons: &[
+            (
+                "wheel",
+                "the Python package cannot start a streaming query yet",
+            ),
+            (
+                "wheel-cp314t",
+                "the Python package cannot start a streaming query yet",
+            ),
+            (
+                "cli-release",
+                "the server cannot start a streaming query yet",
+            ),
+            ("docker", "the server cannot start a streaming query yet"),
+            (
+                "cargo-install",
+                "the CLI cannot start a streaming query yet",
+            ),
+            ("crate", "opt-in feature `kafka`"),
+            ("npm", "the addon cannot start a streaming query yet"),
+        ],
     },
     Row {
         key: "cdc",

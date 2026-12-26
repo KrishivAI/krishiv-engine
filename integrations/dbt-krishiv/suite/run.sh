@@ -3,8 +3,8 @@
 #
 # Runs dbt-spark's functional tests with the dbt-krishiv adapter. What may fail, and why: expectations.toml.
 #
-#   suite/run.sh --server-bin ../../target/debug/krishiv   # a `krishiv server` with `delta` and `flight-sql`
-#   suite/run.sh --server localhost:15002                  # a server that runs already
+#   suite/run.sh --server-bin ../../target/debug/krishiv   # a `krishiv server` with `delta`, `flight-sql` and `catalog-sql`
+#   suite/run.sh --server localhost:15002                  # a server that runs already, with a `dbt_lake` catalog
 #   suite/run.sh --collect-only                            # no server: checks that expectations.toml fits the suite
 #
 # Options: --out DIR (default target/dbt-suite in the repository)   --workers N (default 4)
@@ -84,6 +84,9 @@ import socket
 s = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
 print(*(x.getsockname()[1] for x in s))')
   "$server_bin" server --connect-port "$port" --port "$admin" --conf spark.sql.warehouse.dir="$work/warehouse" \
+    --conf krishiv.io.local.allowedRoots="$work" \
+    --conf krishiv.catalog.dbt_lake.type=sqlite --conf krishiv.catalog.dbt_lake.uri="sqlite:///$work/lake.db" \
+    --conf krishiv.catalog.dbt_lake.warehouse="$work/lake" \
     >"$out/server.log" 2>&1 &
   server_pid=$!
   server="127.0.0.1:$port"

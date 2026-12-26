@@ -13,7 +13,10 @@ plans partitions, reads Arrow batches and may write (append, overwrite). Local e
   `FilterSupport`, `PushdownResult`.
 - `write.rs` — `Write`, `TaskWriter`, `WriteRequest`, `CommitSemantics`, `CommitError`.
 - `stream.rs` — `StreamSource`, `SplitReader`, `SplitId`, `SourceOffset`, `ReadUnit`, `ReadLimit`, `SplitEvent`: the streaming
-  side, for the engine's own connectors (`Connector::open_stream` refuses by default; no user route to it yet).
+  side, for the engine's own connectors (`Connector::open_stream` refuses by default). `SplitEvent::SplitEnd` ends one
+  split of a unit; the AvailableNow methods (`prepare_available_now`, `latest_offset_until`, …) refuse by default.
+- `manifest.rs` — `Manifest`, `ConnectorProfile` (CN-E1). `check.rs` — the types of `Connector::check` and
+  `discover` (CN-E2).
 - `context.rs` — `PlanContext`/`ReadContext`/`WriteContext`/`StreamContext` over the engine-implemented `ContextHost`.
   `StreamContext` also hands out the source's files (`state`, `spool`) and runs work beside it (`spawn` → `Background`).
 - `eval.rs` — `Filter::evaluate`, the reference evaluation of the filter semantics over a batch.

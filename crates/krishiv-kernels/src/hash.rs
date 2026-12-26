@@ -26,6 +26,7 @@
 //! hash `H_kg` and its key groups (internal exchanges, state keys).
 
 mod digest;
+mod java_decimal;
 mod murmur3;
 pub mod routing;
 mod xxh64;
@@ -41,6 +42,7 @@ use arrow_buffer::{ArrowNativeType, NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
 pub use digest::{crc32, hmac, md5, sha1, sha2};
+pub use java_decimal::java_decimal_hash;
 
 use crate::error::KernelError;
 use murmur3::Murmur3;

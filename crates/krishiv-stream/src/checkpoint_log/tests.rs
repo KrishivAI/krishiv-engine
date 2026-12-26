@@ -55,6 +55,8 @@ fn restore() -> GenerationRestore {
     GenerationRestore {
         restored_from: Some(3),
         fall_back: None,
+        sources: Vec::new(),
+        next_source_id: 0,
     }
 }
 
@@ -292,4 +294,56 @@ async fn an_intact_record_that_does_not_decode_is_named() {
         "{message}"
     );
     assert!(message.contains("field_of_a_newer_build"), "{message}");
+}
+
+fn metadata(id: u128) -> CheckpointMetadata {
+    CheckpointMetadata {
+        query_id: krishiv_types::stream::QueryId(id),
+        created_at_ms: 7,
+    }
+}
+
+#[tokio::test]
+async fn metadata_is_created_once_and_kept() {
+    let (_, log) = log();
+    let first = log.open_metadata(metadata(1)).await.unwrap();
+    assert_eq!(first, metadata(1));
+    // A restart passes a fresh id and gets the stored one.
+    let again = log.open_metadata(metadata(2)).await.unwrap();
+    assert_eq!(again, metadata(1));
+}
+
+#[tokio::test]
+async fn metadata_missing_beside_epochs_is_refused_and_not_made() {
+    for file in ["epochs/0.json", "manifests/0.json"] {
+        let (store, log) = log();
+        put_raw(&store, file, b"x").await;
+        let err = log.open_metadata(metadata(1)).await.unwrap_err();
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::StreamingCheckpointMissingMetadataFile,
+            "{file}: {err}"
+        );
+        assert!(!log.has_metadata().await.unwrap(), "{file}");
+    }
+}
+
+#[tokio::test]
+async fn the_newest_restore_is_read_and_a_damaged_one_is_not_skipped() {
+    let (store, log) = log();
+    assert!(log.newest_restore().await.unwrap().is_none());
+    for g in [2, 10] {
+        let r = GenerationRestore {
+            next_source_id: g,
+            ..restore()
+        };
+        assert!(log.create_restore(g, &r).await.is_ok());
+    }
+    put_raw(&store, "generations/11", b"no restore yet").await;
+    let (g, r) = log.newest_restore().await.unwrap().unwrap();
+    assert_eq!((g, r.map(|r| r.next_source_id)), (10, Ok(10)));
+    put_raw(&store, "generations/12.restore", b"damaged").await;
+    let (g, r) = log.newest_restore().await.unwrap().unwrap();
+    assert_eq!(g, 12);
+    assert!(r.is_err_and(|e| e.is_corrupt()));
 }

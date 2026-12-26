@@ -304,3 +304,22 @@ fn shapes_the_operators_do_not_take_are_internal_errors() {
         assert!(err.to_string().contains("IVM plan shape"), "{name}: {err}");
     }
 }
+
+/// `DeltaScan` reads two versions of a table; a stream has none, so it is never one's input.
+#[test]
+fn a_delta_scan_over_a_stream_is_refused() {
+    let stream = Arc::new(LogicalPlan::new(crate::PlanNode::StreamScan(
+        crate::StreamScan {
+            source: crate::ReadSource::table(
+                vec!["t".to_owned()],
+                std::collections::BTreeMap::new(),
+            ),
+            output: Vec::new(),
+        },
+    )));
+    let op = IvmOp::DeltaScan {
+        from: None,
+        to: Some(TableVersion(1)),
+    };
+    assert!(IvmPlan::try_new(op, stream, Vec::new()).is_err());
+}

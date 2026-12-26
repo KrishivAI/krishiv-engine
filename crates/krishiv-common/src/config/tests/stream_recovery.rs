@@ -80,7 +80,8 @@ fn stream_recovery_entries_parse_and_refuse() {
             .is_err()
     );
     assert!(c.set("krishiv.stream.recovery.maxAncestors", "-1").is_err());
-    assert!(c.set("krishiv.stream.minEpochsToRetain", "0").is_err());
+    // Spark 4.2.0 accepts 0 when set and refuses it when the query starts (S2 R16 (b)).
+    assert!(c.set("krishiv.stream.minEpochsToRetain", "0").is_ok());
 }
 
 #[test]

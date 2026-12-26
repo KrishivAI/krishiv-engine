@@ -21,7 +21,7 @@ use krishiv_exec::physical::{
 };
 use krishiv_exec::physical::{
     DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan,
+    StreamDistinctPlan, StreamSourcePlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1582,6 +1582,27 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 from: None,
                 to: None,
             })),
+        ),
+        (
+            "stream_source_format",
+            PhysNode::StreamSource(StreamSourcePlan {
+                source: ReadSource::files(
+                    "rate-micro-batch".to_owned(),
+                    Vec::new(),
+                    BTreeMap::from([(
+                        "rowsPerBatch".to_owned(),
+                        OptionValue::Plain("10".to_owned()),
+                    )]),
+                ),
+                output: scan_columns(),
+            }),
+        ),
+        (
+            "stream_source_table",
+            PhysNode::StreamSource(StreamSourcePlan {
+                source: table_scan().scan.source,
+                output: scan_columns(),
+            }),
         ),
         ("ivm_delta_join", PhysNode::StreamDeltaJoin(delta_join())),
         (

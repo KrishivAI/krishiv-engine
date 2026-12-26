@@ -64,11 +64,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.statement.enabled", &STATEMENT_ENABLED),
     ("krishiv.ui.allowedOrigins", &UI_ALLOWED_ORIGINS),
     ("krishiv.catalog.maxColumns", &CATALOG_MAX_COLUMNS),
+    ("krishiv.checkpointInterval", &STREAM_CHECKPOINT_INTERVAL),
     ("krishiv.deterministicOrder", &DETERMINISTIC_ORDER),
     ("krishiv.exec.agg.rowLayout", &EXEC_AGG_ROW_LAYOUT),
     ("krishiv.exec.agg.topNBound", &EXEC_AGG_TOP_N_BOUND),
     ("krishiv.exec.coalesceInput", &EXEC_COALESCE_INPUT),
     ("krishiv.exec.join.strategy", &EXEC_JOIN_STRATEGY),
+    ("krishiv.extensions.allowed", &EXTENSIONS_ALLOWED),
+    ("krishiv.extensions.blocked", &EXTENSIONS_BLOCKED),
     ("krishiv.io.blockingThreads", &IO_BLOCKING_THREADS),
     ("krishiv.io.cache.diskBytes", &IO_CACHE_DISK_BYTES),
     ("krishiv.io.footerReadBytes", &IO_FOOTER_READ_BYTES),
@@ -106,6 +109,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.events.file.maxBytes", &EVENTS_FILE_MAX_BYTES),
     ("krishiv.events.file.maxFiles", &EVENTS_FILE_MAX_FILES),
     ("krishiv.events.queueCapacity", &EVENTS_QUEUE_CAPACITY),
+    ("krishiv.extensions.directory", &EXTENSIONS_DIRECTORY),
+    ("krishiv.extensions.trustRoot", &EXTENSIONS_TRUST_ROOT),
     ("krishiv.io.cache.memoryBytes", &IO_CACHE_MEMORY_BYTES),
     ("krishiv.io.json.exactStrings", &IO_JSON_EXACT_STRINGS),
     ("krishiv.io.text.javaCharsets", &IO_TEXT_JAVA_CHARSETS),
@@ -115,6 +120,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.state.putBufferBytes", &STATE_PUT_BUFFER_BYTES),
     ("krishiv.statement.chunkBytes", &STATEMENT_CHUNK_BYTES),
+    ("krishiv.stream.epochInterval", &STREAM_EPOCH_INTERVAL),
     ("krishiv.stream.maxFrameBytes", &STREAM_MAX_FRAME_BYTES),
     ("krishiv.stream.minInputBytes", &STREAM_MIN_INPUT_BYTES),
     ("krishiv.stream.receiverBytes", &STREAM_RECEIVER_BYTES),
@@ -173,6 +179,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_MAX_STORE_BYTES,
     ),
     (
+        "krishiv.stream.maxActiveQueries",
+        &STREAM_MAX_ACTIVE_QUERIES,
+    ),
+    (
+        "krishiv.stream.maxEpochAttempts",
+        &STREAM_MAX_EPOCH_ATTEMPTS,
+    ),
+    (
         "krishiv.stream.maxEpochInterval",
         &STREAM_MAX_EPOCH_INTERVAL,
     ),
@@ -216,6 +230,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &EXEC_JOIN_IDLE_SPILL_AFTER,
     ),
     (
+        "krishiv.extensions.allowUnsigned",
+        &EXTENSIONS_ALLOW_UNSIGNED,
+    ),
+    (
         "krishiv.flightSql.provisionalTtl",
         &FLIGHT_SQL_PROVISIONAL_TTL,
     ),
@@ -243,6 +261,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxResultBytes",
         &STATEMENT_MAX_RESULT_BYTES,
+    ),
+    (
+        "krishiv.stream.cancelGracePeriod",
+        &STREAM_CANCEL_GRACE_PERIOD,
     ),
     (
         "krishiv.stream.minEpochsToRetain",
@@ -390,6 +412,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.execute.aheadBytes",
         &CONNECT_EXECUTE_AHEAD_BYTES,
+    ),
+    (
+        "krishiv.extensions.maxPackageBytes",
+        &EXTENSIONS_MAX_PACKAGE_BYTES,
     ),
     (
         "krishiv.flightSql.fetchIdleTimeout",
@@ -571,6 +597,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_MAX_ACTIVE_PER_CALLER,
     ),
     (
+        "krishiv.stream.authorizationInterval",
+        &STREAM_AUTHORIZATION_INTERVAL,
+    ),
+    (
         "krishiv.stream.recovery.closeTimeout",
         &STREAM_RECOVERY_CLOSE_TIMEOUT,
     ),
@@ -633,6 +663,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.repl.eagerEval.maxNumRows",
         &REPL_EAGER_EVAL_MAX_NUM_ROWS,
+    ),
+    (
+        "krishiv.stream.commitEveryCheckpoints",
+        &STREAM_COMMIT_EVERY_CHECKPOINTS,
+    ),
+    (
+        "krishiv.stream.maxInFlightCheckpoints",
+        &STREAM_MAX_IN_FLIGHT_CHECKPOINTS,
     ),
     (
         "spark.sql.legacy.statisticalAggregate",
@@ -961,6 +999,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.io.parquet.dictionaryFilter.enabled",
         &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    ),
+    (
+        "krishiv.stream.maxActiveQueriesPerPrincipal",
+        &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
     ),
     (
         "krishiv.stream.recovery.onCorruptCheckpoint",

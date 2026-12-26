@@ -33,6 +33,7 @@ pub mod fault;
 pub mod inferred;
 pub mod key_facts;
 pub mod latency;
+mod limited_get;
 pub mod local_dirs;
 #[cfg(unix)]
 pub mod local_listing;
@@ -83,6 +84,7 @@ pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, Trans
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
+pub use self::limited_get::ObjectUpTo;
 use self::pace::{Direction, Pacer};
 pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;

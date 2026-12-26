@@ -39,6 +39,7 @@ use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
 use crate::decode_sketch::ThetaKind;
+use crate::decode_stream::stream_source;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
@@ -745,6 +746,7 @@ impl Decoder {
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
+            Kind::StreamSource(s) => stream_source(s)?,
             Kind::StreamDistinct(d) => self.stream_distinct(d)?,
             Kind::SortMergeJoin(j) => PhysNode::SortMergeJoin(self.merge_join(j)?),
             Kind::NestedLoopJoin(j) => PhysNode::NestedLoopJoin(NestedLoopPlan {

@@ -5,17 +5,18 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::time::Duration;
 
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use krishiv_common::error::ErrorClass;
 use krishiv_connector_sdk::{
-    BoxFuture, BoxStream, CompareOp, Connector, ConnectorError, ConnectorVersion, Filter,
-    FilterSupport, Literal, OpenRequest, Partition, PlanContext, PushdownResult, ReadContext,
-    ReadTask, ScanPlan, ScanRequest, Table,
+    BoxFuture, BoxStream, CheckOutcome, CompareOp, Connector, ConnectorError, ConnectorVersion,
+    Filter, FilterSupport, Literal, MANIFEST_VERSION, OpenRequest, OptionValue, Partition,
+    PlanContext, PushdownResult, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
 };
 use krishiv_session::Session;
 
@@ -424,6 +425,8 @@ struct Journal {
     events: Mutex<Vec<String>>,
     /// The column types of every batch a task writer was given.
     types: Mutex<Vec<String>>,
+    /// The `(id, twice)` pairs written, a `NULL` as -1.
+    pairs: Mutex<Vec<(i64, i64)>>,
 }
 
 struct Sink(Arc<Journal>, bool);
@@ -543,6 +546,14 @@ impl TaskWriter for Task {
                 .collect::<Vec<_>>()
                 .join(","),
         );
+        if b.num_columns() == 2 {
+            let cell = |c: usize, i: usize| {
+                let a = b.column(c).as_any().downcast_ref::<Int64Array>();
+                a.filter(|a| a.is_valid(i)).map_or(-1, |a| a.value(i))
+            };
+            let rows = (0..b.num_rows()).map(|i| (cell(0, i), cell(1, i)));
+            self.0.pairs.lock().unwrap().extend(rows);
+        }
         Box::pin(async { Ok(()) })
     }
     fn finish(self: Box<Self>) -> BoxFuture<'static, Result<CommitMessage, ConnectorError>> {
@@ -1155,4 +1166,492 @@ fn a_stored_view_over_a_connector_is_refused_once_the_key_is_off() {
         ErrorClass::KrishivExperimentalFeatureDisabled,
         "{err}"
     );
+}
+
+fn run(s: &Session, sql: &str) -> Result<(), krishiv_common::error::KrishivError> {
+    let df = block_on(s.sql(sql))?;
+    block_on(df.collect()).map(drop)
+}
+
+fn refused(s: &Session, sql: &str) -> ErrorClass {
+    run(s, sql).unwrap_err().error_class()
+}
+
+#[test]
+fn a_table_and_a_temporary_view_using_a_connector_read_it() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '6')").unwrap();
+    run(
+        &s,
+        "CREATE TABLE d (id BIGINT, twice BIGINT) USING RaNgE OPTIONS (N '4')",
+    )
+    .unwrap();
+    run(&s, "CREATE TEMPORARY VIEW v USING range OPTIONS (n '3')").unwrap();
+    run(
+        &s,
+        "CREATE OR REPLACE TEMPORARY VIEW v USING range OPTIONS (n '5')",
+    )
+    .unwrap();
+    assert_eq!(scalar(&s, "SELECT sum(t.twice) FROM t"), 30);
+    assert_eq!(scalar(&s, "SELECT count(*) FROM default.d"), 4);
+    assert_eq!(scalar(&s, "SELECT sum(v.id) FROM v"), 10);
+    // `IF NOT EXISTS` on an existing table opens nothing.
+    run(&s, "CREATE TABLE IF NOT EXISTS t USING range").unwrap();
+    assert_eq!(
+        refused(&s, "CREATE TABLE t USING range OPTIONS (n '1')"),
+        ErrorClass::TableOrViewAlreadyExists
+    );
+    run(&s, "DROP TABLE t").unwrap();
+    assert_eq!(
+        refused(&s, "SELECT * FROM t"),
+        ErrorClass::TableOrViewNotFound
+    );
+}
+
+#[test]
+fn a_column_list_must_be_the_connectors_schema() {
+    let s = session(true);
+    for (columns, class) in [
+        (
+            "(id BIGINT)",
+            ErrorClass::IncompatibleDataForTableCannotFindData,
+        ),
+        (
+            "(twice BIGINT, id BIGINT)",
+            ErrorClass::IncompatibleDataForTableCannotFindData,
+        ),
+        (
+            "(id BIGINT, twice STRING)",
+            ErrorClass::IncompatibleDataForTableCannotSafelyCast,
+        ),
+    ] {
+        let sql = format!("CREATE TABLE t {columns} USING range OPTIONS (n '2')");
+        assert_eq!(refused(&s, &sql), class, "{columns}");
+    }
+}
+
+#[test]
+fn statements_a_connector_table_refuses() {
+    let s = session(true);
+    for sql in [
+        "CREATE TABLE t USING range OPTIONS (n '2') AS SELECT 1",
+        "CREATE OR REPLACE TABLE t USING range OPTIONS (n '2')",
+        "CREATE TABLE t USING range OPTIONS (n '2') LOCATION '/tmp/x'",
+        "CREATE TABLE t (id BIGINT, twice BIGINT) USING range PARTITIONED BY (id)",
+        "CREATE TABLE t (id BIGINT, twice BIGINT) USING range CLUSTERED BY (id) INTO 2 BUCKETS",
+    ] {
+        assert_eq!(
+            refused(&s, sql),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{sql}"
+        );
+    }
+    let err = run(
+        &s,
+        "CREATE TABLE t USING range OPTIONS (n '2', password 'hunter2')",
+    )
+    .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(err.to_string().contains("password") && !err.to_string().contains("hunter2"));
+    assert_eq!(
+        refused(&s, "CREATE TABLE t USING nobody"),
+        ErrorClass::DataSourceNotFound
+    );
+}
+
+#[test]
+fn file_statements_on_a_connector_table_are_refused() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
+    // `range` declares no write capability.
+    for sql in [
+        "INSERT INTO t VALUES (1, 2)",
+        "INSERT OVERWRITE t VALUES (1, 2)",
+    ] {
+        assert!(run(&s, sql).is_err(), "{sql}");
+    }
+    // Spark 4.2.0's classes (`sdk-using.json`, case `unsupported`).
+    for (sql, class) in [
+        ("TRUNCATE TABLE t", ErrorClass::LegacyErrorTemp1121),
+        ("DELETE FROM t", ErrorClass::LegacyErrorTemp1121),
+        (
+            "ANALYZE TABLE t COMPUTE STATISTICS",
+            ErrorClass::NotSupportedCommandForV2Table,
+        ),
+        (
+            "MSCK REPAIR TABLE t",
+            ErrorClass::NotSupportedCommandForV2Table,
+        ),
+        (
+            "SHOW PARTITIONS t",
+            ErrorClass::InvalidPartitionOperationPartitionManagementIsUnsupported,
+        ),
+        (
+            "UPDATE t SET id = 1",
+            ErrorClass::UnsupportedFeatureTableOperation,
+        ),
+    ] {
+        assert_eq!(refused(&s, sql), class, "{sql}");
+    }
+    assert_eq!(scalar(&s, "SELECT count(*) FROM t"), 2);
+}
+
+/// A session with `CREATE TABLE s (id, twice) USING sink`.
+fn sink_table() -> (Session, Arc<Journal>) {
+    let (s, j) = sink_session(true);
+    run(&s, "CREATE TABLE s (id BIGINT, twice BIGINT) USING sink").unwrap();
+    j.events.lock().unwrap().clear();
+    (s, j)
+}
+
+fn written(j: &Journal) -> Vec<(i64, i64)> {
+    let mut pairs = std::mem::take(&mut *j.pairs.lock().unwrap());
+    pairs.sort_unstable();
+    pairs
+}
+
+#[test]
+fn an_insert_is_resolved_like_any_other_and_commits_once() {
+    let (s, j) = sink_table();
+    for (sql, row) in [
+        ("INSERT INTO s VALUES (1, 2)", (1, 2)),
+        ("INSERT INTO s (twice, id) VALUES (4, 3)", (3, 4)),
+        ("INSERT INTO s BY NAME SELECT 6 AS twice, 5 AS id", (5, 6)),
+        (
+            "INSERT INTO s VALUES (CAST(7 AS INT), CAST(8 AS SMALLINT))",
+            (7, 8),
+        ),
+    ] {
+        run(&s, sql).unwrap();
+        assert_eq!(written(&j), [row], "{sql}");
+        let events = std::mem::take(&mut *j.events.lock().unwrap());
+        assert_eq!(events, ["begin false", "commit"], "{sql}");
+    }
+    // The connector declares `twice` NOT NULL, so a column left out has no value to write.
+    assert_eq!(
+        refused(&s, "INSERT INTO s (id) VALUES (9)"),
+        ErrorClass::NotNullAssertViolation
+    );
+    let events = std::mem::take(&mut *j.events.lock().unwrap());
+    assert!(!events.iter().any(|e| e == "commit"), "{events:?}");
+    j.pairs.lock().unwrap().clear();
+    run(&s, "INSERT OVERWRITE s VALUES (1, 1)").unwrap();
+    assert_eq!(*j.events.lock().unwrap(), ["begin true", "commit"]);
+}
+
+#[test]
+fn the_dataframe_writers_insert_into_a_connector_table() {
+    let (s, j) = sink_table();
+    let df = block_on(s.sql("SELECT 1L AS id, 2L AS twice")).unwrap();
+    block_on(df.write().insert_into("s")).unwrap();
+    block_on(df.write_to_table("s").append()).unwrap();
+    assert_eq!(written(&j), [(1, 2), (1, 2)]);
+    for mode in ["append", "overwrite"] {
+        let writer = df.write().format("sink").mode(mode);
+        let e = block_on(writer.save_as_table("s")).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{mode}"
+        );
+    }
+    assert!(written(&j).is_empty());
+}
+
+#[test]
+fn an_insert_that_does_not_fit_the_table_writes_nothing() {
+    let (s, j) = sink_table();
+    for (sql, class) in [
+        (
+            "INSERT INTO s VALUES (1)",
+            ErrorClass::InsertColumnArityMismatchNotEnoughDataColumns,
+        ),
+        (
+            "INSERT INTO s VALUES (1, '2')",
+            ErrorClass::IncompatibleDataForTableCannotSafelyCast,
+        ),
+        (
+            "INSERT INTO s PARTITION (id = 1) VALUES (2)",
+            ErrorClass::NonPartitionColumn,
+        ),
+        (
+            "INSERT INTO s REPLACE WHERE id = 1 VALUES (1, 2)",
+            ErrorClass::UnsupportedFeatureTableOperation,
+        ),
+    ] {
+        assert_eq!(refused(&s, sql), class, "{sql}");
+    }
+    assert!(j.events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_key_gates_using_a_connector() {
+    let s = session(false);
+    assert_eq!(
+        refused(&s, "CREATE TABLE t USING range OPTIONS (n '2')"),
+        ErrorClass::KrishivExperimentalFeatureDisabled
+    );
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
+    s.conf().set(KEY, "false").unwrap();
+    assert_eq!(
+        refused(&s, "SELECT * FROM t"),
+        ErrorClass::KrishivExperimentalFeatureDisabled
+    );
+}
+
+/// Every string cell of `sql`'s result, one row per line.
+fn text(s: &Session, sql: &str) -> String {
+    let df = block_on(s.sql(sql)).unwrap();
+    let mut out = String::new();
+    for batch in block_on(df.collect()).unwrap() {
+        for row in 0..batch.num_rows() {
+            for column in batch.columns() {
+                let any = column.as_any();
+                let cell = if let Some(a) = any.downcast_ref::<arrow_array::StringArray>() {
+                    a.value(row)
+                } else if let Some(a) = any.downcast_ref::<arrow_array::StringViewArray>() {
+                    a.value(row)
+                } else {
+                    continue;
+                };
+                out.push_str(cell);
+                out.push('|');
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[test]
+fn describe_and_show_create_print_no_option_value_and_no_location() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '7041')").unwrap();
+    for sql in ["DESCRIBE TABLE EXTENDED t", "SHOW CREATE TABLE t"] {
+        let shown = text(&s, sql);
+        assert!(shown.contains("(redacted)"), "{sql}: {shown}");
+        assert!(!shown.contains("7041"), "{sql}: {shown}");
+        assert!(!shown.to_lowercase().contains("location"), "{sql}: {shown}");
+    }
+}
+
+#[test]
+fn a_store_key_is_not_stored_in_a_connector_table() {
+    let s = session(true);
+    for sql in [
+        "CREATE TABLE t USING range OPTIONS (n '2', `fs.s3a.endpoint` 'http://127.0.0.1:1')",
+        "CREATE TEMPORARY VIEW t USING range OPTIONS (n '2', `fs.s3a.endpoint` 'http://127.0.0.1:1')",
+    ] {
+        assert_eq!(
+            refused(&s, sql),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{sql}"
+        );
+    }
+    assert!(run(&s, "SELECT * FROM t").is_err());
+}
+
+/// The manifest, the test and the discovery of a connector that declares nothing: its open is the one
+/// check, and it cannot list its objects.
+#[test]
+fn a_connector_is_described_and_tested_through_the_session() {
+    let limit = Duration::from_secs(30);
+    let s = session(true);
+    let manifest = s.connector_manifest("range").unwrap();
+    assert_eq!(manifest.manifest_version, MANIFEST_VERSION);
+
+    let passed = block_on(s.test_connector("range", &[("n", "3")], limit)).unwrap();
+    assert!(
+        passed.iter().all(|r| r.outcome == CheckOutcome::Passed),
+        "{passed:?}"
+    );
+    let failed = block_on(s.test_connector("range", &[], limit)).unwrap();
+    assert!(
+        failed.iter().any(|r| r.outcome == CheckOutcome::Failed),
+        "{failed:?}"
+    );
+
+    let e = block_on(s.discover_connector("range", &[], &[], 10, limit)).unwrap_err();
+    assert!(e.to_string().contains("range"), "{e}");
+
+    let e = s.connector_manifest("nope").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DataSourceNotFound, "{e}");
+}
+
+#[test]
+fn the_key_gates_a_connector_test() {
+    let s = session(false);
+    let e = s.connector_manifest("range").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivExperimentalFeatureDisabled,
+        "{e}"
+    );
+    let e =
+        block_on(s.test_connector("range", &[("n", "3")], Duration::from_secs(30))).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivExperimentalFeatureDisabled,
+        "{e}"
+    );
+}
+
+/// Fails every open, quoting its `host` option, as a careless connector would.
+struct Echo;
+
+impl Connector for Echo {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("echo")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn open<'a>(
+        &'a self,
+        req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let host = match req.options.get("host") {
+            Some(OptionValue::Secret(value)) => value.expose().to_owned(),
+            Some(OptionValue::Plain(value)) => value.clone(),
+            _ => String::new(),
+        };
+        Box::pin(async move { Err(ConnectorError::io(format!("cannot reach {host}"))) })
+    }
+}
+
+/// A connector without an option schema: an error that quotes a value does not show it, from a
+/// statement, a read and a write.
+#[test]
+fn an_error_of_a_connector_hides_every_option_value() {
+    let s = Session::new().unwrap();
+    s.with_connector(Echo).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    let statement = run(&s, "CREATE TABLE t USING echo OPTIONS (host 'zz7041qq')").unwrap_err();
+    let df = s
+        .read()
+        .format("echo")
+        .option("host", "zz7041qq")
+        .load(Vec::<String>::new());
+    let read = block_on(df.collect()).unwrap_err();
+    let rows = block_on(s.sql("SELECT 1 AS id")).unwrap();
+    let write = block_on(
+        rows.write()
+            .format("echo")
+            .option("host", "zz7041qq")
+            .save(""),
+    )
+    .unwrap_err();
+    for error in [statement, read, write] {
+        let shown = format!("{error} {error:?}");
+        assert!(shown.contains("cannot reach ***"), "{shown}");
+        assert!(!shown.contains("zz7041qq"), "{shown}");
+    }
+}
+
+/// `EXPLAIN` and the statement text of the query history show no option value.
+#[test]
+fn explain_and_the_query_history_hide_every_option_value() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '7041')").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW v USING range OPTIONS (n '7043')").unwrap();
+    // Not supported yet; the refusal hides the value too.
+    let e = run(&s, "EXPLAIN CREATE TABLE u USING range OPTIONS (n '7047')").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(!format!("{e} {e:?}").contains("7047"), "{e} {e:?}");
+    for sql in [
+        "EXPLAIN EXTENDED SELECT * FROM t",
+        "EXPLAIN EXTENDED SELECT * FROM v",
+        "SELECT query_text FROM system.queries",
+    ] {
+        let shown = text(&s, sql);
+        for value in ["7041", "7043", "7047"] {
+            assert!(!shown.contains(value), "{sql}: {shown}");
+        }
+    }
+    assert!(text(&s, "SELECT query_text FROM system.queries").contains("USING range"));
+}
+
+/// Every name of an engine source is refused at registration, whatever its case.
+#[test]
+fn a_connector_may_not_take_the_name_of_an_engine_source() {
+    struct Named(&'static str);
+    impl Connector for Named {
+        fn name(&self) -> Cow<'_, str> {
+            Cow::Borrowed(self.0)
+        }
+        fn version(&self) -> ConnectorVersion {
+            ConnectorVersion::new(0, 1)
+        }
+        fn open<'a>(
+            &'a self,
+            _req: &'a OpenRequest,
+        ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+            Box::pin(async { Err(ConnectorError::unsupported("never")) })
+        }
+    }
+    let s = Session::new().unwrap();
+    for name in [
+        "Delta",
+        "ICEBERG",
+        "jdbc",
+        "Kafka",
+        "rate-micro-batch",
+        "Rate",
+        "socket",
+        "hive",
+        "org.apache.spark.sql.jdbc",
+        "ORG.apache.spark.sql.JSON",
+    ] {
+        let err = s.with_connector(Named(name)).unwrap_err();
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::DataSourceAlreadyExists,
+            "{name}"
+        );
+    }
+}
+
+/// A stored table of a connector this session does not have is described and dropped, and a read
+/// of it says the source is not found.
+#[test]
+fn a_session_without_the_connector_describes_and_drops_its_table() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
+    let other = s.new_session();
+    other.conf().set(KEY, "true").unwrap();
+    assert!(text(&other, "DESCRIBE TABLE EXTENDED t").contains("range"));
+    assert!(text(&other, "SHOW TABLES").contains('t'));
+    assert_eq!(
+        refused(&other, "SELECT * FROM t"),
+        ErrorClass::DataSourceNotFound
+    );
+    run(&other, "DROP TABLE t").unwrap();
+    assert_eq!(
+        refused(&s, "SELECT * FROM t"),
+        ErrorClass::TableOrViewNotFound
+    );
+}
+
+/// A cloned session has the connector and the tables that name it.
+#[test]
+fn a_cloned_session_reads_a_connector_table() {
+    let s = session(true);
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '4')").unwrap();
+    let c = s.clone_session().unwrap();
+    assert_eq!(scalar(&c, "SELECT count(*) FROM t"), 4);
+}
+
+/// An older build reads a connector entry as a read of the format of its provider name, with an
+/// empty path: that is `INVALID_EMPTY_LOCATION`, never a read of files (ADR 0026, N-1).
+#[test]
+fn an_older_reader_of_a_connector_entry_reads_no_files() {
+    let s = session(false);
+    let read = s.read().format("sdk_using_unknown").load([""]);
+    let error = futures::executor::block_on(read.collect()).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::InvalidEmptyLocation);
 }

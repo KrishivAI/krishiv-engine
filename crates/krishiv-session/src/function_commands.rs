@@ -70,7 +70,7 @@ impl Session {
     }
 
     /// Whether `name` is a built-in scalar, aggregate, window or generator function.
-    fn is_builtin_function(&self, name: &str) -> bool {
+    pub(crate) fn is_builtin_function(&self, name: &str) -> bool {
         let qualified = [SYSTEM.to_owned(), "builtin".to_owned(), name.to_owned()];
         !self.is_table_only_function(name)
             && !self.state.sql_functions.snapshot().dropped_table(name)
@@ -82,7 +82,7 @@ impl Session {
     }
 
     /// Whether `name` is a built-in function that is only a table function.
-    fn is_table_only_function(&self, name: &str) -> bool {
+    pub(crate) fn is_table_only_function(&self, name: &str) -> bool {
         matches!(
             self.table_functions().lookup(name, self.state.profile),
             TableFunctionLookup::Found(TableFunctionKind::Range | TableFunctionKind::SqlKeywords)

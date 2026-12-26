@@ -45,9 +45,9 @@ Actions are `async` and run on the session's own executor, so any runtime (or no
 
 ## Cargo features
 
-`iceberg` (`krishiv::catalogs`), `connect` (`krishiv::connect`), `flight-sql` (`krishiv::flight_sql`) and `mcp`
-(`krishiv::mcp`) re-export the crate of that name; `delta`, `cloud`, `ui` and `full` add backends. The 0.3 names
-`kafka`, `cdc`, `python`, `celeborn` and `mimalloc` did nothing and are removed in 0.4 (ADR 0066).
+`iceberg` (`krishiv::catalogs`), `connect` (`krishiv::connect`), `flight-sql` (`krishiv::flight_sql`), `kafka`
+(`krishiv::kafka`, a preview) and `mcp` (`krishiv::mcp`) re-export the crate of that name; `delta`, `cloud`, `ui` and `full` add backends. The 0.3 names
+`cdc`, `python`, `celeborn` and `mimalloc` did nothing and are removed in 0.4 (ADR 0066).
 
 ## Speed
 

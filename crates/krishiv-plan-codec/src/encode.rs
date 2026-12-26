@@ -206,7 +206,7 @@ pub(crate) struct Encoder {
     expr_ids: HashMap<*const Expr, u32>,
     /// Whether a nested type was written: checked against the header,
     /// which [`plan_features`] derives from the plan on its own.
-    nested: Cell<bool>,
+    pub(crate) nested: Cell<bool>,
 }
 
 fn layout(layout: &[AttrId]) -> Vec<u64> {
@@ -525,6 +525,7 @@ impl Encoder {
             PhysNode::StreamRecomputeGroups(a) => {
                 Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
+            PhysNode::StreamSource(s) => Kind::StreamSource(self.stream_source(s)?),
             PhysNode::StreamDistinct(d) => Kind::StreamDistinct(self.stream_distinct(d)?),
             PhysNode::SortMergeJoin(join) => Kind::SortMergeJoin(self.merge_join(join)?),
             PhysNode::NestedLoopJoin(join) => Kind::NestedLoopJoin(self.nested_loop(join)?),
@@ -1132,7 +1133,7 @@ fn origin(o: Origin) -> Option<pb::Origin> {
     })
 }
 
-fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
+pub(crate) fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
     Ok(pb::BoundColumn {
         id: c.id.0,
         name: c.name.clone(),
@@ -1613,7 +1614,7 @@ pub(crate) fn percentile_expr(
     }
 }
 
-fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
+pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options

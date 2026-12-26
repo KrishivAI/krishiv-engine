@@ -226,6 +226,37 @@ fn transient_failures_are_retried_with_backoff() {
 }
 
 #[test]
+fn a_whole_object_is_read_up_to_a_limit_in_one_plain_get() {
+    rt().block_on(async {
+        let s = setup(IoConfig::default());
+        put(&s, "a", 100).await;
+        let (a, none) = (Path::from("a"), Path::from("none"));
+        let expected = Bytes::from((0_u8..100).collect::<Vec<_>>());
+        // An object of exactly the limit is still read.
+        let got = s.io.get_object_up_to(&s.id, &a, 100).await.unwrap();
+        assert_eq!(got, ObjectUpTo::Found(expected.clone()));
+        let got = s.io.get_object_up_to(&s.id, &a, 99).await.unwrap();
+        assert_eq!(got, ObjectUpTo::TooLarge(100));
+        let got = s.io.get_object_up_to(&s.id, &none, 100).await.unwrap();
+        assert_eq!(got, ObjectUpTo::Missing);
+        // One request each, without a range and not a HEAD: any web server answers it.
+        let log = s.fault.take_get_log();
+        assert_eq!(log.len(), 3, "{log:?}");
+        assert!(log.iter().all(|r| r.range.is_none() && !r.head), "{log:?}");
+        assert_eq!(count(&s.io.counters().requests), 3);
+        assert_eq!(s.fault.stats().unscheduled, 0);
+
+        s.fault.fail_next_gets(1, None);
+        let got = s.io.get_object_up_to(&s.id, &a, 100).await.unwrap();
+        assert_eq!(got, ObjectUpTo::Found(expected));
+        assert_eq!(count(&s.io.counters().retries), 1);
+        s.fault.fail_next_gets(100, None);
+        let e = s.io.get_object_up_to(&s.id, &a, 100).await.unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivObjectStoreRequestFailed);
+    });
+}
+
+#[test]
 fn timeouts_are_retried_then_fail() {
     rt().block_on(async {
         let config = IoConfig {

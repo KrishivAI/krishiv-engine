@@ -46,6 +46,10 @@ default = ["collations-icu"]
 collations-icu = ["krishiv-session/collations-icu"]
 
 [dev-dependencies]
+# The batch == stream check runs a real streaming query.
+arrow-cast.workspace = true
+futures = { workspace = true, features = ["executor"] }
+krishiv-session = { path = "../krishiv-session", features = ["streaming"] }
 insta = { workspace = true }
 # The built-in function registry, for its function-matrix coverage test.
 krishiv-functions = { path = "../krishiv-functions" }

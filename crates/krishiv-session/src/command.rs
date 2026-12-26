@@ -588,7 +588,11 @@ impl Session {
                 // rewrote fails there (the count's own aggregate would rewrite it).
                 let filled = match frame.analysis().await {
                     Ok(a) => {
-                        match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root()) {
+                        let root = a.analyzed.plan.root();
+                        // A stream is refused here for `CACHE LAZY TABLE` too, as Spark refuses it.
+                        match krishiv_plan::analyzer::refuse_unplannable(root)
+                            .and_then(|()| Ok(krishiv_plan::analyzer::check_batch(root)?))
+                        {
                             Ok(()) if *lazy => frame.is_cached().await.map(drop),
                             Ok(()) => frame.clone().internal().count().await.map(drop),
                             Err(e) => Err(e),
@@ -1694,7 +1698,7 @@ fn origin(source: krishiv_plan::SourceId, span: Span) -> Origin {
 
 /// The type `spec` names. `CHAR` and `VARCHAR` are for table schemas only:
 /// Spark rejects them in a function's signature.
-fn data_type(spec: &DataTypeSpec) -> Result<DataType, KrishivError> {
+pub(crate) fn data_type(spec: &DataTypeSpec) -> Result<DataType, KrishivError> {
     if spec.has_char_or_varchar() {
         return Err(UnsupportedCharOrVarcharAsString {}.into());
     }

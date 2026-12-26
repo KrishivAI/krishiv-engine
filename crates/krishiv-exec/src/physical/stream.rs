@@ -6,8 +6,11 @@
 //! name)); a plan change that renumbers them is refused at restore. Batch lowering refuses every stream node with an
 //! internal error ([`instantiate`](super::instantiate)); stream lowering in krishiv-stream builds the operators.
 //! The rows between stream nodes are weighted changes (design §2); the plan holds no weight column of its own.
+//!
+//! [`StreamSourcePlan`] is the leaf of a streaming query instead (design 0.4-DS-2), under the codec feature
+//! `stream_source`: its rows are appended ones, and krishiv-stream's `lower` binds it to a running source.
 
-use krishiv_plan::TableVersion;
+use krishiv_plan::{BoundColumn, ReadSource, TableVersion};
 
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
@@ -16,6 +19,16 @@ use super::{AggregatePlan, PhysNode, Residual, ScanNode};
 /// (`krishiv_plan::ivm` numbers operators from 1; 0 is the serving-index slot).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OperatorId(pub u32);
+
+/// A streaming query's source: what `readStream` named and the columns it gives. The plan holds no offsets: a
+/// checkpoint's epoch records do.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamSourcePlan {
+    /// The source as `readStream` was given it: a format with its options and paths, or a table.
+    pub source: ReadSource,
+    /// The source's columns, in its schema's order.
+    pub output: Vec<BoundColumn>,
+}
 
 /// The change feed of a source table between two versions, `(from, to]` (Delta CDF, Iceberg diff).
 #[derive(Debug, Clone, PartialEq)]
@@ -83,6 +96,7 @@ pub struct StreamDistinctPlan {
 }
 
 plan_data!(tuple OperatorId(id));
+plan_data!(struct StreamSourcePlan { source, output });
 plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
 plan_data!(struct StreamDeltaJoinPlan { operator_id, inputs, null_safe, residual });

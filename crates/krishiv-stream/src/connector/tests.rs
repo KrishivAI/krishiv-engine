@@ -40,6 +40,8 @@ enum Fault {
     Secret,
     /// The reader returns a batch of another schema.
     Schema,
+    /// No fault: the reader ends its split with the unit.
+    Ends,
 }
 
 /// The numbers `0..10` in each of two splits, two units per range.
@@ -66,7 +68,10 @@ impl sdk::SplitReader for NumbersReader {
                     return Err(krishiv_exec::connector::sdk_error(&time_zone_error()));
                 }
                 Fault::Secret => return Err(ConnectorError::io("login hunter2 refused")),
-                Fault::None | Fault::Schema => {}
+                Fault::None | Fault::Schema | Fault::Ends => {}
+            }
+            if self.next >= self.end && self.fault == Fault::Ends {
+                return Ok(sdk::SplitEvent::SplitEnd);
             }
             if self.next >= self.end {
                 return Ok(sdk::SplitEvent::End);
@@ -113,6 +118,32 @@ impl sdk::StreamSource for Numbers {
     ) -> BoxFuture<'a, SdkResult<SdkOffsets>> {
         self.limits.lock().expect("limits").push(limit.clone());
         Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), at(10))).collect()) })
+    }
+    fn refuses_bounded_triggers(&self) -> bool {
+        true
+    }
+    fn supports_available_now(&self) -> bool {
+        true
+    }
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a SdkOffsets,
+    ) -> BoxFuture<'a, SdkResult<SdkOffsets>> {
+        Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), at(6))).collect()) })
+    }
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a SdkOffsets,
+        limit: &'a sdk::ReadLimit,
+        until: &'a SdkOffsets,
+    ) -> BoxFuture<'a, SdkResult<SdkOffsets>> {
+        self.limits.lock().expect("limits").push(limit.clone());
+        Box::pin(async move {
+            if start.len() != until.len() {
+                return Err(ConnectorError::io("hunter2 has no target"));
+            }
+            Ok(until.clone())
+        })
     }
     fn read_units(
         &self,
@@ -257,6 +288,40 @@ async fn an_epoch_reads_every_row_once_and_its_positions_combine_to_the_end() {
     let committed = inner.committed.lock().expect("committed");
     let expected: SdkOffsets = ["a", "b"].map(|s| (sdk::SplitId::new(s), at(10))).into();
     assert_eq!(*committed, [expected]);
+}
+
+#[tokio::test]
+async fn an_available_now_run_passes_its_targets_and_limit_both_ways() {
+    let (source, inner) = numbers(Fault::None);
+    assert!(source.supports_available_now() && source.refuses_bounded_triggers());
+    let start = BTreeMap::from([(split("a"), offset(2))]);
+    let until = source.prepare_available_now(&start).await.expect("targets");
+    assert_eq!(until, BTreeMap::from([(split("a"), offset(6))]));
+    let limit = ReadLimit::MaxRows(3);
+    let end = source.latest_offset_until(&start, &limit, &until).await;
+    assert_eq!(end.expect("end"), until);
+    assert_eq!(
+        *inner.limits.lock().expect("limits"),
+        [sdk::ReadLimit::MaxRows(3)]
+    );
+
+    let none = BTreeMap::new();
+    let end = source.latest_offset_until(&start, &limit, &none).await;
+    let e = end.expect_err("no target");
+    assert_eq!(e.error_class(), ErrorClass::KrishivConnectorIo);
+    assert!(!e.to_string().contains("hunter2"), "{e}");
+}
+
+#[tokio::test]
+async fn the_end_of_a_split_is_not_the_end_of_a_unit() {
+    for (fault, ends) in [(Fault::Ends, true), (Fault::None, false)] {
+        let (source, _) = numbers(fault);
+        let units = source.read_units(split("a"), offset(0), Some(offset(0)));
+        let unit = units.await.expect("units")[0].clone();
+        let mut reader = source.reader(unit).await.expect("reader");
+        let event = reader.next().await.expect("event");
+        assert_eq!(matches!(event, SplitEvent::SplitEnd), ends, "{event:?}");
+    }
 }
 
 #[tokio::test]

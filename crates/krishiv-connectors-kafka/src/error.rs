@@ -69,6 +69,16 @@ pub(crate) fn internal(message: &str) -> ConnectorError {
     error("INTERNAL_ERROR", "XX000", message, &[("message", message)])
 }
 
+/// `KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`.
+pub(crate) fn available_now_lost(message: &str) -> ConnectorError {
+    error(
+        "KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST",
+        "22000",
+        message,
+        &[("message", message)],
+    )
+}
+
 /// `KAFKA_DATA_LOSS` with this subclass.
 pub(crate) fn data_loss(subclass: &str, parameters: &[(&str, &str)]) -> ConnectorError {
     let named: Vec<String> = parameters
@@ -121,6 +131,7 @@ mod tests {
             not_a_boolean("maybe"),
             client("connect", "refused"),
             internal("broken"),
+            available_now_lost("gone"),
             malformed_timestamp("t", "0", "1", "2"),
             data_loss(
                 "ADDED_PARTITION_DOES_NOT_START_FROM_OFFSET_ZERO",

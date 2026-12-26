@@ -448,11 +448,9 @@ pub(super) fn check_known(
         }
         let (types, origin) = match node {
             Node::Plan(p) => match &p.node {
-                PlanNode::Scan(scan) => (
-                    scan.output
-                        .iter()
-                        .map(|c| Cow::Borrowed(&c.data_type))
-                        .collect(),
+                PlanNode::Scan(crate::Scan { output, .. })
+                | PlanNode::StreamScan(crate::StreamScan { output, .. }) => (
+                    output.iter().map(|c| Cow::Borrowed(&c.data_type)).collect(),
                     p.origin,
                 ),
                 _ => (Vec::new(), p.origin),

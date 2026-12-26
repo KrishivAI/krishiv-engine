@@ -544,6 +544,14 @@ fn the_policy_sees_the_path_the_scan_reads() {
     let r = run(LogicalPlan::new(PlanNode::Scan(resolved.clone())), &denied);
     assert_eq!(class(&r), ErrorClass::KrishivInsufficientPermissions);
     audit.0.lock().unwrap().pop();
+    // So is a stream over the same files.
+    let stream = PlanNode::StreamScan(crate::StreamScan {
+        source: resolved.source.clone(),
+        output: resolved.output.clone(),
+    });
+    let r = run(LogicalPlan::new(stream), &denied);
+    assert_eq!(class(&r), ErrorClass::KrishivInsufficientPermissions);
+    assert_eq!(audit.0.lock().unwrap().pop().as_deref(), Some("/data/one"));
     // A path read twice is asked about once: with a policy that allows both
     // reads, the whole plan is checked, so the count shows the deduplication.
     let allowing = Arc::new(AuditPaths(Mutex::default(), true));
