@@ -3847,6 +3847,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-proto"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-cast 60.2.0",
+ "arrow-flight",
+ "arrow-schema 60.2.0",
+ "bytes",
+ "clap",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-io",
+ "krishiv-memory",
+ "krishiv-optimizer",
+ "krishiv-plan",
+ "krishiv-plan-codec",
+ "krishiv-scheduler",
+ "krishiv-shuffle",
+ "krishiv-sql",
+ "krishiv-types",
+ "object_store",
+ "prost",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tonic",
+ "tonic-prost",
+]
+
+[[package]]
 name = "krishiv-python"
 version = "0.3.0"
 dependencies = [

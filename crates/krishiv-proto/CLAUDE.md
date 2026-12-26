@@ -1,0 +1,61 @@
+# krishiv-proto
+
+**Layer:** L7 (`publish = false`; no crate depends on it; `cargo xtask layering`).
+**Status:** PRE-5 prototype of a real cluster. Lives on `p5/proto-cluster`, **never merged**: it answers questions for
+the 0.5 design (`../krishiv-internal/design/0.5-pre-5-prototype-cluster.md`).
+
+## Purpose
+One binary, `krishiv-proto`, with the modes `coordinator`, `worker`, `submit` and `store`: TPC-H over real processes,
+gRPC control calls and Arrow Flight reads. Loopback only; there is no authentication.
+
+## Key files
+- `src/messages.rs` the envelope (protocol, required features, term, trace parent) and its bodies; `src/node.v1.grpc.rs`
+  is generated from the one-method service
+- `src/sched.rs` `Sched`: the leader's decisions, pure (events and a time in, actions and records out)
+- `src/leader.rs` the leader: one task owns the state, one ordered call queue per worker, the last stage runs here.
+  `--pause-at output:2` stops it for good at a saved record (tests)
+- `src/journal.rs` the records a leader saves and the state a standby rebuilds from them; `src/lease.rs` how long a
+  leader may give orders
+- `src/worker.rs` a worker: runs map tasks, keeps outputs on disk until the query is released, resends reports;
+  `--die-holding-outputs` ends the process at a point where its outputs are needed, `--damage-output` damages one
+  committed output (tests)
+- `src/flight.rs` `DoGet` server, `TaskExchange` (reads from the recorded locations), `PeerStream` (one stream per
+  peer and task)
+- `src/store.rs` `MetaStore`, the fenced log and lease a leader needs, and `FileStore`, a stand-in on one file;
+  `src/store_net.rs` the `store` mode and its client. No result about a store may be taken from the stand-in
+- `src/submit.rs` the client; `src/session.rs` tables and one process's engine; `src/task.rs` task descriptors
+  (copied from krishiv-sim). `Host::cut` cuts a plan into stages and tasks, for the leader and for the edge list
+- `src/edges.rs` which exchanges may be pipelined under PRE-9's rules, with the reasons against the others; it only
+  decides, nothing runs pipelined yet. `tests/edges.rs` lists the edges of the 22 queries (`KRISHIV_PROTO_DATA`,
+  `KRISHIV_PROTO_TEST_SLOTS`, `KRISHIV_PROTO_MAX_PARTITION_BYTES`)
+- `tests/processes.rs` starts real processes: 22 TPC-H queries at SF 0.01 on two workers equal one process,
+  also when a worker or the leader dies. Its ignored `scale_*` tests run Q1, Q3 and Q18 on four workers over the data
+  in `KRISHIV_PROTO_DATA` (PRE-5 step 4)
+
+## Invariants
+- A map output is read only from the worker, stage attempt and attempt that the leader recorded; the first committed
+  attempt wins. An output that is lost (its worker, or three failed reads) is made again under a new stage attempt and
+  takes the old one's place; only the lost partitions run again.
+- Tasks of one job on a worker share their broadcast tables, and a failed build stays failed. So a task that fails
+  replaces the job's tables, and a loss that one task meets is reported by each task that shared them.
+- Nothing follows from a decision before its record is saved: not the answer to a submit, not the next stage, not the
+  first row to the client, not the release of outputs. A leader stops by its own clock (`STEP_DOWN`) before the store
+  gives the lease to another (`LEASE`).
+- A new leader rebuilds its queries from the log and asks the workers what they hold; a worker that does not come back
+  in time loses its outputs. Attempt numbers of the n-th takeover start at n × 1024, so no two leaders
+  give out the same.
+- An error that would come again (SQLSTATE classes 0A, 21, 22, 23, 42) ends the query at once; others are tried again.
+- Reports and heartbeats belong to an incarnation (one registration of a worker); those of an old one are dropped.
+- Heartbeats run on a thread of their own, so busy tasks cannot delay them.
+- The last stage runs again only while no row was sent to the client; after that the query fails. After a
+  takeover it runs again only if no `Released` record was saved; otherwise the client gets `KRISHIV_RESULT_STREAM_LOST`.
+- A worker refuses a call of an older term; the protocol and the required features are checked on every call.
+- A query without an execution seed is refused: a task that runs again must repeat its rows.
+- Every wait on another process has a time-out.
+- `#![forbid(unsafe_code)]`.
+
+## ADRs (in `../krishiv-internal/adr/`)
+0013, 0029, 0040
+
+## Tests
+`cargo nextest run -p krishiv-proto` · `cargo clippy -p krishiv-proto --all-targets -- -D warnings`

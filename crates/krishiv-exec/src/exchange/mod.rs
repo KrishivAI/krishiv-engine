@@ -9,8 +9,10 @@
 //! never plan data. Its implementations (`krishiv-shuffle`) own the
 //! storage; this module owns what every implementation shares:
 //!
-//! - **Blocking mode only.** A map task writes its whole output, then
-//!   commits it; readers start once the stage ended.
+//! - **Blocking mode by default.** A map task writes its whole output, then
+//!   commits it; readers start once the stage ended. An implementation may
+//!   stream rows to running readers instead: it bounds its queues through
+//!   [`ExchangeWriter::status`] and ends in [`ExchangeWriter::finish`].
 //! - **Commit before read (I10, ADR 0013 §3).** A map output is named by
 //!   [`MapOutputId`] (exchange, stage attempt, map partition, task attempt).
 //!   Nothing of it is visible before [`ExchangeWriter::commit`]; a writer
@@ -124,6 +126,27 @@ pub trait Exchange: Send + Sync + fmt::Debug {
     }
 }
 
+/// Whether an [`ExchangeWriter`] takes more rows now.
+pub enum WriterStatus {
+    /// It does.
+    Ready,
+    /// Its queues are full: write again once the future resolves.
+    Full(BoxFuture<'static, ()>),
+    /// No reader wants another row (each took what its `LIMIT` needed): the
+    /// task may stop early and [`finish`](ExchangeWriter::finish).
+    Closed,
+}
+
+impl std::fmt::Debug for WriterStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Ready => "Ready",
+            Self::Full(_) => "Full",
+            Self::Closed => "Closed",
+        })
+    }
+}
+
 /// One map task's writer. Writes are sync: they run on the writing driver
 /// between batches, as spills do.
 pub trait ExchangeWriter: Send {
@@ -139,6 +162,23 @@ pub trait ExchangeWriter: Send {
     /// # Errors
     /// A failed write; the output is then not visible.
     fn commit(self: Box<Self>) -> Result<()>;
+
+    /// Asked after each input batch. A writer that stores its rows is always
+    /// ready; one that streams them to running readers reports their
+    /// backpressure here. [`write`](Self::write) itself never refuses rows
+    /// for want of room: a spill or the last flush may overshoot.
+    fn status(&mut self) -> WriterStatus {
+        WriterStatus::Ready
+    }
+
+    /// Ends the output after its last row: [`commit`](Self::commit), or for
+    /// a streaming writer the delivery of every queued row.
+    ///
+    /// # Errors
+    /// As [`commit`](Self::commit).
+    fn finish(self: Box<Self>) -> BoxFuture<'static, Result<()>> {
+        Box::pin(std::future::ready(self.commit()))
+    }
 }
 
 /// One reduce partition of one map output.
@@ -494,7 +534,7 @@ impl Sink for ExchangeSink {
                 write(&l.global, p, &b)?;
             }
             l.signal.set_spillable_bytes(l.reservation.size());
-            return Ok(SinkStatus::NeedMoreInput);
+            return writer_status(&l.global);
         }
         let mut full = Vec::new();
         for (p, b) in parts {
@@ -513,7 +553,7 @@ impl Sink for ExchangeSink {
             self.emit(l, p)?;
         }
         l.signal.set_spillable_bytes(l.reservation.size());
-        Ok(SinkStatus::NeedMoreInput)
+        writer_status(&l.global)
     }
 
     fn combine(&self, local: LocalState, _global: &GlobalState) -> Result<()> {
@@ -550,7 +590,7 @@ impl Sink for ExchangeSink {
             let writer = lock(&g.writer)
                 .take()
                 .ok_or_else(|| internal("an exchange committed twice".to_owned()))?;
-            writer.commit()?;
+            writer.finish().await?;
             // Published only once the rows are visible: a partial whose
             // output never committed is never merged.
             if let Some((values, producer)) = &self.publisher {
@@ -610,6 +650,18 @@ fn write(global: &GlobalState, p: usize, batch: &RecordBatch) -> Result<()> {
         .as_mut()
         .ok_or_else(|| internal("an exchange written after its commit".to_owned()))?
         .write(reduce, batch)
+}
+
+/// What the sink reports after an input batch: the writer's
+/// [`status`](ExchangeWriter::status).
+fn writer_status(global: &GlobalState) -> Result<SinkStatus> {
+    let g = global_ref::<SinkGlobal>(global, "ExchangeSink")?;
+    let status = lock(&g.writer).as_mut().map(|w| w.status());
+    Ok(match status {
+        Some(WriterStatus::Full(space)) => SinkStatus::Blocked(space),
+        Some(WriterStatus::Closed) => SinkStatus::Finished,
+        Some(WriterStatus::Ready) | None => SinkStatus::NeedMoreInput,
+    })
 }
 
 /// `batch`'s rows by reduce partition `routes[i]`, in input order within
