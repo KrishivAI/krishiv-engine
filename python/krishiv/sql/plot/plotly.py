@@ -195,7 +195,7 @@ def plot_kde(data: "DataFrame", **kwargs: Any) -> "Figure":
     kde_results = data.select(*kde_cols).first()
     pdf = pd.concat(
         [
-            pd.DataFrame(  # type: ignore
+            pd.DataFrame(
                 {
                     "Density": kde_result,
                     "names": col_name,

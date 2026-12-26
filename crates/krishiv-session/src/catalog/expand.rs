@@ -75,6 +75,16 @@ pub(crate) struct ReachedView {
     pub(crate) query: Option<Arc<LogicalPlan>>,
 }
 
+fn is_file_view(entry: &TempTable) -> bool {
+    matches!(
+        entry,
+        TempTable::Files {
+            permanent: false,
+            ..
+        }
+    )
+}
+
 impl<'a> Expander<'a> {
     /// An expansion of a plan written inside `namespace` (none: the query's own) under `view_path`.
     pub(super) fn new(
@@ -226,6 +236,28 @@ impl Expander<'_> {
             _ => return Ok(()),
         };
         Err(krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into())
+    }
+
+    fn is_file_view(&self, view: &str) -> bool {
+        self.catalog
+            .get(view, self.case_sensitive)
+            .is_some_and(|entry| is_file_view(&entry))
+    }
+
+    /// A DataFrame temp view over files is still a view in Spark, with no
+    /// metadata output. The scan below the alias keeps `_metadata`, which
+    /// `input_file_name()` reads.
+    fn as_file_view(&mut self, read: Arc<LogicalPlan>, alias: String) -> Arc<LogicalPlan> {
+        self.temp_texts.push(Arc::clone(&read));
+        let origin = read.origin;
+        Arc::new(
+            LogicalPlan::new(PlanNode::SubqueryAlias {
+                input: read,
+                alias,
+                columns: Vec::new(),
+            })
+            .with_origin(origin),
+        )
     }
 
     /// The view of `session.view` or `system.session.view` in the query's own text, where the
@@ -405,6 +437,17 @@ impl Expander<'_> {
                 )),
                 _ => None,
             };
+            if qualified.is_none()
+                && let Some((view, Some(entry))) = &found
+                && is_file_view(entry)
+            {
+                let alias = if name.len() == 2 {
+                    format!("{GLOBAL_NAMESPACE}{ALIAS_PART_SEP}{view}")
+                } else {
+                    (*view).to_owned()
+                };
+                return Ok(self.as_file_view(Arc::clone(&plan), alias));
+            }
             if let Some((view, Some(entry))) = found
                 && let TempTable::View {
                     plan: definition,
@@ -508,27 +551,11 @@ impl Expander<'_> {
             };
             let plan = Arc::new(LogicalPlan::new(PlanNode::Read(bare)).with_origin(plan.origin));
             let read = self.expand_stored(plan, scope)?;
-            // A DataFrame temp view over files is still a view in Spark, with no metadata output.
-            // The scan below the alias keeps `_metadata`, which `input_file_name()` reads.
-            if !matches!(
-                self.catalog.get(view, self.case_sensitive).as_deref(),
-                Some(TempTable::Files {
-                    permanent: false,
-                    ..
-                })
-            ) {
-                return Ok(read);
-            }
-            self.temp_texts.push(Arc::clone(&read));
-            let origin = read.origin;
-            return Ok(Arc::new(
-                LogicalPlan::new(PlanNode::SubqueryAlias {
-                    input: read,
-                    alias: view.to_owned(),
-                    columns: Vec::new(),
-                })
-                .with_origin(origin),
-            ));
+            return Ok(if self.is_file_view(view) {
+                self.as_file_view(read, view.to_owned())
+            } else {
+                read
+            });
         }
         if let PlanNode::WithCte { input, ctes } = &plan.node {
             let (input, ctes) = (Arc::clone(input), ctes.clone());

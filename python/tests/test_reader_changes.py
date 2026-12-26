@@ -36,10 +36,10 @@ def test_a_schema_and_a_name_that_is_not_text_are_refused(spark: SparkSession) -
         spark.read.schema("a INT").changes("t")
     assert e.value.getCondition() == "_LEGACY_ERROR_TEMP_1189"
     with pytest.raises(PySparkTypeError):
-        spark.read.changes(1)
+        spark.read.changes(1)  # ty: ignore[invalid-argument-type]
 
 
 def test_as_table_is_refused_by_name(spark: SparkSession) -> None:
     with pytest.raises(Exception, match="asTable") as e:
         spark.range(1).asTable()
-    assert e.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
+    assert e.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"  # ty: ignore[unresolved-attribute]

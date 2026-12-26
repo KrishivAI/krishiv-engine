@@ -1285,6 +1285,24 @@ fn merge_into_runs_assignments_and_conditions_over_the_frames_columns() {
     );
 }
 
+/// A projection of a frame keeps the columns it passes through: the frame's own `col(..)` still
+/// names them.
+#[test]
+fn merge_into_takes_the_columns_of_the_frame_below_a_projection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, base) = builder_tables(&tmp.path().join("t"));
+    let source = base.select([col("id"), col("s")]);
+    block_on(
+        source
+            .merge_into("t", col("t.id").eq(base.col("id")))
+            .when_matched(Some(base.col("s").eq(lit("B"))))
+            .delete()
+            .merge(),
+    )
+    .unwrap();
+    assert_eq!(table_t(&session), serde_json::json!([[1, "a"], [3, "c"]]));
+}
+
 /// The source is a read of the target itself: a reference by the table's name means both sides
 /// and is refused; under another name the source and the target are told apart.
 #[test]

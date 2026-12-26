@@ -39,7 +39,9 @@ def _linspace(start: float, stop: float, num: int) -> List[float]:
     if num == 1:
         return [float(start)]
     step = (float(stop) - float(start)) / (num - 1)
-    return [start + step * i for i in range(num)]
+    # The last point is ``stop`` itself, as NumPy's is: the sum can round below it, and the
+    # maximum value would then fall outside the last histogram bin.
+    return [start + step * i for i in range(num - 1)] + [float(stop)]
 
 
 def require_minimum_plotly_version() -> None:
@@ -133,7 +135,7 @@ class PySparkPlotAccessor:
         "pie": PySparkTopNPlotBase().get_top_n,
         "scatter": PySparkSampledPlotBase().get_sampled,
     }
-    _backends = {}  # type: ignore[var-annotated]
+    _backends: dict[str, ModuleType] = {}
 
     def __init__(self, data: "DataFrame"):
         self.data = data
@@ -184,7 +186,7 @@ class PySparkPlotAccessor:
         --------
         .. plotly::
 
-            >>> from pyspark.sql import SparkSession
+            >>> from krishiv.sql import SparkSession
             >>> spark = SparkSession.builder.getOrCreate()
             >>> data = [("A", 10, 1.5), ("B", 30, 2.5), ("C", 20, 3.5)]
             >>> columns = ["category", "int_val", "float_val"]
@@ -220,7 +222,7 @@ class PySparkPlotAccessor:
         --------
         .. plotly::
 
-            >>> from pyspark.sql import SparkSession
+            >>> from krishiv.sql import SparkSession
             >>> spark = SparkSession.builder.getOrCreate()
             >>> data = [("A", 10, 1.5), ("B", 30, 2.5), ("C", 20, 3.5)]
             >>> columns = ["category", "int_val", "float_val"]
@@ -265,7 +267,7 @@ class PySparkPlotAccessor:
         --------
         .. plotly::
 
-            >>> from pyspark.sql import SparkSession
+            >>> from krishiv.sql import SparkSession
             >>> spark = SparkSession.builder.getOrCreate()
             >>> data = [("A", 10, 1.5), ("B", 30, 2.5), ("C", 20, 3.5)]
             >>> columns = ["category", "int_val", "float_val"]
@@ -302,7 +304,7 @@ class PySparkPlotAccessor:
         --------
         .. plotly::
 
-            >>> from pyspark.sql import SparkSession
+            >>> from krishiv.sql import SparkSession
             >>> spark = SparkSession.builder.getOrCreate()
             >>> data = [(5.1, 3.5, 0), (4.9, 3.0, 0), (7.0, 3.2, 1), (6.4, 3.2, 1), (5.9, 3.0, 2)]
             >>> columns = ['length', 'width', 'species']
@@ -334,7 +336,7 @@ class PySparkPlotAccessor:
         --------
         .. plotly::
 
-            >>> from pyspark.sql import SparkSession
+            >>> from krishiv.sql import SparkSession
             >>> spark = SparkSession.builder.getOrCreate()
             >>> from datetime import datetime
             >>> data = [
@@ -375,7 +377,7 @@ class PySparkPlotAccessor:
         --------
         .. plotly::
 
-            >>> from pyspark.sql import SparkSession
+            >>> from krishiv.sql import SparkSession
             >>> spark = SparkSession.builder.getOrCreate()
             >>> from datetime import datetime
             >>> data = [
@@ -421,7 +423,7 @@ class PySparkPlotAccessor:
         --------
         .. plotly::
 
-            >>> from pyspark.sql import SparkSession
+            >>> from krishiv.sql import SparkSession
             >>> spark = SparkSession.builder.getOrCreate()
             >>> data = [
             ...     ("A", 50, 55),
@@ -478,7 +480,7 @@ class PySparkPlotAccessor:
         --------
         .. plotly::
 
-            >>> from pyspark.sql import SparkSession
+            >>> from krishiv.sql import SparkSession
             >>> spark = SparkSession.builder.getOrCreate()
             >>> data = [(5.1, 3.5, 0), (4.9, 3.0, 0), (7.0, 3.2, 1), (6.4, 3.2, 1), (5.9, 3.0, 2)]
             >>> columns = ["length", "width", "species"]
@@ -516,7 +518,7 @@ class PySparkPlotAccessor:
         --------
         .. plotly::
 
-            >>> from pyspark.sql import SparkSession
+            >>> from krishiv.sql import SparkSession
             >>> spark = SparkSession.builder.getOrCreate()
             >>> data = [(5.1, 3.5, 0), (4.9, 3.0, 0), (7.0, 3.2, 1), (6.4, 3.2, 1), (5.9, 3.0, 2)]
             >>> columns = ["length", "width", "species"]

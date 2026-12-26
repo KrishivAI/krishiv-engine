@@ -523,7 +523,7 @@ def test_json_tuple_field_names_are_literals_not_columns() -> None:
 def _one(*columns: Any) -> list[Any]:
     spark = SparkSession.builder.getOrCreate()
     df = spark.createDataFrame([(1, 10), (2, 20), (3, 30), (4, 40)], "a int, b int")
-    return list(df.orderBy("a").select(*columns).head())
+    return list(df.orderBy("a").select(*columns).collect()[0])
 
 
 def test_the_column_builders_take_one_list_or_set_as_pyspark_does() -> None:
@@ -548,7 +548,7 @@ def test_the_percentiles_take_a_list_or_tuple(percentages: Any) -> None:
 def _one_aggregate(*columns: Any) -> list[Any]:
     spark = SparkSession.builder.getOrCreate()
     df = spark.createDataFrame([(1,), (2,), (3,), (4,)], "a int")
-    return list(df.agg(*columns).head())
+    return list(df.agg(*columns).collect()[0])
 
 
 def test_other_variadic_functions_refuse_a_list() -> None:

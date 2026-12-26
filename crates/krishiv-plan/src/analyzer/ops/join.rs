@@ -599,8 +599,15 @@ impl Resolver<'_> {
         // Spark's `View` has no metadata output, and before 4.2 an alias
         // passes it on only over a leaf or another alias
         // (`spark.sql.analyzer.subqueryAliasAlwaysPropagateMetadataColumns`).
-        let passes = !self.ctx.stored_view_texts.contains(input)
-            && !self.ctx.temp_view_texts.contains(input)
+        // A permanent view reads its stored columns through a projection over its query
+        let text = match &input.node {
+            PlanNode::Project { input, .. } => input,
+            _ => input,
+        };
+        let is_view = [input, text].iter().any(|node| {
+            self.ctx.stored_view_texts.contains(node) || self.ctx.temp_view_texts.contains(node)
+        });
+        let passes = !is_view
             && (self.ctx.profile >= crate::analyzer::SparkProfile::V4_2
                 || matches!(
                     inner.plan.node,

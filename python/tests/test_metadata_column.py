@@ -43,4 +43,4 @@ def test_a_name_that_is_not_a_metadata_column(files: DataFrame, name: str) -> No
 
 def test_the_name_is_a_string(files: DataFrame) -> None:
     with pytest.raises(PySparkTypeError, match="colName"):
-        files.metadataColumn(1)  # type: ignore[arg-type]
+        files.metadataColumn(1)  # ty: ignore[invalid-argument-type]

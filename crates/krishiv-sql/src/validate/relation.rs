@@ -43,10 +43,10 @@ impl Checker<'_> {
         if !self.opts.cross_join {
             return Err(at(NearestByJoinCrossJoinNotEnabled {}, j.span));
         }
-        if let Some(text) = &n.num_results {
-            if let Some(e) = krishiv_plan::nearest_by_out_of_range(text.parse::<i64>().ok(), text) {
-                return Err(at(e, j.span));
-            }
+        if let Some(text) = &n.num_results
+            && let Some(e) = krishiv_plan::nearest_by_out_of_range(text.parse::<i64>().ok(), text)
+        {
+            return Err(at(e, j.span));
         }
         self.expr(&n.ranking)
     }

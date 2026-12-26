@@ -198,6 +198,13 @@ module = ["pyspark.*"]
 follow_imports = "skip"
 ignore_missing_imports = true
 
+# pandas and plotly are optional dependencies of the plot accessor, without inline types; like
+# pyarrow, only their imports stay untyped, installed or not.
+[[tool.mypy.overrides]]
+module = ["pandas", "pandas.*", "plotly", "plotly.*"]
+follow_imports = "skip"
+ignore_missing_imports = true
+
 [tool.coverage.paths]
 # The wheel is tested from its installed location; map it back to the source tree so
 # reports (and Codecov) show repository paths.

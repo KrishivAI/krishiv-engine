@@ -281,23 +281,26 @@ fn unsupported(feature: &str) -> KrishivError {
 /// The name the merge reads its source under, and the frames whose columns that name stands for.
 struct SourceName {
     alias: String,
-    /// The source frame and the frames below it that have the same columns under the same name.
-    frames: Vec<PlanId>,
+    /// The source frame and the frames below it, each with the columns of it the source still has
+    /// under the same name (`None`: all of them).
+    frames: Vec<(PlanId, Option<Vec<String>>)>,
     /// The source's own name when the target has it too: a reference by it is ambiguous.
     ambiguous: Option<String>,
 }
 
 impl SourceName {
     /// The alias or table name the frame's columns can be qualified by, followed from its root
-    /// through the operators that keep their input's columns. A join has several such names and
+    /// through the operators that keep their input's columns. A projection keeps the columns it
+    /// passes through, and no name below it qualifies the source. A join has several such names and
     /// none stands for all its columns: it gets the unnamed one, and its columns are reached by
     /// name alone or as `df["c"]`.
     fn of(root: &LogicalPlan) -> Self {
         let mut frames = Vec::new();
         let mut alias = None;
+        let mut kept: Option<Vec<String>> = None;
         let mut plan = root;
         loop {
-            frames.extend(plan.origin.plan_id);
+            frames.extend(plan.origin.plan_id.map(|id| (id, kept.clone())));
             plan = match &plan.node {
                 PlanNode::Filter { input, .. }
                 | PlanNode::Sort { input, .. }
@@ -308,6 +311,21 @@ impl SourceName {
                 | PlanNode::Repartition { input, .. }
                 | PlanNode::Sample { input, .. }
                 | PlanNode::Distinct { input } => input,
+                // `*` keeps every column.
+                PlanNode::Project { input, exprs } if exprs.iter().any(|e| is_bare_star(e)) => {
+                    input
+                }
+                PlanNode::Project { input, exprs } => {
+                    let passed = exprs
+                        .iter()
+                        .filter_map(|e| passed_through(e))
+                        .filter(|name| has(kept.as_deref(), name))
+                        .map(str::to_owned)
+                        .collect();
+                    kept = Some(passed);
+                    alias.get_or_insert_with(|| UNNAMED.to_owned());
+                    input
+                }
                 PlanNode::SubqueryAlias {
                     input,
                     alias: name,
@@ -343,7 +361,15 @@ impl SourceName {
                 return Ok(e);
             };
             match reference.plan_id {
-                Some(id) if self.frames.contains(&id) => {
+                Some(id)
+                    if self.frames.iter().any(|(frame, kept)| {
+                        *frame == id
+                            && reference
+                                .name
+                                .first()
+                                .is_some_and(|name| has(kept.as_deref(), name))
+                    }) =>
+                {
                     let mut name = vec![self.alias.clone()];
                     name.extend(reference.name.iter().cloned());
                     Ok(Arc::new(Expr {
@@ -369,6 +395,27 @@ impl SourceName {
             _ => false,
         }
     }
+}
+
+/// Whether a projection item is `*` with nothing left out or replaced.
+fn is_bare_star(expr: &Expr) -> bool {
+    matches!(&expr.node, ExprNode::Star(star)
+        if star.qualifier.is_empty() && star.except.is_empty() && star.replace.is_empty()
+            && star.position.is_none() && star.regex.is_none())
+}
+
+/// The input column a projection item outputs under the same name.
+fn passed_through(expr: &Expr) -> Option<&str> {
+    match &expr.node {
+        ExprNode::Column(reference) => reference.name.last().map(String::as_str),
+        ExprNode::Alias { expr, name } => passed_through(expr).filter(|column| column == name),
+        _ => None,
+    }
+}
+
+/// Whether `name` is among the columns `kept` (`None`: every column).
+fn has(kept: Option<&[String]>, name: &str) -> bool {
+    kept.is_none_or(|kept| kept.iter().any(|k| k.eq_ignore_ascii_case(name)))
 }
 
 /// A clause of [`DataFrame::merge_into_with`]: kind, condition, action, assignments.
