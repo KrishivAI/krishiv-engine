@@ -43,6 +43,16 @@ pub struct RateMicroBatchSource {
 }
 
 impl RateMicroBatchSource {
+    /// Spark's name for this source in a progress report (`SourceProgress.description`).
+    #[must_use]
+    pub fn description(&self) -> String {
+        format!(
+            "RatePerMicroBatchStream[rowsPerBatch={}, numPartitions={}, startTimestamp={}, \
+             advanceMsPerBatch={}]",
+            self.rows_per_batch, self.partitions, self.start_millis, self.advance_millis
+        )
+    }
+
     /// A source from the reader's options; option names are case-insensitive, as in Spark.
     /// `numPartitions` defaults to 1: the partition count changes no row.
     ///

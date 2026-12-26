@@ -34,7 +34,7 @@ use krishiv_types::stream::{EpochId, SourceId};
 
 pub use super::cut::OperatorNoData;
 use super::io::Offsets;
-use super::run::{CutBound, EpochBatchedLoop, EpochOutcome};
+use super::run::{CutBound, EpochBatchedLoop, EpochOutcome, EpochRows};
 use crate::trigger::{Profile, TriggeredKind, spark_time};
 
 /// Spark's `ProcessingTimeExecutor.nextBatchTime`: the next multiple of `interval_ms` after `now_ms`
@@ -70,6 +70,8 @@ pub enum Progress {
         started_ms: i64,
         /// When it ended.
         ended_ms: i64,
+        /// The rows it read and wrote.
+        rows: EpochRows,
     },
     /// A tick cut nothing; reported at most every `noDataProgressEventInterval`, with the batch
     /// id the next epoch will take (Spark's idle progress).
@@ -227,6 +229,9 @@ pub trait EpochRunner {
     /// The epoch the next cut takes (an idle progress's pending batch id).
     fn next_epoch(&self) -> EpochId;
 
+    /// [`EpochBatchedLoop::last_rows`].
+    fn last_rows(&self) -> EpochRows;
+
     /// [`EpochBatchedLoop::idle`].
     fn idle<'a>(
         &'a mut self,
@@ -263,6 +268,10 @@ impl EpochRunner for EpochBatchedLoop<'_> {
         wrapped: &'a BTreeSet<SourceId>,
     ) -> LocalBoxFuture<'a, Result<Offsets, KrishivError>> {
         Box::pin(EpochBatchedLoop::available_now_targets(self, wrapped))
+    }
+
+    fn last_rows(&self) -> EpochRows {
+        EpochBatchedLoop::last_rows(self)
     }
 
     fn next_epoch(&self) -> EpochId {
@@ -371,6 +380,7 @@ async fn one_epoch(
     if let EpochOutcome::Ran(epoch) = outcome {
         env.progress(Progress::Epoch {
             epoch,
+            rows: runner.last_rows(),
             started_ms,
             ended_ms: env.now_ms(),
         });

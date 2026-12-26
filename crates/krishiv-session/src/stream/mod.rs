@@ -287,6 +287,70 @@ pub struct StreamingQueryProgress {
     pub batch_id: u64,
     /// How long the epoch took; zero for a check that found nothing.
     pub batch_duration_ms: i64,
+    /// When the check before this one started, if there was one.
+    pub previous_timestamp_ms: Option<i64>,
+    /// What each source was asked for and gave.
+    pub sources: Vec<SourceProgress>,
+    /// What the sink was given.
+    pub sink: SinkProgress,
+}
+
+impl StreamingQueryProgress {
+    /// The rows read from all sources.
+    #[must_use]
+    pub fn num_input_rows(&self) -> u64 {
+        self.sources
+            .iter()
+            .map(|source| source.num_input_rows)
+            .sum()
+    }
+
+    /// Rows that arrived per second since the check before this one; zero for the first.
+    #[must_use]
+    pub fn input_rows_per_second(&self) -> f64 {
+        let since = self
+            .previous_timestamp_ms
+            .map_or(0, |previous| self.timestamp_ms.saturating_sub(previous));
+        if since <= 0 {
+            0.0
+        } else {
+            per_second(self.num_input_rows(), since)
+        }
+    }
+
+    /// Rows processed per second of the epoch.
+    #[must_use]
+    pub fn processed_rows_per_second(&self) -> f64 {
+        per_second(self.num_input_rows(), self.batch_duration_ms.max(1))
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a rate is approximate, as in Spark"
+)]
+fn per_second(rows: u64, millis: i64) -> f64 {
+    rows as f64 * 1_000.0 / millis as f64
+}
+
+/// One source's part of a [`StreamingQueryProgress`]. Offsets are not reported yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourceProgress {
+    /// Spark's name for the source, with its options.
+    pub description: String,
+    /// The rows read from it.
+    pub num_input_rows: u64,
+}
+
+/// The sink's part of a [`StreamingQueryProgress`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SinkProgress {
+    /// Spark's name for the sink.
+    pub description: String,
+    /// The rows written to it; -1 when that is not known, as in Spark.
+    pub num_output_rows: i64,
 }
 
 /// What a streaming query is doing.
