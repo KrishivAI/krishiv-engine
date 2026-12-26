@@ -258,20 +258,29 @@ mod dataframe {
                 .error_class()
                 .to_owned()
         };
-        for (got, sub) in [
-            (class(0, "x", "x", "full"), "UNSUPPORTED_JOIN_TYPE"),
-            (class(0, "x", "x", "inner"), "UNSUPPORTED_MODE"),
-            (class(0, "exact", "x", "inner"), "UNSUPPORTED_DIRECTION"),
+        for (got, want) in [
+            (
+                class(0, "x", "x", "full"),
+                "NEAREST_BY_JOIN.UNSUPPORTED_JOIN_TYPE",
+            ),
+            (
+                class(0, "x", "x", "inner"),
+                "NEAREST_BY_JOIN.UNSUPPORTED_MODE",
+            ),
+            (
+                class(0, "exact", "x", "inner"),
+                "NEAREST_BY_JOIN.UNSUPPORTED_DIRECTION",
+            ),
             (
                 class(0, "exact", "distance", "inner"),
-                "NUM_RESULTS_OUT_OF_RANGE",
+                "NEAREST_BY_JOIN.NUM_RESULTS_OUT_OF_RANGE",
             ),
             (
                 class(100_001, "exact", "distance", "inner"),
-                "NUM_RESULTS_OUT_OF_RANGE",
+                "NEAREST_BY_JOIN.NUM_RESULTS_OUT_OF_RANGE",
             ),
         ] {
-            assert_eq!(got.name(), format!("NEAREST_BY_JOIN.{sub}"));
+            assert_eq!(got.name(), want);
         }
     }
 
