@@ -611,6 +611,38 @@
         }
       }
     },
+    "PausePipelineRequest": {
+      "fields": {
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "PipelineStateResponse": {
+      "fields": {
+        "state": {
+          "jsonName": "state",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
     "Query": {
       "fields": {
         "ended": {
@@ -762,6 +794,46 @@
           "jsonName": "state",
           "label": "singular",
           "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "RefreshPipelineRequest": {
+      "fields": {
+        "full_refresh": {
+          "jsonName": "fullRefresh",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "RefreshPipelineResponse": {
+      "fields": {
+        "run_id": {
+          "jsonName": "runId",
+          "label": "singular",
+          "number": 1,
           "oneof": null,
           "optional": false,
           "type": "string"
@@ -1006,6 +1078,26 @@
           "jsonName": "workloadClass",
           "label": "singular",
           "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "ResumePipelineRequest": {
+      "fields": {
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 2,
           "oneof": null,
           "optional": false,
           "type": "string"
@@ -1411,6 +1503,28 @@
       "response": "ListSessionsResponse",
       "serverStreaming": false
     },
+    "PausePipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline}:pause"
+      },
+      "privilege": "authenticated",
+      "request": "PausePipelineRequest",
+      "response": "PipelineStateResponse",
+      "serverStreaming": false
+    },
+    "RefreshPipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline}:refresh"
+      },
+      "privilege": "authenticated",
+      "request": "RefreshPipelineRequest",
+      "response": "RefreshPipelineResponse",
+      "serverStreaming": false
+    },
     "ReloadResourceGroupConfig": {
       "clientStreaming": false,
       "http": {
@@ -1431,6 +1545,17 @@
       "privilege": "authenticated",
       "request": "ReplaceResourceGroupConfigRequest",
       "response": "ReplaceResourceGroupConfigResponse",
+      "serverStreaming": false
+    },
+    "ResumePipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline}:resume"
+      },
+      "privilege": "authenticated",
+      "request": "ResumePipelineRequest",
+      "response": "PipelineStateResponse",
       "serverStreaming": false
     },
     "ResumeServing": {
@@ -1468,5 +1593,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 4
+  "revision": 6
 }

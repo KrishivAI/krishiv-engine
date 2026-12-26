@@ -21,11 +21,12 @@ use super::{
     GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
     GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
     ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListSessionsRequest, ListSessionsResponse, ReloadResourceGroupConfigRequest,
+    ListSessionsRequest, ListSessionsResponse, PausePipelineRequest, PipelineStateResponse,
+    RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
     ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResumeServingRequest, ResumeServingResponse,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigResponse, ResumePipelineRequest, ResumeServingRequest,
+    ResumeServingResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
@@ -104,6 +105,27 @@ impl AdminService for Service {
         request: tonic::Request<ListQueriesRequest>,
     ) -> Result<tonic::Response<ListQueriesResponse>, Status> {
         self.run("ListQueries", request).await
+    }
+
+    async fn pause_pipeline(
+        &self,
+        request: tonic::Request<PausePipelineRequest>,
+    ) -> Result<tonic::Response<PipelineStateResponse>, Status> {
+        self.run("PausePipeline", request).await
+    }
+
+    async fn resume_pipeline(
+        &self,
+        request: tonic::Request<ResumePipelineRequest>,
+    ) -> Result<tonic::Response<PipelineStateResponse>, Status> {
+        self.run("ResumePipeline", request).await
+    }
+
+    async fn refresh_pipeline(
+        &self,
+        request: tonic::Request<RefreshPipelineRequest>,
+    ) -> Result<tonic::Response<RefreshPipelineResponse>, Status> {
+        self.run("RefreshPipeline", request).await
     }
 
     async fn cancel_query(
