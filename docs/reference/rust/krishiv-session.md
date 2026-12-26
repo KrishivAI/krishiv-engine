@@ -1254,6 +1254,30 @@ pub use program::ConfirmedProgram;
 pub use program::ProgramRoles;
 ```
 
+#### Re-export `Revoke`
+
+```rust
+pub use revocations::Revoke;
+```
+
+#### Re-export `RevokeError`
+
+```rust
+pub use revocations::RevokeError;
+```
+
+#### Re-export `RevokedEntry`
+
+```rust
+pub use revocations::RevokedEntry;
+```
+
+#### Re-export `RevokedKind`
+
+```rust
+pub use revocations::RevokedKind;
+```
+
 #### Re-export `RolePolicy`
 
 ```rust
@@ -11948,4 +11972,10 @@ pub use udfs::SessionFunctions;
 
 ```rust
 pub use window::WindowSpec;
+```
+
+### Re-export `WorkGuard`
+
+```rust
+pub use work_clock::WorkGuard;
 ```

@@ -533,6 +533,15 @@ async fn a_newer_token_does_not_bring_a_revoked_certificate_back() {
                 ("krishiv.auth.clientCa", &ca),
                 ("krishiv.auth.mtls.principalFrom", "san-uri"),
                 ("krishiv.auth.oidc.clockSkew", "0s"),
+                // The revocation list allows for the larger of the two skews, and the
+                // assertion's skew is accepted only with signed assertions configured.
+                ("krishiv.auth.impersonation.signedAssertion", "true"),
+                ("krishiv.auth.impersonation.assertion.issuer", ISSUER),
+                (
+                    "krishiv.auth.impersonation.assertion.audience",
+                    "krishiv-assertions",
+                ),
+                ("krishiv.auth.impersonation.assertion.clockSkew", "0s"),
             ],
         )
         .unwrap();
