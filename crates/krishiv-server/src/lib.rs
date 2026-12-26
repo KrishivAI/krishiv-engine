@@ -38,6 +38,7 @@ pub mod guard;
 pub mod internal;
 pub mod pages;
 pub mod readiness;
+mod serve;
 mod streams;
 #[cfg(feature = "tls")]
 pub mod tls;

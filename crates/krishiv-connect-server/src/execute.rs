@@ -843,6 +843,10 @@ async fn execution_plan(
     limits: &ExecuteLimits,
     query_options: &QueryOptions,
     helper_options: &QueryOptions,
+    #[cfg_attr(
+        not(feature = "streaming"),
+        expect(unused_variables, reason = "only a streaming command reads the caller")
+    )]
     caller: &Caller,
 ) -> Result<Executed, KrishivError> {
     let session = entry.session();
