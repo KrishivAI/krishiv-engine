@@ -200,3 +200,60 @@ async fn the_current_rows_come_before_later_commits() {
     }
     assert_ne!(positions[0], positions[1]);
 }
+
+/// `krishiv.subscribe.retention`, set on the session, refuses a position whose next commit is
+/// older than it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_older_than_the_retention_is_refused() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("t").display().to_string();
+    let (_, cookie) = update(&mut h, OPS, None, "SET krishiv.subscribe.retention = '1ms'")
+        .await
+        .expect("set");
+    let cookie = cookie.expect("cookie");
+    update(&mut h, OPS, Some(&cookie), &create_with_feed(&path))
+        .await
+        .expect("create");
+    let request = authed(
+        futures::stream::iter([subscribe_to(format!("delta.`{path}`"))]),
+        OPS,
+        Some(&cookie),
+    );
+    let response = h.client.do_exchange(request).await.expect("subscribe");
+    let position = response
+        .metadata()
+        .get("x-krishiv-subscribe-position")
+        .and_then(|v| v.to_str().ok())
+        .expect("start position")
+        .to_owned();
+    drop(response);
+    update(
+        &mut h,
+        OPS,
+        Some(&cookie),
+        &format!("INSERT INTO delta.`{path}` VALUES (1)"),
+    )
+    .await
+    .expect("insert");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let request = authed(
+        futures::stream::iter([subscribe_since(format!("delta.`{path}`"), &position)]),
+        OPS,
+        Some(&cookie),
+    );
+    let e = match h.client.do_exchange(request).await {
+        Err(e) => e,
+        Ok(response) => {
+            let mut messages = response.into_inner();
+            timeout(Duration::from_secs(30), messages.message())
+                .await
+                .expect("in time")
+                .expect_err("the position has expired")
+        }
+    };
+    assert!(
+        e.message().contains("KRISHIV_SUBSCRIPTION_EXPIRED"),
+        "{e:?}"
+    );
+}
