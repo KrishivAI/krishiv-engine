@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Reads one slot for all its tables: takes the replication stream apart into [`Segment`]s and keeps the
+//! Reads one slot for all its tables: takes the replication stream apart into [`Segment`](super::segment::Segment)s and keeps the
 //! connection alive while it does.
 //!
 //! The server ends a connection that sends no status for `wal_sender_timeout`, whatever the reason. So the
@@ -24,7 +24,7 @@ use super::client::{ClientError, ReplicationStream};
 use super::frame::ServerFrame;
 use super::pgoutput::{Message, Relation};
 use super::rows::{Change, RowError, TableSchema};
-use super::segment::{Segment, SegmentError, SegmentWriter, Spool};
+use super::segment::{SegmentError, SegmentWriter, Spool};
 use super::{Lsn, ProtocolError};
 
 /// The longest time between two statuses.
@@ -62,7 +62,7 @@ pub struct Progress {
     /// What the server may forget: the slot record's confirmed position
     /// ([`SlotRecord::confirmed`](super::slot::SlotRecord::confirmed)).
     pub confirmed: Lsn,
-    /// The size of all segments deleted since the feed started ([`Segment::bytes`]). It only grows.
+    /// The size of all segments deleted since the feed started ([`Segment::bytes`](super::segment::Segment::bytes)). It only grows.
     pub freed: u64,
     /// The end of the last epoch that a table replays. The feed hands over everything up to it, also when the spool
     /// is full: files are deleted only after a commit, and that epoch cannot be committed before it is read.
@@ -87,14 +87,8 @@ pub enum StopReason {
     Change(SegmentError),
 }
 
-/// A finished segment.
-#[derive(Debug)]
-pub struct Delivery {
-    /// The segment.
-    pub segment: Segment,
-    /// Why the tables in [`Segment::stopped`] stopped.
-    pub reasons: BTreeMap<u32, StopReason>,
-}
+/// A finished segment, and why the tables that stopped in it did.
+pub type Delivery = crate::spool::log::Delivery<TableSchema, StopReason>;
 
 /// The slot cannot be read on. Every table can go on from its position with a new feed, except after
 /// [`Self::Memory`] and [`Self::SpoolTooSmall`], which come back until a limit is raised.

@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Segments written to and read from a store in memory.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
+use arrow_ipc::writer::FileWriter;
+use arrow_schema::SchemaRef;
+use bytes::Bytes;
+use futures::StreamExt;
 use object_store::memory::InMemory;
+use object_store::path::Path;
 use object_store::throttle::{ThrottleConfig, ThrottledStore};
+use object_store::{ObjectStore, ObjectStoreExt};
 
+use super::super::Lsn;
 use super::super::pgoutput::{Column, Relation, ReplicaIdentity, Value};
+use super::super::rows::Change;
 use super::*;
+use crate::spool::segment::{VERSION_KEY, parse_ends};
 
 const BIGINT: u32 = 20;
 const TEXT: u32 = 25;

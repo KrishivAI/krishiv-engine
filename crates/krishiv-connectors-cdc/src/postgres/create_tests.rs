@@ -5,8 +5,8 @@
 use krishiv_common::error::KrishivError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
+use super::super::Lsn;
 use super::super::client::tests::{answer, done, refusal, signed_in};
-use super::super::lsn::Lsn;
 use super::*;
 
 const PIPELINE: &str = "01hzy3k9q8w7e6r5t4y3u2i1o0";

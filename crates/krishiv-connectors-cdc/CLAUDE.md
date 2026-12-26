@@ -1,20 +1,26 @@
 # krishiv-connectors-cdc
 
 **Layer:** L5 (may depend only on crates in L5 or lower; `cargo xtask layering`).  
-**Plan:** P4-T021; design `../krishiv-internal/design/0.4-postgres-cdc.md`.
+**Plan:** P4-T021; designs `../krishiv-internal/design/0.4-postgres-cdc.md` and `0.4-mysql-cdc.md`.
 
 ## Purpose
-Change data capture source connectors. Today: the PostgreSQL source (feature `postgres-cdc`). `readStream` does not
-reach it yet, so no artifact links the crate.
+Change data capture source connectors: PostgreSQL (feature `postgres-cdc`) and MySQL (feature `mysql-cdc`; no first copy
+yet). `readStream` does not reach them yet, so no artifact links the crate.
 
 ## Layout
 - `src/position.rs` (tests in `position_tests.rs`): the position a stream leaves in its target's commits, for every kind
   of source, and what a start makes of the target's history. It knows no table format; `History` reads one.
+- `src/spool/`: what every log reader shares; it knows no server. A source gives its rows as `SpoolRows`.
+  - `src/spool/lsn.rs`: log positions.
+  - `src/spool/rows.rs`: the added columns, a table's two schemas, and how a file's columns fit a query's (`fit`,
+    `ColumnMapping`, `complete`).
+  - `src/spool/segment.rs`: a segment of the log as Arrow files per table, written once by the log's reader and read by
+    the tasks.
+  - `src/spool/log.rs`: the segments in memory, what each table still needs of them, and where a table's rows stop.
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
   byte stream the caller opened.
 - `src/postgres/copy.rs` (tests in `copy_tests.rs`): the first copy of a table: adding it to the publication, the
   exported snapshot and its position, and the rows as inserts at that position.
-- `src/postgres/lsn.rs`: log positions.
 - `src/postgres/reader.rs`: bounds-checked reads and `ProtocolError`.
 - `src/postgres/frame.rs`: `CopyData` bodies of the replication stream (data, keepalive, standby status).
 - `src/postgres/pgoutput.rs`: `pgoutput` protocol 1 messages.
@@ -23,13 +29,11 @@ reach it yet, so no artifact links the crate.
   and the position that may be confirmed.
 - `src/postgres/rows.rs` (tests in `rows_tests.rs`): changes to Arrow rows with `_change_type`, `_sequence` and
   `_unchanged`; the supported column types.
-- `src/postgres/segment.rs` (tests in `segment_tests.rs`): the spool; a segment of the log as Arrow files per table,
-  written once by the slot's reader and read by the tasks.
+- `src/postgres/segment.rs`, `src/postgres/log.rs`: the spool with Postgres's rows and reasons (tests in
+  `segment_tests.rs` and `log_tests.rs`).
 - `src/postgres/feed.rs` (tests in `feed_tests.rs`): reads the slot for all its tables into segments, with its own
   timer for the status messages; stops reading when the spool is full, but not before the end of an epoch that a table
   replays (its files are deleted only after its commit, so waiting for room would never end).
-- `src/postgres/log.rs` (tests in `log_tests.rs`): the segments in memory, what each table still needs of them, and
-  where a table's rows stop.
 - `src/postgres/source.rs` (tests in `source_tests.rs`; kills and slow sinks in
   `source_faults_tests.rs`): one `StreamSource` per table over the slot's one reader.
 - `src/postgres/server.rs` (tests in `server_tests.rs`): the start checks (server, slot, publication) and the log a slot
@@ -42,6 +46,21 @@ reach it yet, so no artifact links the crate.
 - `src/postgres/partitions.rs` (tests in `partitions_tests.rs`): the partitions a table's copy has, and those that were
   attached with rows, detached or dropped since, which the stream does not tell. It only finds them.
 - `src/postgres/progress.rs` (tests in `progress_tests.rs`): what each table of the slot is doing, and how far behind.
+- `src/mysql/wire.rs`, `src/mysql/bytes.rs`: packets with a limit on their size, and bounds-checked reads.
+- `src/mysql/client.rs` (tests in `client_tests.rs`): sign-in, text queries, the binary log stream, over any byte stream
+  the caller opened.
+- `src/mysql/position.rs`: a place in the log (file number and offset) as one `Lsn`, and the names of the files.
+- `src/mysql/event.rs` (tests in `event_tests.rs`): events, their checksums, and what is inside a compressed transaction.
+- `src/mysql/statement.rs` (tests in `statement_tests.rs`): what a statement in the log does to the watched tables.
+- `src/mysql/columns.rs`, `src/mysql/json.rs`, `src/mysql/rows.rs` (tests in `columns_tests.rs`, `rows_tests.rs`): a
+  table map's columns, their values, and changes to Arrow rows.
+- `src/mysql/boundary.rs` (tests in `boundary_tests.rs`): the places the log may be cut at; counts the offsets itself.
+- `src/mysql/feed.rs` (tests in `feed_tests.rs`): reads the log for all its tables into segments; stops single tables.
+- `src/mysql/segment.rs`, `src/mysql/log.rs`: the spool with MySQL's rows and reasons.
+- `src/mysql/record.rs` (tests in `record_tests.rs`): the reader's record in its state path: server, tables, files.
+- `src/mysql/checks.rs` (tests in `checks_tests.rs`): the start checks, the server's log and its retention. It only
+  reads.
+- `src/mysql/source.rs` (tests in `source_tests.rs`): one `StreamSource` per table over the server's one reader.
 - `src/progress.rs` (tests in `progress_tests.rs`): the progress event of a stream of any source, at most one in 10 s.
   A view only: a start never reads it. Nothing sends it yet.
 - `tests/golden.rs` over `tests/data/pgoutput-<major>.txt`, written by `tests/data/generate.sh` (needs Docker).
@@ -86,8 +105,15 @@ reach it yet, so no artifact links the crate.
 - The crate opens no socket: address checks and TLS are the caller's (ADR 0068).
 - Of `postgres-protocol` only SCRAM and the client messages are used. Its `backend::Message` does not know
   `CopyBothResponse` and reserves the length a server claims, so `client.rs` frames messages itself, with a limit.
-- A decoder never panics and never allocates for a count the message cannot hold (fuzz target `pgoutput_decode`).
+- A decoder never panics and never allocates for a count the message cannot hold (fuzz targets
+  `pgoutput_decode` and, over the whole event loop, `mysql_binlog`).
 - Goldens come from a real server, never from memory.
+- MySQL: a position is the end of a transaction, never inside one. Past 4 GiB of a file nothing is a boundary until the
+  file ends: the server cannot start there.
+- MySQL: an event that cannot be read stops the reader, and a statement that is not understood stops every table.
+  Neither is ever passed over. The log's statements are customer data: no error, log line or metric has their text.
+- MySQL deletes its log by its own clock, whatever Krishiv has read. A purged file is a gap error of its table alone;
+  another server, another file of the same name or missing GTID sets stop the reader.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in library code. `ProtocolError` is internal to the
   connector; the source maps it to a Spark error class + SQLSTATE.
 

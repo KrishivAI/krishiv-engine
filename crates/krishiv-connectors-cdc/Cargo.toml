@@ -13,6 +13,26 @@ workspace = true
 
 [features]
 default = []
+# The MySQL binary log (0.4 design `0.4-mysql-cdc.md`).
+mysql-cdc = [
+  "dep:arrow-array",
+  "dep:arrow-buffer",
+  "dep:arrow-ipc",
+  "dep:arrow-schema",
+  "dep:bytes",
+  "dep:crc32fast",
+  "dep:futures",
+  "dep:krishiv-common",
+  "dep:krishiv-memory",
+  "dep:krishiv-stream",
+  "dep:krishiv-types",
+  "dep:mysql_common",
+  "dep:object_store",
+  "dep:serde",
+  "dep:serde_json",
+  "dep:thiserror",
+  "dep:tokio",
+]
 # PostgreSQL logical replication (P4-T021).
 postgres-cdc = [
   "dep:arrow-array",
@@ -40,12 +60,14 @@ arrow-buffer = { workspace = true, optional = true }
 arrow-ipc = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
+crc32fast = { workspace = true, optional = true }
 futures = { workspace = true, features = ["alloc"], optional = true }
 krishiv-common = { path = "../krishiv-common", optional = true }
 krishiv-memory = { path = "../krishiv-memory", optional = true }
 # The source contract, and the checksummed create-once files the slot record is kept in.
 krishiv-stream = { path = "../krishiv-stream", optional = true }
 krishiv-types = { path = "../krishiv-types", optional = true }
+mysql_common = { workspace = true, optional = true }
 object_store = { workspace = true, features = ["tokio"], optional = true }
 postgres-protocol = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive", "std"], optional = true }
