@@ -1481,6 +1481,10 @@ impl Session {
         #[cfg(feature = "lance")]
         let search_catalogs = self.declared_catalogs().names();
         #[cfg(feature = "lance")]
+        let plan = &crate::lance::lower_sql_calls(plan, &env.parser, &search_catalogs, &|| {
+            self.next_source_id()
+        })?;
+        #[cfg(feature = "lance")]
         let plan = &crate::lance::rewrite_searches(plan, &env.parser, &search_catalogs)?;
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.

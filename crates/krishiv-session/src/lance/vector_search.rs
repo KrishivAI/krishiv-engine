@@ -29,7 +29,7 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::{
     Builtin, Expr, ExprNode, Literal, LogicalPlan, NullOrdering, PlanNode, ReadSource,
-    SortDirection, SortOrder, Star,
+    SortDirection, SortOrder, SourceId, SqlArgs, Star,
 };
 use krishiv_sql::ParserOptions;
 use krishiv_types::{ArrayType, DataType};
@@ -79,6 +79,38 @@ pub(crate) fn rewrite_calls(
         return Ok(Arc::clone(plan));
     }
     rewrite_in(Arc::clone(plan), parser, catalogs)
+}
+
+/// Lowers each `SQL` relation (Spark Connect's `spark.sql(..)`) whose text calls one of the
+/// functions, so [`rewrite_calls`] sees the call: the analyzer lowers such a relation only later.
+/// Text that does not parse or calls none stays, for the analyzer to report and lower.
+pub(crate) fn lower_sql_calls(
+    plan: &Arc<LogicalPlan>,
+    parser: &ParserOptions,
+    catalogs: &[String],
+    next_source: &dyn Fn() -> SourceId,
+) -> Result<Arc<LogicalPlan>, KrishivError> {
+    Arc::clone(plan).transform_down(&mut |p: Arc<LogicalPlan>| {
+        if let PlanNode::Sql {
+            query,
+            args: SqlArgs::None,
+        } = &p.node
+            && let Ok(krishiv_sql::ast::Statement::Query(parsed)) =
+                krishiv_sql::parse_statement(query, parser)
+            && let Ok(lowered) =
+                krishiv_sql::lower_with(&parsed, next_source(), parser.case_sensitive)
+            && has_call(lowered.root(), catalogs)
+        {
+            let root = lowered.root();
+            return Ok(match p.origin.plan_id {
+                Some(id) => Arc::new(
+                    LogicalPlan::new(root.node.clone()).with_origin(root.origin.with_plan_id(id)),
+                ),
+                None => Arc::clone(root),
+            });
+        }
+        Ok(p)
+    })
 }
 
 /// Whether `plan`, or a subquery in it, calls one of the functions.

@@ -84,6 +84,8 @@ const B: f64 = 0.75;
 const WORD: &str = r"[\p{IsAlphabetic}\p{N}]+";
 
 // Names of the columns between the read and the result.
+// The `__lance_` prefix is reserved: a table column of one of these names
+// makes the search fail as ambiguous.
 const WORDS: &str = "__lance_words";
 const ROW_DISTANCE: &str = "__lance_distance";
 const ROW_SCORE: &str = "__lance_score";

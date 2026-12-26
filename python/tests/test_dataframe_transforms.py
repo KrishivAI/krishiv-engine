@@ -478,8 +478,11 @@ def test_approx_nearest_hint_keeps_the_rows(people: DataFrame) -> None:
     assert people.hint("approx_nearest", 0.9).sort("age").limit(2).collect() == want
     # The hint reaches the plan with its recall; what it changes is the Rust tests' job.
     plan = people.hint("approx_nearest", 0.9).explainString(mode="extended").lower()
-    assert "approx_nearest" in plan
-    assert "0.9" in plan
+    parsed, rest = plan.split("== analyzed logical plan ==")
+    assert "approx_nearest" in parsed
+    assert "0.9" in parsed
+    # The analyzer consumes the hint: nothing of it is left to resolve.
+    assert "unresolvedhint" not in rest
     # A recall outside (0, 1] is a warning, as every hint the engine cannot follow.
     assert people.hint("approx_nearest", 1.5).count() == 3
 

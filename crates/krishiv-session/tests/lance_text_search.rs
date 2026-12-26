@@ -599,5 +599,8 @@ fn a_predicate_that_cannot_be_answered_is_refused() {
         "SELECT _score FROM n",
         ErrorClass::UnresolvedColumnWithSuggestion,
     );
-    assert!(run(&s, "SELECT id FROM n WHERE lance.lance_match(id, 'fox')").is_err());
+    refused(
+        "SELECT id FROM n WHERE lance.lance_match(id, 'fox')",
+        ErrorClass::DatatypeMismatchArrayFunctionDiffTypes,
+    );
 }
