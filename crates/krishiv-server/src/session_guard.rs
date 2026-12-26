@@ -7,22 +7,89 @@
 //! matrix through [`RolePolicy`], so there is no second role table here. An authentication
 //! failure is logged and counted by the authenticator; a denial writes one `krishiv::audit`
 //! record (principal, role, surface, securable, privilege; never a reason).
+//!
+//! On a compute the platform runs, a role from a platform token holds on every compute of the
+//! install, so the role alone does not say that the caller may see *this* one. With a
+//! [`ComputeCheck`] ([`SessionGuard::with_compute_check`]) the guard also asks whether the caller
+//! holds `RUN` here, after the role check passed:
+//!
+//! - a route that needs `Monitor`, `Operate` or `Manage`: no `RUN` is a denial like a missing role;
+//! - a route open to any authenticated caller (`krishiv.admin.v1`, which decides by role per
+//!   call): no `RUN` takes the role away, so the caller sees and ends only its own work;
+//! - `/metrics` is not asked: aggregate counters without query text or principals (ADR 0046 §3c),
+//!   scraped by a service principal that runs nothing;
+//! - a client certificate is not asked: its role comes from this compute's own configuration, and
+//!   it is how the platform itself reaches the compute.
+//!
+//! A "no" is kept for [`DENIAL_KEPT`], so a console page that polls without `RUN` does not send
+//! the platform a request each time. This guard keeps it, not the check: opening a session after a
+//! grant is never held back by it.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_session::auth::{
-    Authenticated, Authenticator, Credentials, DeniedCounts, Role, RolePolicy, Surface,
+    Authenticated, Authenticator, Credentials, DeniedCounts, Method, Role, RolePolicy, Surface,
 };
 use krishiv_session::{PolicyVersion, Privilege, Securable};
+use tokio::time::Instant;
 
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, Refusal};
+
+/// Whether an authenticated caller may use this compute at all: `Ok`, [`Refusal::Denied`], or
+/// [`Refusal::Unavailable`] when that cannot be told now. A closure, so the platform's client stays
+/// out of this feature.
+pub type ComputeCheck =
+    dyn for<'a> Fn(&'a Authenticated) -> BoxFuture<'a, Result<(), Refusal>> + Send + Sync;
+
+/// How long a compute check's "no" is kept: a new grant opens the console within this time.
+const DENIAL_KEPT: Duration = Duration::from_secs(5);
+/// The most callers whose "no" is kept; past it the check is asked again each time.
+const DENIALS_KEPT: usize = 1_024;
+
+/// Who was refused: the principal with its groups, the service acting for it, and how it signed in.
+type CallerKey = (String, Option<String>, Method);
+
+fn caller_key(caller: &Authenticated) -> CallerKey {
+    let principal = &caller.principal;
+    (
+        principal.id(),
+        principal.delegated_by.clone(),
+        caller.method,
+    )
+}
+
+/// The callers the compute check refused in the last [`DENIAL_KEPT`], by when that ends.
+#[derive(Default)]
+struct RecentDenials(Mutex<HashMap<CallerKey, Instant>>);
+
+impl RecentDenials {
+    fn holds(&self, caller: &CallerKey) -> bool {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.get(caller).is_some_and(|end| Instant::now() < *end)
+    }
+
+    fn keep(&self, caller: CallerKey) {
+        let now = Instant::now();
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.len() >= DENIALS_KEPT {
+            kept.retain(|_, end| now < *end);
+        }
+        if kept.len() < DENIALS_KEPT {
+            kept.insert(caller, now + DENIAL_KEPT);
+        }
+    }
+}
 
 /// Authenticates through an [`Authenticator`] and checks the role.
 #[derive(Clone)]
 pub struct SessionGuard {
     auth: Arc<dyn Authenticator>,
     denials: Option<Arc<DeniedCounts>>,
+    compute: Option<Arc<ComputeCheck>>,
+    refused: Arc<RecentDenials>,
 }
 
 impl std::fmt::Debug for SessionGuard {
@@ -38,6 +105,8 @@ impl SessionGuard {
         Self {
             auth,
             denials: None,
+            compute: None,
+            refused: Arc::default(),
         }
     }
 
@@ -47,6 +116,33 @@ impl SessionGuard {
     pub fn with_denials(mut self, denials: Arc<DeniedCounts>) -> Self {
         self.denials = Some(denials);
         self
+    }
+
+    /// The same, asking `check` about each caller whose role would show or change other
+    /// principals' work (module docs).
+    #[must_use]
+    pub fn with_compute_check(mut self, check: Arc<ComputeCheck>) -> Self {
+        self.compute = Some(check);
+        self
+    }
+
+    /// Asks the compute check, if there is one that applies to `caller`.
+    async fn may_use_compute(&self, caller: &Authenticated) -> Result<(), Refusal> {
+        let Some(check) = &self.compute else {
+            return Ok(());
+        };
+        if caller.method == Method::Mtls {
+            return Ok(());
+        }
+        let key = caller_key(caller);
+        if self.refused.holds(&key) {
+            return Err(Refusal::Denied);
+        }
+        let answer = check(caller).await;
+        if answer == Err(Refusal::Denied) {
+            self.refused.keep(key);
+        }
+        answer
     }
 }
 
@@ -62,6 +158,15 @@ fn requirement(access: Access) -> Option<(Securable, Privilege)> {
     }
 }
 
+/// Whether `role` reaches other principals' work (any of `Monitor`, `Operate`, `Manage`).
+fn is_elevated(role: Option<Role>) -> bool {
+    let policy = RolePolicy::new(role, Role::Admin, PolicyVersion(0));
+    [Access::Monitor, Access::Operate, Access::Manage]
+        .into_iter()
+        .filter_map(requirement)
+        .any(|(securable, privilege)| policy.allows(&securable, privilege))
+}
+
 fn surface(s: GuardSurface) -> Surface {
     match s {
         GuardSurface::Metrics => Surface::Metrics,
@@ -72,7 +177,7 @@ fn surface(s: GuardSurface) -> Surface {
 
 impl Guard for SessionGuard {
     fn check<'a>(&'a self, request: GuardRequest<'a>) -> BoxFuture<'a, Result<(), Refusal>> {
-        Box::pin(async move { self.run(request).await.map(|_| ()) })
+        Box::pin(async move { self.run(request, false).await.map(|_| ()) })
     }
 
     fn authenticate<'a>(
@@ -80,7 +185,7 @@ impl Guard for SessionGuard {
         request: GuardRequest<'a>,
     ) -> BoxFuture<'a, Result<Caller, Refusal>> {
         Box::pin(async move {
-            let authenticated = self.run(request).await?;
+            let authenticated = self.run(request, true).await?;
             Ok(Caller {
                 principal: authenticated.principal.name.clone(),
                 role: authenticated.role.map(|r| r.as_str().to_owned()),
@@ -93,7 +198,12 @@ impl Guard for SessionGuard {
 
 impl SessionGuard {
     /// Authenticates and checks the route's requirement; the authenticated caller on success.
-    async fn run(&self, request: GuardRequest<'_>) -> Result<Authenticated, Refusal> {
+    /// `identity_used`: the route decides by the returned identity.
+    async fn run(
+        &self,
+        request: GuardRequest<'_>,
+        identity_used: bool,
+    ) -> Result<Authenticated, Refusal> {
         {
             let surface = surface(request.surface);
             let Some(peer) = request.peer else {
@@ -110,7 +220,7 @@ impl SessionGuard {
             if let Some(token) = request.token {
                 credentials = credentials.with_bearer(token);
             }
-            let authenticated = match self.auth.authenticate(&credentials).await {
+            let mut authenticated = match self.auth.authenticate(&credentials).await {
                 Ok(a) => a,
                 Err(f) if f.is_retryable() => return Err(Refusal::Unavailable),
                 Err(_) => return Err(Refusal::Unauthenticated),
@@ -123,13 +233,29 @@ impl SessionGuard {
                 other => other,
             };
             let Some((securable, privilege)) = requirement(access) else {
+                // `check` drops the caller, so only `authenticate` has a role to narrow.
+                if identity_used && is_elevated(authenticated.role) {
+                    match self.may_use_compute(&authenticated).await {
+                        Ok(()) => {}
+                        Err(Refusal::Denied) => authenticated.role = None,
+                        Err(other) => return Err(other),
+                    }
+                }
                 return Ok(authenticated);
             };
             // Client code is not reachable from these routes, so the UDF role does not matter;
             // the strictest value keeps it from ever widening a decision.
             let policy = RolePolicy::new(authenticated.role, Role::Admin, PolicyVersion(0));
             if policy.allows(&securable, privilege) {
-                return Ok(authenticated);
+                if request.access == Access::Metrics {
+                    return Ok(authenticated);
+                }
+                match self.may_use_compute(&authenticated).await {
+                    Ok(()) => return Ok(authenticated),
+                    // Recorded and counted below, as a missing role is.
+                    Err(Refusal::Denied) => {}
+                    Err(other) => return Err(other),
+                }
             }
             tracing::warn!(
                 target: "krishiv::audit",
@@ -152,8 +278,9 @@ impl SessionGuard {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use krishiv_session::auth::{AuthFailure, Authenticated, ConfirmedProgram, Method};
+    use krishiv_session::auth::{AuthFailure, ConfirmedProgram};
     use krishiv_session::{Principal, PrincipalKind};
 
     use super::*;
@@ -262,6 +389,196 @@ mod tests {
             check(Some("slow"), Access::Metrics).await,
             Err(Refusal::Unavailable)
         );
+    }
+
+    /// Every caller is a program with the `admin` role, by client certificate.
+    struct Certified;
+
+    impl Authenticator for Certified {
+        fn authenticate<'a>(
+            &'a self,
+            _: &'a Credentials<'a>,
+        ) -> BoxFuture<'a, Result<Authenticated, AuthFailure>> {
+            Box::pin(std::future::ready(Ok(Authenticated::new(
+                Principal::new("spiffe://install/platformd/api", PrincipalKind::Service),
+                Some(Role::Admin),
+                Method::Mtls,
+            ))))
+        }
+    }
+
+    /// A guard whose compute check always gives `answer`, and the number of times it was asked.
+    fn checked(
+        auth: Arc<dyn Authenticator>,
+        answer: Result<(), Refusal>,
+    ) -> (SessionGuard, Arc<AtomicUsize>, Arc<DeniedCounts>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let denials = Arc::new(DeniedCounts::default());
+        let count = Arc::clone(&asked);
+        let guard = SessionGuard::new(auth)
+            .with_denials(Arc::clone(&denials))
+            .with_compute_check(Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Box::pin(std::future::ready(answer))
+            }));
+        (guard, asked, denials)
+    }
+
+    fn ask(token: &str, access: Access) -> GuardRequest<'_> {
+        GuardRequest::new(GuardSurface::Ui, access)
+            .with_token(Some(token))
+            .with_peer(Some(([127, 0, 0, 1], 9).into()))
+    }
+
+    /// An operator or admin role is not enough on a compute the caller may not run on.
+    #[tokio::test]
+    async fn a_role_without_the_compute_is_denied() {
+        for (answer, expected) in [
+            (Ok(()), Ok(())),
+            (Err(Refusal::Denied), Err(Refusal::Denied)),
+            (Err(Refusal::Unavailable), Err(Refusal::Unavailable)),
+        ] {
+            for access in [Access::Monitor, Access::Operate, Access::Manage] {
+                let (guard, asked, denials) = checked(Arc::new(Fake), answer);
+                assert_eq!(guard.check(ask("admin", access)).await, expected);
+                let got = guard.authenticate(ask("admin", access)).await;
+                assert_eq!(got.map(|_| ()), expected, "{access:?}");
+                // Only a "no" is kept; each refused request still counts.
+                let (times, denied) = if expected == Err(Refusal::Denied) {
+                    (1, 2)
+                } else {
+                    (2, 0)
+                };
+                assert_eq!(asked.load(Ordering::SeqCst), times);
+                let (_, privilege) = requirement(access).unwrap();
+                let counted: u64 = denials
+                    .counts()
+                    .iter()
+                    .filter(|c| c.surface == Surface::Ui && c.privilege == privilege)
+                    .map(|c| c.count)
+                    .sum();
+                assert_eq!(counted, denied, "{access:?}");
+            }
+        }
+    }
+
+    /// A polling page costs the platform one question per [`DENIAL_KEPT`], and per caller.
+    #[tokio::test(start_paused = true)]
+    async fn a_denial_is_kept_briefly_per_caller() {
+        let (guard, asked, _) = checked(Arc::new(Fake), Err(Refusal::Denied));
+        let clone = guard.clone();
+        for guard in [&guard, &clone, &guard] {
+            let refused = guard.check(ask("admin", Access::Monitor)).await;
+            assert_eq!(refused, Err(Refusal::Denied));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let other = guard.check(ask("operator", Access::Monitor)).await;
+        assert_eq!(other, Err(Refusal::Denied));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+
+        tokio::time::advance(DENIAL_KEPT).await;
+        let again = guard.check(ask("admin", Access::Monitor)).await;
+        assert_eq!(again, Err(Refusal::Denied));
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+    }
+
+    /// The key tells apart callers the platform may answer differently.
+    #[test]
+    fn a_kept_denial_is_for_one_identity() {
+        let user =
+            |method| Authenticated::new(Principal::new("ana", PrincipalKind::User), None, method);
+        let direct = user(Method::Token);
+        let mut tenant = user(Method::Token);
+        tenant.principal.tenant = Some("t2".to_owned());
+        let mut delegated = user(Method::Token);
+        delegated.principal.delegated_by = Some("bi".to_owned());
+        let refused = RecentDenials::default();
+        refused.keep(caller_key(&direct));
+        assert!(refused.holds(&caller_key(&user(Method::Token))));
+        for other in [tenant, delegated, user(Method::Oidc)] {
+            assert!(!refused.holds(&caller_key(&other)));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn kept_denials_are_bounded() {
+        let refused = RecentDenials::default();
+        let key = |i: usize| (i.to_string(), None, Method::Token);
+        for i in 0..=DENIALS_KEPT {
+            refused.keep(key(i));
+        }
+        assert!(refused.holds(&key(0)));
+        assert!(!refused.holds(&key(DENIALS_KEPT)), "full: not kept");
+        tokio::time::advance(DENIAL_KEPT).await;
+        refused.keep(key(DENIALS_KEPT));
+        assert!(refused.holds(&key(DENIALS_KEPT)));
+        assert_eq!(refused.0.lock().unwrap().len(), 1, "ended ones are dropped");
+    }
+
+    /// Routes that decide by the caller's role get a caller without one.
+    #[tokio::test]
+    async fn an_open_route_loses_the_role_without_the_compute() {
+        for role in ["operator", "admin"] {
+            let (guard, asked, _) = checked(Arc::new(Fake), Err(Refusal::Denied));
+            let caller = guard
+                .authenticate(ask(role, Access::Authenticated))
+                .await
+                .unwrap();
+            assert_eq!(caller.role, None);
+            assert_eq!(caller.principal, role);
+            let identity = caller.identity.unwrap();
+            let identity = identity.downcast_ref::<Authenticated>().unwrap();
+            assert_eq!(identity.role, None);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+            let (guard, _, _) = checked(Arc::new(Fake), Ok(()));
+            let caller = guard
+                .authenticate(ask(role, Access::Authenticated))
+                .await
+                .unwrap();
+            assert_eq!(caller.role.as_deref(), Some(role));
+
+            let (guard, _, _) = checked(Arc::new(Fake), Err(Refusal::Unavailable));
+            let refused = guard.authenticate(ask(role, Access::Authenticated)).await;
+            assert_eq!(refused.map(|_| ()), Err(Refusal::Unavailable));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_compute_is_asked_only_when_the_answer_matters() {
+        let (guard, asked, _) = checked(Arc::new(Fake), Err(Refusal::Denied));
+        // The role already refuses.
+        assert_eq!(
+            guard.check(ask("viewer", Access::Monitor)).await,
+            Err(Refusal::Denied)
+        );
+        // A viewer, or no role, sees only its own work.
+        for token in ["viewer", "none"] {
+            let caller = guard.authenticate(ask(token, Access::Authenticated)).await;
+            assert!(caller.is_ok(), "{token}");
+        }
+        // Nothing is decided by the identity.
+        assert_eq!(
+            guard.check(ask("admin", Access::Authenticated)).await,
+            Ok(())
+        );
+        // Aggregate counters (ADR 0046 §3c).
+        assert_eq!(guard.check(ask("viewer", Access::Metrics)).await, Ok(()));
+        assert_eq!(guard.check(ask("admin", Access::Metrics)).await, Ok(()));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// The platform manages the compute by certificate; this compute's configuration gave the role.
+    #[tokio::test]
+    async fn a_client_certificate_keeps_its_configured_role() {
+        let (guard, asked, _) = checked(Arc::new(Certified), Err(Refusal::Denied));
+        assert_eq!(guard.check(ask("x", Access::Manage)).await, Ok(()));
+        let caller = guard
+            .authenticate(ask("x", Access::Authenticated))
+            .await
+            .unwrap();
+        assert_eq!(caller.role.as_deref(), Some("admin"));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

@@ -41,6 +41,8 @@ use krishiv_common::config::{
     STATEMENT_ALLOWED_ORIGINS_FILE, STATEMENT_ENABLED, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS,
     UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
 };
+use krishiv_common::error::ErrorClass;
+use krishiv_connect_server::auth::SessionOpenGate;
 use krishiv_connect_server::cors::STATEMENT_PREFIX as STATEMENT_CORS_PREFIX;
 use krishiv_connect_server::statement::PREFIX as STATEMENT_PREFIX;
 use krishiv_connect_server::{
@@ -48,8 +50,8 @@ use krishiv_connect_server::{
     ProfileChoice, SessionFactory, SessionLimits, SessionManager, StatementApi, StatementConfig,
     host, provider_sessions,
 };
-use krishiv_server::guard::{Guard, TokenGuard};
-use krishiv_server::session_guard::SessionGuard;
+use krishiv_server::guard::{Guard, Refusal, TokenGuard};
+use krishiv_server::session_guard::{ComputeCheck, SessionGuard};
 use krishiv_server::udf_workers::UdfWorkersProvider;
 use krishiv_session::auth::{
     AuthConfig, Authenticated, McpHttpConfig, ServerAuth, ServerTls, TlsConfig, check_listener,
@@ -478,15 +480,31 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     result
 }
 
-/// Asks the platform before every new Connect, Flight SQL and statement-API session when
-/// `krishiv.platform.accessCheck.url` is set (MCP-E3 PR 1, SES-E1a: a compute the platform runs).
-///
-/// # Errors
-/// As [`open_gate`].
-fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionManager, String> {
-    Ok(match open_gate(config)? {
-        Some(gate) => manager.with_open_gate(gate),
+/// Asks the platform before every new Connect, Flight SQL and statement-API session when there is a
+/// `gate` ([`open_gate`]; MCP-E3 PR 1, SES-E1a: a compute the platform runs).
+fn with_open_gate(manager: SessionManager, gate: Option<&Arc<SessionOpenGate>>) -> SessionManager {
+    match gate {
+        Some(gate) => manager.with_open_gate(Arc::clone(gate)),
         None => manager,
+    }
+}
+
+/// The admin listener's question to the same `gate`: may this caller use the compute at all? A
+/// platform token's role holds on every compute of the install, so it does not answer that. Any
+/// failure but a refusal is "cannot tell now", never a yes.
+fn compute_check(gate: Arc<SessionOpenGate>) -> Arc<ComputeCheck> {
+    Arc::new(move |caller| {
+        let gate = Arc::clone(&gate);
+        Box::pin(async move {
+            // No session is opened: the label only tells the audit records apart.
+            match gate.admit(caller, "admin-listener").await {
+                Ok(_) => Ok(()),
+                Err(e) if e.error_class() == ErrorClass::KrishivComputeRunRequired => {
+                    Err(Refusal::Denied)
+                }
+                Err(_) => Err(Refusal::Unavailable),
+            }
+        })
     })
 }
 
@@ -514,17 +532,16 @@ fn check_confirmed_programs(auth: &AuthConfig, config: &Config) -> Result<(), St
 ///
 /// # Errors
 /// A bad URL, a missing token file or compute id, an unreadable CA file: the server does not start.
-fn open_gate(
-    config: &Config,
-) -> Result<Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>, String> {
+fn open_gate(config: &Config) -> Result<Option<Arc<SessionOpenGate>>, String> {
     use krishiv_server::access_check::{AccessCheckConfig, HttpAccessCheck};
     let Some(settings) = AccessCheckConfig::from_config(config).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
     let check = HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?;
-    Ok(Some(Arc::new(
-        krishiv_connect_server::auth::SessionOpenGate::new(Arc::new(check), settings.compute_id),
-    )))
+    Ok(Some(Arc::new(SessionOpenGate::new(
+        Arc::new(check),
+        settings.compute_id,
+    ))))
 }
 
 /// Keeps persisted Python UDFs in the SQLite catalog named by `krishiv.connect.pythonFunctions.catalog` (P3-T072c).
@@ -828,7 +845,8 @@ async fn run_listeners(
         (manager.with_udf_host(Arc::new(pool)), udf_workers)
     };
     let manager = with_function_catalog(manager, config)?;
-    let manager = with_open_gate(manager, config)?;
+    let gate = open_gate(config)?;
+    let manager = with_open_gate(manager, gate.as_ref());
     let manager = Arc::new(manager);
     let connect_listener = TcpListener::bind(connect_addr)
         .await
@@ -843,7 +861,13 @@ async fn run_listeners(
     // without it, a random token printed once (loopback only).
     let token = krishiv_server::internal::random_token().map_err(|e| e.to_string())?;
     let guard: Arc<dyn Guard> = if authenticated {
-        Arc::new(SessionGuard::new(Arc::clone(&auth) as Arc<_>).with_denials(Arc::clone(&denials)))
+        let guard =
+            SessionGuard::new(Arc::clone(&auth) as Arc<_>).with_denials(Arc::clone(&denials));
+        // The same gate as the sessions', so both use one 30 s cache.
+        Arc::new(match gate {
+            Some(gate) => guard.with_compute_check(compute_check(gate)),
+            None => guard,
+        })
     } else {
         Arc::new(TokenGuard::new(&token))
     };
@@ -1864,39 +1888,34 @@ mod tests {
         let id = "00112233-4455-6677-8899-aabbccddeeff";
         let manager =
             || SessionManager::from_base(Session::new().unwrap(), SessionLimits::default());
-        let open = with_open_gate(manager(), &config(&[])).unwrap();
+        let open = with_open_gate(manager(), open_gate(&config(&[])).unwrap().as_ref());
         open.get_or_create(&caller, id, None, "u").unwrap();
-        let gated = with_open_gate(
-            manager(),
-            &config(&[
-                (
-                    "krishiv.platform.accessCheck.url",
-                    "http://127.0.0.1:9/access:check",
-                ),
-                (
-                    "krishiv.platform.accessCheck.tokenFile",
-                    "/nonexistent/token",
-                ),
-                ("krishiv.compute.id", "cmp-1"),
-            ]),
-        )
+        let gate = open_gate(&config(&[
+            (
+                "krishiv.platform.accessCheck.url",
+                "http://127.0.0.1:9/access:check",
+            ),
+            (
+                "krishiv.platform.accessCheck.tokenFile",
+                "/nonexistent/token",
+            ),
+            ("krishiv.compute.id", "cmp-1"),
+        ]))
         .unwrap();
+        let gated = with_open_gate(manager(), gate.as_ref());
         let e = gated.get_or_create(&caller, id, None, "u").unwrap_err();
         assert_eq!(
             e.error_class(),
             krishiv_common::error::ErrorClass::KrishivComputeAccessCheckUnavailable
         );
-        let e = with_open_gate(
-            manager(),
-            &config(&[
-                (
-                    "krishiv.platform.accessCheck.url",
-                    "http://10.1.2.3/access:check",
-                ),
-                ("krishiv.platform.accessCheck.tokenFile", "/t"),
-                ("krishiv.compute.id", "cmp-1"),
-            ]),
-        )
+        let e = open_gate(&config(&[
+            (
+                "krishiv.platform.accessCheck.url",
+                "http://10.1.2.3/access:check",
+            ),
+            ("krishiv.platform.accessCheck.tokenFile", "/t"),
+            ("krishiv.compute.id", "cmp-1"),
+        ]))
         .unwrap_err();
         assert!(e.contains("krishiv.platform.accessCheck.url"), "{e}");
     }
