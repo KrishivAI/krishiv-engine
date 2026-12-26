@@ -15,7 +15,9 @@ use tokio::sync::oneshot;
 const HEADERS: u8 = 1;
 const RST_STREAM: u8 = 3;
 const SETTINGS: u8 = 4;
+const PING: u8 = 6;
 const GOAWAY: u8 = 7;
+const CONTINUATION: u8 = 9;
 const END_HEADERS: u8 = 0x4;
 const ACK: u8 = 0x1;
 const MAX_CONCURRENT_STREAMS: u16 = 3;
@@ -171,6 +173,79 @@ async fn the_stream_cap_and_the_reset_cap_hold_against_a_client_that_ignores_the
     let (_, cap) = connect(addr).await;
     assert_eq!(cap, Some(u32::from(MAX_CONCURRENT_STREAMS)));
     drop((socket, flooding));
+    stop.send(()).expect("stop");
+    done.await.expect("join").expect("serve");
+}
+
+/// A new client gets the server's `SETTINGS` within a second.
+async fn answers_in_a_second(addr: SocketAddr) {
+    tokio::time::timeout(Duration::from_secs(1), connect(addr))
+        .await
+        .expect("other clients are answered within 1 s");
+}
+
+/// The abuse cases of the threat model §4.9 (F-33): the server stays up and
+/// other clients are answered while each attacker is still connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test macro blocks on its runtime"
+)]
+async fn floods_and_stalled_clients_do_not_starve_other_clients() {
+    let manager = Arc::new(SessionManager::from_base(
+        Session::new().expect("session"),
+        SessionLimits::default(),
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = ConnectServer::new(manager, ConnectServerConfig::default());
+    let done = tokio::spawn(server.serve(listener, async {
+        let _ = stopped.await;
+    }));
+
+    // The server may close an attacker's connection at any point, so the
+    // attackers' writes are allowed to fail.
+    let (mut pinging, _) = connect(addr).await;
+    let mut out = Vec::new();
+    for _ in 0..1_000 {
+        frame(&mut out, PING, 0, 0, &[0; 8]);
+    }
+    let _ = pinging.write_all(&out).await;
+    answers_in_a_second(addr).await;
+
+    // A header block that never ends.
+    let (mut headers, _) = connect(addr).await;
+    let mut field = vec![0x00, 1, b'x', 100];
+    field.extend([b'y'; 100]);
+    let block = field.repeat(10);
+    let mut out = Vec::new();
+    frame(&mut out, HEADERS, 0, 1, &block);
+    for _ in 0..2_000 {
+        frame(&mut out, CONTINUATION, 0, 1, &block);
+    }
+    let _ = headers.write_all(&out).await;
+    answers_in_a_second(addr).await;
+
+    let (mut streaming, _) = connect(addr).await;
+    let mut out = Vec::new();
+    for stream in (1..2_000).step_by(2) {
+        open_stream(&mut out, stream);
+    }
+    let _ = streaming.write_all(&out).await;
+    answers_in_a_second(addr).await;
+
+    // Slowloris: connections that send part of the preface and stall.
+    let mut stalled = Vec::new();
+    for _ in 0..200 {
+        let mut socket = TcpStream::connect(addr).await.expect("connect");
+        socket.write_all(b"PRI * HTTP").await.expect("half preface");
+        stalled.push(socket);
+    }
+    answers_in_a_second(addr).await;
+
+    // Stop without waiting for the stalled connections to be drained.
+    drop((pinging, headers, streaming, stalled));
     stop.send(()).expect("stop");
     done.await.expect("join").expect("serve");
 }
