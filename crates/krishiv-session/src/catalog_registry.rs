@@ -348,9 +348,14 @@ pub trait CallerSoftDelete: Send + Sync {
 }
 
 /// The write half of a declared catalog (UC-8), with the caller of each call: the part of
-/// [`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
-/// declared catalog refuses them by name.
+/// [`CatalogWrite`] a caller-aware catalog offers. `alter_*` is not here: the declared catalog
+/// refuses it by name.
 pub trait CallerWrite: Send + Sync {
+    /// As [`CatalogWrite::creates_iceberg`].
+    fn creates_iceberg(&self) -> bool {
+        false
+    }
+
     /// As [`CatalogWrite::create_namespace`], for `caller`.
     fn create_namespace<'a>(
         &'a self,
@@ -375,6 +380,39 @@ pub trait CallerWrite: Send + Sync {
         mode: CreateMode,
     ) -> BoxFuture<'a, Result<bool, KrishivError>>;
 
+    /// As [`create_table`](Self::create_table), with the statement's I/O (`None` outside a statement) for a catalog
+    /// that writes the new table's first metadata itself. The default does not need it.
+    fn create_table_with<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let _ = inputs;
+        self.create_table(caller, info, mode)
+    }
+
+    /// As [`CatalogWrite::rename_table`], for `caller`. `to` holds the parts of the new name as written, without the
+    /// session's defaults. The default refuses by name.
+    fn rename_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        let _ = (caller, to);
+        Box::pin(async move {
+            Err(krishiv_common::error::UnsupportedFeatureCatalogOperation {
+                catalog_name: krishiv_common::names::quote_parts(std::slice::from_ref(
+                    &from.catalog,
+                )),
+                operation: "RENAME TABLE".to_owned(),
+            }
+            .into())
+        })
+    }
+
     /// As [`CatalogWrite::drop_table`], for `caller`.
     fn drop_table<'a>(
         &'a self,
@@ -386,7 +424,7 @@ pub trait CallerWrite: Send + Sync {
 
 /// A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
 pub trait CallerCatalog: fmt::Debug + Send + Sync {
-    /// The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+    /// The write half, when the catalog has one (a declared catalog with `option.write`).
     /// The default is read-only.
     fn as_write(&self) -> Option<&dyn CallerWrite> {
         None
@@ -1066,6 +1104,14 @@ impl DeclaredCatalog {
 }
 
 impl CatalogWrite for DeclaredCatalog {
+    fn creates_iceberg(&self) -> bool {
+        self.0
+            .catalog()
+            .ok()
+            .and_then(|c| c.as_write().map(CallerWrite::creates_iceberg))
+            .unwrap_or(false)
+    }
+
     fn create_namespace<'a>(
         &'a self,
         namespace: &'a [String],
@@ -1112,7 +1158,16 @@ impl CatalogWrite for DeclaredCatalog {
             let Some(w) = catalog.as_write() else {
                 return Err(self.refuse("CREATE TABLE"));
             };
-            w.create_table(&self.1, info, mode).await
+            let inputs = match self.2.inputs() {
+                Some(query) => {
+                    let mut name = vec![self.0.decl.name.clone()];
+                    name.extend(info.ident.namespace.iter().cloned());
+                    name.push(info.ident.name.clone());
+                    Some(query.scan_inputs(&name)?)
+                }
+                None => None,
+            };
+            w.create_table_with(&self.1, info, mode, inputs).await
         })
     }
 
@@ -1141,10 +1196,16 @@ impl CatalogWrite for DeclaredCatalog {
 
     fn rename_table<'a>(
         &'a self,
-        _from: &'a TableIdent,
-        _to: &'a TableIdent,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async move { Err(self.refuse("ALTER TABLE .. RENAME")) })
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("ALTER TABLE .. RENAME"));
+            };
+            w.rename_table(&self.1, from, to).await
+        })
     }
 }
 

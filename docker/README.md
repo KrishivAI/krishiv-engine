@@ -1,8 +1,8 @@
 # The Krishiv image
 
 `docker/Dockerfile` builds `krishiv` with the server, Spark Connect, Arrow Flight SQL, the web console, Delta
-and Iceberg tables and the cloud object stores
-(`--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest`) on
+and Iceberg tables, the Iceberg REST, Unity, Hive and Glue catalogs and the cloud object stores
+(`--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue`) on
 `gcr.io/distroless/cc-debian12`: glibc and CA certificates, with no shell and no package manager.
 It runs as uid/gid 10001 (never root), exposes two ports and has a `HEALTHCHECK` (`krishiv health`, which asks `/healthz`).
 

@@ -9,10 +9,13 @@ use std::time::Duration;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::SecretString;
 use krishiv_plan::analyzer::{Catalog, NameForm, TableIdent};
+use krishiv_store::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
+use krishiv_store::{AwsCredentialChain, AwsKeys, PolicyConnector, Redirects, SharedHttpClients};
 use krishiv_types::DataType;
+use serde_json::json;
 use url::Url;
 
-use super::{GlueCatalog, GlueConfig, GlueFormat};
+use super::{GlueCatalog, GlueClient, GlueConfig, GlueCredentials, GlueError, GlueFormat};
 use crate::http_test_server::{Reply, Seen, Server, serve};
 use crate::location::RemoteLocationPolicy;
 
@@ -87,7 +90,7 @@ fn a_parquet_table_has_columns_partitions_location_and_a_signed_request() {
         _ => not_found(),
     });
     let mut config = config_for(&server);
-    config.session_token = Some(SecretString::new("sess-tok"));
+    config.credentials = with_token("sess-tok");
     config.catalog_id = Some("123456789012".into());
     let t = load(&catalog_with(config)).unwrap().unwrap();
     assert_eq!(t.format, GlueFormat::Parquet);
@@ -344,7 +347,7 @@ fn an_error_status_names_the_catalog_and_table_and_not_the_servers_words_or_the_
         )
     });
     let mut config = config_for(&server);
-    config.session_token = Some(SecretString::new("tok-secret"));
+    config.credentials = with_token("tok-secret");
     let e = load(&catalog_with(config)).unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
     let text = e.to_string();
@@ -707,4 +710,215 @@ fn the_iceberg_marker_on_a_column_of_another_table_is_ignored() {
     let t = load(&catalog_of(&server)).unwrap().unwrap();
     let names: Vec<_> = t.meta.columns.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["id", "old", "note"]);
+}
+
+/// The declared test keys with a session token.
+fn with_token(token: &str) -> GlueCredentials {
+    GlueCredentials::Static(AwsKeys {
+        access_key_id: "AKIDEXAMPLE".into(),
+        secret_access_key: SecretString::new(SECRET),
+        session_token: Some(SecretString::new(token)),
+    })
+}
+
+fn chain(vars: &[(&str, &str)], clients: Option<&SharedHttpClients>) -> GlueCredentials {
+    let vars = vars.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+    GlueCredentials::Chain(
+        AwsCredentialChain::from_vars(vars, "eu-west-1", "glue", "(test)", clients).unwrap(),
+    )
+}
+
+/// The chain of a container whose role is served at `uri`, with the token in `token`.
+fn container_role(
+    uri: &str,
+    token: &std::path::Path,
+    clients: Option<&SharedHttpClients>,
+) -> GlueCredentials {
+    chain(
+        &[
+            ("AWS_CONTAINER_CREDENTIALS_FULL_URI", uri),
+            (
+                "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+                token.to_str().unwrap(),
+            ),
+        ],
+        clients,
+    )
+}
+
+#[test]
+fn a_request_is_signed_with_the_keys_the_process_has() {
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.credentials = chain(
+        &[
+            ("AWS_ACCESS_KEY_ID", "ASIAPROCESS"),
+            ("AWS_SECRET_ACCESS_KEY", "s"),
+            ("AWS_SESSION_TOKEN", "process-tok"),
+        ],
+        None,
+    );
+    assert!(load(&catalog_with(config)).unwrap().is_none());
+    let seen = server.seen();
+    let auth = seen[0].header("authorization").unwrap();
+    assert!(auth.contains("Credential=ASIAPROCESS/"), "{auth}");
+    assert_eq!(seen[0].header("x-amz-security-token"), Some("process-tok"));
+}
+
+/// The container service gives temporary keys; Glue is asked only once they arrived.
+#[test]
+fn keys_fetched_from_a_container_role_sign_the_request() {
+    let role = serve(|_| {
+        Reply::Json(
+            200,
+            r#"{"AccessKeyId": "ASIAROLE", "SecretAccessKey": "s", "Token": "role-tok",
+                "Expiration": "2099-01-01T00:00:00Z"}"#
+                .into(),
+        )
+    });
+    let token = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(token.path(), "pod-token").unwrap();
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.credentials = container_role(&role.base, token.path(), None);
+    let catalog = catalog_with(config);
+    assert!(load(&catalog).unwrap().is_none());
+    assert!(load(&catalog).unwrap().is_none());
+    assert_eq!(role.seen().len(), 1, "the keys are kept until they expire");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2);
+    for r in &seen {
+        assert!(
+            r.header("authorization")
+                .unwrap()
+                .contains("Credential=ASIAROLE/")
+        );
+        assert_eq!(r.header("x-amz-security-token"), Some("role-tok"));
+    }
+}
+
+/// No keys: the error says what to set, not what the metadata service said, and Glue is not asked.
+#[test]
+fn a_process_without_credentials_is_told_what_to_set() {
+    let role = serve(|_| Reply::Json(404, "hunter2".into()));
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.credentials = chain(&[("AWS_METADATA_ENDPOINT", role.base.as_str())], None);
+    let e = load(&catalog_with(config)).unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
+    let text = e.to_string();
+    assert!(
+        text.contains("option.accessKeyId") && text.contains("`glue`"),
+        "{text}"
+    );
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(server.seen().is_empty());
+}
+
+/// The chain's own requests obey the egress policy too: a private address is refused, by name.
+#[test]
+fn the_egress_policy_holds_for_the_credential_service() {
+    let role = serve(|_| Reply::Json(200, "{}".into()));
+    let token = tempfile::NamedTempFile::new().unwrap();
+    let policy = EgressPolicy::new(
+        PrivateAddresses::Deny,
+        Vec::new(),
+        ProviderEndpoints::default(),
+    );
+    let clients = SharedHttpClients::with_egress(PolicyConnector::new(
+        policy.scope(Vec::<String>::new()),
+        Redirects::None,
+        None,
+    ));
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.credentials = container_role(&role.base, token.path(), Some(&clients));
+    let e = load(&catalog_with(config)).unwrap_err();
+    assert!(e.to_string().contains("egress policy"), "{e}");
+    assert!(role.seen().is_empty() && server.seen().is_empty());
+}
+
+/// Keys that ran out are fetched again before the next request, which is signed with the new ones.
+#[test]
+fn expired_role_keys_are_fetched_again() {
+    let mut fetched = 0;
+    let role = serve(move |_| {
+        fetched += 1;
+        let (id, until) = if fetched == 1 {
+            ("ASIAFIRST", "2000-01-01T00:00:00Z")
+        } else {
+            ("ASIANEXT", "2099-01-01T00:00:00Z")
+        };
+        let keys =
+            json!({"AccessKeyId": id, "SecretAccessKey": "s", "Token": "t", "Expiration": until});
+        Reply::Json(200, keys.to_string())
+    });
+    let token = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(token.path(), "pod-token").unwrap();
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.credentials = container_role(&role.base, token.path(), None);
+    let catalog = catalog_with(config);
+    for _ in 0..3 {
+        assert!(load(&catalog).unwrap().is_none());
+    }
+    assert_eq!(role.seen().len(), 2);
+    let signed_with = ["ASIAFIRST", "ASIANEXT", "ASIANEXT"];
+    let seen = server.seen();
+    assert_eq!(seen.len(), signed_with.len());
+    for (r, id) in seen.iter().zip(signed_with) {
+        let auth = r.header("authorization").unwrap();
+        assert!(auth.contains(&format!("Credential={id}/")), "{auth}");
+    }
+}
+
+/// A silent credential service is a credentials error, not a Glue request that may have landed.
+#[test]
+fn a_silent_credential_service_is_not_a_sent_request() {
+    let role = serve(|_| Reply::Stall(Duration::from_secs(2)));
+    let token = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(token.path(), "pod-token").unwrap();
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.limits.request_timeout = Duration::from_millis(300);
+    config.credentials = container_role(&role.base, token.path(), None);
+    let e = GlueClient::new("glue", config)
+        .unwrap()
+        .update_table("db", &json!({"Name": "t"}), None, true)
+        .unwrap_err();
+    assert!(matches!(e, GlueError::Credentials(_)), "{e:?}");
+    assert!(!e.was_sent());
+    assert!(server.seen().is_empty());
+}
+
+/// The address the process environment gives for the credential service is allowed, private or not.
+#[test]
+fn the_egress_policy_allows_the_declared_credential_service() {
+    let role = serve(|_| {
+        let keys = json!({"AccessKeyId": "ASIAROLE", "SecretAccessKey": "s", "Token": "t",
+            "Expiration": "2099-01-01T00:00:00Z"});
+        Reply::Json(200, keys.to_string())
+    });
+    let token = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(token.path(), "pod-token").unwrap();
+    let policy = EgressPolicy::new(
+        PrivateAddresses::Deny,
+        Vec::new(),
+        ProviderEndpoints::from_env(|k| {
+            (k == "AWS_CONTAINER_CREDENTIALS_FULL_URI").then(|| role.base.clone())
+        }),
+    );
+    let clients = SharedHttpClients::with_egress(PolicyConnector::new(
+        policy.scope(Vec::<String>::new()),
+        Redirects::None,
+        None,
+    ));
+    let server = serve(|_| not_found());
+    let mut config = config_for(&server);
+    config.credentials = container_role(&role.base, token.path(), Some(&clients));
+    assert!(load(&catalog_with(config)).unwrap().is_none());
+    assert_eq!(role.seen().len(), 1);
+    let seen = server.seen();
+    let auth = seen[0].header("authorization").unwrap();
+    assert!(auth.contains("Credential=ASIAROLE/"), "{auth}");
 }

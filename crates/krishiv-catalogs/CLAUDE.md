@@ -4,7 +4,7 @@
 **Real code:** P3 (PR-16, T020b, PB-07).
 
 ## Purpose
-External catalogs behind `krishiv_plan`'s `Catalog` trait: the embedded SQLite catalog (read-write), the Hive metastore, Iceberg REST, Unity Catalog and AWS Glue (read-only). A catalog is
+External catalogs behind `krishiv_plan`'s `Catalog` trait: the embedded SQLite catalog (read-write), the Hive metastore, Iceberg REST, Unity Catalog and AWS Glue (read-only unless a declaration sets `option.write`). A catalog is
 input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it returns is checked before anything reads it.
 
 **Before you change a file, read its full entry in `MAP.md`** (`grep -n '<file name>' crates/krishiv-catalogs/MAP.md`):

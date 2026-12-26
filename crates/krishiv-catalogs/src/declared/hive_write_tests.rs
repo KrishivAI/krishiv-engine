@@ -269,7 +269,7 @@ fn read_only_by_default_and_the_options_are_checked() {
     assert!(e.to_string().contains("engine.hive.enabled"), "{e}");
 }
 
-/// Against a real metastore (run by hand, skipped unless `KRISHIV_HMS_INTEROP_URI` is set): Spark made
+/// Against a real metastore (nightly; skipped unless `KRISHIV_HMS_INTEROP_URI` is set): Spark made
 /// `interop.k` (`id BIGINT, name STRING`) through Iceberg's `HiveCatalog` with its warehouse under
 /// `KRISHIV_HMS_INTEROP_WAREHOUSE`; this appends one row through the metastore's lock and alter, and Spark
 /// reads it back after (`tests/fixtures/iceberg-hms/spark-4.1/README.md`).

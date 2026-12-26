@@ -554,6 +554,41 @@ fn delegated_exchange_and_forward_parse() {
 }
 
 #[test]
+fn each_hive_uri_is_declared_and_checked() {
+    let parse = |uri: &str| {
+        let policy = Arc::new(EgressPolicy::new(
+            PrivateAddresses::Deny,
+            Vec::new(),
+            ProviderEndpoints::default(),
+        ));
+        CatalogDeclarations::parse(
+            [
+                ("krishiv.catalog.h.type", "hive"),
+                ("krishiv.catalog.h.uri", uri),
+            ],
+            DeclMode::Server,
+            &[CatalogType::Hive],
+            Some(&policy),
+        )
+    };
+    let decl = &parse("thrift://a:9083,thrift://10.0.0.1:9083,")
+        .unwrap()
+        .catalogs[0];
+    assert_eq!(decl.uris(), ["thrift://a:9083", "thrift://10.0.0.1:9083"]);
+    assert_eq!(decl.declared_hosts(), ["a", "10.0.0.1"]);
+    // The link-local address is never allowed, wherever it stands in the list.
+    let e = parse("thrift://a:9083,thrift://169.254.169.254:9083").unwrap_err();
+    assert!(e.to_string().contains("krishiv.catalog.h.uri"), "{e}");
+    // An empty or padded entry is no egress matter: the catalog's factory refuses it with its own text.
+    for (uri, second) in [
+        ("thrift://a:9083,,thrift://b:9083", ""),
+        ("thrift://a:9083, thrift://b:9083", " thrift://b:9083"),
+    ] {
+        assert_eq!(parse(uri).unwrap().catalogs[0].uris()[1], second);
+    }
+}
+
+#[test]
 fn delegated_refusals_name_the_key() {
     for (extra, key) in [
         (vec![], "krishiv.catalog.r.tokenEndpoint"),

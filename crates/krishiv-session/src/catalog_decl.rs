@@ -33,6 +33,7 @@
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 //! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 //! krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
+//! krishiv.catalog.<name>.option.kerberos.principal / .keytab / .servicePrincipal / .kdc / .protection  (hive)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!
@@ -159,6 +160,11 @@ impl CatalogType {
                 "write",
                 "lock-enabled",
                 "engine.hive.enabled",
+                "kerberos.principal",
+                "kerberos.keytab",
+                "kerberos.servicePrincipal",
+                "kerberos.kdc",
+                "kerberos.protection",
             ],
             Self::Glue => &[
                 "region",
@@ -423,18 +429,29 @@ impl CatalogDecl {
         }
     }
 
-    /// The hosts this catalog's own clients may reach at private addresses by name.
-    ///
+    /// The addresses `uri` names: a Hive catalog's is a comma-separated list, as
+    /// `hive.metastore.uris` is (trailing commas are dropped, as Java's `split` does; an empty entry
+    /// between two commas is kept and refused later); any other type's is one address.
+    #[must_use]
+    pub fn uris(&self) -> Vec<&str> {
+        match &self.uri {
+            None => Vec::new(),
+            Some(uri) if self.kind == CatalogType::Hive => {
+                uri.trim_end_matches(',').split(',').collect()
+            }
+            Some(uri) => vec![uri],
+        }
+    }
+
     /// The hosts this catalog's own clients may reach at private addresses by name: its
     /// `uri` and token endpoint, and nothing a catalog response names.
     #[must_use]
     pub fn declared_hosts(&self) -> Vec<String> {
         // A SQL catalog's uri names a local file, no host.
         let mut hosts: Vec<String> = self
-            .uri
-            .iter()
+            .uris()
+            .into_iter()
             .filter(|_| self.kind != CatalogType::Sqlite)
-            .map(String::as_str)
             .chain(self.auth.token_endpoint())
             .filter_map(krishiv_io::egress::host_of)
             .collect();
@@ -443,6 +460,11 @@ impl CatalogDecl {
             && let Some(host) = krishiv_io::egress::host_of(endpoint)
         {
             hosts.push(host);
+        }
+        if self.kind == CatalogType::Hive
+            && let Some(kdcs) = self.options.get("kerberos.kdc")
+        {
+            hosts.extend(kdcs.split(',').filter_map(krishiv_io::egress::host_of));
         }
         hosts
     }
@@ -619,14 +641,14 @@ fn check_endpoints(decl: &CatalogDecl, policy: &Arc<EgressPolicy>) -> Result<(),
     let glue_endpoint = (decl.kind == CatalogType::Glue)
         .then(|| decl.options.get("endpoint").map(String::as_str))
         .flatten();
-    for (field, endpoint) in [
-        ("uri", decl.uri.as_deref()),
+    let uris = decl.uris().into_iter().map(|uri| ("uri", uri));
+    let others = [
         ("tokenEndpoint", token_endpoint),
         ("option.endpoint", glue_endpoint),
-    ] {
-        if let Some(endpoint) = endpoint
-            && scope.check_endpoint(endpoint).is_err()
-        {
+    ];
+    let others = others.into_iter().filter_map(|(f, e)| Some((f, e?)));
+    for (field, endpoint) in uris.chain(others) {
+        if scope.check_endpoint(endpoint).is_err() {
             return Err(invalid(
                 &format!("{CATALOG_PREFIX}{}.{field}", decl.name),
                 "<endpoint>",

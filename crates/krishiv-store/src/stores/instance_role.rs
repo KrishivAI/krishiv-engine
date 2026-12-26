@@ -59,6 +59,8 @@ type Provider = Arc<dyn CredentialProvider<Credential = AwsCredential>>;
 /// The instance role of an S3 store without other credentials.
 pub(super) struct InstanceRole {
     bucket: String,
+    /// What a failure says is not configured.
+    unconfigured: String,
     /// Asked until the first answer.
     first: Provider,
     /// The status of the last answer `first`'s requests got (0 before any).
@@ -106,6 +108,10 @@ impl InstanceRole {
         let provider = |b: AmazonS3Builder| b.build().map(|s| Arc::clone(s.credentials()));
         Ok(Self {
             bucket: bucket.to_owned(),
+            unconfigured: format!(
+                "no S3 credentials are configured (`{S3_ACCESS_KEY}` and `{S3_SECRET_KEY}`, or the \
+                 AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment variables)"
+            ),
             first: provider(
                 builder
                     .clone()
@@ -162,16 +168,17 @@ impl CredentialProvider for InstanceRole {
 }
 
 impl InstanceRole {
+    /// The same role for a client that is not an S3 store: a failure starts with `unconfigured`.
+    pub(super) fn naming(mut self, unconfigured: String) -> Self {
+        self.unconfigured = unconfigured;
+        self
+    }
+
     /// The error of a store with no credential: names the settings, then `why` and `cause`.
     fn missing(&self, why: &str, cause: &object_store::Error) -> object_store::Error {
         object_store::Error::Unauthenticated {
             path: self.bucket.clone(),
-            source: format!(
-                "no S3 credentials are configured (`{S3_ACCESS_KEY}` and `{S3_SECRET_KEY}`, or the \
-                 AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment variables) and {why}: \
-                 {cause}"
-            )
-            .into(),
+            source: format!("{} and {why}: {cause}", self.unconfigured).into(),
         }
     }
 }
@@ -228,7 +235,7 @@ fn unreachable(e: &object_store::Error) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Mutex;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -241,7 +248,9 @@ mod tests {
 
     /// A metadata service with one role that answers its first `throttled` requests with a 503;
     /// returns its address and the request lines it saw.
-    async fn metadata_service(throttled: usize) -> (String, Arc<Mutex<Vec<String>>>) {
+    pub(in crate::stores) async fn metadata_service(
+        throttled: usize,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         metadata_service_with(move |n, _| {
             if n <= throttled {
                 "503 Service Unavailable"
@@ -254,7 +263,7 @@ mod tests {
 
     /// A metadata service with one role whose status for the `n`th request (from 1) with request
     /// line `line` is `status(n, line)`.
-    async fn metadata_service_with(
+    pub(in crate::stores) async fn metadata_service_with(
         status: impl Fn(usize, &str) -> &'static str + Send + 'static,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

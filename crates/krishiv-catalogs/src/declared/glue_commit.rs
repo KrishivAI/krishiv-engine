@@ -14,6 +14,15 @@
 //! sending is `Unknown`, as Java's `checkCommitStatus` path after its SDK retried: the loop's probe decides. A failed
 //! `GetTable` is `Failed` (nothing was sent that could move the pointer).
 //!
+//! **A new table** ([`TableCreator`]): `CreateTable` with the same input and no earlier pointer. An answer that says
+//! nothing, or that a table of this name exists, is settled by reading the entry: with this table's
+//! `metadata_location` it is created (a request the client sent twice), also when that is the entry's previous one (a
+//! writer committed meanwhile); with another one it exists already, and an entry that cannot be read is `Unknown`.
+//!
+//! **A rename**, as Java's `renameTable`: Glue has no such call, so the entry is created under the new name, the old
+//! one is read again (a commit made meanwhile takes the new entry back and fails the rename), and then deleted. A
+//! delete whose answer says nothing keeps the new entry, so the table is never left without a name.
+//!
 //! **The table it sends** (`TableInput`, which replaces the table): `Name`, `TableType` `EXTERNAL_TABLE`,
 //! `Description` (the Iceberg property `comment`, else the existing one), `Parameters` (the existing ones with
 //! `table_type=ICEBERG`, `metadata_location` and `previous_metadata_location`; Glue does not copy Iceberg
@@ -28,15 +37,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, TableOrViewAlreadyExists};
 use krishiv_connectors_iceberg::pointer_store::spec::{
     NestedField, PrimitiveType, TableMetadata, Type,
 };
-use krishiv_connectors_iceberg::{Pointer, PointerStore, Proposed, SwapOutcome};
+use krishiv_connectors_iceberg::{Pointer, PointerStore, Proposed, SwapOutcome, TableCreator};
 use serde_json::{Map, Value, json};
 
 use crate::glue::GlueCatalog;
-use crate::glue::write::GlueTableValue;
+use crate::glue::write::{Created, Dropped, GlueTableValue};
 use crate::location::{LocationPolicy, check_location};
 
 const METADATA_LOCATION: &str = "metadata_location";
@@ -169,11 +178,21 @@ pub(crate) fn table_input(
     proposed: &Proposed<'_>,
     base: &str,
 ) -> Value {
-    let metadata = proposed.metadata;
+    input_of(name, existing, proposed.location, proposed.metadata, base)
+}
+
+/// [`table_input`] of `metadata` stored at `location`; an empty `base` is a table that had no pointer before.
+fn input_of(
+    name: &str,
+    existing: &GlueTableValue,
+    location: &str,
+    metadata: &TableMetadata,
+    base: &str,
+) -> Value {
     let properties = metadata.properties();
     let mut parameters: Map<String, Value> = existing.parameters();
     parameters.insert(TABLE_TYPE.to_owned(), json!(ICEBERG));
-    parameters.insert(METADATA_LOCATION.to_owned(), json!(proposed.location));
+    parameters.insert(METADATA_LOCATION.to_owned(), json!(location));
     if !base.is_empty() {
         parameters.insert(PREVIOUS_METADATA_LOCATION.to_owned(), json!(base));
     }
@@ -355,7 +374,7 @@ impl PointerStore for GluePointerStore {
                 self.catalog
                     .failure_of(&self.relation, "the Iceberg table has no metadata_location")
             })?;
-        self.check_location(location)?;
+        PointerStore::check_location(self, location)?;
         Ok(Pointer::new(location.to_owned(), None))
     }
 
@@ -388,6 +407,186 @@ impl PointerStore for GluePointerStore {
             Err(e) => {
                 (self.on_swapped)();
                 SwapOutcome::Unknown(format!("the swap did not finish ({e})"))
+            }
+        }
+    }
+}
+
+impl GluePointerStore {
+    fn create_blocking(&self, location: &str, metadata: &TableMetadata) -> Result<(), Stop> {
+        let client = self.catalog.client();
+        let empty = GlueTableValue { table: Map::new() };
+        let input = input_of(&self.table, &empty, location, metadata, "");
+        let unclear = match client.create_table(&self.database, &input) {
+            Ok(Created::Created) => return Ok(()),
+            Ok(Created::AlreadyExists) => false,
+            Err(e) if !e.was_sent() => {
+                return Err(Stop::Failed(format!("the request was not sent ({e:?})")));
+            }
+            Err(e) if e.is_refusal() => {
+                return Err(Stop::Failed(format!("Glue refused the table ({e:?})")));
+            }
+            Err(e) => {
+                tracing::warn!(table = %self.relation, error = ?e, "Glue's answer to a new table says nothing");
+                true
+            }
+        };
+        match client.get_table_value(&self.database, &self.table) {
+            // A writer may have committed to the new table already: then its first file is the previous one.
+            Ok(Some(t))
+                if [METADATA_LOCATION, PREVIOUS_METADATA_LOCATION]
+                    .iter()
+                    .any(|key| t.parameter(key) == Some(location)) =>
+            {
+                Ok(())
+            }
+            // Not this table's entry, so this table was not created: the name is taken.
+            Ok(Some(_)) => Err(Stop::Conflict),
+            // The entry that was in the way is gone again: this request created nothing.
+            Ok(None) if !unclear => Err(Stop::Failed(
+                "a table of this name existed and was dropped meanwhile".to_owned(),
+            )),
+            // The entry in the way may be this table's (the request was sent twice), so its file must stay.
+            Err(_) if !unclear => Err(Stop::Unknown(
+                "Glue says that a table of this name exists, and the table could not be read"
+                    .to_owned(),
+            )),
+            // A request that is still on its way may yet create the table.
+            Ok(None) | Err(_) => Err(Stop::Unknown(
+                "Glue's answer to the new table says nothing".to_owned(),
+            )),
+        }
+    }
+}
+
+impl GluePointerStore {
+    /// Renames the table's entry; the files stay where they are.
+    ///
+    /// Glue has no rename, so the entry is copied to the new name and the old one deleted, as Iceberg's `GlueCatalog`
+    /// does. The old entry is read again before it is deleted, and the copy is removed when a writer has committed
+    /// meanwhile. A commit between that read and the delete is lost: Glue's delete takes no condition.
+    ///
+    /// # Errors
+    /// The new name is taken, the table changed or is not an Iceberg table, or Glue's failure.
+    pub(super) fn rename_blocking(
+        &self,
+        to_database: &str,
+        to_table: &str,
+        to_relation: &str,
+    ) -> Result<(), KrishivError> {
+        let client = self.catalog.client();
+        let failed = |why: &str| self.catalog.failure_of(&self.relation, why);
+        let read = || {
+            client
+                .get_table_value(&self.database, &self.table)
+                .map_err(|e| self.catalog.error_of(&self.relation, e))
+        };
+        let source = read()?.ok_or_else(|| failed("the table no longer exists"))?;
+        let base = source
+            .parameter(METADATA_LOCATION)
+            .filter(|_| {
+                source
+                    .parameter(TABLE_TYPE)
+                    .is_some_and(|t| t.eq_ignore_ascii_case(ICEBERG))
+            })
+            .ok_or_else(|| failed("not an Iceberg table"))?
+            .to_owned();
+        let mut input = Map::new();
+        input.insert("Name".to_owned(), json!(to_table));
+        for key in [
+            "Description",
+            "Owner",
+            "TableType",
+            "Parameters",
+            "StorageDescriptor",
+        ] {
+            if let Some(v) = source.table.get(key) {
+                input.insert(key.to_owned(), v.clone());
+            }
+        }
+        match client.create_table(to_database, &Value::Object(input)) {
+            Ok(Created::Created) => {}
+            Ok(Created::AlreadyExists) => {
+                return Err(TableOrViewAlreadyExists {
+                    relation_name: to_relation.to_owned(),
+                }
+                .into());
+            }
+            Err(e) if !e.was_sent() || e.is_refusal() => {
+                return Err(self.catalog.error_of(&self.relation, e));
+            }
+            // The copy may exist: it is not this call's to delete, as another writer may have made it.
+            Err(e) => {
+                return Err(failed(&format!(
+                    "Glue did not confirm the new entry {to_relation} ({e:?}); the table keeps its old name, look at \
+                     the new one before you repeat the rename"
+                )));
+            }
+        }
+        // Takes the copy away again and says so when that fails, because both names then hold the table.
+        let undo = |why: String| match client.delete_table(to_database, to_table) {
+            Ok(Dropped::Dropped | Dropped::Missing) => failed(&why),
+            Err(e) => failed(&format!(
+                "{why}; the new entry {to_relation} could not be removed ({e:?})"
+            )),
+        };
+        match read() {
+            Ok(Some(now)) if now.parameter(METADATA_LOCATION) == Some(base.as_str()) => {}
+            Ok(_) => {
+                return Err(undo(
+                    "another writer changed the table during the rename".to_owned(),
+                ));
+            }
+            Err(e) => return Err(undo(format!("the table could not be read again ({e})"))),
+        }
+        match client.delete_table(&self.database, &self.table) {
+            Ok(Dropped::Dropped | Dropped::Missing) => Ok(()),
+            Err(e) if !e.was_sent() || e.is_refusal() => {
+                Err(undo(format!("Glue did not delete the old entry ({e:?})")))
+            }
+            // The old entry may be gone, so the new one must stay: removing it could lose the table.
+            Err(e) => match client.get_table_value(&self.database, &self.table) {
+                Ok(None) => Ok(()),
+                _ => Err(failed(&format!(
+                    "Glue did not confirm the delete of the old entry ({e:?}); the table is at {to_relation}, and \
+                     maybe still at its old name: drop the old entry before you write to either"
+                ))),
+            },
+        }
+    }
+}
+
+#[async_trait]
+impl TableCreator for GluePointerStore {
+    fn name(&self) -> String {
+        self.relation.clone()
+    }
+
+    fn check_location(&self, location: &str) -> Result<(), KrishivError> {
+        PointerStore::check_location(self, location)
+    }
+
+    async fn create(&self, location: &str, metadata: &TableMetadata) -> SwapOutcome {
+        let (this, location, metadata) = (self.clone(), location.to_owned(), metadata.clone());
+        let joined = tokio::task::spawn_blocking(move || {
+            let done = this.create_blocking(&location, &metadata);
+            // Here and not after the await, as for a swap.
+            if !matches!(done, Err(Stop::Failed(_))) {
+                (this.on_swapped)();
+            }
+            done
+        })
+        .await;
+        match joined {
+            Ok(Ok(())) => SwapOutcome::Swapped,
+            Ok(Err(Stop::Conflict)) => SwapOutcome::Conflict,
+            Ok(Err(Stop::Failed(why))) => {
+                SwapOutcome::Failed(self.catalog.failure_of(&self.relation, &why))
+            }
+            Ok(Err(Stop::Unknown(why))) => SwapOutcome::Unknown(why),
+            Err(e) => {
+                (self.on_swapped)();
+                SwapOutcome::Unknown(format!("creating the table did not finish ({e})"))
             }
         }
     }

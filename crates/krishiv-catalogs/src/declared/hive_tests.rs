@@ -106,13 +106,82 @@ fn declaration(pairs: &[(&str, &str)]) -> Result<CatalogDecl, KrishivError> {
 }
 
 fn session(address: &str) -> Session {
-    let uri = format!("thrift://{address}");
+    session_at(&format!("thrift://{address}"))
+}
+
+fn session_at(uri: &str) -> Session {
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(HiveFactory))
         .setting("krishiv.catalog.hms.type", "hive")
-        .setting("krishiv.catalog.hms.uri", uri.as_str());
+        .setting("krishiv.catalog.hms.uri", uri);
     let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
     Session::builder().runtime(runtime).build().unwrap()
+}
+
+#[test]
+fn a_table_reads_past_a_metastore_that_is_down() {
+    // Whichever is tried first: nothing listens on port 1.
+    let dir = tempfile::tempdir().unwrap();
+    let (address, server) = metastore(
+        1,
+        iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]),
+    );
+    let s = session_at(&format!(
+        "thrift://127.0.0.1:1,thrift://{address},thrift://127.0.0.1:1,"
+    ));
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM hms.db.t"),
+        pairs(&[(1, "a"), (2, "b"), (3, "c")])
+    );
+    server.join().unwrap();
+}
+
+/// Against a real metastore (nightly; skipped unless `KRISHIV_HMS_INTEROP_URI` is set): tables Spark made
+/// (`tests/scripts/metastore_interop.sh`, which checks Spark's rows against the same list), each read by
+/// sessions of their own so that the dead address is the first one tried in some of them.
+#[test]
+fn a_real_metastore_gives_sparks_rows_past_a_dead_uri() {
+    let Ok(uri) = std::env::var("KRISHIV_HMS_INTEROP_URI") else {
+        return;
+    };
+    for table in ["r", "p", "s"] {
+        for _ in 0..8 {
+            let s = session_at(&format!("thrift://127.0.0.1:1,{uri}"));
+            assert_eq!(
+                rows(
+                    &s,
+                    &format!("SELECT id, name FROM hms.interop.{table} ORDER BY id")
+                ),
+                pairs(&[(1, "a"), (2, "b"), (3, "Zoë")]),
+                "{table}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_uri_of_the_list_is_checked() {
+    for (uri, ok) in [
+        ("thrift://a:9083,thrift://b:9083", true),
+        // Spark ignores a trailing comma, and refuses a space or an empty entry.
+        ("thrift://a:9083,", true),
+        ("thrift://a:9083,,", true),
+        ("thrift://a:9083, thrift://b:9083", false),
+        ("thrift://a:9083 ,thrift://b:9083", false),
+        ("thrift://a:9083,,thrift://b:9083", false),
+        ("thrift://a:9083,b:9083", false),
+        ("thrift://a:9083,http://b:9083", false),
+        ("thrift://a:9083,thrift://b", false),
+    ] {
+        let decl = declaration(&[
+            ("krishiv.catalog.hms.type", "hive"),
+            ("krishiv.catalog.hms.uri", uri),
+        ])
+        .unwrap();
+        let checked =
+            HiveFactory.validate(&decl, &deps(DeclMode::Embedded, PrivateAddresses::Allow));
+        assert_eq!(checked.is_ok(), ok, "{uri}: {checked:?}");
+    }
 }
 
 fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
@@ -420,4 +489,64 @@ fn a_session_write_takes_the_declared_tables_defaults() {
         rows(&s, "SELECT id, name FROM hms.db.t"),
         pairs(&[(1, "z"), (2, "b"), (3, "z"), (4, "z"), (5, "z"), (6, "z")])
     );
+}
+
+const KERBEROS: [(&str, &str); 6] = [
+    ("krishiv.catalog.hms.type", "hive"),
+    ("krishiv.catalog.hms.uri", "thrift://hms.example.com:9083"),
+    (
+        "krishiv.catalog.hms.option.kerberos.principal",
+        "krishiv@EXAMPLE.COM",
+    ),
+    (
+        "krishiv.catalog.hms.option.kerberos.keytab",
+        "/etc/krishiv/krishiv.keytab",
+    ),
+    (
+        "krishiv.catalog.hms.option.kerberos.servicePrincipal",
+        "hive/_HOST@EXAMPLE.COM",
+    ),
+    (
+        "krishiv.catalog.hms.option.kerberos.kdc",
+        "kdc1.example.com,kdc2.example.com:750",
+    ),
+];
+
+#[cfg(feature = "kerberos")]
+#[test]
+fn a_kerberos_login_needs_all_its_options() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let decl = declaration(&KERBEROS).unwrap();
+    HiveFactory.validate(&decl, &deps).unwrap();
+    // The KDCs are declared hosts, so the egress rule lets them be private addresses.
+    let hosts = decl.declared_hosts();
+    for host in ["hms.example.com", "kdc1.example.com", "kdc2.example.com"] {
+        assert!(hosts.iter().any(|h| h == host), "{hosts:?}");
+    }
+    for left_out in 2..KERBEROS.len() {
+        let mut pairs = KERBEROS.to_vec();
+        let (key, _) = pairs.remove(left_out);
+        let e = HiveFactory
+            .validate(&declaration(&pairs).unwrap(), &deps)
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+        assert!(e.to_string().contains(key), "{e}");
+    }
+    let mut pairs = KERBEROS.to_vec();
+    pairs.push(("krishiv.catalog.hms.option.kerberos.protection", "none"));
+    let e = HiveFactory
+        .validate(&declaration(&pairs).unwrap(), &deps)
+        .unwrap_err();
+    assert!(e.to_string().contains("integrity or privacy"), "{e}");
+}
+
+#[cfg(not(feature = "kerberos"))]
+#[test]
+fn a_build_without_kerberos_refuses_its_options() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let e = HiveFactory
+        .validate(&declaration(&KERBEROS).unwrap(), &deps)
+        .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(e.to_string().contains("feature `kerberos`"), "{e}");
 }

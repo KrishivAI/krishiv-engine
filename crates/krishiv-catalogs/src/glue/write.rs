@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The write calls of the Glue Data Catalog API that an Iceberg commit and its DDL make (design `0.4-hms-glue.md` §5,
 //! IF-2 PR 4), as Iceberg 1.12.0's `GlueCatalog` and `GlueTableOperations` (tag `apache-iceberg-1.12.0`) make them:
+//! `GetDatabase` for a new table's default location,
 //! `GetTable` with every field kept (the swap reads the `VersionId`, the column comments and the description),
 //! `UpdateTable` with `VersionId` and `SkipArchive`, `CreateTable`, `DeleteTable`, `CreateDatabase` and
 //! `DeleteDatabase`.
@@ -36,6 +37,13 @@ pub enum Dropped {
     Dropped,
     /// There was nothing of that name.
     Missing,
+}
+
+/// What DDL reads of a database as `GetDatabase` answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlueDatabase {
+    /// `LocationUri`: the folder new tables go under, when the database has one.
+    pub location: Option<String>,
 }
 
 /// A table as `GetTable` answers it, every field kept.
@@ -91,11 +99,14 @@ impl GlueTableValue {
 }
 
 impl GlueError {
-    /// Whether the request may have reached the server: everything but a refusal of the egress policy or a client
-    /// that could not be built (both stop before a byte is sent).
+    /// Whether the request may have reached the server: everything but a refusal of the egress policy, a client
+    /// that could not be built or missing AWS credentials (all stop before a byte is sent).
     #[must_use]
     pub fn was_sent(&self) -> bool {
-        !matches!(self, Self::Egress(_) | Self::Client { .. })
+        !matches!(
+            self,
+            Self::Egress(_) | Self::Client { .. } | Self::Credentials(_)
+        )
     }
 
     /// The error type of an answer with an error status (`ConcurrentModificationException`, ...).
@@ -156,6 +167,33 @@ impl GlueClient {
             Ok(Value::Object(mut answer)) => match answer.remove("Table") {
                 Some(Value::Object(table)) => Ok(Some(GlueTableValue { table })),
                 _ => Err(GlueError::Protocol("an answer without a table".to_owned())),
+            },
+            Ok(_) => Err(GlueError::Protocol(
+                "an answer that is not a JSON object".to_owned(),
+            )),
+            Err(e) if e.code() == Some(NOT_FOUND) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GetDatabase`; `None` when Glue says it does not exist.
+    ///
+    /// # Errors
+    /// [`GlueError`].
+    pub fn get_database(&self, name: &str) -> Result<Option<GlueDatabase>, GlueError> {
+        names_ok(&[name])?;
+        match self.write_call("GetDatabase", json!({ "Name": name })) {
+            Ok(Value::Object(mut answer)) => match answer.remove("Database") {
+                Some(Value::Object(database)) => Ok(Some(GlueDatabase {
+                    location: database
+                        .get("LocationUri")
+                        .and_then(Value::as_str)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_owned),
+                })),
+                _ => Err(GlueError::Protocol(
+                    "an answer without a database".to_owned(),
+                )),
             },
             Ok(_) => Err(GlueError::Protocol(
                 "an answer that is not a JSON object".to_owned(),
