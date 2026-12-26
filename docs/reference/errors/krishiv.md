@@ -326,7 +326,7 @@ The change of the Iceberg table <table> was not applied in any of <attempts> req
 SQLSTATE `40003`.
 
 ~~~text
-The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema, partition spec, sort order and properties before running it again.
+The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema, partition spec, sort order (each with its default ID) and properties before running it again.
 ~~~
 
 ## KRISHIV_ICEBERG_ALTER_UNSUPPORTED

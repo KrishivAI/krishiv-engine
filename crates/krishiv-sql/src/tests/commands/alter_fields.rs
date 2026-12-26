@@ -231,6 +231,15 @@ fn replace_columns_takes_plain_columns() {
 }
 
 #[test]
+fn replace_columns_reports_a_column_type_before_the_next_column() {
+    let e = err("ALTER TABLE t REPLACE COLUMNS (a DECIMAL(50, 2), b INT NOT NULL)");
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::DecimalPrecisionExceedsMaxPrecision
+    );
+}
+
+#[test]
 fn replace_columns_refuses_a_default_and_a_second_comment() {
     let sql = "ALTER TABLE t REPLACE COLUMNS (id bigint DEFAULT 1 NOT NULL)";
     let e = err(sql);

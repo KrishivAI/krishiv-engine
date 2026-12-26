@@ -238,6 +238,10 @@ impl Parser<'_> {
                     _ => {}
                 }
             }
+            // Spark converts a column's type before it looks at the next column.
+            if let Err(e) = crate::validate::data_type(&def.data_type, self.opts) {
+                return Self::fatal(e);
+            }
         }
         Ok(AlterTableAction::ReplaceColumns(
             columns.into_iter().map(|(def, _)| def).collect(),
