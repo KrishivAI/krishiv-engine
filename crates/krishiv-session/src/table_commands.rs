@@ -1964,6 +1964,8 @@ mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
 #[cfg(feature = "delta")]
+mod delta_evolution;
+#[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;

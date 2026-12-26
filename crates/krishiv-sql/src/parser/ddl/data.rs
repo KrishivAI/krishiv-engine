@@ -601,11 +601,16 @@ impl Parser<'_> {
         })
     }
 
-    /// `MERGE INTO target USING source ON ... WHEN ...`.
+    /// `MERGE [WITH SCHEMA EVOLUTION] INTO target USING source ON ... WHEN ...`.
     pub(super) fn merge_command(&mut self) -> PR<Statement> {
         self.nested(|p| {
             let start = p.start();
             p.expect_kw("MERGE")?;
+            let with_schema_evolution =
+                p.kw_at(0, "WITH") && p.kw_at(1, "SCHEMA") && p.kw_at(2, "EVOLUTION");
+            if with_schema_evolution {
+                p.pos += 3;
+            }
             p.expect_kw("INTO")?;
             let target = p.ddl_name()?;
             let target_alias = p.stmt_alias("USING")?;
@@ -646,6 +651,7 @@ impl Parser<'_> {
                 }
             }
             Ok(Statement::Merge(Box::new(Merge {
+                with_schema_evolution,
                 target,
                 options,
                 target_alias,

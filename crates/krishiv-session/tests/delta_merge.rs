@@ -131,13 +131,6 @@ const CDF_REFUSED: &[(&str, &str)] = &[
     ("change-data-feed", "delete_matched"),
 ];
 
-/// Steps Krishiv refuses by name where delta-spark succeeds: schema evolution.
-const REFUSED: &[(&str, &str, &str)] = &[(
-    "unpartitioned",
-    "schema_evolution_conf",
-    "KRISHIV_UNSUPPORTED_FEATURE",
-)];
-
 /// `e`'s message as the oracle records it: the first line, the table's path elided.
 fn oracle_message(e: &KrishivError, dir: &Path) -> String {
     e.to_string()
@@ -250,13 +243,6 @@ fn cdf_refused(run: &Run) -> bool {
     is_cdf_refused(&run.scenario, &run.step)
 }
 
-fn refused_by_name(run: &Run) -> Option<&'static str> {
-    REFUSED
-        .iter()
-        .find(|(s, n, _)| *s == run.scenario && *n == run.step)
-        .map(|(_, _, c)| *c)
-}
-
 /// The rows of the table at `dir`, read by a fresh session, by `id`.
 fn table_rows(dir: &Path) -> Value {
     sql(
@@ -273,14 +259,6 @@ fn delta_merge_matches_spark() {
     for (step, run) in run_all() {
         let name = format!("{}/{}", run.scenario, run.step);
         if cdf_refused(&run) {
-            continue;
-        }
-        if let Some(class) = refused_by_name(&run) {
-            let Err(e) = &run.outcome else {
-                panic!("{name}: Krishiv accepted a refused step");
-            };
-            assert_eq!(e.error_class().name(), class, "{name}: {e}");
-            assert!(commits_from(&run.dir, run.versions).is_empty(), "{name}");
             continue;
         }
         match (&run.outcome, &step["error"]) {
@@ -819,6 +797,30 @@ fn a_merge_source_option_error_is_the_reads_error() {
     assert_eq!(merge.error_class(), read.error_class(), "{merge} / {read}");
     assert_eq!(merge.to_string(), read.to_string());
     // The table is unchanged: the same rows at the same version.
+    assert_eq!((table_rows(&dir), commits_from(&dir, 0).len()), before);
+}
+
+#[test]
+fn options_on_a_merge_target_are_refused_before_anything_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    copy_dir(&fixtures().join("unpartitioned").join("before"), &dir);
+    let session = Session::new().unwrap();
+    let before = (table_rows(&dir), commits_from(&dir, 0).len());
+    let error = sql(
+        &session,
+        &format!(
+            "MERGE INTO delta.`{}` t WITH ('mergeSchema' = 'true') \
+             USING (SELECT CAST(2 AS BIGINT) AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE",
+            dir.display()
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        "{error}"
+    );
     assert_eq!((table_rows(&dir), commits_from(&dir, 0).len()), before);
 }
 

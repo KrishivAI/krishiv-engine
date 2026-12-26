@@ -109,9 +109,56 @@ pub(crate) struct Assignment {
     /// The column's name parts joined by `.` (one part for a top-level column, whose name may
     /// itself hold a `.` when it was quoted).
     pub(crate) column: String,
-    /// The key names a nested field (more than one name part).
-    pub(crate) nested: bool,
+    /// The column's name parts: the column, then the fields down to the one assigned.
+    pub(crate) parts: Vec<String>,
     pub(crate) value: Option<String>,
+}
+
+impl Assignment {
+    /// The key names a nested field (more than one name part).
+    pub(crate) fn nested(&self) -> bool {
+        self.parts.len() > 1
+    }
+}
+
+/// The types of an assigned value and of the column or struct field it is stored in.
+#[derive(Debug, Clone)]
+pub(crate) struct ValueType {
+    /// The table's column.
+    pub(crate) column: String,
+    /// The name of the column or, for a nested target, of the assigned field, as the table spells it.
+    pub(crate) field: String,
+    /// The value's type.
+    pub(crate) from: DataType,
+    /// The target's type.
+    pub(crate) to: DataType,
+}
+
+/// Whether an assigned value of type `from` may be stored in `to`. With `run_time_casts`
+/// ([`RowLevelCapabilities::run_time_store_casts`](krishiv_exec::planner::RowLevelCapabilities))
+/// only a struct whose fields do not pair with the target's is refused here: the cast is by
+/// position, so it would store a value under another field's name.
+pub(crate) fn assignable(run_time_casts: bool, from: &DataType, to: &DataType) -> bool {
+    fn fields_pair(from: &DataType, to: &DataType) -> bool {
+        match (from, to) {
+            (DataType::Struct(from), DataType::Struct(to)) => {
+                from.fields().len() == to.fields().len()
+                    && from.fields().iter().zip(to.fields()).all(|(f, t)| {
+                        f.name().eq_ignore_ascii_case(t.name())
+                            && fields_pair(f.data_type(), t.data_type())
+                    })
+            }
+            (DataType::Array(from), DataType::Array(to)) => {
+                fields_pair(from.element_type(), to.element_type())
+            }
+            (DataType::Map(from), DataType::Map(to)) => {
+                fields_pair(from.key_type(), to.key_type())
+                    && fields_pair(from.value_type(), to.value_type())
+            }
+            _ => true,
+        }
+    }
+    super::can_store(from, to) || (run_time_casts && fields_pair(from, to))
 }
 
 /// The target as a provider: the one row-level table, read whole or restricted to `files`.
@@ -251,15 +298,6 @@ impl Session {
                 }
                 .into());
             }
-            if !columns
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(&a.column))
-            {
-                return Err(KrishivUnsupportedFeature {
-                    feature: format!("{} of the nested field {}", op.name(), a.column),
-                }
-                .into());
-            }
         }
         let mut with_row_id = columns.clone();
         with_row_id.push(TableColumn {
@@ -306,6 +344,18 @@ impl Session {
                 assignments,
             )
             .await?;
+        if let Some(keys) = nested::conflict(assignments) {
+            return Err(table
+                .error(op, &RowLevelProblem::DuplicateAssignment { columns: &keys })
+                .unwrap_or_else(|| {
+                    DuplicateAssignments {
+                        name_list: keys.join(", "),
+                    }
+                    .into()
+                }));
+        }
+        let by_column = nested::by_column(alias, &columns, assignments);
+        let assignments = by_column.as_slice();
 
         // A `DELETE` the table can commit from metadata alone removes whole files without reading
         // a row (Spark's `OptimizeMetadataOnlyDeleteFromTable`, before the rewrite is planned).
@@ -716,7 +766,7 @@ struct RowLevelRun<'a> {
     merge_on_read: bool,
     table: &'a Arc<dyn RowLevelTable>,
     columns: &'a [TableColumn],
-    value_types: &'a [(String, DataType)],
+    value_types: &'a [ValueType],
     /// The statement's target as its scan reads it (a re-read of it widens the read set).
     source: &'a krishiv_plan::ReadSource,
     /// A Delta target's resolved root, which a re-read is compared by.
@@ -811,9 +861,12 @@ impl Session {
 
 impl Session {
     /// The checks of the statement's condition and new values before anything runs: the
-    /// condition is deterministic (the find and the rewrite each evaluate it), and each new
-    /// value's type may be stored in its column (Spark's ANSI store assignment, as an `INSERT`
-    /// checks it: `INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST`).
+    /// condition is deterministic (the find and the rewrite each evaluate it), every assigned
+    /// name resolves, and each new value's type may be stored in its column or field (Spark's
+    /// ANSI store assignment, as an `INSERT` checks it:
+    /// `INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST`; a table with
+    /// `RowLevelCapabilities::run_time_store_casts` leaves this to the cast, see
+    /// [`assignable`]).
     #[expect(
         clippy::too_many_arguments,
         reason = "the statement's parts, each read once"
@@ -828,7 +881,7 @@ impl Session {
         table: &Arc<dyn RowLevelTable>,
         op: RowLevelOperation,
         assignments: &[Assignment],
-    ) -> Result<Vec<(String, DataType)>, KrishivError> {
+    ) -> Result<Vec<ValueType>, KrishivError> {
         let (name, entry) = self.state.catalog.put_hidden_provider(
             with_row_id.to_vec(),
             Arc::new(Target {
@@ -841,6 +894,13 @@ impl Session {
             .iter()
             .map(|a| a.value.clone().unwrap_or_else(|| "NULL".to_owned()))
             .collect();
+        // A name the table lacks is the analyzer's error.
+        texts.extend(
+            assignments
+                .iter()
+                .filter(|a| nested::target_type(columns, &a.parts).is_none())
+                .map(|a| nested::reference(alias, &a.parts)),
+        );
         texts.push(hit.to_owned());
         let probe = self
             .hidden_frame(&name, entry, with_row_id)
@@ -861,22 +921,37 @@ impl Session {
         }
         let mut value_types = Vec::with_capacity(assignments.len());
         for (a, out) in assignments.iter().zip(&analysis.analyzed.output) {
-            let Some(column) = columns
-                .iter()
-                .find(|c| c.name.eq_ignore_ascii_case(&a.column))
-            else {
+            let Some(column) = columns.iter().find(|c| {
+                a.parts
+                    .first()
+                    .is_some_and(|p| c.name.eq_ignore_ascii_case(p))
+            }) else {
                 continue;
             };
-            value_types.push((column.name.clone(), out.data_type.clone()));
-            if !super::can_store(&out.data_type, &column.data_type) {
+            let Some((field, target)) = nested::target(columns, &a.parts) else {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!("{} of the nested field {}", op.name(), a.column),
+                }
+                .into());
+            };
+            value_types.push(ValueType {
+                column: column.name.clone(),
+                field: field.to_owned(),
+                from: out.data_type.clone(),
+                to: target.clone(),
+            });
+            let run_time_casts = table.capabilities().run_time_store_casts;
+            if !assignable(run_time_casts, &out.data_type, target) {
                 return Err(IncompatibleDataForTableCannotSafelyCast {
                     table_name: quoted.to_owned(),
-                    col_name: ident(&column.name),
+                    col_name: a
+                        .parts
+                        .iter()
+                        .map(|p| ident(p))
+                        .collect::<Vec<_>>()
+                        .join("."),
                     src_type: format!("\"{}\"", out.data_type.catalog_string().to_uppercase()),
-                    target_type: format!(
-                        "\"{}\"",
-                        column.data_type.catalog_string().to_uppercase()
-                    ),
+                    target_type: format!("\"{}\"", target.catalog_string().to_uppercase()),
                 }
                 .into());
             }
@@ -999,13 +1074,13 @@ fn has_subquery(e: &krishiv_plan::Expr) -> bool {
 
 /// An error raised while a row-level rewrite writes its rows, as the table raises it
 /// ([`RowLevelProblem::WriteFailed`]; delta-spark wraps it in `TASK_WRITE_FAILED`), else as it
-/// came. `value_types` are the assigned columns and their new values' types.
+/// came. `value_types` are the assigned columns or fields and their new values' types.
 pub(super) fn write_failed(
     table: &Arc<dyn RowLevelTable>,
     op: RowLevelOperation,
     e: KrishivError,
     columns: &[TableColumn],
-    value_types: &[(String, DataType)],
+    value_types: &[ValueType],
 ) -> KrishivError {
     let overflow = store_assignment_overflow(&e, columns, value_types);
     table
@@ -1029,7 +1104,7 @@ pub(super) fn write_failed(
 fn store_assignment_overflow<'a>(
     e: &KrishivError,
     columns: &'a [TableColumn],
-    value_types: &'a [(String, DataType)],
+    value_types: &'a [ValueType],
 ) -> Option<(&'a str, &'a DataType, &'a DataType)> {
     if !matches!(e.sql_state(), Some("22003" | "22012")) {
         return None;
@@ -1041,10 +1116,8 @@ fn store_assignment_overflow<'a>(
     columns.iter().find_map(|c| {
         value_types
             .iter()
-            .find(|(name, value)| {
-                name.eq_ignore_ascii_case(&c.name) && can_overflow(value, &c.data_type)
-            })
-            .map(|(_, value)| (c.name.as_str(), value, &c.data_type))
+            .find(|v| v.column.eq_ignore_ascii_case(&c.name) && can_overflow(&v.from, &v.to))
+            .map(|v| (v.field.as_str(), &v.from, &v.to))
     })
 }
 
@@ -1115,6 +1188,7 @@ fn the_delta_connector_reads_the_same_option_keys() {
     assert_eq!("userMetadata", d::USER_METADATA_OPTION);
 }
 
+mod nested;
 pub(crate) mod rewrite_files;
 mod rewrite_scan;
 

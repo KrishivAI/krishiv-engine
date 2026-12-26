@@ -31,7 +31,7 @@ pub mod predicate;
 pub mod scan;
 mod summary;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Schema, SchemaRef};
@@ -505,6 +505,26 @@ impl DeltaTable {
             .iter()
             .map(|p| p.field.name().clone())
             .collect()
+    }
+
+    /// The table's properties (`metaData.configuration`).
+    #[must_use]
+    pub fn properties(&self) -> BTreeMap<String, String> {
+        self.inner
+            .snapshot
+            .table_configuration()
+            .metadata()
+            .configuration()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// The table's comment (`metaData.description`).
+    #[must_use]
+    pub fn description(&self) -> Option<String> {
+        let metadata = self.inner.snapshot.table_configuration().metadata();
+        metadata.description().map(str::to_owned)
     }
 
     /// The live files, in the kernel's order.

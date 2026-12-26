@@ -23,7 +23,7 @@ SELECT region, sum(amount) FROM delta.`s3://bucket/trips` GROUP BY region;
 | Read, including partitioned tables | yes |
 | `INSERT`, CTAS, `df.write.format("delta").save`, `saveAsTable`, `insertInto`, `writeTo` | yes |
 | `DELETE`, `UPDATE` and `MERGE INTO` | yes, copy-on-write (a changed file is rewritten); see [Delta DML](delta-dml.md) |
-| Deletion vectors on write | not written; rows are rewritten |
+| Deletion vectors on write | written on tables with `delta.enableDeletionVectors = true`; other tables rewrite the rows' files |
 | Change data feed read | yes: `option("readChangeFeed", "true")` with a start (and an end) as a version or a timestamp, `table_changes` and `table_changes_by_path` in SQL; the rows carry `_change_type`, `_commit_version` and `_commit_timestamp`. Refusals: [Known differences](../concepts/known-differences.md#delta-change-data-feed-reads) |
 
 Delta support is the `delta` cargo feature. Of the release artifacts, the Docker image, the Python wheel and the release `krishiv` binary are built

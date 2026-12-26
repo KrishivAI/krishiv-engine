@@ -100,6 +100,11 @@ change-data-feed table).
 whose files were written without statistics (`spark.databricks.delta.stats.collect = false`):
 delta-spark keeps a file whose every row goes with a vector of all its rows and gives each file a
 new vector with statistics computed from the file.
+`dvs-shapes/` (`gen_delta_fixtures.py /out dvs-shapes`, `SHAPES.json`) is the same for two more tables. `nested` has
+array, map, struct and array-of-struct columns under column mapping mode `name`, one of them renamed. `inline` has a
+deletion vector stored in the log itself: delta-spark's commands write only on-disk vectors, so the generator rewrites
+that one descriptor as an inline one (`storageType` `i`) before Spark first reads the table; every recorded row and
+commit after that is Spark's own.
 
 DML oracle (PR-37b part 2; `gen_delta_fixtures.py /out dml`, run as the session probes are): `dml/<scenario>/before` is a
 table set up by delta-spark (`unpartitioned`, `partitioned` by `p`, `column-mapping` (mode `name`, a renamed column),

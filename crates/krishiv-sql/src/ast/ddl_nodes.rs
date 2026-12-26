@@ -1204,6 +1204,8 @@ pub struct Update {
 /// `MERGE INTO target USING source ON ... WHEN ...`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Merge {
+    /// `WITH SCHEMA EVOLUTION` was written.
+    pub with_schema_evolution: bool,
     /// The target table.
     pub target: DdlName,
     /// `WITH (...)` target options.

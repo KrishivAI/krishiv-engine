@@ -229,6 +229,7 @@ impl RowLevelTable for DeltaRowLevel {
             CardinalityRule::DeltaWithUnconditionalDeleteExemption,
         );
         c.idempotent_commit = true;
+        c.run_time_store_casts = true;
         c
     }
 
@@ -359,6 +360,27 @@ impl RowLevelTable for DeltaRowLevel {
             };
             return Err(cdf_refusal(&request.table_name, what).into());
         }
+        let evolution = if option("mergeSchema").is_some_and(|v| v == "true") {
+            let row_columns = [
+                krishiv_exec::ROW_FILE_COLUMN,
+                krishiv_exec::ROW_POSITION_COLUMN,
+                krishiv_exec::planner::ROW_WRITE_COLUMN,
+            ];
+            let fields: Vec<_> = request
+                .input_schema
+                .fields()
+                .iter()
+                .filter(|f| !row_columns.contains(&f.name().as_str()))
+                .cloned()
+                .collect();
+            super::evolve::Evolution::of(
+                self.table.snapshot(),
+                &request.table_name,
+                &Schema::new(fields),
+            )?
+        } else {
+            None
+        };
         let plan = RowLevelPlan {
             op: request.op,
             touched,
@@ -373,6 +395,7 @@ impl RowLevelTable for DeltaRowLevel {
             update_writes_dvs: request.op == RowLevelOperation::Update && self.writes_dvs(),
             outcome: Arc::clone(&self.outcome),
             user_metadata,
+            evolution,
         };
         Ok(row_level_sink(
             &self.table,
@@ -435,21 +458,19 @@ impl RowLevelTable for DeltaRowLevel {
                 .into(),
             ),
             // `PreprocessTableMerge.scala:136-162` and delta-spark's `UPDATE` alignment.
-            RowLevelProblem::DuplicateAssignment { columns } if op == RowLevelOperation::Merge => {
-                Some(
-                    DeltaConflictSetColumn {
-                        column_list: format!(
-                            "[{}]",
-                            columns
-                                .iter()
-                                .map(|c| format!("`{}`", c.replace('`', "``")))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                    }
-                    .into(),
-                )
-            }
+            RowLevelProblem::DuplicateAssignment { columns } => Some(
+                DeltaConflictSetColumn {
+                    column_list: format!(
+                        "[{}]",
+                        columns
+                            .iter()
+                            .map(|c| format!("`{}`", c.replace('`', "``")))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                }
+                .into(),
+            ),
             RowLevelProblem::DuplicateInsertColumn => Some(DeltaDuplicateColumnsOnInsert {}.into()),
             RowLevelProblem::WriteFailed { error, overflow } => {
                 Some(task_write_failed(&self.table, error, *overflow))
@@ -572,6 +593,8 @@ pub(crate) struct RowLevelPlan {
     op: RowLevelOperation,
     /// The commit's `commitInfo.userMetadata` ([`USER_METADATA_OPTION`]).
     user_metadata: Option<String>,
+    /// The columns and nested fields a `MERGE` with schema evolution adds.
+    pub(crate) evolution: Option<Arc<super::evolve::Evolution>>,
     /// The touched files' paths, as the log names them.
     touched: HashSet<String>,
     /// A whole-file `DELETE`: every file (`Some(None)`) or the files of the partitions the
@@ -608,6 +631,7 @@ impl RowLevelPlan {
         Self {
             op: RowLevelOperation::Merge,
             user_metadata: None,
+            evolution: None,
             touched: HashSet::new(),
             whole_files: None,
             read_predicate: None,
@@ -736,9 +760,9 @@ pub(crate) async fn stage(
         None => (plan.touched.clone(), HashSet::new()),
     };
     let read_predicate = plan.read_predicate.clone();
-    let footer = dvs
+    let computed_stats = dvs
         .as_ref()
-        .map(|d| d.footer_records.clone())
+        .map(|d| d.computed_stats.clone())
         .unwrap_or_default();
     let (removes, dv_updates, actions, dv_actions, also_read) = engine
         .delta_blocking(move |e| {
@@ -817,7 +841,10 @@ pub(crate) async fn stage(
                 }
                 if dv_keep.iter().any(|k| *k) {
                     dv_out.push(StagedRemoves {
-                        scan_rows: super::dv::with_footer_stats(scan_rows.clone(), &footer)?,
+                        scan_rows: super::dv::with_computed_stats(
+                            scan_rows.clone(),
+                            &computed_stats,
+                        )?,
                         selection: dv_keep,
                     });
                 }
@@ -913,7 +940,14 @@ pub(crate) async fn stage(
             read_set,
             user_metadata: plan.user_metadata.clone(),
             sink: None,
-            actions: crate::commit::actions::TableActions::default(),
+            actions: crate::commit::actions::TableActions {
+                schema_ops: plan
+                    .evolution
+                    .as_ref()
+                    .map(|e| e.ops.clone())
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
         }));
     }
     let mut metrics: Vec<(String, u64)> = Vec::new();

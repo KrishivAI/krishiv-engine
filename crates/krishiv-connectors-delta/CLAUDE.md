@@ -25,6 +25,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/commit/` `commit`: the commit loop over `StagedCommit`
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
 - `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`
+- `src/write/evolve.rs` `Evolution`: the columns and nested fields a write adds, as `SchemaOp`s of its commit
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
@@ -53,35 +54,34 @@ oracle-wide no-`INTERNAL_ERROR`, coordinated-commits and kernel-gap tests (krish
   `spark.databricks.delta.changeDataFeed.timestampOutOfRange.enabled` is not read (off, delta-spark's default); a
   start/end schema mismatch is the kernel's generic error. Instants in error text are shown in the session zone
   (delta-spark prints `java.sql.Timestamp` in the JVM's default zone).
-- The 4.3 `WITH (...)` options on `DELETE`/`UPDATE`/`MERGE`: krishiv-sql does not parse them (Spark 4.2.0 does not
-  either, `OPTIONS.json`); `INSERT .. WITH (..)` and DataFrame options are taken. `INSERT INTO delta.`path`` is not
+- The 4.3 `WITH (...)` options on `DELETE`/`UPDATE`/`MERGE` (Spark 4.2.0 does not parse them, `OPTIONS.json`):
+  krishiv-sql parses them and the session refuses them, `UNSUPPORTED_FEATURE.TABLE_OPERATION`; `INSERT .. WITH (..)` and DataFrame options are taken. `INSERT INTO delta.`path`` is not
   taken (a catalog table is). Delta's read options on a write (`maxFilesPerTrigger` and the like, which delta-spark
   also checks on a write) are not checked.
-- Refused by name (kernel or Krishiv gaps): `overwriteSchema`; a replace of (or into) a table with in-commit timestamps; a replace is not retried after a lost race; write-time type
-  widening and other schema evolution on write (`mergeSchema` with other columns, or a merge that changes the
+- Refused by name (kernel or Krishiv gaps): `overwriteSchema` in `saveAsTable`, with `replaceWhere` or a dynamic overwrite, or on a table with column mapping, change data feed or CHECK constraints (a plain `save` takes it: `NewDeltaTable::overwriting_schema`); a replace of (or into) a table with in-commit timestamps; a replace is not retried after a lost race; write-time type
+  widening (a merge that changes the
   table's types: `DeltaTable::type_widening_enabled` tells a widening table, the type rule is krishiv-session
-  `delta_options::merge_schema_check`; `MERGE` schema evolution);
+  `delta_options::merge_schema_check`);
   legacy writer 3-6 tables (`DELTA_INVALID_PROTOCOL_VERSION`); row tracking, `variantType` and the other refused
   writer features; change files (`UPDATE`, `MERGE` with removes, copy-on-write `DELETE`, `INSERT OVERWRITE`,
   `replaceWhere`, dynamic overwrite on change-data-feed tables); idempotent writes (`txnAppId`/`txnVersion`),
   `dataChange = false`, `replaceOn`/`replaceUsing`; a `replaceWhere` on data columns; timestamp strings against a
   `TIMESTAMP` partition column (the session zone); coordinated commits and catalog-managed tables.
 - Deletion vectors are not run-optimized (larger `sizeInBytes` than delta-spark's; needs `roaring` as a direct
-  dependency through the ADR 0028 checklist); inline DVs have no oracle table.
+  dependency through the ADR 0028 checklist).
 - Delta row-tracking columns: `features::row_tracking_refused` is wired once `MetadataCols` can name them.
 - The pushed predicate prunes files only (not row groups: no `ScanRequest::predicate`).
 - A catalog table whose log schema changed since it was registered is refused by the session (delta-spark reads
   the snapshot's schema on every query).
-- Arrays and maps under column mapping, `NOT NULL` columns (the analyzer makes file columns nullable) and inline DVs
-  have no oracle table.
+- `NOT NULL` columns (the analyzer makes file columns nullable) have no oracle table.
 - Writes: `variantType` stays off the writer allow-list (no Variant round trip yet); a `replaceWhere` on data
-  columns (delta-spark rewrites the matching files' other rows); a `mergeSchema` write that would change the table's schema (refused by name; the kernel cannot); a
+  columns (delta-spark rewrites the matching files' other rows); a
   `krishiv.delta.*` key for the target file size; the CRC after a commit; a `krishiv.delta.checkpointTimeout`
   key (the checkpoint's budget is a constant 600 s, one per table root at a time); `numDeletedRows` of a
   `replaceWhere`; a file's raw stats rows (up to 64, uncut string bounds per column) are outside the
   driver's reservation; NOT NULL fields inside arrays and maps are checked only by Arrow's own validation. A cancelled write's files (during its batches or `finalize`, up to the commit attempt) are
   deleted in the background; from the commit attempt on they stay (the outcome may be a landed commit).
-- DML: `MERGE` schema evolution; deletion vectors are not run-optimized (larger `sizeInBytes` than delta-spark's for
+- DML: deletion vectors are not run-optimized (larger `sizeInBytes` than delta-spark's for
   runs of rows; the kernel's writer); a whole-file `DELETE` is recognised only for conditions
   `filter::partition_predicate` translates; the read set's partition conjuncts likewise (others widen it to the whole
   table).

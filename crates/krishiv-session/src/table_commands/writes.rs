@@ -379,6 +379,16 @@ impl Session {
         let options: Vec<(String, String)> = super::options_of(&c.target_options, original)
             .into_iter()
             .collect();
+        // Of the session's tables only Delta evolves on a write: Spark ignores the clause on a
+        // file table (`Analyzer.ResolveInsertInto` reads it for v2 tables only).
+        #[cfg(feature = "delta")]
+        let options = {
+            let mut options = options;
+            if c.with_schema_evolution && declared.is_none() && is_delta_table(&table) {
+                super::delta_evolution::request(&mut options);
+            }
+            options
+        };
         self.insert_rows(
             &name,
             &table,
@@ -419,6 +429,8 @@ impl Session {
             ..
         } = *target;
         let env = self.query_env();
+        #[cfg(feature = "delta")]
+        let entry = table;
         // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
         // included), not the entry's copy.
         let table = &match target.declared {
@@ -465,15 +477,11 @@ impl Session {
                 )
             })
             .collect();
-        // The query provides every column but the static partition columns.
-        let assigned: CatalogTable = if statics.is_empty() {
-            (**table).clone()
-        } else {
-            let mut t = (**table).clone();
-            t.columns
-                .retain(|c| !statics.iter().any(|(k, _)| *k == c.name));
-            t
-        };
+        #[cfg(feature = "delta")]
+        let evolves = delta
+            && target.declared.is_none()
+            && listed.is_empty()
+            && super::delta_evolution::insert_evolves(target, &env.config);
         // delta-spark's arity check of an insert by position (`DeltaAnalysis`), before Spark's.
         #[cfg(feature = "delta")]
         if delta && listed.is_empty() && !by_name {
@@ -490,14 +498,40 @@ impl Session {
             );
             // Spark adds a static partition's values to the query before delta-spark's check, so
             // they count as data columns (`INSERT-PATH.json` `static_partition_arity*`).
-            if let Some(refusal) = super::delta_writes::delta_insert_arity(
-                &shown,
-                table.columns.len(),
-                output.len() + statics.len(),
-            ) {
+            // A write that evolves the schema appends the columns past the table's.
+            let provided = output.len() + statics.len();
+            if !(evolves && provided > table.columns.len())
+                && let Some(refusal) =
+                    super::delta_writes::delta_insert_arity(&shown, table.columns.len(), provided)
+            {
                 return Err(refusal);
             }
         }
+        #[cfg(feature = "delta")]
+        let evolved =
+            if delta && target.declared.is_none() && listed.is_empty() && (evolves || by_name) {
+                super::delta_evolution::insert_columns(
+                    table,
+                    statics,
+                    by_name,
+                    evolves,
+                    &output,
+                    &name.quoted(),
+                )?
+            } else {
+                None
+            };
+        #[cfg(feature = "delta")]
+        let table = evolved.as_ref().unwrap_or(table);
+        // The query provides every column but the static partition columns.
+        let assigned: CatalogTable = if statics.is_empty() {
+            (**table).clone()
+        } else {
+            let mut t = (**table).clone();
+            t.columns
+                .retain(|c| !statics.iter().any(|(k, _)| *k == c.name));
+            t
+        };
         // Spark's own errors name a Delta table by path as its v2 identifier, the two parts
         // quoted (`INSERT-PATH.json` `arity_column_list`): `delta`.`file:/p`.
         let spark_name = target
@@ -672,6 +706,13 @@ impl Session {
             let written = self
                 .insert_delta(name, table, &df, target, reads_target)
                 .await;
+            // The log has the new columns; the entry of a catalog table follows it.
+            let written = match written {
+                Ok(()) if evolved.is_some() && target.delta_name.is_none() => {
+                    self.follow_logged_columns(entry).await
+                }
+                written => written,
+            };
             self.state.catalog.store.bump();
             self.forget_column_stats(name);
             self.forget_cached(name);

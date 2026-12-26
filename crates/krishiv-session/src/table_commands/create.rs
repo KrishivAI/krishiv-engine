@@ -1257,8 +1257,8 @@ impl Session {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
-                        nested: parts.len() > 1,
                         column: parts.join("."),
+                        parts: parts.iter().map(|p| (*p).to_owned()).collect(),
                         value: if crate::command::is_bare_default(value) {
                             // `SET c = DEFAULT` takes the column's default (a typed NULL when it has
                             // none); a nested field has no default of its own and stays refused.

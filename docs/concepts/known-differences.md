@@ -1147,16 +1147,18 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
 - **Checkpoints.** A checkpoint after a commit is written without the `.crc` file, and a V2
   checkpoint without sidecars; it runs after the statement returns, and a failure is logged,
   never raised.
-- **Refused.** `replaceWhere` on data columns, schema evolution (`mergeSchema`) and `overwriteSchema`
-  on an existing table are refused by
-  name. A `replaceWhere` or `INSERT OVERWRITE` filter must name partition columns by one-part names:
+- **Refused.** `replaceWhere` on data columns is refused by name. So is `overwriteSchema` in
+  `saveAsTable`, together with `replaceWhere` or a dynamic partition overwrite, and on a table with
+  column mapping, change data feed, CHECK constraints or in-commit timestamps; a `save` to the path
+  of any other table takes it. A `replaceWhere` or `INSERT OVERWRITE` filter must name partition columns by one-part names:
   a qualified name (`t.p`) and a struct field (`s.p`, a data column for delta-spark) are refused, and
   so is a string compared with a `TIMESTAMP` partition column, which delta-spark casts in
   `spark.sql.session.timeZone` (Krishiv's filter translation does not know the zone yet).
 - **Write options** (`tests/fixtures/delta-4.4.1/OPTIONS.json`). Values are checked as
   delta-spark checks them (`DELTA_ILLEGAL_OPTION`, `DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS`) and
-  unknown names are accepted, as delta-spark only logs them; `userMetadata` and `mergeSchema`
-  (`canMergeSchema`, the string `"true"`) reach the commit. Refused by name where delta-spark
+  unknown names are accepted, as delta-spark only logs them; `userMetadata`, `mergeSchema`
+  (`canMergeSchema`) and `overwriteSchema` (`canOverwriteSchema`) reach the commit, each value as
+  a string (`"true"`, where delta-spark writes the boolean). Refused by name where delta-spark
   commits: idempotent writes (`txnAppId` + `txnVersion`), `dataChange = false`, `replaceOn`,
   `replaceUsing`, `targetAlias` and `useNullIntolerantEqualityWithDPO = true`
   (`writePartitionColumns` is accepted and has no effect, as in delta-spark). A DataFrame
@@ -1164,9 +1166,11 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
   does, with or without `mergeSchema` (`OPTIONS.json` `merge_schema`): narrower integrals,
   NULL-typed columns and other nested nullability are taken, other types are
   `DELTA_FAILED_TO_MERGE_FIELDS`, and a merge that would change the table's schema is
-  `DELTA_METADATA_MISMATCH` without `mergeSchema`; with it (type widening on a `typeWidening`
-  table, a wider integral, a new nested field) it is refused by name, since the kernel commits no
-  schema change on a write. Type widening follows delta-spark's default
+  `DELTA_METADATA_MISMATCH` without `mergeSchema`; with it (or
+  `spark.databricks.delta.schema.autoMerge.enabled`, `INSERT WITH SCHEMA EVOLUTION`, `MERGE WITH
+  SCHEMA EVOLUTION`) new columns and nested fields are added, and a change of a column's type
+  (type widening on a `typeWidening` table, a wider integral) is refused by name. Type widening
+  follows delta-spark's default
   `spark.databricks.delta.typeWidening.allowAutomaticWidening = same_family_type`; the conf is
   not read. A non-numeric `maxRecordsPerFile` is
   `KRISHIV_INVALID_FORMAT_OPTION_VALUE` where delta-spark raises a classless
@@ -1210,12 +1214,16 @@ They differ in:
   (delta-spark's internal flag admitting `EXISTS` in a `DELETE`) is not read.
 - **Write errors.** An error raised while the rewrite writes its rows is `TASK_WRITE_FAILED` (the
   table's root) caused by the error, as Spark's writer raises it; an overflow of the stored value's
-  cast is `DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`, naming the first assigned column whose new value's
-  type casts to the overflowing type. Krishiv's own refusals, conflicts, internal errors and
-  cancellations stay unwrapped.
+  cast is `DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`, naming the first assigned column (for a nested
+  field, the field) whose new value's type casts to the overflowing type. Krishiv's own refusals,
+  conflicts, internal errors and cancellations stay unwrapped.
 - **Refused.** On a table with the change data feed on, `UPDATE` and a `DELETE` that rewrites rows
   are refused (`UNSUPPORTED_FEATURE.TABLE_OPERATION`) before any file is written: Krishiv writes no
   change data files yet. A `DELETE` of whole partitions commits.
+- **Struct fields.** `UPDATE .. SET s.a = v` rebuilds the struct with the row's other fields, as
+  delta-spark does. Refused by name: `s.a = DEFAULT` and a field of the structs inside an array or
+  a map. Where a struct is `NULL` in the row and has a `NOT NULL` field that is not assigned, the
+  update fails on that field.
 
 `MERGE INTO` a Delta table (copy-on-write; the session's `table_commands/merge.rs`, the connector's
 `src/write/merge.rs`) leaves the rows, the command's four counts, the files removed and the counted
@@ -1248,11 +1256,10 @@ reads the tables back, `merge/krishiv-written/`). It differs in:
   (`UNSUPPORTED_FEATURE.TABLE_OPERATION`) before any file is written; delta-spark commits it with
   change data files. A `MERGE` that only inserts commits, as delta-spark's does (with no change
   data files).
-- **Schema evolution.** Under `spark.databricks.delta.schema.autoMerge.enabled = true` a `MERGE`
-  that would add a column (a `*` clause whose source has a column the target lacks, an
-  assignment to a source column the target lacks) is refused (`KRISHIV_UNSUPPORTED_FEATURE`); other
-  `MERGE`s run, with `*` taking the target columns the source has. `MERGE WITH SCHEMA EVOLUTION`
-  does not parse.
+- **Schema evolution.** `MERGE WITH SCHEMA EVOLUTION`, and any `MERGE` under
+  `spark.databricks.delta.schema.autoMerge.enabled = true`, adds the source's new columns as
+  delta-spark does (`tests/fixtures/delta-4.4.1/SCHEMA-EVOLUTION.json`). A change of a
+  column's type is refused by name, as for the DataFrame writes above.
 - **Refused.** A `MERGE` under `spark.sql.caseSensitive = true`, `SET c = DEFAULT`, a nested
   assignment key (`SET s.f = ..`) and a table whose row-level rule is Spark's own
   `MERGE_CARDINALITY_VIOLATION` (no oracle yet) are refused by name.

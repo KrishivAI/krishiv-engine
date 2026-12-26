@@ -325,6 +325,12 @@
     ],
     "sqlState" : "0AKDC"
   },
+  "DELTA_PARTITION_COLUMN_NOT_FOUND" : {
+    "message" : [
+      "Partition column <columnName> not found in schema [<schemaMap>]"
+    ],
+    "sqlState" : "42703"
+  },
   "DELTA_PATH_EXISTS" : {
     "message" : [
       "Cannot write to already existent path <path> without setting OVERWRITE = 'true'."

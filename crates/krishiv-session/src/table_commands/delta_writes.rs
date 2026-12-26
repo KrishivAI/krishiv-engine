@@ -12,9 +12,9 @@
 //! - `df.write.format("delta").save(path)`: Delta's save modes; `replaceWhere`,
 //!   `partitionOverwriteMode` and `overwriteSchema` as Delta reads them.
 //!
-//! What stays refused, with the class the design names: replacing a table (`REPLACE TABLE`,
-//! RTAS, `createOrReplace`, `overwriteSchema`) as `UNSUPPORTED_FEATURE.TABLE_OPERATION`; MERGE,
-//! UPDATE and DELETE keep their refusals (PR-37b on).
+//! What stays refused, with the class the design names: `saveAsTable` with `overwriteSchema` as
+//! `UNSUPPORTED_FEATURE.TABLE_OPERATION` (the catalog's columns would have to follow), and
+//! `overwriteSchema` with `replaceWhere` or a dynamic overwrite.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -68,13 +68,21 @@ pub(crate) enum DeltaTarget {
         /// A managed catalog table (`operationParameters.isManaged`).
         managed: bool,
     },
+    /// The Delta table `source` reads with the rows' schema and `partition_by`: a `save` in mode
+    /// `overwrite` with `overwriteSchema`. Its properties and comment are kept.
+    OverwriteSchema {
+        source: ReadSource,
+        partition_by: Vec<String>,
+        /// `mergeSchema` is on too.
+        merge_schema: bool,
+    },
 }
 
 /// How a new table replaces the one at its location.
 #[derive(Debug, Clone, Copy)]
-struct Replacing {
-    or_create: bool,
-    managed: bool,
+enum Replacing {
+    Statement { or_create: bool, managed: bool },
+    OverwriteSchema { merge_schema: bool },
 }
 
 /// The read of the Delta table at `path` (already qualified).
@@ -87,7 +95,7 @@ pub(crate) fn delta_source(path: &str) -> ReadSource {
 }
 
 /// `name` as SQL text: a backquoted identifier.
-fn ident(name: &str) -> String {
+pub(super) fn ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
@@ -175,7 +183,7 @@ impl Session {
                 or_create,
                 managed,
             } => {
-                let replacing = Replacing { or_create, managed };
+                let replacing = Replacing::Statement { or_create, managed };
                 Box::pin(self.write_new_delta(
                     df,
                     source,
@@ -184,6 +192,22 @@ impl Session {
                     properties,
                     description,
                     Some(replacing),
+                ))
+                .await?
+            }
+            DeltaTarget::OverwriteSchema {
+                source,
+                partition_by,
+                merge_schema,
+            } => {
+                Box::pin(self.write_new_delta(
+                    df,
+                    source,
+                    None,
+                    partition_by,
+                    BTreeMap::new(),
+                    None,
+                    Some(Replacing::OverwriteSchema { merge_schema }),
                 ))
                 .await?
             }
@@ -220,8 +244,8 @@ impl Session {
         source: ReadSource,
         name: Option<String>,
         partition_by: Vec<String>,
-        properties: BTreeMap<String, String>,
-        description: Option<String>,
+        mut properties: BTreeMap<String, String>,
+        mut description: Option<String>,
         replacing: Option<Replacing>,
     ) -> Result<(Scan, DataFrame, Option<Arc<crate::dataframe::Analysis>>), KrishivError> {
         let a = df.action_analysis().await?;
@@ -240,17 +264,32 @@ impl Session {
             })
             .collect();
         let schema = arrow_schema(&columns)?;
+        // The table replaced is read in the query's own analysis, so a query that reads it
+        // (`AS SELECT .. FROM t`) and the replace see one snapshot.
+        let old = match replacing {
+            Some(r) => Some((a.env.catalog.delta.open(&source, name.clone()).await?, r)),
+            None => None,
+        };
+        if let Some((old, Replacing::OverwriteSchema { .. })) = &old {
+            properties = old.properties();
+            description = old.description();
+        }
         let env = self.query_env();
         let mut new = env
             .catalog
             .delta
-            .new_table(&source, &schema, partition_by, properties, name.clone())?
+            .new_table(&source, &schema, partition_by, properties, name)?
             .with_description(description);
-        if let Some(r) = replacing {
-            // The table replaced is read in the query's own analysis, so a query that
-            // reads it (`AS SELECT .. FROM t`) and the replace see one snapshot.
-            let old = a.env.catalog.delta.open(&source, name).await?;
-            new = new.replacing((*old).clone(), r.or_create, r.managed);
+        if let Some((old, r)) = old {
+            let old = (*old).clone();
+            new = match r {
+                Replacing::Statement { or_create, managed } => {
+                    new.replacing(old, or_create, managed)
+                }
+                Replacing::OverwriteSchema { merge_schema } => {
+                    new.overwriting_schema(old, merge_schema)
+                }
+            };
         }
         let (hidden, entry) = self
             .state
@@ -318,7 +357,7 @@ impl Session {
     /// `path` (created when there is none).
     ///
     /// # Errors
-    /// `INVALID_SAVE_MODE`; the replace refusal for `overwriteSchema`; the oracle's errors for
+    /// `INVALID_SAVE_MODE`; the refusals of an `overwriteSchema`; the oracle's errors for
     /// `errorifexists` on an existing table; the write's errors.
     pub(crate) async fn save_delta(
         &self,
@@ -351,14 +390,10 @@ impl Session {
                 .find(|(key, _)| key.eq_ignore_ascii_case(k))
                 .map(|(_, v)| v.clone())
         };
-        // On a new path delta-spark simply creates the table; only replacing an existing
-        // table's schema is refused.
-        if exists
-            && option("overwriteSchema").is_some_and(|v| v.eq_ignore_ascii_case("true"))
-            && mode == SaveMode::Overwrite
-        {
-            return Err(replace_refused(quoted, "overwriteSchema"));
-        }
+        // On a new path delta-spark simply creates the table, and it reads the option only in
+        // mode `overwrite`.
+        let overwrite_schema = mode == SaveMode::Overwrite
+            && option("overwriteSchema").is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let privileges: &[krishiv_plan::analyzer::Privilege] = if exists {
             &[krishiv_plan::analyzer::Privilege::Modify]
         } else {
@@ -428,6 +463,31 @@ impl Session {
                 }
             },
         };
+        // delta-spark merges the schemas on every `save` into an existing table.
+        let merge =
+            super::delta_evolution::merges_schema(option("mergeSchema").as_deref(), &env.config);
+        if overwrite_schema {
+            let with = match write_mode {
+                WriteMode::OverwriteByFilter(_) => Some("replaceWhere"),
+                WriteMode::OverwriteDynamic => Some("dynamic partition overwrite"),
+                _ => None,
+            };
+            if let Some(with) = with {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!("overwriteSchema with {with} in a Delta write to {quoted}"),
+                }
+                .into());
+            }
+            drop(env);
+            let target = DeltaTarget::OverwriteSchema {
+                source,
+                partition_by: partition_by.to_vec(),
+                merge_schema: merge,
+            };
+            return self
+                .write_delta(df, target, WriteMode::Append, passed, &quoted)
+                .await;
+        }
         let mut request_options = passed;
         if let Some(text) = option("replaceWhere") {
             request_options.insert(PREDICATE_TEXT_OPTION.to_owned(), text);
@@ -451,13 +511,21 @@ impl Session {
                 .into());
             }
         }
-        drop(env);
-        // delta-spark merges the schemas on every `save` into an existing table.
         let widening = opened.as_ref().is_some_and(|t| t.type_widening_enabled());
-        let merge = option("mergeSchema").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        if merge {
+            // The conf alone turns evolution on too: the sink reads only the option.
+            request_options.insert("mergeSchema".to_owned(), "true".to_owned());
+        }
+        let logged = self.logged_columns(&source, None, &env).await?;
+        drop(env);
         let schema = df.schema().await?;
         super::delta_options::merge_schema_check(&columns, &schema, widening, merge, &quoted)?;
-        let aligned = self.delta_by_name(df, &columns, &quoted).await?;
+        let partitions = opened
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.partition_columns());
+        let aligned =
+            super::delta_evolution::aligned(df, &columns, &logged, &partitions, merge, &quoted)
+                .await?;
         if write_reads_target(&aligned, &qualified).await {
             request_options.insert(READS_TARGET_OPTION.to_owned(), "true".to_owned());
         }
@@ -567,6 +635,10 @@ impl Session {
             options.extend(writer_options(
                 plain_options(&read)?.iter().map(|(k, v)| (k, v)),
             ));
+        }
+        if super::delta_evolution::insert_evolves(target, &self.query_env().config) {
+            options.retain(|k, _| !k.eq_ignore_ascii_case("mergeSchema"));
+            options.insert("mergeSchema".to_owned(), "true".to_owned());
         }
         let mode = if !overwrite {
             WriteMode::Append
@@ -796,7 +868,7 @@ async fn write_reads_target(df: &DataFrame, path: &str) -> bool {
     crate::catalog::reads_files_at(a.analyzed.plan.root(), path)
 }
 
-fn columns_differ(quoted: &str) -> KrishivError {
+pub(super) fn columns_differ(quoted: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: format!(
             "a Delta write to {quoted} whose columns differ from the table's (schema evolution \

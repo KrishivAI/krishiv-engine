@@ -13,8 +13,9 @@
 //! - an unknown name is accepted and has no effect: delta-spark only logs it
 //!   (`DeltaOptions.verifyOptions`), and the probe's `unknown_option` commits;
 //! - honoured: `replaceWhere`, `partitionOverwriteMode`, `maxRecordsPerFile`, `userMetadata`
-//!   (`commitInfo.userMetadata`), `mergeSchema` (`canMergeSchema`; other columns stay refused),
-//!   `overwriteSchema` (refused as a replace on an existing table); accepted with no effect on
+//!   (`commitInfo.userMetadata`), `mergeSchema` (`canMergeSchema`: new columns and nested fields are added, see
+//!   `delta_evolution`),
+//!   `overwriteSchema` (of a `save`; refused in `saveAsTable`); accepted with no effect on
 //!   the table's rows or log: `optimizeWrite`, `compression`, `parquet.writer.version`, and
 //!   `writePartitionColumns` (delta-spark keeps only `maxRecordsPerFile`, `compression`,
 //!   `parquet.writer.version` and the output timestamp type of the write options and decides
@@ -131,7 +132,10 @@ pub(crate) fn delta_write_options(
 enum Merged {
     /// The table's type stays: the rows are stored in it.
     Kept,
-    /// delta-spark changes the table's schema; the kernel cannot (refused by name).
+    /// The table's type with nested fields only the written type has added at the end.
+    Added,
+    /// delta-spark changes the type of a column the table has; the kernel cannot (refused by
+    /// name).
     Changed(&'static str),
     /// `DELTA_MERGE_INCOMPATIBLE_*`, which the enclosing column reports as
     /// `DELTA_FAILED_TO_MERGE_FIELDS`.
@@ -147,6 +151,7 @@ fn merge_type(current: &DataType, update: &DataType, widening: bool) -> Merged {
     let both = |a: Merged, b: Merged| match (a, b) {
         (Merged::Incompatible, _) | (_, Merged::Incompatible) => Merged::Incompatible,
         (Merged::Changed(w), _) | (_, Merged::Changed(w)) => Merged::Changed(w),
+        (Merged::Added, _) | (_, Merged::Added) => Merged::Added,
         _ => Merged::Kept,
     };
     match (current, update) {
@@ -169,10 +174,7 @@ fn merge_type(current: &DataType, update: &DataType, widening: bool) -> Merged {
                     .any(|cf| cf.name().eq_ignore_ascii_case(uf.name()))
             });
             if added {
-                out = both(
-                    out,
-                    Merged::Changed("a new nested field (schema evolution)"),
-                );
+                out = both(out, Merged::Added);
             }
             out
         }
@@ -229,9 +231,10 @@ fn widens(from: &DataType, to: &DataType) -> bool {
 /// data's names (the first in table order, `SchemaMergingUtils.scala:206-226`); a merge that
 /// changes the table's schema (type widening, a wider integral) is, without `merge_schema`,
 /// delta-spark's `DELTA_METADATA_MISMATCH` (`ImplicitMetadataOperation.scala:152-165`), and with
-/// it refused by name, since the kernel commits no schema change on a write (design section
-/// 4.1). Columns only one side has are left to the caller. SQL `INSERT`, `insertInto` and
-/// `saveAsTable` append cast to the table's types first and do not call this.
+/// it refused by name when it changes a type (the kernel only adds columns and fields on a
+/// write, design section 4.1). A new nested field passes with it. Columns only one side has are
+/// left to `delta_evolution`. SQL `INSERT`, `insertInto` and `saveAsTable` append cast to the
+/// table's types first and do not call this.
 ///
 /// # Errors
 /// `DELTA_FAILED_TO_MERGE_FIELDS`; `DELTA_METADATA_MISMATCH`; `KRISHIV_UNSUPPORTED_FEATURE`.
@@ -260,11 +263,12 @@ pub(crate) fn merge_schema_check(
                 }
                 .into());
             }
-            Merged::Changed(_) if !merge_schema => {
+            Merged::Added | Merged::Changed(_) if !merge_schema => {
                 // delta-spark raises the parent class bare (`OPTIONS.json` `merge_schema`
                 // `int_into_short_no_merge`).
                 return Err(krishiv_common::error::DeltaMetadataMismatch {}.into());
             }
+            Merged::Added => {}
             Merged::Changed(what) => {
                 return Err(KrishivUnsupportedFeature {
                     feature: format!(
@@ -423,6 +427,24 @@ mod tests {
                 DataType::Array(Arc::new(ArrayType::new(DataType::Short, false))),
                 false,
                 Merged::Kept,
+            ),
+            (
+                st(true, DataType::Integer),
+                DataType::Struct(StructType::new([
+                    StructField::new("A", DataType::Integer, true),
+                    StructField::new("b", DataType::Integer, true),
+                ])),
+                false,
+                Merged::Added,
+            ),
+            (
+                st(true, DataType::Integer),
+                DataType::Struct(StructType::new([
+                    StructField::new("b", DataType::Integer, true),
+                    StructField::new("a", DataType::Long, true),
+                ])),
+                false,
+                Merged::Incompatible,
             ),
         ] {
             assert_eq!(

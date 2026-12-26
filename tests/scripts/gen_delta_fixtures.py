@@ -14,6 +14,7 @@ different shape:
 Run it inside the Spark image (it fetches delta-spark from Maven Central):
 
     docker run --rm --user "$(id -u)" -e HOME=/tmp -v "$OUT:/out" \
+        -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro \
         -v "$PWD/tests/scripts:/scripts:ro" --entrypoint /opt/spark/bin/spark-submit \
         apache/spark:4.2.0 \
         --packages io.delta:delta-spark_2.13:4.4.1 --conf spark.jars.ivy=/tmp/ivy \
@@ -43,6 +44,10 @@ with every commit's deletion vector descriptors and the change-data-feed rows Sp
 ``... /out dvs-no-stats`` writes the same for a table whose files carry no statistics, in
 ``dvs-no-stats/NOSTATS.json``.
 
+``... /out dvs-shapes`` writes the same into ``dvs-shapes/SHAPES.json`` for a table whose log holds
+an inline deletion vector (``inline_vectors``) and for one with arrays, maps and structs under
+column mapping.
+
 ``... /out options`` writes ``OPTIONS.json`` (``write_options``, PR-37e): delta-spark's handling
 of each Delta write option, and Spark 4.2.0's parse of the ``WITH (...)`` statement options.
 
@@ -54,6 +59,9 @@ Delta write options delta-spark reads from the DataFrame writers of a catalog ta
 ``... /out dml-user-metadata`` writes ``DML-USER-METADATA.json`` (``dml_user_metadata``): the
 ``commitInfo.userMetadata`` delta-spark gives ``DELETE``, ``UPDATE`` and ``MERGE`` commits from that
 session conf, and ``insertInto``'s error for a frame with an extra column.
+
+``... /out sat-schema`` writes ``SAT-SCHEMA.json`` (``save_as_table_schema``): ``saveAsTable``
+overwrite with ``overwriteSchema`` on a catalog table.
 
 ``... /out ddl`` writes ``DDL.json`` (``ddl_cases``, DBT-E3): the ``COMMENT``, ``ALTER TABLE ... ADD
 COLUMNS``, ``ALTER COLUMN ... SET | DROP NOT NULL`` and ``COMMENT ON`` statements dbt-spark sends
@@ -74,9 +82,11 @@ is written without rows (``refused_tables``); what it cannot create is recorded 
 ``REFUSED.json`` with the error, never replaced by a hand-written table.
 """
 
+import glob
 import json
 import os
 import shutil
+import struct
 import sys
 from datetime import date, datetime
 from decimal import Decimal
@@ -857,6 +867,67 @@ def run_steps(spark: SparkSession, path: str, steps: list[tuple[str, Any]]) -> l
             record["rows"] = [[typed(r[i]) for i in range(len(r))] for r in df.orderBy("id").collect()]
         out.append(record)
     return out
+
+
+def save_as_table_schema(spark: SparkSession, out: str) -> None:
+    """``SAT-SCHEMA.json``: v1 ``saveAsTable(mode="overwrite")`` with ``overwriteSchema`` on a
+    partitioned catalog table that carries a comment and a property: another schema, another
+    partitioning, none, a missing partition column, ``overwriteSchema=false``, and beside
+    ``mergeSchema``. Each step records the oracle's error or its commit and rows, and then the
+    catalog's columns, partition columns and comment."""
+    path = os.path.join(out, "write-sat-schema")
+    spark.sql(
+        f"CREATE TABLE satschema (id BIGINT, v STRING, p STRING) USING delta PARTITIONED BY (p) "
+        f"LOCATION '{path}' COMMENT 'kept?' TBLPROPERTIES ('user.key' = 'u')"
+    )
+    spark.sql("INSERT INTO satschema VALUES (1, 'a', 'x')")
+
+    def save(query: str, options: dict[str, str], partition_by: tuple[str, ...] = ()):
+        def step(s: SparkSession) -> None:
+            writer = s.sql(query).write.format("delta").mode("overwrite").options(**options)
+            if partition_by:
+                writer = writer.partitionBy(*partition_by)
+            writer.saveAsTable("satschema")
+
+        return step
+
+    ws = {"overwriteSchema": "true"}
+    other = "SELECT CAST(2 AS BIGINT) AS id, 2 AS other, 'y' AS p"
+    cases = [
+        ("same_schema", save("SELECT CAST(2 AS BIGINT) AS id, 'b' AS v, 'y' AS p", ws, ("p",))),
+        ("other_schema", save(other, ws, ("p",))),
+        ("other_partitioning", save("SELECT CAST(3 AS BIGINT) AS id, 'z' AS q", ws, ("q",))),
+        ("no_partition_by_keeps_column", save("SELECT CAST(4 AS BIGINT) AS id, 'w' AS q", ws)),
+        ("no_partition_by_drops_column", save("SELECT CAST(5 AS BIGINT) AS id, 'n' AS r", ws)),
+        ("partition_column_missing", save("SELECT CAST(6 AS BIGINT) AS id", ws, ("p",))),
+        ("false_other_schema", save(other, {"overwriteSchema": "false"})),
+        ("with_merge_schema", save(other, {**ws, "mergeSchema": "true"}, ("p",))),
+    ]
+    steps = []
+    for name, step in cases:
+        record = run_steps(spark, path, [(name, step)])[0]
+        table = spark.catalog.getTable("satschema")
+        record["catalog_columns"] = [
+            [c.name, c.dataType, c.nullable, c.isPartition] for c in spark.catalog.listColumns("satschema")
+        ]
+        record["catalog_comment"] = table.description
+        steps.append(record)
+    spark.sql("DROP TABLE IF EXISTS satschema")
+    shutil.rmtree(path, ignore_errors=True)
+    with open(os.path.join(out, "SAT-SCHEMA.json"), "w") as f:
+        json.dump(
+            {
+                "format_version": FORMAT_VERSION,
+                "generator": "tests/scripts/gen_delta_fixtures.py",
+                "spark": spark.version,
+                "delta_spark": "4.4.1",
+                "save_as_table": steps,
+            },
+            f,
+            indent=1,
+            sort_keys=True,
+        )
+        f.write("\n")
 
 
 def write_modes(spark: SparkSession, out: str) -> None:
@@ -2178,6 +2249,111 @@ DV_NO_STATS_SCENARIOS: list[tuple[str, list[str], list[tuple[str, str, dict]]]] 
 ]
 
 
+#: Tables of other shapes: ``inline``'s vector is put into the log by ``inline_vectors``;
+#: ``nested`` has arrays, maps and structs under column mapping, one column renamed.
+DV_SHAPES_SCENARIOS: list[tuple[str, list[str], list[tuple[str, str, dict]]]] = [
+    (
+        "inline",
+        [
+            f"CREATE TABLE {{t}} ({DML_COLUMNS}) USING delta TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')",
+            f"INSERT INTO {{t}} VALUES {DML_ROWS[0]}",
+            f"INSERT INTO {{t}} VALUES {DML_ROWS[1]}",
+            "DELETE FROM {t} WHERE id = 2",
+        ],
+        [
+            ("delete_more_rows_of_the_file", "DELETE FROM {t} WHERE id = 1", {}),
+            ("delete_the_rest_of_the_file", "DELETE FROM {t} WHERE id <= 3", {}),
+            ("update_rows", "UPDATE {t} SET v = 'u' WHERE id IN (1, 5)", {}),
+            ("merge_delete", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE"), {}),
+            ("merge_update", merge_on(f"({MERGE_FILE_SOURCE}) s", "WHEN MATCHED THEN UPDATE SET v = s.v"), {}),
+        ],
+    ),
+    (
+        "nested",
+        [
+            "CREATE TABLE {t} (id BIGINT, tags ARRAY<STRING>, m MAP<STRING, INT>, "
+            "items ARRAY<STRUCT<k: STRING, q: INT>>, s STRUCT<a: INT, l: ARRAY<INT>>) USING delta "
+            "TBLPROPERTIES ('delta.enableDeletionVectors' = 'true', 'delta.columnMapping.mode' = 'name')",
+            "ALTER TABLE {t} RENAME COLUMN tags TO labels",
+            "INSERT INTO {t} SELECT /*+ COALESCE(1) */ * FROM VALUES "
+            "(1L, array('a', 'b'), map('x', 1), array(named_struct('k', 'p', 'q', 1)), "
+            "named_struct('a', 1, 'l', array(1, 2))), "
+            "(2L, array('b', NULL), map('y', NULL), array(), named_struct('a', NULL, 'l', NULL)), "
+            "(3L, NULL, NULL, NULL, NULL), "
+            "(4L, array(), map(), array(NULL), named_struct('a', 4, 'l', array())), "
+            "(5L, array('e'), map('x', 5), array(named_struct('k', NULL, 'q', 5)), "
+            "named_struct('a', 5, 'l', array(5)))",
+            "DELETE FROM {t} WHERE id = 5",
+        ],
+        [
+            ("delete_rows", "DELETE FROM {t} WHERE id = 1", {}),
+            ("delete_by_element", "DELETE FROM {t} WHERE array_contains(labels, 'b')", {}),
+            ("delete_by_map_value", "DELETE FROM {t} WHERE m['x'] = 1", {}),
+            (
+                "update_nested",
+                "UPDATE {t} SET labels = array('u'), m = map('z', 9), s.a = 7 WHERE id IN (1, 3)",
+                {},
+            ),
+            ("merge_delete", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE"), {}),
+            ("merge_update", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET labels = array(s.v)"), {}),
+        ],
+    ),
+]
+
+
+def z85(data: bytes) -> str:
+    """``data`` in Z85, zero-padded to whole 4-byte groups as delta-spark's ``Base85Codec`` does."""
+    alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+    data += b"\0" * (-len(data) % 4)
+    out = []
+    for (word,) in struct.iter_unpack(">I", data):
+        out += [alphabet[word // 85**i % 85] for i in range(4, -1, -1)]
+    return "".join(out)
+
+
+def inline_vectors(spark: SparkSession, path: str) -> None:
+    """Moves every on-disk deletion vector of the table's log into the log itself (storage type
+    ``i``) and deletes the vector files. delta-spark reads inline vectors but its commands write
+    only on-disk ones, so the log is rewritten here and Spark reads the result."""
+    log = os.path.join(path, "_delta_log")
+    moved = set()
+    for commit in sorted(glob.glob(os.path.join(log, "*.json"))):
+        with open(commit) as f:
+            actions = [json.loads(line) for line in f]
+        changed = False
+        for action in actions:
+            dv = action.get("add", {}).get("deletionVector")
+            if not dv or dv["storageType"] != "u":
+                continue
+            (file,) = glob.glob(os.path.join(path, "**", "deletion_vector_*.bin"), recursive=True)
+            with open(file, "rb") as f:
+                raw = f.read()
+            at = dv.pop("offset")
+            (size,) = struct.unpack_from(">i", raw, at)
+            assert size == dv["sizeInBytes"], (size, dv)
+            dv["storageType"] = "i"
+            dv["pathOrInlineDv"] = z85(raw[at + 4 : at + 4 + size])
+            moved.add(file)
+            changed = True
+        if changed:
+            with open(commit, "w") as f:
+                f.writelines(json.dumps(a, separators=(",", ":")) + "\n" for a in actions)
+            # The version's checksum and Hadoop's side file describe the old bytes.
+            name = os.path.basename(commit)
+            for stale in (name.replace(".json", ".crc"), f".{name}.crc"):
+                if os.path.exists(os.path.join(log, stale)):
+                    os.remove(os.path.join(log, stale))
+    assert moved, "no vector to move"
+    for file in moved:
+        os.remove(file)
+    jvm: Any = spark._jvm
+    jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
+
+
+#: What a scenario changes in its table after the setup statements.
+DV_AFTER_SETUP = {"inline": inline_vectors}
+
+
 def dv_commits(path: str) -> list[dict]:
     """``commits`` with every add's and remove's deletion vector descriptor (``None`` without
     one) and ``dataChange``, and the commit's ``cdc`` action count."""
@@ -2236,7 +2412,8 @@ def dv_cases(
     (``DVS.json``, P3-T021 PR-37d): every step's commits with their deletion vector descriptors
     (``dv_commits``) and, on the change-data-feed table, the change rows Spark derives
     (``change_rows``). ``dvs-no-stats`` writes ``DV_NO_STATS_SCENARIOS`` the same way into
-    ``dvs-no-stats/NOSTATS.json``."""
+    ``dvs-no-stats/NOSTATS.json``, ``dvs-shapes`` ``DV_SHAPES_SCENARIOS`` into
+    ``dvs-shapes/SHAPES.json``."""
     if scenarios is None:
         scenarios = DV_SCENARIOS
     root = os.path.join(out, dirname)
@@ -2252,6 +2429,8 @@ def dv_cases(
         before = os.path.join(root, name, "before")
         for q in setup:
             spark.sql(q.format(t=f"delta.`{before}`")).collect()
+        if name in DV_AFTER_SETUP:
+            DV_AFTER_SETUP[name](spark, before)
         df = spark.read.format("delta").load(before)
         scenario: dict = {
             "setup": [q.replace("{t}", "<t>") for q in setup],
@@ -3482,6 +3661,11 @@ def main(out: str, which: str = "checkpoint", src: str = "") -> None:
         drop_hadoop_crc(out)
         spark.stop()
         return
+    if which == "dvs-shapes":
+        dv_cases(spark, out, "dvs-shapes", "SHAPES.json", DV_SHAPES_SCENARIOS)
+        drop_hadoop_crc(out)
+        spark.stop()
+        return
     if which == "dvs":
         dv_cases(spark, out)
         drop_hadoop_crc(out)
@@ -3502,6 +3686,10 @@ def main(out: str, which: str = "checkpoint", src: str = "") -> None:
         write_modes(spark, out)
         write_feature_tables(spark, out)
         drop_hadoop_crc(out)
+        spark.stop()
+        return
+    if which == "sat-schema":
+        save_as_table_schema(spark, out)
         spark.stop()
         return
     if which == "insert-path":

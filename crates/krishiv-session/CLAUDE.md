@@ -67,6 +67,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/partitions.rs` partitioned and bucketed tables
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
+- `src/table_commands/row_level/nested.rs` struct-field assignments of an `UPDATE` as one assignment per column
+- `src/table_commands/delta_evolution.rs` schema evolution of `INSERT`, DataFrame writes and `MERGE` into Delta tables
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/files.rs` a managed table's directory

@@ -56,6 +56,7 @@
 mod checkpoint;
 pub mod dml;
 pub(crate) mod dv;
+pub(crate) mod evolve;
 pub(crate) mod files;
 pub mod filter;
 pub mod merge;

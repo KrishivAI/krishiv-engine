@@ -199,6 +199,18 @@ fn protocol_of(p: &Value) -> (i64, i64, Vec<String>, Vec<String>) {
         features("writerFeatures"),
     )
 }
+/// The oracle's commit parameters as the kernel writes them: every value a string (a recorded
+/// difference, as for `isDynamicPartitionOverwrite`).
+fn as_strings(v: &Value) -> Value {
+    let Value::Object(m) = v else {
+        return v.clone();
+    };
+    let text = |v: &Value| match v {
+        Value::String(s) => Value::from(s.clone()),
+        other => Value::from(other.to_string()),
+    };
+    Value::Object(m.iter().map(|(k, v)| (k.clone(), text(v))).collect())
+}
 
 fn check_commits(what: &str, got: &[Vec<Value>], want: &[Value]) {
     assert_eq!(got.len(), want.len(), "{what}: commits");
@@ -216,11 +228,13 @@ fn check_commits(what: &str, got: &[Vec<Value>], want: &[Value]) {
             "DROP COLUMNS",
             "CHANGE COLUMN",
             "ADD COLUMNS",
+            "WRITE",
         ]
         .contains(&wi["operation"].as_str().unwrap())
         {
             assert_eq!(
-                gi["operationParameters"], wi["operationParameters"],
+                gi["operationParameters"],
+                as_strings(&wi["operationParameters"]),
                 "{what}: operationParameters"
             );
         }
@@ -327,6 +341,28 @@ fn krishiv_refuses(sql: &str) -> Option<(&'static str, bool)> {
     .then_some((CLASS, false))
 }
 
+/// Runs a step: SQL, or `DF:<mode>:<option>:<select>`, the generator's
+/// `spark.sql(select).write.format("delta").mode(mode).option(option, "true").save(path)`.
+fn step_result(s: &Session, step: &str, path: &str) -> Result<(), KrishivError> {
+    let Some(write) = step.strip_prefix("DF:") else {
+        return run(s, step).map(drop);
+    };
+    let mut parts = write.splitn(3, ':');
+    let (mode, option, select) = (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    );
+    block_on(async {
+        let mut writer = s.sql(select).await?.write().format("delta").mode(mode);
+        if !option.is_empty() {
+            writer = writer.option(option, "true");
+        }
+        writer.save(path).await
+    })
+    .map(drop)
+}
+
 fn replay(only: &[&str]) {
     let oracle = oracle();
     let mut ran = 0;
@@ -357,7 +393,7 @@ fn replay(only: &[&str]) {
             let sql = step["sql"].as_str().unwrap().replace("<path>", &path);
             let what = format!("{name}: {sql}");
             let before = log(&dir).len();
-            let got = run(&s, &sql);
+            let got = step_result(&s, &sql, &path);
             if let Some((class, stop)) = krishiv_refuses(&sql) {
                 let e = got.expect_err(&what);
                 assert_eq!(e.error_class().name(), class, "{what}: {e}");
@@ -398,6 +434,111 @@ fn column_mapping_rename_and_drop_match_delta_spark() {
         "drop_column",
         "drop_every_column",
     ]);
+}
+
+#[test]
+fn schema_evolution_of_appends_matches_delta_spark() {
+    replay(&[
+        "merge_schema_append",
+        "auto_merge_conf",
+        "insert_with_schema_evolution",
+    ]);
+}
+
+#[test]
+fn schema_evolution_of_merge_matches_delta_spark() {
+    replay(&["merge_into_auto_merge"]);
+}
+
+#[test]
+fn overwrite_schema_matches_delta_spark() {
+    replay(&["overwrite_schema", "overwrite_schema_partitioned"]);
+}
+
+/// The commit keeps the table's id, properties and comment; a table whose kept properties the new
+/// schema would have to follow, or an append-only one, is refused and commits nothing.
+#[test]
+fn overwrite_schema_keeps_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let write = |dir: &Path, more: &[(&str, &str)]| {
+        block_on(async {
+            let mut w = s
+                .sql("SELECT 'x' AS other, 2 AS p")
+                .await?
+                .write()
+                .format("delta")
+                .mode("overwrite")
+                .option("overwriteSchema", "true");
+            for (k, v) in more {
+                w = w.option(*k, *v);
+            }
+            w.save(&dir.to_string_lossy()).await
+        })
+    };
+    let create = |name: &str, properties: &str| {
+        let dir = tmp.path().join(name);
+        run(
+            &s,
+            &format!(
+                "CREATE TABLE {name} (id BIGINT, p INT) USING delta PARTITIONED BY (p) \
+                 COMMENT 'kept' LOCATION '{}' TBLPROPERTIES ({properties})",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        run(&s, &format!("INSERT INTO {name} VALUES (1, 1)")).unwrap();
+        dir
+    };
+    let dir = create("k", "'my.key' = 'v'");
+    write(&dir, &[]).unwrap();
+    let commits = log(&dir);
+    let (first, last) = (
+        action(&commits[0], "metaData").unwrap(),
+        action(commits.last().unwrap(), "metaData").unwrap(),
+    );
+    for key in ["id", "description", "createdTime", "configuration"] {
+        assert_eq!(first[key], last[key], "{key}");
+    }
+    assert_eq!(last["configuration"]["my.key"], "v");
+    assert_eq!(last["partitionColumns"], serde_json::json!([]));
+
+    for more in [
+        ("replaceWhere", "p = 1"),
+        ("partitionOverwriteMode", "dynamic"),
+    ] {
+        let dir = create(&format!("w_{}", more.0.to_lowercase()), "'a' = 'b'");
+        let before = log(&dir).len();
+        let e = write(&dir, &[more]).unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+        assert_eq!(log(&dir).len(), before);
+    }
+    for (name, property, class) in [
+        (
+            "ao",
+            "'delta.appendOnly' = 'true'",
+            "DELTA_CANNOT_MODIFY_APPEND_ONLY",
+        ),
+        (
+            "cdf",
+            "'delta.enableChangeDataFeed' = 'true'",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        ),
+        (
+            "cm",
+            "'delta.columnMapping.mode' = 'name'",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        ),
+    ] {
+        let dir = create(name, property);
+        let before = log(&dir).len();
+        let e = write(&dir, &[]).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{name}: {e}");
+        assert_eq!(log(&dir).len(), before, "{name}");
+    }
 }
 
 #[test]
