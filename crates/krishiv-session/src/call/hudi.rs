@@ -135,10 +135,18 @@ impl Session {
         };
         let env = self.query_env();
         let table = env.catalog.hudi().writable(&source).await?;
-        let done = table.compact(&options).await;
-        // Frames read the new files, also when the call failed after its commit.
-        self.refresh_files();
-        let done = done?;
+        let cache = Arc::clone(&self.state.cache);
+        // A task of its own: the commit outlives a cancelled call, and frames must read the new files
+        // whenever it ends, also when it fails after its commit.
+        let done = tokio::spawn(async move {
+            let done = table.compact(&options).await;
+            cache.invalidate_files();
+            done
+        })
+        .await
+        .map_err(|e| {
+            crate::session::internal(format!("the Hudi compaction call stopped: {e}"))
+        })??;
         let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         let columns: [(&str, ArrayRef); 3] = [
             (

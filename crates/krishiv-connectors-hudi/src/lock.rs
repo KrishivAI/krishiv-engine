@@ -12,7 +12,8 @@
 //! two machines are never compared.
 //!
 //! As with every lease, a holder that sleeps longer than the lease and wakes up in its commit is not
-//! stopped; [`TableLock::held`] is asked right before the commit, which leaves the commit itself.
+//! stopped. [`TableLock::held`] renews the lease right before the commit and fails for a holder that was
+//! taken over, which leaves a commit that stalls for longer than the lease.
 //! Other engines do not know this lock.
 
 use std::sync::Arc;
@@ -100,6 +101,7 @@ impl Files {
 pub(crate) struct TableLock {
     files: Files,
     number: u64,
+    writer: String,
     /// Set when the lock was found taken by another writer.
     lost: Arc<AtomicBool>,
     beats: JoinHandle<()>,
@@ -206,6 +208,7 @@ impl TableLock {
         Ok(Some(Self {
             files: files.clone(),
             number,
+            writer: writer.to_owned(),
             lost,
             beats,
             handle,
@@ -213,12 +216,18 @@ impl TableLock {
         }))
     }
 
-    /// Fails when another writer took the lock over.
+    /// Renews the lease, so that what follows starts with all of it, and fails when another writer took
+    /// the lock over.
     pub(crate) async fn held(&self) -> Result<(), KrishivError> {
-        if !self.lost.load(Ordering::Acquire)
-            && self.files.numbers().await?.last() == Some(&self.number)
-        {
-            return Ok(());
+        if !self.lost.load(Ordering::Acquire) {
+            // A waiter counts the lease from the last change it saw. The list comes after the write, to
+            // see a waiter that did not wait for it.
+            self.files
+                .write(self.number, format!("{} held", self.writer))
+                .await?;
+            if self.files.numbers().await?.last() == Some(&self.number) {
+                return Ok(());
+            }
         }
         Err(KrishivConcurrentCommit {
             root: format!("{}/{}", self.files.store, self.files.folder),

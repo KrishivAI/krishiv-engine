@@ -35,6 +35,10 @@ fn cases(prefix: &str) -> Vec<Value> {
 }
 
 /// The rows of the table at `path` as Spark's recorder saves them.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test helper: a bad fixture or cast is a test failure"
+)]
 fn rows(s: &Session, path: &Path, keyed: bool) -> Result<Vec<String>, KrishivError> {
     let mut hidden = vec![
         "_hoodie_commit_time",
@@ -106,6 +110,10 @@ fn delete_is_refused(step: &Value, case: &Value) -> bool {
 
 /// The rows we must have after a MERGE that Hudi 1.2.1 has not built for merge-on-read tables, new values made
 /// from the stored ones: those Spark has in the same case on a copy-on-write table.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test helper: a bad fixture or cast is a test failure"
+)]
 fn only_we_can(name: &str, i: usize, step: &Value) -> Option<Vec<String>> {
     let error = step["error"].as_str()?;
     if !error.contains("cannot be the right-value of the update clause for MOR table") {

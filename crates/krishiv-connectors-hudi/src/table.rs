@@ -242,7 +242,7 @@ impl HudiTable {
                 .map_err(failed)?;
             log_read(&reader, &stored, &schema, meta_fields).map_err(failed)?
         };
-        let hidden = hidden(&logs);
+        let hidden = hidden(&logs, &schema);
         let hidden_fields = hidden.fields(&name)?;
         let format: Arc<dyn FileFormat> = Arc::new(ParquetFormat);
         let format_options = format.options().parse(&BTreeMap::new(), config)?.0;
@@ -334,14 +334,10 @@ impl HudiTable {
             settled: (!inner.settled.is_empty()).then(|| part(settled)),
             versions: part(versions),
             merge: NamedMerge {
-                key: Hidden::key(),
-                sequence: Hidden::SEQUENCE.to_owned(),
-                kind: Hidden::KIND.to_owned(),
-                ordering: inner
-                    .hidden
-                    .ordering
-                    .is_some()
-                    .then(|| Hidden::ORDERING.to_owned()),
+                key: inner.hidden.key(),
+                sequence: inner.hidden.sequence(),
+                kind: inner.hidden.kind(),
+                ordering: inner.hidden.ordering_column(),
             },
             hidden: inner.hidden_fields.clone(),
             agreed: inner
@@ -467,13 +463,12 @@ impl Inner {
 }
 
 /// The columns a version needs next to the table's for `logs`.
-fn hidden(logs: &LogRead) -> Hidden {
-    Hidden {
-        ordering: match logs {
-            LogRead::Merge(Some(ordering)) => Some(ordering.compared.clone()),
-            LogRead::Merge(None) | LogRead::Library => None,
-        },
-    }
+fn hidden(logs: &LogRead, schema: &Schema) -> Hidden {
+    let ordering = match logs {
+        LogRead::Merge(Some(ordering)) => Some(ordering.compared.clone()),
+        LogRead::Merge(None) | LogRead::Library => None,
+    };
+    Hidden::new(ordering, schema)
 }
 
 /// Refuses an incremental read of a window in which a commit completed that is archived now: Spark returns
@@ -684,8 +679,7 @@ fn spark_like(field: &Field) -> ArrowType {
         ArrowType::Struct(fields) if field.metadata().is_empty() => {
             ArrowType::Struct(fields.iter().map(nullable).collect())
         }
-        ArrowType::List(f) => ArrowType::List(nullable(f)),
-        ArrowType::LargeList(f) => ArrowType::List(nullable(f)),
+        ArrowType::List(f) | ArrowType::LargeList(f) => ArrowType::List(nullable(f)),
         ArrowType::Map(entries, sorted) => match entries.data_type() {
             ArrowType::Struct(kv) if kv.len() == 2 => {
                 let key = kv[0].as_ref().clone().with_data_type(spark_like(&kv[0]));

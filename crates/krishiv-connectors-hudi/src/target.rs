@@ -176,7 +176,6 @@ impl HudiWriteOptions {
             (WriteMode::Append, Operation::Upsert) => Change::Upsert,
             (WriteMode::Append, Operation::Insert) => Change::Append,
             (WriteMode::Append, Operation::Delete) => Change::Delete,
-            (WriteMode::Append, Operation::OverwritePartitions) => Change::OverwritePartitions,
             (WriteMode::Append, Operation::Overwrite) => Change::Overwrite { combine: false },
             (WriteMode::Truncate | WriteMode::OverwriteDynamic, Operation::Delete) => {
                 return Err(unsupported(
@@ -186,7 +185,8 @@ impl HudiWriteOptions {
             (WriteMode::Truncate, operation) => Change::Overwrite {
                 combine: operation == Operation::Upsert,
             },
-            (WriteMode::OverwriteDynamic, _) => Change::OverwritePartitions,
+            (WriteMode::Append, Operation::OverwritePartitions)
+            | (WriteMode::OverwriteDynamic, _) => Change::OverwritePartitions,
             (WriteMode::OverwriteByFilter(_), _) => {
                 return Err(unsupported(
                     "overwriting the rows of a Hudi table that match a filter",

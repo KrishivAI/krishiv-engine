@@ -605,13 +605,22 @@ impl Session {
         request.options = options;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
+        // Also on a failed or dropped write: its commit may have happened.
+        let _refresh = RefreshFiles(self);
         let mut stream = Box::pin(self.run(&plan, &a.env)).await?;
         while let Some(batch) = stream.next().await {
             batch?;
         }
-        drop(stream);
-        self.refresh_files();
         Ok(())
+    }
+}
+
+/// Refreshes the session's file reads when dropped.
+struct RefreshFiles<'a>(&'a Session);
+
+impl Drop for RefreshFiles<'_> {
+    fn drop(&mut self) {
+        self.0.refresh_files();
     }
 }
 

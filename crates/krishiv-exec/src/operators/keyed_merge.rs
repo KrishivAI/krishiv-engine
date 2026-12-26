@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering as Atomic};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int8Type;
-use arrow_array::{Array, Int8Array};
+use arrow_array::{Array, Int8Array, RecordBatch};
 use arrow_row::{OwnedRow, Row, Rows};
 use arrow_schema::{DataType, SchemaRef};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
@@ -341,6 +341,16 @@ impl KeyedMerge {
     }
 }
 
+/// What folding `data` holds while it runs.
+fn scratch_bytes(data: &RecordBatch) -> usize {
+    let columns = data.columns().iter().fold(0_usize, |sum, column| {
+        let size = column.to_data().get_slice_memory_size();
+        sum.saturating_add(size.unwrap_or_else(|_| column.get_array_memory_size()))
+    });
+    let row = size_of::<(usize, usize)>() + 2 * size_of::<usize>();
+    columns.saturating_add(data.num_rows().saturating_mul(row))
+}
+
 fn local_of(local: &mut LocalState) -> Result<&mut Local> {
     local
         .downcast_mut::<Local>()
@@ -375,11 +385,21 @@ impl Operator for KeyedMerge {
         if n == 0 {
             return Ok(OperatorOutput::NeedMoreInput(None));
         }
+        // The fold encodes keys and ordering values, at most about the rows' own size, and lists the
+        // rows it keeps.
+        let (have, scratch) = (l.held.size(), scratch_bytes(input.data()));
+        if l.held.try_grow(scratch).is_err() {
+            return Ok(OperatorOutput::NeedMemory { bytes: scratch });
+        }
         let (rows, next) = self.fold(input, &l.carry)?;
         // The winner carried on is paid for before it replaces the one held.
-        let (have, want) = (l.held.size(), next.bytes());
-        if want > have && l.held.try_grow(want - have).is_err() {
-            return Ok(OperatorOutput::NeedMemory { bytes: want - have });
+        let want = next.bytes();
+        let more = want.saturating_sub(l.held.size());
+        if more > 0 && l.held.try_grow(more).is_err() {
+            l.held.shrink(l.held.size().saturating_sub(have));
+            return Ok(OperatorOutput::NeedMemory {
+                bytes: scratch.saturating_add(more),
+            });
         }
         let out = if rows.is_empty() {
             None

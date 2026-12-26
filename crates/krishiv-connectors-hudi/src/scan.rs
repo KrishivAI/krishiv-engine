@@ -61,37 +61,83 @@ const LIBRARY_EXPANSION: usize = 8;
 pub(crate) struct Hidden {
     /// The type ordering values compare as, for a merge by event time.
     pub(crate) ordering: Option<DataType>,
+    /// Ends every hidden name, so that none of them is a column of the table.
+    suffix: String,
 }
 
 impl Hidden {
     const SLICE: &str = "_krishiv_hudi_slice";
     const KEY: &str = "_krishiv_hudi_key";
     const POSITION: &str = "_krishiv_hudi_position";
-    pub(crate) const SEQUENCE: &str = "_krishiv_hudi_sequence";
-    pub(crate) const KIND: &str = "_krishiv_hudi_kind";
-    pub(crate) const ORDERING: &str = "_krishiv_hudi_ordering";
+    const SEQUENCE: &str = "_krishiv_hudi_sequence";
+    const KIND: &str = "_krishiv_hudi_kind";
+    const ORDERING: &str = "_krishiv_hudi_ordering";
+
+    /// The hidden columns of a table whose columns are `taken`: their names end in the first number with
+    /// which no column of the table has one, ignoring case as Spark's resolution does.
+    pub(crate) fn new(ordering: Option<DataType>, taken: &Schema) -> Self {
+        let names = [
+            Self::SLICE,
+            Self::KEY,
+            Self::POSITION,
+            Self::SEQUENCE,
+            Self::KIND,
+            Self::ORDERING,
+        ];
+        let used = |suffix: &str| {
+            taken.fields().iter().any(|f| {
+                names
+                    .iter()
+                    .any(|n| f.name().eq_ignore_ascii_case(&format!("{n}{suffix}")))
+            })
+        };
+        let mut suffix = String::new();
+        let mut n = 0u32;
+        while used(&suffix) {
+            n += 1;
+            suffix = format!("_{n}");
+        }
+        Self { ordering, suffix }
+    }
+
+    fn named(&self, name: &str) -> String {
+        format!("{name}{}", self.suffix)
+    }
 
     /// What makes two rows versions of one row: the slice, then the key or the position (the other is NULL).
-    pub(crate) fn key() -> Vec<String> {
+    pub(crate) fn key(&self) -> Vec<String> {
         [Self::SLICE, Self::KEY, Self::POSITION]
-            .map(str::to_owned)
+            .map(|n| self.named(n))
             .into()
+    }
+
+    pub(crate) fn sequence(&self) -> String {
+        self.named(Self::SEQUENCE)
+    }
+
+    pub(crate) fn kind(&self) -> String {
+        self.named(Self::KIND)
+    }
+
+    /// The column of the ordering values; `None` without one.
+    pub(crate) fn ordering_column(&self) -> Option<String> {
+        self.ordering.as_ref().map(|_| self.named(Self::ORDERING))
     }
 
     pub(crate) fn arrow(&self) -> Vec<FieldRef> {
         let mut fields = vec![
-            Field::new(Self::SLICE, DataType::Int32, false),
-            Field::new(Self::KEY, DataType::Utf8View, true),
-            Field::new(Self::POSITION, DataType::Int64, true),
-            Field::new(Self::SEQUENCE, DataType::Int64, false),
-            Field::new(Self::KIND, DataType::Int8, false),
+            Field::new(self.named(Self::SLICE), DataType::Int32, false),
+            Field::new(self.named(Self::KEY), DataType::Utf8View, true),
+            Field::new(self.named(Self::POSITION), DataType::Int64, true),
+            Field::new(self.named(Self::SEQUENCE), DataType::Int64, false),
+            Field::new(self.named(Self::KIND), DataType::Int8, false),
         ];
         if let Some(t) = &self.ordering {
             let t = match t {
                 DataType::Utf8 => DataType::Utf8View,
                 other => other.clone(),
             };
-            fields.push(Field::new(Self::ORDERING, t, true));
+            fields.push(Field::new(self.named(Self::ORDERING), t, true));
         }
         fields.into_iter().map(Arc::new).collect()
     }
@@ -755,6 +801,7 @@ fn no_value_is_zero(
     Ok(Arc::new(filled))
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "used with map_err")]
 fn arrow(error: arrow_schema::ArrowError) -> KrishivError {
     internal(format!("a Hudi scan batch: {error}"))
 }

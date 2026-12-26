@@ -55,12 +55,16 @@ fn read(
 ) -> Result<Vec<String>, KrishivError> {
     let mut reader = s.read().format("hudi");
     for (k, v) in options {
-        reader = reader.option(*k, *v);
+        reader = reader.option(k, v);
     }
     rows(&reader.load([path.to_string_lossy()]), columns)
 }
 
 /// The rows of `df`, as [`read`] gives them.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test helper: a failed cast is a test failure"
+)]
 fn rows(df: &DataFrame, columns: Option<&str>) -> Result<Vec<String>, KrishivError> {
     let row = match columns {
         None => "to_json(struct(*))".to_owned(),

@@ -182,7 +182,7 @@ impl Job {
     /// The whole write, under the table's lock.
     async fn commit(&self, batches: Vec<RecordBatch>) -> Result<(), KrishivError> {
         let lock = self.lock().await?;
-        let done = self.locked(&lock, batches).await;
+        let done = Box::pin(self.locked(&lock, batches)).await;
         // The commit counts, not whether the next writer has to wait for the lease.
         let _ = lock.release().await;
         done
@@ -247,8 +247,8 @@ impl Job {
                 return Ok(());
             }
             Change::Append => table.append(rows).await,
-            Change::Upsert => table.upsert(rows).await,
-            Change::Delete => table.delete_records(rows).await,
+            Change::Upsert => Box::pin(table.upsert(rows)).await,
+            Change::Delete => Box::pin(table.delete_records(rows)).await,
             Change::Overwrite { combine: true } if !empty => match table.combined(&rows) {
                 Ok(rows) => table.overwrite([rows]).await,
                 Err(e) => Err(e),
@@ -262,9 +262,7 @@ impl Job {
             }
             Change::OverwritePartitions => table.dynamic_partition_overwrite(rows).await,
             Change::RowLevel { instant } => {
-                return self
-                    .change_rows(&mut table, instant.as_deref(), &rows)
-                    .await;
+                return Box::pin(self.change_rows(&mut table, instant.as_deref(), &rows)).await;
             }
         };
         written.map(drop).map_err(|e| self.error(&e))
@@ -338,14 +336,14 @@ impl Job {
             if deleted.is_empty() {
                 return Ok(());
             }
-            table.delete_keys(deleted).await
+            Box::pin(table.delete_keys(deleted)).await
         } else {
             let options = UpsertOptions {
                 deletes: deleted,
                 record_keys,
                 ..UpsertOptions::default()
             };
-            table.upsert_with(written, options).await
+            Box::pin(table.upsert_with(written, options)).await
         };
         written.map(drop).map_err(|e| self.error(&e))
     }
@@ -416,7 +414,7 @@ impl Sink for HudiWrite {
             self.job
                 .handle
                 .spawn(async move {
-                    let done = job.commit(batches).await;
+                    let done = Box::pin(job.commit(batches)).await;
                     drop(memory);
                     done
                 })
