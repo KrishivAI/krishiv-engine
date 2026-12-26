@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The session's calls on its relation cache: clear, uncache, refresh, and
-//! the bytes it holds.
+//! Session methods that drop entries of the relation cache, and the bytes it holds.
 
 use super::Session;
 

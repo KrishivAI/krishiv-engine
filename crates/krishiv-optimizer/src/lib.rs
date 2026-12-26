@@ -70,6 +70,7 @@ mod collation_keys;
 mod constraints;
 mod cse;
 mod dag;
+mod dependent_keys;
 mod derived_keys;
 mod dpp;
 mod eager;
@@ -124,6 +125,7 @@ use krishiv_udf_sdk::UdfLibrary;
 
 pub use cartesian::check_cartesian_products;
 pub use collation_keys::key_if_collated as collation_key;
+pub use dependent_keys::dependent_group_keys;
 pub use dpp::{has_selective_predicate, is_likely_selective};
 pub use expr::AddrHasher;
 pub use group_code::{could_code_group_keys, is_group_code_dictionary};
