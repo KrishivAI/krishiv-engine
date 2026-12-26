@@ -419,7 +419,7 @@ impl Stored {
             .map(|(record, _)| record.context.epoch)
             .filter(|epoch| durable.is_none_or(|d| *epoch > d));
         let first = epochs.next()?;
-        Some((first, epochs.last().unwrap_or(first)))
+        Some((first, epochs.next_back().unwrap_or(first)))
     }
 
     fn newest(&self) -> Option<&EpochRecord> {
