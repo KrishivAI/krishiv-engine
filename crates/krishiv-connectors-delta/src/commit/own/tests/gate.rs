@@ -4,11 +4,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use delta_kernel::SnapshotRef;
 use delta_kernel::schema::{ArrayType, DataType, StructField, StructType};
+use delta_kernel::table_features::ColumnMappingMode;
 use serde_json::{Value, json};
 
 use super::{Capture, Env, prepared, staged};
-use crate::commit::own::{check_writable, in_use, kernel_refuses};
+use crate::commit::own::{check_writable, in_use, kernel_refuses, plannable};
 use crate::commit::run::transaction;
 use crate::features::ReadProtocol;
 
@@ -180,6 +182,13 @@ fn in_use_reads_the_configuration_and_nested_columns() {
     assert_eq!(in_use(&none, &schema(variant)), set(&["variantType"]));
 }
 
+/// Commits `protocol` alone to the table of `env`.
+fn put_protocol(env: &Env, protocol: &Value) {
+    let version = env.snapshot().version() + 1;
+    let next = env.log.join(format!("{version:020}.json"));
+    std::fs::write(next, format!("{}\n", json!({"protocol": protocol}))).unwrap();
+}
+
 /// `kernel_refuses` is a copy of the kernel's rule: a kernel that changes it fails here.
 #[test]
 fn the_kernel_refuses_the_protocols_the_gate_says() {
@@ -193,18 +202,35 @@ fn the_kernel_refuses_the_protocols_the_gate_says() {
     let mut refused = 0;
     for protocol in &protocols {
         let env = Env::of("partitioned");
-        let version = usize::try_from(env.snapshot().version()).unwrap() + 1;
-        let next = env.log.join(format!("{version:020}.json"));
-        std::fs::write(next, format!("{}\n", json!({"protocol": protocol}))).unwrap();
+        put_protocol(&env, protocol);
         let snapshot = env.snapshot();
         let writer = i32::try_from(protocol["minWriterVersion"].as_i64().unwrap()).unwrap();
         let read = ReadProtocol::of(&snapshot);
         let used = in_use(&read.configuration, &snapshot.schema());
         check_writable("t", &read, writer, &used).unwrap();
+        let plan = plannable("t", &snapshot).unwrap();
+        assert_eq!(plan.version(), snapshot.version());
+        assert_eq!(plan.schema(), snapshot.schema());
+        assert_eq!(
+            plan.table_configuration().metadata(),
+            snapshot.table_configuration().metadata()
+        );
+        // A table the kernel takes is planned as it is.
+        assert_eq!(
+            std::sync::Arc::ptr_eq(&plan, &snapshot),
+            !kernel_refuses(&read, writer)
+        );
+        env.on_pool(move |e| {
+            let p = prepared(&plan, staged());
+            let capture = Box::new(Capture(std::sync::Arc::default()));
+            let txn = transaction(e, plan, &p, capture).unwrap();
+            txn.write_state().unwrap();
+            txn.stats_schema().unwrap();
+        });
         let kernel = env.on_pool(move |e| {
             let p = prepared(&snapshot, staged());
             let capture = Box::new(Capture(std::sync::Arc::default()));
-            let built = transaction(e, snapshot, &p, Some(capture));
+            let built = transaction(e, snapshot, &p, capture);
             built.err().map(|e| e.to_string())
         });
         assert_eq!(
@@ -216,4 +242,29 @@ fn the_kernel_refuses_the_protocols_the_gate_says() {
     }
     // Writer 3 to 6, and the tables upgraded from them.
     assert_eq!(refused, 8);
+}
+
+/// Column mapping survives the planning protocol at reader version 2, where no reader feature
+/// says it: the files of a mapped legacy table must carry its physical names.
+#[test]
+fn a_mapped_legacy_table_is_planned_with_its_mapping() {
+    let env = Env::of("column-mapping-name");
+    put_protocol(&env, &json!({"minReaderVersion": 2, "minWriterVersion": 5}));
+    let snapshot = env.snapshot();
+    let mode = |s: &SnapshotRef| s.table_configuration().column_mapping_mode();
+    assert_eq!(mode(&snapshot), ColumnMappingMode::Name);
+    let plan = plannable("t", &snapshot).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&plan, &snapshot));
+    assert_eq!(mode(&plan), ColumnMappingMode::Name);
+}
+
+/// A table that uses a gated feature is not planned: the features left would hide it.
+#[test]
+fn a_table_that_uses_a_gated_feature_is_not_planned() {
+    let env = Env::of("partitioned").with_properties(
+        &[("delta.constraints.positive", "id > 0")],
+        &["checkConstraints"],
+    );
+    let error = plannable("t", &env.snapshot()).unwrap_err().to_string();
+    assert_names(&error, "checkConstraints");
 }

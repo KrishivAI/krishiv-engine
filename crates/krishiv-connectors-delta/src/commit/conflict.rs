@@ -300,7 +300,7 @@ impl Checker {
             &WriteProtocol {
                 read: winner_read,
                 min_writer_version: i32::try_from(p.min_writer_version).unwrap_or(i32::MAX),
-                invariants_in_use: txn.read_protocol.invariants_in_use,
+                used: txn.read_protocol.used.clone(),
             },
         )?;
         if txn.changes_protocol || self.drops_features(p) {
