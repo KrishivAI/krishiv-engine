@@ -273,6 +273,7 @@ impl CheckpointWriter for Io {
             ordinal: 0,
             lineage_version: LINEAGE_VERSION,
             descriptor: operator(self.kind),
+            ttl: None,
         };
         Ok(Manifest {
             query_id: QUERY,
