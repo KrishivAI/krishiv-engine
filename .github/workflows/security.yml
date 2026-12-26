@@ -78,6 +78,9 @@ jobs:
           # Python-2.0; greenlet MIT AND PSF-2.0; regex Apache-2.0 AND CNRI-Python;
           # email-validator Unlicense; libcst Apache-2.0 AND MIT AND Python-2.0; wirerope
           # BSD-2-Clause AND BSD-2-Clause-Views. Per package: allow-licenses is unchanged.
+          # golang.org/x/exp, x/net, x/sys (tests/connect-clients/go/go.mod, test only):
+          # GitHub reports BSD-3-Clause AND LicenseRef-scancode-google-patent-license-golang
+          # (the Go patent grant). Per package: allow-licenses is unchanged.
           allow-dependencies-licenses: >-
             pkg:pypi/cffi,
             pkg:pypi/defusedxml,
@@ -101,7 +104,10 @@ jobs:
             pkg:cargo/webpki-root-certs,
             pkg:cargo/libbz2-rs-sys,
             pkg:cargo/brotli-decompressor,
-            pkg:githubactions/Swatinem/rust-cache
+            pkg:githubactions/Swatinem/rust-cache,
+            pkg:golang/golang.org/x/exp,
+            pkg:golang/golang.org/x/net,
+            pkg:golang/golang.org/x/sys
 
   # Pull requests: read-only, fails on any finding.
   zizmor:

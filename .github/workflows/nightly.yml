@@ -139,14 +139,16 @@ jobs:
         if: always()
         # No log means an earlier step failed before nextest ran; that failure is the job's.
         run: if [ -f "$RUNNER_TEMP/nextest.log" ]; then cargo xtask quarantine --flaky "$RUNNER_TEMP/nextest.log"; fi
+      # The ADBC and Superset runs are uv scripts (drivers from PyPI).
+      - uses: $/.github/actions/setup-uv
       # Needs Java 21 or Docker and the network (the driver jar), so it is ignored in the
       # workspace run above (P3-T101 note §17). The Java toolcache is removed above; the
-      # script falls back to Docker. jdbc_flight_sql_tpch_all also needs tpchgen-cli, which the runner lacks (run
-      # 45574109863 failed there with "tpchgen-cli runs"), so it stays a manual run.
-      - name: Flight SQL JDBC end to end
+      # script falls back to Docker. The two `_tpch_all` tests also need tpchgen-cli, which the runner lacks (run
+      # 45574109863 failed there with "tpchgen-cli runs"), so they stay manual runs.
+      - name: Flight SQL drivers end to end (JDBC, ADBC, Superset)
         run: >-
           cargo nextest run -p krishiv-cli --features flight-sql --locked --test flight_sql
-          --run-ignored only -E 'test(jdbc) and not test(jdbc_flight_sql_tpch_all)'
+          --run-ignored only -E '(test(jdbc) or test(adbc) or test(superset)) and not test(_tpch_all)'
       - name: doctests (all features)
         run: cargo test --workspace --doc --all-features --locked
       - name: docs (all features)
@@ -392,14 +394,22 @@ jobs:
           uv venv --python 3.11 "$RUNNER_TEMP/venv"
           # Interop versions are pinned in python/ci-interop-constraints.txt.
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" "maturin>=1.9.4,<2" pytest \
-            pyarrow polars duckdb pandas numpy \
+            pyarrow polars duckdb pandas numpy adbc-driver-flightsql \
             --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt"
           # Exports RUSTFLAGS, LLVM_PROFILE_FILE and the instrumented target dir.
           # shellcheck source=/dev/null
           source <(cargo llvm-cov show-env --sh)
           # shellcheck source=/dev/null
           source "$RUNNER_TEMP/venv/bin/activate"
+          # The DB-API server tests (python/tests/test_dbapi_remote.py) are skipped without a binary.
+          cargo build -p krishiv-cli --features flight-sql --locked
+          KRISHIV_BIN="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/krishiv"
+          export KRISHIV_BIN
           (cd python && maturin develop && pytest tests -q)
+          # The SQLAlchemy dialect, embedded and against the server binary above.
+          uv pip install "sqlalchemy>=2.0.57,<2.2"
+          uv pip install --no-deps ./integrations/krishiv-sqlalchemy
+          (cd integrations/krishiv-sqlalchemy && pytest tests -q -p no:cacheprovider)
           mkdir -p target/coverage
           cargo llvm-cov report --lcov --output-path target/coverage/python-lcov.info
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -773,6 +783,38 @@ jobs:
       - name: Golden ratchet per Spark version
         run: "cargo test -p krishiv-testkit --release --locked --test golden_profiles -- --ignored"
 
+  # The recorded Spark function values (tests/fixtures/spark-<version>/function-matrix), replayed under each
+  # version's profile against tests/parity/function-matrix/<version>.json (audit SC-07).
+  function-matrix-replay:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (sccache)
+        uses: $/.github/actions/install-tool
+        with:
+          tool: sccache@0.18.0
+      - name: Function values per Spark version
+        run: "cargo test -p krishiv-testkit --release --locked --test fn_matrix_replay -- --ignored"
+        env:
+          KRISHIV_FN_REPLAY_OUT: ${{ runner.temp }}/fn-replay
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: function-matrix-replay
+          path: ${{ runner.temp }}/fn-replay
+          retention-days: 30
+
   # Apache's Rust Spark Connect client against `krishiv server` (P3-T089, PR-40). A standalone crate
   # with its own lockfile (tests/rust-client): the client pulls an Arrow major the workspace does not.
   rust-client:
@@ -1139,7 +1181,7 @@ jobs:
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1157,7 +1199,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, all-features, all-features-clippy, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
