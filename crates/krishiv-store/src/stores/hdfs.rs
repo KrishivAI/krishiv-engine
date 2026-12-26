@@ -195,9 +195,7 @@ fn kerberos_login(
     };
     // Exact names from here on, as the client reads them: another spelling must not count as set.
     // Without a pattern the client takes only the principal that is configured, and else refuses.
-    settings
-        .entry(NAMENODE_PATTERN.to_owned())
-        .or_insert_with(String::new);
+    settings.entry(NAMENODE_PATTERN.to_owned()).or_default();
     settings
         .entry(FALLBACK.to_owned())
         .or_insert_with(|| "false".to_owned());

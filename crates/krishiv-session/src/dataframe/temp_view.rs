@@ -168,8 +168,10 @@ impl DataFrame {
         // find a file table by its bare name, and a global view is read as `global_temp.v`,
         // so it keeps the analyzed plan like any other view (QA2-8). Nor is a persisted read: its
         // view keeps the frame's plan, so its reads match the cache entry, as Spark's view over a
-        // persisted frame reads the cached data.
+        // persisted frame reads the cached data. A LeRobot read is no file table either
+        // (no file format is named `lerobot`): its view keeps the expanded plan.
         if !global
+            && !crate::lerobot::holds_lerobot(&self.plan)
             && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
             && !self.persisted(&analysis.analyzed).await
         {
