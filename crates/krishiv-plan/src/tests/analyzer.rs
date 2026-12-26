@@ -81,7 +81,7 @@ fn class(r: &Result<AnalyzedPlan, AnalysisError>) -> &'static str {
 }
 
 /// Ids of every resolved input column under `e`, in walk order.
-fn resolved_ids(e: &Arc<Expr>) -> Vec<crate::AttrId> {
+pub(super) fn resolved_ids(e: &Arc<Expr>) -> Vec<crate::AttrId> {
     let mut ids = Vec::new();
     let _ = visit_distinct(Node::Expr(e), |n| {
         if let Node::Expr(x) = n

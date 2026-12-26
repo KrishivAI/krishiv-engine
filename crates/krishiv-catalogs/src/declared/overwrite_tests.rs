@@ -253,3 +253,41 @@ fn every_spark_version_overwrites_the_same() {
         assert_eq!(answers(older), newest);
     }
 }
+
+/// A static partition value is rendered into a condition and parsed again: values that differ only
+/// in their number of backslashes keep naming their own partition, under both parser settings.
+#[test]
+fn a_backslash_in_a_static_partition_value_names_that_partition_only() {
+    // With escapes on, `\\` in a literal is one backslash; with them off, a literal is read as
+    // written. The values are the same two: one backslash and two.
+    for (escaped, one, two) in [
+        ("false", r"'a\\b'", r"'a\\\\b'"),
+        ("true", r"'a\b'", r"'a\\b'"),
+    ] {
+        for (target, expected) in [
+            (one, [(2, r"a\\b/2"), (9, r"a\b/9")]),
+            (two, [(1, r"a\b/1"), (9, r"a\\b/9")]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let table = empty_table(dir.path(), "one");
+            let (server, _lake) = catalog(&table, &[]);
+            let s = writable(&server);
+            s.conf()
+                .set("spark.sql.parser.escapedStringLiterals", escaped)
+                .unwrap();
+            run(
+                &s,
+                &format!("INSERT INTO lake.db.t VALUES (1L,{one},1),(2L,{two},2)"),
+            )
+            .unwrap();
+            run(
+                &s,
+                &format!("INSERT OVERWRITE lake.db.t PARTITION (p = {target}) SELECT 9L, 9"),
+            )
+            .unwrap();
+            let left = rows(&s, "SELECT id, concat(p, '/', q) FROM lake.db.t");
+            let expected = expected.map(|(id, row)| (id, row.to_owned()));
+            assert_eq!(left, expected, "escapedStringLiterals={escaped} {target}");
+        }
+    }
+}

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivTimeTravelNotFound};
 use krishiv_types::DataType;
 
-use super::analyzer::run;
+use super::analyzer::{resolved_ids, run};
 use super::dsl::{add, c, date, f, int, s};
 use crate::analyzer::testing::context;
 use crate::analyzer::{
@@ -271,7 +271,22 @@ fn a_selector_in_the_name_qualifies_the_columns() {
         };
         let scanned = select(name, travel.clone(), "a").map(attribute);
         assert!(scanned.is_ok(), "{name:?}: {scanned:?}");
-        assert_eq!(select(name, travel, column).map(attribute), scanned);
+        let qualified = select(name, travel, column);
+        assert_eq!(qualified.clone().map(attribute), scanned);
+        // And it is bound to that scan's attribute, not to another one that looks the same.
+        let plan = qualified.expect("resolved");
+        let PlanNode::Project { input, exprs } = &plan.plan.root().node else {
+            panic!("{name:?}: {:?}", plan.plan.root().node);
+        };
+        let mut node = &input.node;
+        while let PlanNode::SubqueryAlias { input, .. } = node {
+            node = &input.node;
+        }
+        let PlanNode::Scan(scan) = node else {
+            panic!("{name:?}: {node:?}");
+        };
+        let a = scan.output.iter().find(|o| &*o.name == "a").expect("a");
+        assert_eq!(resolved_ids(&exprs[0]), vec![a.id], "{name:?}");
     }
     assert_eq!(select(&real, None, "t.a").err(), Some(unresolved));
     let class = select(&["t"], version("b"), "branch_b.a").err();
