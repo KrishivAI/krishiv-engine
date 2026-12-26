@@ -96,6 +96,19 @@ pub enum CleanSource {
 /// The time now, in milliseconds since the epoch.
 pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// The cleaner while one commit works with it. Dropping returns it to its slot, also when the
+/// commit future is cancelled.
+struct TakenCleaner<'a> {
+    slot: &'a Mutex<Option<Cleaner>>,
+    cleaner: Option<Cleaner>,
+}
+
+impl Drop for TakenCleaner<'_> {
+    fn drop(&mut self) {
+        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = self.cleaner.take();
+    }
+}
+
 /// The file source's options, parsed with Spark's rules and messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileSourceOptions {
@@ -657,19 +670,24 @@ impl FileSource {
         let Ok(n) = u64::try_from(newest) else {
             return Ok(());
         };
-        let mut cleaner = self
+        let taken = self
             .lock_cleaner()
             .take()
             .ok_or_else(|| internal("the file source's cleaner is not open, or already runs"))?;
+        let mut taken = TakenCleaner {
+            slot: &self.cleaner,
+            cleaner: Some(taken),
+        };
         let files = |entry: u64| {
             let log = self.lock();
             let entry = i64::try_from(entry).ok();
             let files = entry.and_then(|i| log.read_files(i)).unwrap_or_default();
             files.to_vec()
         };
-        let outcome = cleaner.committed(n, (self.clock)(), files).await;
-        *self.lock_cleaner() = Some(cleaner);
-        outcome
+        let Some(cleaner) = taken.cleaner.as_mut() else {
+            return Err(internal("the file source's cleaner is missing"));
+        };
+        cleaner.committed(n, (self.clock)(), files).await
     }
 
     async fn clean(&self, newest_committed: i64) -> Result<()> {

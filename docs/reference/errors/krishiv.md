@@ -1089,7 +1089,7 @@ The streaming query refused to start: its last <count> starts died without a che
 SQLSTATE `55000`.
 
 ~~~text
-Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With cloudFiles.schemaEvolutionMode failOnNewColumns the query fails until the schema includes them or the files are removed.
+Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With "cloudFiles.schemaEvolutionMode" failOnNewColumns the query fails until the schema includes them or the files are removed.
 ~~~
 
 ## KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE
@@ -1097,7 +1097,7 @@ Batch <batch> of streaming source <sourceId> has columns its schema does not hav
 SQLSTATE `55000`.
 
 ~~~text
-Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own cloudFiles.schemaLocation; a query with a new checkpoint needs a new one too.
+Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
 ~~~
 
 ## KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED

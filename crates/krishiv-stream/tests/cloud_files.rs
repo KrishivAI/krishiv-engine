@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -64,7 +64,7 @@ fn parse(pairs: &[(&str, &str)]) -> ExecResult<CloudFilesOptions> {
 
 /// The files of the input directory.
 #[derive(Debug, Default)]
-struct Dir(Mutex<Vec<FileEntry>>);
+struct Dir(Mutex<Vec<FileEntry>>, AtomicBool);
 
 impl Dir {
     fn put(&self, name: &str, size: u64, modified_ms: i64) {
@@ -90,6 +90,9 @@ impl FileStore for Dir {
         ready(Ok(self.0.lock().ok().and_then(|f| found(&f)))).boxed()
     }
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<()>> {
+        if self.1.swap(false, Ordering::Relaxed) {
+            return futures::future::pending().boxed();
+        }
         if let Ok(mut files) = self.0.lock() {
             files.retain(|e| e.path != path);
         }
@@ -606,6 +609,25 @@ fn files_to_read_again_after_a_fall_back_are_kept() -> TestResult {
     let source = start_at(&dir, &root, "in", &pairs, 0, &clock)?;
     now(source.committed(&at0))?;
     assert_eq!(paths(&dir), ["in/b", "in/c"]);
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_commit_leaves_the_cleaner_for_the_next_one() -> TestResult {
+    let (dir, clock) = (Arc::new(Dir::default()), Arc::new(AtomicI64::new(0)));
+    let pairs = [("cloudFiles.cleanSource", "DELETE")];
+    let root = root();
+    let source = start_at(&dir, &root, "in", &pairs, -1, &clock)?;
+    let at0 = read_one(&dir, &source, &first(&source)?, "a")?;
+    let at = read_one(&dir, &source, &at0, "b")?;
+    read_one(&dir, &source, &at, "c")?;
+    drop(source);
+
+    clock.store(100 * DAY, Ordering::Relaxed);
+    let source = start_at(&dir, &root, "in", &pairs, 0, &clock)?;
+    dir.1.store(true, Ordering::Relaxed);
+    assert!(source.committed(&at0).now_or_never().is_none());
+    now(source.committed(&at0))?;
     Ok(())
 }
 

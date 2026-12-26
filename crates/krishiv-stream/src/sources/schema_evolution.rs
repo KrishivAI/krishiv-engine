@@ -258,7 +258,7 @@ impl Hint {
             ));
         }
         let parsed = parse_data_type(&format!("STRUCT<h {rest}>"))
-            .map_err(|e| e.with_cause(bad("its type cannot be parsed")))?;
+            .map_err(|e| bad("its type cannot be parsed").with_cause(e))?;
         let DataType::Struct(parsed) = parsed else {
             return Err(bad("expected a type"));
         };

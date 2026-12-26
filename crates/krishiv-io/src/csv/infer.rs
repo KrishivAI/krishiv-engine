@@ -646,15 +646,15 @@ pub(crate) fn infer<'a>(
         let by_name = o.columns_by_header() && CsvOptions::new(o, false)?.header;
         let columns = if by_name {
             let mut merged = Columns::default();
-            // Collected first: a closure in the stream itself is not general enough over the
-            // file's lifetime for the boxed future. Nothing runs before it is polled.
-            let each: Vec<_> = files
-                .iter()
-                .map(|file| columns(io, std::slice::from_ref(file), o))
-                .collect();
-            let mut each = futures::stream::iter(each).buffered(FILES_AT_ONCE);
-            while let Some(file) = each.try_next().await? {
-                merged.join(file);
+            // One group at a time, so that a long listing does not hold a future per file.
+            for group in files.chunks(FILES_AT_ONCE) {
+                let each: Vec<_> = group
+                    .iter()
+                    .map(|file| columns(io, std::slice::from_ref(file), o))
+                    .collect();
+                for file in futures::future::try_join_all(each).await? {
+                    merged.join(file);
+                }
             }
             merged
         } else {
