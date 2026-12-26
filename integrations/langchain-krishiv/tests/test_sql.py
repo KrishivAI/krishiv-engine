@@ -13,10 +13,11 @@ from langchain_krishiv._sql import Database, read_statement
     [
         "SELECT 1",
         "  -- why\n (select 1) union (select 2);",
-        "/*+ BROADCAST(t) */ SELECT * FROM t",
+        "/* why */ SELECT * FROM t",
         "WITH a AS (SELECT 1) SELECT * FROM a",
         "WITH a AS (SELECT 'insert' AS `delete`) SELECT * FROM a",
         "SELECT ';DROP TABLE t', `a;b`, 'it\\'s', r'c:\\' FROM t",
+        "SELECT '$a://é' AS `é` FROM t",
         "SHOW TABLES",
         "desc t",
     ],
@@ -41,6 +42,11 @@ def test_reads_pass(sql: str) -> None:
         "SELECT 1 -- a \\\n'\n; DROP TABLE t --'",
         "SELECT 'open",
         "SELECT 1 /* open",
+        "/*+ BROADCAST(t) */ SELECT * FROM t",
+        "WITH a AS (SELECT /*+ x('*/') */ 1) INSERT INTO t SELECT * FROM a -- '",
+        "SELECT $$'$$; DROP TABLE t -- '",
+        "SELECT \u00e9r'\\' '; DROP TABLE t -- '",
+        "WITH a AS (SELECT 1 AS x://--) INSERT INTO t SELECT * FROM a",
     ],
 )
 def test_writes_and_tricks_are_refused(sql: str) -> None:

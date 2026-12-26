@@ -20,4 +20,6 @@ def test_tools_read_and_refuse() -> None:
     assert sorted(t for t in tools if t) == ["describe_table", "list_tables", "run_query"]
     assert json.loads(str(tools["run_query"].call(query="SELECT 1 AS n")))["rows"] == [[1]]
     assert str(tools["run_query"].call(query="DROP TABLE t")).startswith("Refused")
+    hidden = "WITH a AS (SELECT /*+ x('*/') */ 1) INSERT INTO t SELECT * FROM a -- '"
+    assert str(tools["run_query"].call(query=hidden)).startswith("Refused")
     assert connection.ran == ["SELECT 1 AS n"]

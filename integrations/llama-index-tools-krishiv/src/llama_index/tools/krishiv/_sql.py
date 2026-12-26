@@ -48,6 +48,15 @@ def read_statement(sql: str) -> str:
         # Where this scan and the engine could disagree on the end of a comment, refuse.
         if (kind == "block" and "/*" in text[2:]) or (kind == "line" and text.endswith("\\")):
             raise Refused("nested or continued comments are not accepted")
+        # The engine reads the inside of a hint as code, so a quoted "*/" there does not end it.
+        if kind == "block" and text.startswith("/*+"):
+            raise Refused("optimizer hints are not accepted")
+        # Outside quotes, the engine reads dollar quotes, URIs (which may hold "--") and
+        # non-ASCII letters (which may precede an r'...') differently from this scan.
+        if kind == "other" and (
+            text == "$" or not text.isascii() or (text == ":" and sql.startswith("//", found.end()))
+        ):
+            raise Refused("'$', '://' and non-ASCII characters are only accepted inside quotes")
         if kind == "unclosed":
             raise Refused("the statement has an unclosed quote or comment")
         if kind in ("line", "block"):
