@@ -542,6 +542,7 @@ pub(super) fn aggregates() -> Vec<Spec> {
         aggregate("var_pop", doubles(), moment, Aggregate::VarPop),
         aggregate("skewness", doubles(), moment, Aggregate::Skewness),
         aggregate("kurtosis", doubles(), moment, Aggregate::Kurtosis),
+        aggregate("__product", doubles(), moment, Aggregate::Product),
         aggregate("corr", doubles(), moment, Aggregate::Corr),
         aggregate("covar_samp", doubles(), moment, Aggregate::CovarSamp),
         aggregate("covar_pop", doubles(), moment, Aggregate::CovarPop),

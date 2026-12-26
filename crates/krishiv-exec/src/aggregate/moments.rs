@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The moment aggregates: `stddev`, `variance`, `skewness`, `kurtosis`,
-//! `covar_*` and `corr`, with Spark 4.2's buffers and arithmetic
+//! `covar_*` and `corr`, and the DataFrame `product`, with Spark 4.2's buffers and arithmetic
 //! (`CentralMomentAgg`, `Covariance` and `PearsonCorrelation` of
 //! `org.apache.spark.sql.catalyst.expressions.aggregate`).
 //!
@@ -15,6 +15,10 @@
 //! | `kurtosis` | `n`, `avg`, `m2`, `m3`, `m4` |
 //! | `covar_*` | `n`, `xAvg`, `yAvg`, `ck` |
 //! | `corr` | `n`, `xAvg`, `yAvg`, `ck`, `xMk`, `yMk` |
+//! | `product` | `n`, `product` |
+//!
+//! `product` is Spark's `aggregate/Product.scala` (v4.2.0): one nullable `double`, the values multiplied in the
+//! order folded or merged, NULLs skipped, NULL without a value. `n` stands for Spark's NULL buffer.
 //!
 //! A row folds in with the one-pass update of Meng's "Simpler Online
 //! Updates for Arbitrary-Order Central Moments" ([`update`]); two buffers
@@ -91,6 +95,7 @@ pub(super) fn buffer(f: &AggregateFunction) -> Option<&'static [&'static str]> {
     use AggregateFunction as F;
     Some(match f {
         F::StddevSamp | F::StddevPop | F::VarSamp | F::VarPop => &["n", "avg", "m2"],
+        F::Product => &["n", "product"],
         F::Skewness => &["n", "avg", "m2", "m3"],
         F::Kurtosis => &["n", "avg", "m2", "m3", "m4"],
         F::CovarSamp | F::CovarPop => &["n", "xAvg", "yAvg", "ck"],
@@ -162,6 +167,8 @@ pub(crate) fn arity(f: &AggregateFunction) -> usize {
 enum Family {
     /// `CentralMomentAgg` of this order (2, 3 or 4).
     Central(usize),
+    /// `Product`: the running product.
+    Product,
     /// `Covariance` (`marginals`: false) or `PearsonCorrelation` (true), folded as `mode` says.
     Pair { marginals: bool, mode: Pairing },
 }
@@ -193,6 +200,8 @@ impl Family {
                     _ => Pairing::Pearson,
                 },
             }
+        } else if f == &F::Product {
+            Self::Product
         } else {
             Self::Central(width - 1)
         })
@@ -201,6 +210,7 @@ impl Family {
     fn width(self) -> usize {
         match self {
             Self::Central(order) => order + 1,
+            Self::Product => 2,
             Self::Pair {
                 marginals: false, ..
             } => 4,
@@ -215,6 +225,11 @@ impl Family {
 /// Spark's `updateExpressions`.
 fn update(family: Family, s: &mut Row, x: f64, y: f64) {
     match family {
+        Family::Product => {
+            // `coalesce(product, 1.0) * child`: one times `x` is `x`, to the bit.
+            s[1] = if s[0] == 0.0 { x } else { s[1] * x };
+            s[0] += 1.0;
+        }
         Family::Central(order) => {
             let [n, avg, m2, m3, m4, _] = *s;
             let new_n = n + 1.0;
@@ -286,6 +301,17 @@ fn merge(family: Family, a: &mut Row, b: &Row, v43: bool) {
         }
     };
     match family {
+        // An empty side leaves the other's product.
+        Family::Product => {
+            a[1] = if a[0] == 0.0 {
+                b[1]
+            } else if b[0] == 0.0 {
+                a[1]
+            } else {
+                a[1] * b[1]
+            };
+            a[0] = new_n;
+        }
         Family::Central(order) => {
             let [n1, avg1, m2_1, m3_1, m4_1, _] = *a;
             let [n2, avg2, m2_2, m3_2, m4_2, _] = *b;
@@ -388,7 +414,8 @@ fn finish(f: &AggregateFunction, s: &Row, rules: MomentRules, ansi: bool) -> Res
         // `xAvg`/`xMk`); Spark's `regr_*` evaluate expressions.
         // (`regr_count` returns above: it is never NULL, even with none.)
         F::RegrAvgx => Some(s[2]),
-        F::RegrAvgy => Some(s[1]),
+        // The product keeps its running value in the second slot.
+        F::RegrAvgy | F::Product => Some(s[1]),
         F::RegrSxx => Some(s[5]),
         F::RegrSyy => Some(s[4]),
         F::RegrSxy => Some(s[3]),

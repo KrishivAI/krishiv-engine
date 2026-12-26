@@ -629,6 +629,34 @@ impl SessionOwner {
         }
     }
 
+    /// A digest of [`Self::cap_key`] that names the same owner in another process: what a kept
+    /// result in object storage records (ADR 0067 §8).
+    #[must_use]
+    pub(crate) fn fingerprint(&self) -> String {
+        use sha2::{Digest as _, Sha256};
+        let method = format!("{:?}", self.method);
+        let kind = format!("{:?}", self.kind);
+        let mut hash = Sha256::new();
+        for part in [
+            Some(method.as_str()),
+            Some(kind.as_str()),
+            self.tenant.as_deref(),
+            Some(self.name.as_str()),
+            self.delegated_by.as_deref(),
+        ] {
+            // Each part is tagged and length-prefixed, so no two owners hash the same bytes.
+            match part {
+                Some(p) => {
+                    hash.update([1]);
+                    hash.update((p.len() as u64).to_le_bytes());
+                    hash.update(p.as_bytes());
+                }
+                None => hash.update([0]),
+            }
+        }
+        hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     /// The owner `krishiv.connect.maxSessionsPerPrincipal` counts under: this one without the
     /// act-as groups, which are the front end's own claim (review m1), so one front end acting
     /// for one user has one cap whatever groups it sends. Flight SQL's per-principal handle caps

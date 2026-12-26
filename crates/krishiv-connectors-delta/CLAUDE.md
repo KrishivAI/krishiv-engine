@@ -31,7 +31,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
 - `src/mv.rs` `DeltaMvTable`, krishiv-exec's `MvTable` on a Delta table
-- Metadata-only DDL: `src/alter/` and `src/commit/metadata.rs`
+- Metadata-only DDL: `src/alter/` and `src/commit/metadata.rs`; column mapping in `src/alter/mapping.rs` (`RENAME COLUMN`, `DROP COLUMN`, mode `name`, `ADD COLUMNS` on a mapped table; oracle `SCHEMA-EVOLUTION.json`)
 - Round trip: `src/table/roundtrip_tests.rs`, two `#[ignore]`d steps of `tests/scripts/delta_roundtrip.sh`
 - Tests: `src/table/tests.rs`, `src/table/cache_tests.rs`, `src/table/oracle_tests.rs`, `src/engine/eval/tests.rs`
 - Fuzz target `fuzz/fuzz_targets/delta_commit_json.rs`
