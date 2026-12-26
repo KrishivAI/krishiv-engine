@@ -84,8 +84,8 @@ pub enum NamespaceAuth {
     /// `Authorization: Bearer`, from a token, a token file, the client-credentials grant or the end user's
     /// identity. A grant that names no token endpoint uses the server's own (`<uri>/oauth/token`).
     Bearer(RestAuth),
-    /// `x-api-key`.
-    ApiKey(SecretString),
+    /// `x-api-key`: [`RestAuth::Token`], or [`RestAuth::Reread`] for a key file that rotates.
+    ApiKey(RestAuth),
 }
 
 /// One Lance Namespace REST server as its declaration describes it.

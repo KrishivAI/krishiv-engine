@@ -18,7 +18,6 @@ use krishiv_common::error::{
     KrishivCatalogFailure, KrishivError, KrishivInvalidConfigValue, SchemaAlreadyExists,
     SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
 };
-use krishiv_common::secret::SecretString;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, CreateMode, NameForm, NamespaceInfo, TableIdent, TableInfo, TableMeta,
@@ -100,12 +99,8 @@ fn server_config(
     let uri = uri(decl)?;
     let mut config = NamespaceConfig::new(uri)?;
     config.auth = match &decl.auth {
-        CatalogAuth::Token(key) if bool_option(decl, "apiKey", false)? => {
-            NamespaceAuth::ApiKey(if resolve {
-                key.resolve(&key_of(decl, "token"))?
-            } else {
-                SecretString::new("")
-            })
+        CatalogAuth::Token(_) if bool_option(decl, "apiKey", false)? => {
+            NamespaceAuth::ApiKey(rest_auth(decl, deps, resolve)?)
         }
         _ => NamespaceAuth::Bearer(rest_auth(decl, deps, resolve)?),
     };
@@ -134,6 +129,9 @@ impl CatalogFactory for LanceFactory {
         check(decl)?;
         if is_http(uri(decl)?) {
             server_config(decl, deps, false)?.validate()?;
+        } else if let Some(stores) = deps.stores.as_ref() {
+            // Opening does not connect; it refuses a root outside the allowed places at startup, not at first use.
+            stores.open(&key_of(decl, "uri"), uri(decl)?)?;
         }
         Ok(())
     }

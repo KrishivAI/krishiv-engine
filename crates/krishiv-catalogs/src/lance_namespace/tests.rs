@@ -169,7 +169,7 @@ fn a_name_that_addresses_another_object_is_never_sent() {
 fn an_api_key_goes_in_its_own_header() {
     let server = serve(|_| ok(&json!({"tables": []})));
     let mut config = config(&server);
-    config.auth = NamespaceAuth::ApiKey(SecretString::new("k-1".to_owned()));
+    config.auth = NamespaceAuth::ApiKey(RestAuth::Token(SecretString::new("k-1".to_owned())));
     assert!(!format!("{config:?}").contains("k-1"));
     let client = NamespaceClient::new("lake", config).unwrap();
     client.list_tables(&me(), &[]).unwrap();

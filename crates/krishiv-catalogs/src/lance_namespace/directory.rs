@@ -125,7 +125,7 @@ impl NamespaceDirectory {
         Ok(match state {
             State::Absent | State::Deregistered => None,
             State::Declared | State::Written => Some(NamespaceTable {
-                location: format!("{}/{name}{SUFFIX}", self.display),
+                location: location(&self.display, name),
                 properties: BTreeMap::new(),
                 only_declared: Some(state == State::Declared),
                 managed_versioning: false,
@@ -176,9 +176,11 @@ impl NamespaceDirectory {
     /// files missing; after a failure part-way the table is still listed, so the drop can be repeated.
     ///
     /// # Errors
-    /// The table is not there, or the store failed.
+    /// The table is not there, or the store failed. A deregistered table is still there to drop: its files are.
     pub async fn drop_table(&self, name: &str) -> Result<(), NamespaceWriteError> {
-        self.present(name).await?;
+        if !is_table_name(name) || self.checked_state(name).await? == State::Absent {
+            return Err(NamespaceWriteError::NotFound);
+        }
         let folder = self.folder(name)?;
         for prefix in [folder.clone().join(VERSIONS), folder] {
             let found = self.store.list(Some(&prefix)).map_ok(|meta| meta.location);
@@ -378,6 +380,21 @@ impl NamespaceDirectory {
 }
 
 /// Whether `name` can be a table here: one plain folder name.
+/// Where `name`'s dataset is, under the root as `display` shows it. A URL root takes the name as one encoded path
+/// segment, so `#`, `?` or `%` in it stay part of the path; a `file:` root is a native path and takes it as it is.
+fn location(display: &str, name: &str) -> String {
+    let folder = format!("{name}{SUFFIX}");
+    if display.contains("://")
+        && let Ok(mut url) = url::Url::parse(display)
+        && let Ok(mut segments) = url.path_segments_mut()
+    {
+        segments.pop_if_empty().push(&folder);
+        drop(segments);
+        return url.into();
+    }
+    format!("{display}/{folder}")
+}
+
 fn is_table_name(name: &str) -> bool {
     is_name(name) && name != MANIFEST
 }

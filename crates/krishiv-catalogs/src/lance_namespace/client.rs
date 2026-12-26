@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use krishiv_common::error::KrishivError;
-use krishiv_common::secret::wipe_bytes;
+use krishiv_common::secret::{SecretString, wipe_bytes};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -56,6 +56,20 @@ pub enum NamespaceWriteError {
     NotEmpty,
     /// Anything else.
     Failed(KrishivError),
+}
+
+/// The `x-api-key` value for one request; a key file is read again each time.
+fn api_key(auth: &RestAuth) -> Result<SecretString, HttpError> {
+    let key = match auth {
+        RestAuth::Token(key) => Ok(key.clone()),
+        RestAuth::Reread(source) => source.read(),
+        _ => Err("an API key is a token or a token file".to_owned()),
+    }
+    .map_err(HttpError::TokenFile)?;
+    if key.expose_secret().trim().is_empty() {
+        return Err(HttpError::TokenFile("the token file is empty".to_owned()));
+    }
+    Ok(key)
 }
 
 impl From<KrishivError> for NamespaceWriteError {
@@ -400,7 +414,8 @@ impl NamespaceClient {
             let bearer = self.tokens.token(caller, &self.transport, deadline)?;
             let mut request = request();
             request.bearer.clone_from(&bearer);
-            if let NamespaceAuth::ApiKey(key) = &self.config.auth {
+            if let NamespaceAuth::ApiKey(auth) = &self.config.auth {
+                let key = api_key(auth)?;
                 request
                     .headers
                     .push(("x-api-key", key.expose_secret().to_owned()));

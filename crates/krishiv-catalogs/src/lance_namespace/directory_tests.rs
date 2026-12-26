@@ -106,6 +106,20 @@ fn deregistering_keeps_the_files_and_the_name() {
 }
 
 #[test]
+fn a_deregistered_table_can_still_be_dropped_with_its_files() {
+    let store = store(&["t.lance/_versions/1.manifest"]);
+    let dir = directory(&store, 10);
+    block_on(dir.deregister_table("t")).unwrap();
+    block_on(dir.drop_table("t")).unwrap();
+    assert!(
+        !objects(&store)
+            .iter()
+            .any(|o| o.starts_with("root/t.lance/"))
+    );
+    block_on(dir.declare_table("t")).unwrap();
+}
+
+#[test]
 fn declaring_reserves_a_name_once() {
     let dir = directory(&store(&[]), 10);
     block_on(dir.declare_table("t")).unwrap();
