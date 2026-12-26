@@ -23,10 +23,9 @@
 //! `0.0`, every NaN as the canonical one, as `NormalizeFloatingNumbers`
 //! normalizes them) and `Arrays.hashCode` for binaries, as Spark 4.3 hashes
 //! them (Spark 4.2 hashes a binary by its object's identity, so its pick
-//! differs from run to run). Decimal keys hash by their unscaled value, not
-//! by `Decimal.hashCode`, so a tie of decimals may pick another key than
-//! Spark. Ties of nested values keep the first seen, which is not Spark's
-//! pick either.
+//! differs from run to run) and Scala's `BigDecimal.hashCode` for decimals
+//! ([`java_decimal_hash`](krishiv_kernels::hash::java_decimal_hash)). Ties of
+//! nested values keep the first seen, which is not Spark's pick.
 //!
 //! The accumulator counts by the shared grouping-key encoding (so `NaN`
 //! equals `NaN` and `-0.0` equals `0.0`, as for grouping keys) and, for an
@@ -124,6 +123,13 @@ fn double_hash(bits: u64) -> i32 {
     u32::try_from((bits ^ (bits >> 32)) & 0xffff_ffff)
         .unwrap_or_default()
         .cast_signed()
+}
+
+/// Spark's `Decimal.hashCode`.
+fn decimal_hash(unscaled: i128, scale: i8) -> Result<i32> {
+    let scale = u8::try_from(scale)
+        .map_err(|_| internal(format!("a mode over a decimal of scale {scale}")))?;
+    Ok(krishiv_kernels::hash::java_decimal_hash(unscaled, scale))
 }
 
 /// `UTF8String`'s `hashCode`: Spark's `Murmur3_x86_32.hashUnsafeBytes` (seed
@@ -794,12 +800,12 @@ fn spark_hash(col: &ArrayRef, row: usize, t: &DataType) -> Result<i32> {
             }
             double_hash(v.to_bits())
         }
-        DataType::Decimal64(..) => long_hash(col.as_primitive::<Decimal64Type>().value(row)),
-        DataType::Decimal128(..) => {
-            let v = col.as_primitive::<Decimal128Type>().value(row);
-            let lo = i64::try_from(v & 0xFFFF_FFFF).unwrap_or_default();
-            let hi = i64::try_from((v >> 64) & 0xFFFF_FFFF).unwrap_or_default();
-            long_hash(lo ^ hi)
+        DataType::Decimal64(_, scale) => {
+            let v = col.as_primitive::<Decimal64Type>().value(row);
+            decimal_hash(i128::from(v), *scale)?
+        }
+        DataType::Decimal128(_, scale) => {
+            decimal_hash(col.as_primitive::<Decimal128Type>().value(row), *scale)?
         }
         DataType::Utf8 => string_hash(col.as_string::<i32>().value(row).as_bytes()),
         DataType::Utf8View => string_hash(col.as_string_view().value(row).as_bytes()),
@@ -889,15 +895,26 @@ mod tests {
         ))
     }
 
+    fn decimals64(n: i64, scale: i8, v: fn(i64) -> i64) -> ArrayRef {
+        let a = arrow_array::Decimal64Array::from_iter_values((0..n).map(v));
+        Arc::new(a.with_precision_and_scale(18, scale).unwrap())
+    }
+
+    fn decimals(n: i64, scale: i8, v: fn(i128) -> i128) -> ArrayRef {
+        let a = arrow_array::Decimal128Array::from_iter_values((0..i128::from(n)).map(v));
+        Arc::new(a.with_precision_and_scale(38, scale).unwrap())
+    }
+
     /// Distinct values, so every one ties. First Spark 4.2.0's picks of
     /// `mode(v) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT
     /// ROW)`, as the rows where the pick changes and the row of the new pick.
     /// Then those of a `GROUP BY` in two phases over one partition of the
     /// first rows, as how many rows and the row of the pick, the same on
-    /// 4.2.0 and 4.3.0. The binaries are 4.3.0's alone (4.2.0 has no fixed
-    /// pick), with bytes over 0x7F. They cover collisions, tables
-    /// that doubled up to five times, whether the key that fills a table moves
-    /// with the others (the first case) and the tail bytes of a string.
+    /// 4.2.0 and 4.3.0 (the decimals: on 3.5.7, 4.1.0 and 4.2.0). The binaries
+    /// are 4.3.0's alone (4.2.0 has no fixed pick), with bytes over 0x7F. They
+    /// cover collisions, tables that doubled up to five times, whether the key
+    /// that fills a table moves with the others (the first case) and the tail
+    /// bytes of a string.
     #[test]
     fn ties_pick_spark_s_value_in_every_frame() {
         type Picks = &'static [(u32, u32)];
@@ -1194,6 +1211,131 @@ mod tests {
                     (91, 19),
                     (200, 52),
                     (400, 287),
+                ],
+            ),
+            (
+                400,
+                |n| decimals64(n, 2, |i| i * 7_919 % 100_003),
+                &[
+                    (0, 0),
+                    (2, 2),
+                    (3, 3),
+                    (21, 21),
+                    (31, 31),
+                    (89, 21),
+                    (179, 142),
+                    (283, 283),
+                    (326, 326),
+                    (358, 334),
+                ],
+                &[
+                    (1, 0),
+                    (2, 0),
+                    (44, 31),
+                    (45, 31),
+                    (46, 31),
+                    (60, 31),
+                    (89, 31),
+                    (90, 21),
+                    (91, 21),
+                    (200, 142),
+                    (400, 334),
+                ],
+            ),
+            (
+                400,
+                |n| decimals64(n, 6, |i| (i - 100) * 7_919 * 250_000),
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (7, 7),
+                    (44, 1),
+                    (89, 3),
+                    (104, 104),
+                    (179, 3),
+                    (285, 285),
+                    (358, 95),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 7),
+                    (45, 1),
+                    (46, 1),
+                    (60, 1),
+                    (89, 1),
+                    (90, 3),
+                    (91, 3),
+                    (200, 3),
+                    (400, 95),
+                ],
+            ),
+            (
+                400,
+                |n| decimals(n, 5, |i| (i - 100) * 791_900_000_000 * 1_000_003 * 100_000),
+                &[
+                    (0, 0),
+                    (4, 4),
+                    (9, 9),
+                    (12, 12),
+                    (13, 13),
+                    (29, 29),
+                    (38, 38),
+                    (44, 44),
+                    (55, 55),
+                    (89, 44),
+                    (168, 168),
+                    (358, 20),
+                ],
+                &[
+                    (1, 0),
+                    (2, 0),
+                    (44, 38),
+                    (45, 44),
+                    (46, 44),
+                    (60, 55),
+                    (89, 55),
+                    (90, 44),
+                    (91, 44),
+                    (200, 168),
+                    (400, 20),
+                ],
+            ),
+            (
+                400,
+                |n| {
+                    decimals(n, 6, |i| {
+                        (i - 200) * 791_900_000_007 * 1_000_000_000_039 * 1_000
+                    })
+                },
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (3, 3),
+                    (8, 8),
+                    (24, 24),
+                    (36, 36),
+                    (44, 24),
+                    (57, 57),
+                    (89, 24),
+                    (161, 161),
+                    (179, 111),
+                    (211, 211),
+                    (348, 348),
+                    (358, 111),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 24),
+                    (45, 24),
+                    (46, 24),
+                    (60, 57),
+                    (89, 57),
+                    (90, 24),
+                    (91, 24),
+                    (200, 111),
+                    (400, 111),
                 ],
             ),
         ];

@@ -401,6 +401,14 @@ jobs:
           uv run --frozen --no-sync ruff check
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
+      - name: integrations/prefect-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/prefect-krishiv
+        run: |
+          uv sync --frozen
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
       - name: bench/ (ruff, ty)
         working-directory: bench
         run: |

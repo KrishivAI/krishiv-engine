@@ -21,6 +21,7 @@ thiserror = { workspace = true, optional = true }
 # `executor`: file footers are read on a thread of their own (catalog.rs).
 futures = { workspace = true, features = ["alloc", "executor"] }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-connector-sdk = { path = "../krishiv-connector-sdk", version = "=0.0.2" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }

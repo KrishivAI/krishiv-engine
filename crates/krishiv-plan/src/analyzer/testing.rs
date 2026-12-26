@@ -53,6 +53,7 @@ pub fn context(catalog: MemoryCatalog, conf: ResolutionConf) -> AnalysisContext 
         table_functions: Arc::new(BuiltinTableFunctions::new()),
         sql: None,
         files: None,
+        connectors: None,
         variables: Arc::new(VariableSnapshot::default()),
         mode: AnalysisMode::Execute,
         definer_texts: super::views::DefinerTexts::default(),
