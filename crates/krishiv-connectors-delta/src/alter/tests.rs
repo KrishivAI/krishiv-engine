@@ -61,7 +61,7 @@ fn column(parent: &[&str], name: &str, position: Option<Position>) -> NewColumn 
 }
 
 fn add(fields: &mut Vec<Fld>, columns: &[NewColumn]) -> Result<Map<String, Value>, KrishivError> {
-    add_columns(fields, columns, &request(false), &[])
+    add_columns(fields, columns, &request(false), &[], false)
 }
 
 fn names(fields: &[Fld]) -> Vec<&str> {
@@ -252,6 +252,7 @@ fn a_column_that_needs_a_table_feature_the_table_lacks_is_refused() {
         std::slice::from_ref(&ntz),
         &request(false),
         &[],
+        false,
     )
     .unwrap_err();
     assert_eq!(
@@ -263,6 +264,7 @@ fn a_column_that_needs_a_table_feature_the_table_lacks_is_refused() {
         &[ntz],
         &request(false),
         &["timestampNtz".to_owned()],
+        false,
     )
     .unwrap();
 }
@@ -531,4 +533,48 @@ fn a_new_column_with_a_default_is_refused() {
         e.error_class(),
         ErrorClass::WrongColumnDefaultsForDeltaAlterTableAddColumnNotSupported
     );
+}
+
+#[test]
+fn dropping_the_only_field_shows_the_schema_as_sparks_tree_string() {
+    let s = StructType::try_new([StructField::nullable(
+        "only",
+        delta_kernel::schema::ArrayType::new(
+            delta_kernel::schema::MapType::new(DataType::STRING, DataType::INTEGER, false),
+            true,
+        ),
+    )])
+    .unwrap();
+    let mut fields = of_struct(&s);
+    let e = mapping::drop_columns(
+        &request(false),
+        &mut fields,
+        &[],
+        true,
+        &[vec!["only".into()]],
+        false,
+    )
+    .err()
+    .unwrap();
+    // Spark 4.2.0 `StructType.treeString` (ArrayType and MapType `buildFormattedString`).
+    assert_eq!(
+        param(&e, "schema"),
+        "root\n |-- only: array (nullable = true)\n |    |-- element: map (containsNull = true)\n \
+         |    |    |-- key: string\n |    |    |-- value: integer (valueContainsNull = false)\n"
+    );
+}
+
+#[test]
+fn an_array_element_is_neither_renamed_nor_dropped() {
+    let path = vec!["arr".to_owned(), "element".to_owned()];
+    let mut fields = schema();
+    let renamed = mapping::rename(&request(false), &mut fields, &[], true, &path, "x");
+    let dropped = mapping::drop_columns(&request(false), &mut fields, &[], true, &[path], false);
+    for e in [renamed.err().unwrap(), dropped.err().unwrap()] {
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation
+        );
+    }
+    assert_eq!(fields, schema());
 }
