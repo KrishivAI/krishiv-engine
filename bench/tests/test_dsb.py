@@ -647,7 +647,7 @@ def test_run_suite_checks_dsb_oracle_answers(tmp_path: Path, monkeypatch: pytest
             return [(1,)]
 
     monkeypatch.setattr(runner, "make_engine", lambda *a, **k: _FakeEngine())
-    out = runner.run_suite("fake", "dsb", 1, iterations=1, warmup=0)
+    out = runner.run_suite("fake", "dsb", 1, iterations=1, warmup=0, min_mem_avail=None)
     rec = json.loads(out.read_text())
     assert rec["answers_available"] is True
     assert rec["queries"]["q1"]["answer_check"]["status"] == "pass"

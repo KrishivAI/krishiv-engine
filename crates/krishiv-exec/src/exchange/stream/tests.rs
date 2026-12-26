@@ -812,6 +812,15 @@ fn reader_over(
     (reader, senders, root)
 }
 
+/// Every input sends `EpochStart(0)`; the reader forwards one.
+#[expect(clippy::unwrap_used, reason = "test helper")]
+async fn open_epoch(r: &mut StreamExchangeReader, tx: &mut [Box<dyn StreamSender>]) {
+    for t in tx.iter_mut() {
+        t.send(epoch_start(0)).await.unwrap();
+    }
+    assert_eq!(reader_next(r).await, "start");
+}
+
 #[expect(clippy::unwrap_used, reason = "test helper")]
 async fn reader_next(r: &mut StreamExchangeReader) -> String {
     kind(&within(r.recv()).await.unwrap().unwrap())
@@ -869,6 +878,7 @@ async fn a_reader_aligns_barriers_dedups_epoch_starts_and_ends_once() {
 async fn a_reader_merges_watermarks() {
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    open_epoch(&mut r, &mut tx).await;
     // Each frame is read before the next is sent, so the channel's
     // latest-wins never folds one into another.
     tx[0].send(watermark(5000)).await.unwrap();
@@ -898,6 +908,7 @@ async fn a_reader_merges_watermarks() {
 async fn an_input_idle_from_the_start_adds_no_value_to_the_idle_max() {
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    open_epoch(&mut r, &mut tx).await;
     tx[0].send(wm_state(4000, InputState::Idle)).await.unwrap();
     tx[1]
         .send(wm_state(i64::MIN, InputState::Idle))
@@ -916,6 +927,7 @@ async fn an_input_idle_from_the_start_adds_no_value_to_the_idle_max() {
 async fn a_paused_input_makes_the_merged_frame_paused() {
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    open_epoch(&mut r, &mut tx).await;
     tx[0]
         .send(wm_state(3000, InputState::Paused))
         .await
@@ -946,54 +958,58 @@ async fn a_paused_input_makes_the_merged_frame_paused() {
 /// input that ended counts as aligned.
 #[tokio::test]
 async fn a_reader_refuses_mismatched_barriers_and_counts_ended_inputs_as_aligned() {
+    async fn kinds(r: &mut StreamExchangeReader, n: usize) -> Vec<String> {
+        let mut seen = Vec::new();
+        for _ in 0..n {
+            seen.push(kind(&within(r.recv()).await.unwrap().unwrap()));
+        }
+        seen
+    }
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
-    tx[0].send(barrier(0)).await.unwrap();
-    tx[0].send(barrier(1)).await.unwrap();
-    tx[1].send(barrier(0)).await.unwrap();
-    tx[1].send(barrier(1)).await.unwrap();
+    for t in &mut tx {
+        for f in [epoch_start(0), barrier(0), epoch_start(1), barrier(1)] {
+            t.send(f).await.unwrap();
+        }
+    }
     assert_eq!(
-        within(r.recv()).await.unwrap().map(|f| kind(&f)).unwrap(),
-        "barrier0"
-    );
-    assert_eq!(
-        within(r.recv()).await.unwrap().map(|f| kind(&f)).unwrap(),
-        "barrier1"
+        kinds(&mut r, 4).await,
+        ["start", "barrier0", "start", "barrier1"]
     );
 
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    tx[0].send(epoch_start(0)).await.unwrap();
     tx[0].send(barrier(0)).await.unwrap();
     tx[1].send(StreamFrame::End).await.unwrap();
-    assert_eq!(
-        within(r.recv()).await.unwrap().map(|f| kind(&f)).unwrap(),
-        "barrier0"
-    );
+    assert_eq!(kinds(&mut r, 2).await, ["start", "barrier0"]);
 
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
-    tx[0].send(barrier(0)).await.unwrap();
-    tx[1].send(barrier(0)).await.unwrap();
-    tx[0].send(barrier(1)).await.unwrap();
-    tx[1].send(epoch_start(1)).await.unwrap();
-    tx[1].send(StreamFrame::Data(batch(1))).await.unwrap();
-    tx[1].send(barrier(1)).await.unwrap();
-    assert_eq!(
-        within(r.recv()).await.unwrap().map(|f| kind(&f)).unwrap(),
-        "barrier0"
-    );
-    let mut seen = Vec::new();
-    for _ in 0..3 {
-        seen.push(kind(&within(r.recv()).await.unwrap().unwrap()));
+    for f in [epoch_start(0), barrier(0), epoch_start(1), barrier(1)] {
+        tx[0].send(f).await.unwrap();
     }
-    assert_eq!(seen, ["start", "data1", "barrier1"]);
-    // Skipping an epoch is refused.
+    for f in [
+        epoch_start(0),
+        barrier(0),
+        epoch_start(1),
+        StreamFrame::Data(batch(1)),
+        barrier(1),
+    ] {
+        tx[1].send(f).await.unwrap();
+    }
+    assert_eq!(kinds(&mut r, 2).await, ["start", "barrier0"]);
+    assert_eq!(kinds(&mut r, 3).await, ["start", "data1", "barrier1"]);
+
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 1);
-    tx[0].send(barrier(0)).await.unwrap();
-    tx[0].send(barrier(1)).await.unwrap();
-    within(r.recv()).await.unwrap();
-    within(r.recv()).await.unwrap();
+    for f in [epoch_start(0), barrier(0), epoch_start(1), barrier(1)] {
+        tx[0].send(f).await.unwrap();
+    }
+    assert_eq!(
+        kinds(&mut r, 4).await,
+        ["start", "barrier0", "start", "barrier1"]
+    );
     assert!(StreamExchangeReader::open(&ch, EDGE, 1, 0..0, memory(1 << 20).1).is_err());
 }
 
@@ -1124,12 +1140,39 @@ async fn scripted_error(inputs: u32, frames: Vec<(u32, StreamFrame)>) -> String 
 /// skipped epoch, and the epoch after `u64::MAX` (no wrap to 0).
 #[tokio::test]
 async fn a_scripted_reader_refuses_mismatch_skip_and_rollover() {
-    let e = scripted_error(2, vec![(0, barrier(0)), (1, barrier(1))]).await;
-    assert!(e.contains("barrier 1 of input 1 while aligning 0"), "{e}");
-    let e = scripted_error(1, vec![(0, barrier(0)), (0, barrier(2))]).await;
-    assert!(e.contains("barrier 2 after 0"), "{e}");
-    let e = scripted_error(1, vec![(0, barrier(u64::MAX)), (0, barrier(0))]).await;
-    assert!(e.contains(&format!("barrier 0 after {}", u64::MAX)), "{e}");
+    let e = scripted_error(
+        2,
+        vec![
+            (0, epoch_start(0)),
+            (1, epoch_start(0)),
+            (0, barrier(0)),
+            (1, barrier(1)),
+        ],
+    )
+    .await;
+    assert!(e.contains("barrier 1 of input 1 outside its epoch"), "{e}");
+    let e = scripted_error(
+        1,
+        vec![(0, epoch_start(0)), (0, barrier(0)), (0, epoch_start(2))],
+    )
+    .await;
+    assert!(
+        e.contains("EpochStart 2 of input 0 where epoch 1 starts"),
+        "{e}"
+    );
+    let e = scripted_error(
+        1,
+        vec![
+            (0, epoch_start(u64::MAX)),
+            (0, barrier(u64::MAX)),
+            (0, epoch_start(0)),
+        ],
+    )
+    .await;
+    assert!(
+        e.contains(&format!("EpochStart 0 of input 0 after epoch {}", u64::MAX)),
+        "{e}"
+    );
 }
 
 /// The channel's sender refuses the epoch after `u64::MAX` too (no wrap to 0).
@@ -1150,4 +1193,35 @@ async fn the_channel_refuses_an_epoch_rollover() {
         wrap.to_string().contains("barrier 0 after barrier"),
         "{wrap}"
     );
+}
+
+/// S2 R4: data or a watermark before the input's `EpochStart`, and a barrier kind that differs
+/// between inputs, are `INTERNAL_ERROR` (rows after a barrier before the next `EpochStart` are
+/// refused earlier, by the sender).
+#[tokio::test]
+async fn a_reader_refuses_frames_outside_an_epoch_and_mixed_barrier_kinds() {
+    for early in [watermark(5), StreamFrame::Data(batch(1))] {
+        let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+        let (mut r, mut tx, _root) = reader_over(&ch, 1);
+        tx[0].send(early).await.unwrap();
+        let e = within(r.recv()).await.unwrap_err();
+        assert!(e.to_string().contains("before its EpochStart"), "{e}");
+    }
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    open_epoch(&mut r, &mut tx).await;
+    tx[0].send(barrier(0)).await.unwrap();
+    tx[1]
+        .send(StreamFrame::Barrier(BarrierFrame {
+            epoch: EpochId(0),
+            kind: BarrierKind::Checkpoint,
+        }))
+        .await
+        .unwrap();
+    let e = within(r.recv()).await.unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::InternalError
+    );
+    assert!(e.to_string().contains("another input's"), "{e}");
 }
