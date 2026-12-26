@@ -2,9 +2,11 @@
 //! The rows of one epoch between the task that made them and the transaction that applies them.
 //!
 //! A task's rows travel in its prepared transaction while they are few, and otherwise in files under
-//! the checkpoint root, `sinks/<sink>/txns/g<generation>/e<epoch>/<name>`. A file written before its
-//! epoch is known carries the lowest epoch it can belong to. Both forms hold Arrow IPC streams of the
-//! written columns in the target's order, the delete column last when there is one.
+//! the checkpoint root, `sinks/<sink>/rows/g<generation>/e<epoch>/<name>`. They are not under `txns/`:
+//! the coordinator deletes each file there that no transaction names, and only the sink can read the
+//! names in its payload. Under `rows/` only the sink deletes. A file written before its epoch is known
+//! carries the lowest epoch it can belong to. Both forms hold Arrow IPC streams of the written columns
+//! in the target's order, the delete column last when there is one.
 //!
 //! Format version 1 of a prepared transaction, integers in little-endian order: fragment `u32`,
 //! partition `u32`, number of chunks `u32`, then per chunk its form `u8` (0 inline, 1 file), its rows
@@ -102,7 +104,7 @@ impl Stage {
     }
 
     fn directory(&self) -> [&str; 3] {
-        ["sinks", &self.sink, "txns"]
+        ["sinks", &self.sink, "rows"]
     }
 
     /// The place of a path relative to the root.
@@ -161,22 +163,30 @@ impl Stage {
     /// # Errors
     /// [`StageError`]; some files may be left.
     pub async fn discard(&self, txns: &[Staged]) -> Result<(), StageError> {
-        for path in txns.iter().flat_map(Staged::files) {
-            self.delete(&self.own(path)?).await?;
+        let files: Vec<&str> = txns.iter().flat_map(Staged::files).collect();
+        self.remove(&files).await
+    }
+
+    /// Deletes staged files by the paths their transactions name; one already gone is no error.
+    ///
+    /// # Errors
+    /// [`StageError`]; some files may be left.
+    pub async fn remove(&self, files: &[impl AsRef<str>]) -> Result<(), StageError> {
+        for path in files {
+            self.delete(&self.own(path.as_ref())?).await?;
         }
         Ok(())
     }
 
-    /// Deletes what generations before `generation` staged and nothing will apply: files not in
-    /// `keep`, whose epochs are all above `committed_through`, and which no checkpoint up to `floor`
-    /// (generation, epoch) can hold. A file that may belong to an earlier epoch stays.
+    /// Deletes what generations before `generation` staged and nothing will apply: files that `keep`
+    /// does not name and that no checkpoint up to `floor` (generation, epoch) can hold. The committed
+    /// epoch is no bound: at or below it a file is a copy of applied rows or belongs to no transaction.
     ///
     /// # Errors
     /// [`StageError`]; some files may be left.
     pub async fn sweep(
         &self,
         generation: u32,
-        committed_through: Option<u64>,
         floor: Option<(u32, u64)>,
         keep: &[Staged],
     ) -> Result<(), StageError> {
@@ -202,11 +212,7 @@ impl Stage {
                 continue;
             };
             let retained = floor.is_some_and(|(last, epoch)| of <= last && lowest <= epoch);
-            if of < generation
-                && committed_through.is_none_or(|through| lowest > through)
-                && !retained
-                && !keep.contains(&file)
-            {
+            if of < generation && !retained && !keep.contains(&file) {
                 self.delete(&file).await?;
             }
         }
@@ -224,9 +230,10 @@ fn position(directory: &Path, file: &Path) -> Option<(u32, u64)> {
 }
 
 impl Staged {
-    fn files(&self) -> impl Iterator<Item = &String> {
+    /// The files this group names, relative to the directory of its sink.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
         self.chunks.iter().filter_map(|chunk| match chunk {
-            Chunk::File { path, .. } => Some(path),
+            Chunk::File { path, .. } => Some(path.as_str()),
             Chunk::Inline { .. } => None,
         })
     }

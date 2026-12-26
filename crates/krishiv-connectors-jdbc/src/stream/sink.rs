@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The engine's streaming sink over the staged rows and the mark row.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -128,6 +129,8 @@ struct Shared {
     place: String,
     open: Arc<dyn Open>,
     kept: Arc<AsyncMutex<Kept>>,
+    /// The staged files of the groups this run committed, by epoch, until a later commit deletes them.
+    applied: AsyncMutex<BTreeMap<u64, Vec<String>>>,
 }
 
 /// The session between two commits.
@@ -285,6 +288,7 @@ impl PostgresSink {
             stage: Arc::new(Stage::new(store, root, id.to_string())),
             statements: Arc::new(target.statements.clone()),
             kept: Arc::new(AsyncMutex::new(Kept::default())),
+            applied: AsyncMutex::new(BTreeMap::new()),
             id,
             query,
             owner,
@@ -404,12 +408,33 @@ impl Shared {
         }
     }
 
+    /// Deletes the staged files of the groups this run committed before `epoch`.
+    ///
+    /// Not those of `epoch`: the coordinator asks for a group again until its commit is recorded. A
+    /// file that cannot be deleted fails no commit; the next one tries again, and so does a recovery.
+    async fn clean(&self, epoch: u64) {
+        let mut applied = self.applied.lock().await;
+        while let Some(group) = applied.first_entry().filter(|group| *group.key() < epoch) {
+            if let Err(error) = self.stage.remove(group.get()).await {
+                tracing::warn!(
+                    sink = %self.id,
+                    epoch = *group.key(),
+                    %error,
+                    "the staged files of an applied commit group were not deleted"
+                );
+                return;
+            }
+            group.remove();
+        }
+    }
+
     async fn commit(
         &self,
         key: StreamCommit,
         txns: Vec<PreparedTxn>,
     ) -> Result<StreamCommitOutcome> {
         self.own(key.query_id, &key.sink_id)?;
+        self.clean(key.c.0).await;
         let mut rows = Vec::with_capacity(txns.len());
         for txn in &txns {
             let staged = self.decode(txn)?;
@@ -426,6 +451,11 @@ impl Shared {
             recovered: key.recovered,
             recovered_has_rows: key.recovered_set_has_files,
         };
+        let files: Vec<String> = rows
+            .iter()
+            .flat_map(|(_, staged)| staged.files())
+            .map(str::to_owned)
+            .collect();
         let rows = StagedRows::new(
             Arc::clone(&self.stage),
             Arc::clone(&self.statements),
@@ -454,6 +484,9 @@ impl Shared {
         .await
         .map_err(|error| self.give_up(group, &error))?;
         self.keep(done.session).await;
+        if !files.is_empty() {
+            self.applied.lock().await.insert(key.c.0, files);
+        }
         Ok(match done.outcome {
             Outcome::Committed => {
                 let counts = rows.counts();
@@ -554,7 +587,7 @@ impl StreamSink for PostgresSink {
         query_id: QueryId,
         sink_id: &'a SinkId,
         generation: u32,
-        committed_through: Option<EpochId>,
+        _committed_through: Option<EpochId>,
         floor: Option<(u32, EpochId)>,
         keep: &'a [PreparedTxn],
     ) -> BoxFuture<'a, Result<()>> {
@@ -571,7 +604,6 @@ impl StreamSink for PostgresSink {
                 .stage
                 .sweep(
                     generation,
-                    committed_through.map(|epoch| epoch.0),
                     floor.map(|(generation, epoch)| (generation, epoch.0)),
                     &keep,
                 )

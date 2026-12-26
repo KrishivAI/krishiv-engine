@@ -4,7 +4,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use arrow_array::{Int64Array, StringArray};
-use futures::FutureExt as _;
+use futures::{FutureExt as _, TryStreamExt as _};
 use krishiv_kernels::datetime::resolve_zone;
 use krishiv_types::stream::TaskId;
 use object_store::memory::InMemory;
@@ -253,7 +253,16 @@ fn rows(rows: &[(i64, Option<&str>, Option<bool>)]) -> Batch {
 }
 
 async fn stage(sink: &PostgresSink, epoch: u64, batch: Option<Batch>) -> PreparedTxn {
-    let mut writer = sink.writer(&context(0)).unwrap();
+    stage_in(sink, 0, epoch, batch).await
+}
+
+async fn stage_in(
+    sink: &PostgresSink,
+    generation: u32,
+    epoch: u64,
+    batch: Option<Batch>,
+) -> PreparedTxn {
+    let mut writer = sink.writer(&context(generation)).unwrap();
     if let Some(batch) = batch {
         writer.write(&batch).await.unwrap();
     }
@@ -476,4 +485,118 @@ async fn a_value_the_table_cannot_hold_fails_the_task() {
         .write(&rows(&[(1, Some("a\0b"), Some(true))]))
         .await
         .unwrap();
+}
+
+/// One row too large to travel in its transaction, so that it is staged in a file.
+fn large(id: i64) -> Batch {
+    rows(&[(
+        id,
+        Some(&"x".repeat(super::super::stage::INLINE_BYTES + 1)),
+        None,
+    )])
+}
+
+/// The staged files under the root of `start`, without their names: `g<generation>/e<epoch>`.
+async fn staged(store: &Arc<dyn ObjectStore>) -> Vec<String> {
+    let place = Path::from("root/q/sinks/sink-0");
+    let files: Vec<_> = store.list(Some(&place)).try_collect().await.unwrap();
+    let mut files: Vec<String> = files
+        .iter()
+        .map(|file| {
+            let path = file.location.to_string();
+            let path = path.strip_prefix("root/q/sinks/sink-0/rows/").unwrap();
+            path.rsplit_once('/').unwrap().0.to_owned()
+        })
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// A run of the query over `store`, started as `writer`.
+async fn run(server: &Server, store: &Arc<dyn ObjectStore>, writer: &str) -> PostgresSink {
+    let mut asked = start(server, &KEYED);
+    asked.store = Arc::clone(store);
+    asked.writer = writer.into();
+    PostgresSink::start(asked).await.unwrap()
+}
+
+#[tokio::test]
+async fn the_files_of_a_group_go_at_the_next_commit_and_not_before() {
+    let server = Server::new();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let sink = run(&server, &store, "first").await;
+    let first = stage(&sink, 1, Some(large(1))).await;
+    sink.commit(group(1, None), vec![first.clone()])
+        .await
+        .unwrap();
+    assert_eq!(staged(&store).await, ["g0/e1"]);
+    // Asked again because the commit was not recorded: the files are still there.
+    let again = sink.commit(group(1, None), vec![first]).await.unwrap();
+    assert_eq!(again, StreamCommitOutcome::NoOp);
+    assert_eq!(staged(&store).await, ["g0/e1"]);
+
+    let second = stage(&sink, 2, Some(large(2))).await;
+    sink.commit(group(2, Some(1)), vec![second]).await.unwrap();
+    assert_eq!(staged(&store).await, ["g0/e2"]);
+    // A group without rows cleans up too.
+    sink.commit(group(3, Some(2)), Vec::new()).await.unwrap();
+    assert!(staged(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_restart_leaves_only_the_files_that_are_named_or_in_the_floor() {
+    let server = Server::new();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    // Three runs that each stopped after a commit, so none deleted its own files.
+    for (epoch, before) in [(1, None), (2, Some(1)), (3, Some(2))] {
+        let sink = run(&server, &store, &format!("run-{epoch}")).await;
+        sink.recover(QUERY, &sink_id(), 0, before.map(EpochId), None, &[])
+            .await
+            .unwrap();
+        let txn = stage(&sink, epoch, Some(large(1))).await;
+        sink.commit(group(epoch, before), vec![txn]).await.unwrap();
+    }
+    let sink = run(&server, &store, "last").await;
+    let named = stage(&sink, 4, Some(large(4))).await;
+    stage(&sink, 5, Some(large(5))).await;
+    assert_eq!(
+        staged(&store).await,
+        ["g0/e1", "g0/e2", "g0/e3", "g0/e4", "g0/e5"]
+    );
+    let floor = Some((0, EpochId(1)));
+    sink.recover(QUERY, &sink_id(), 1, Some(EpochId(3)), floor, &[named])
+        .await
+        .unwrap();
+    assert_eq!(staged(&store).await, ["g0/e1", "g0/e4"]);
+}
+
+#[tokio::test]
+async fn a_restart_applies_a_prepared_group_from_its_files() {
+    let server = Server::new();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let first = run(&server, &store, "first").await;
+    let done = stage(&first, 1, Some(large(1))).await;
+    first.commit(group(1, None), vec![done]).await.unwrap();
+    let prepared = stage(&first, 2, Some(large(2))).await;
+    drop(first);
+    let before = server.with(|database| database.applied.len());
+
+    let second = run(&server, &store, "second").await;
+    let keep = [prepared.clone()];
+    second
+        .recover(QUERY, &sink_id(), 1, Some(EpochId(1)), None, &keep)
+        .await
+        .unwrap();
+    assert_eq!(staged(&store).await, ["g0/e2"]);
+    let mut key = group(2, Some(1));
+    key.recovered = true;
+    key.recovered_set_has_files = true;
+    let outcome = second.commit(key, vec![prepared]).await.unwrap();
+    assert_eq!(outcome, StreamCommitOutcome::Committed);
+    assert!(server.with(|database| database.applied.len()) > before);
+
+    let next = stage_in(&second, 1, 3, Some(large(3))).await;
+    second.commit(group(3, Some(2)), vec![next]).await.unwrap();
+    assert_eq!(staged(&store).await, ["g1/e3"]);
 }

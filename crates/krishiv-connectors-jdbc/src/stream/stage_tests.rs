@@ -62,7 +62,7 @@ async fn many_rows_go_to_a_file_under_the_checkpoint_root() {
     let mut writer = writer(&stage, 0, "a");
     writer.push(batch(1, &"x".repeat(TEXT)));
     let staged = writer.prepare(7).await.unwrap();
-    assert_eq!(files(&stage).await, ["root/q/sinks/sink-0/txns/g2/e7/a-1"]);
+    assert_eq!(files(&stage).await, ["root/q/sinks/sink-0/rows/g2/e7/a-1"]);
     let bytes = staged.encode().unwrap();
     assert!(bytes.len() < 100);
     assert_eq!(Staged::decode(FORMAT, &bytes).unwrap(), staged);
@@ -80,8 +80,8 @@ async fn an_early_flush_keeps_the_order_of_the_rows() {
     assert_eq!(
         files(&stage).await,
         [
-            "root/q/sinks/sink-0/txns/g2/e0/a-1",
-            "root/q/sinks/sink-0/txns/g2/e3/a-2"
+            "root/q/sinks/sink-0/rows/g2/e0/a-1",
+            "root/q/sinks/sink-0/rows/g2/e3/a-2"
         ]
     );
     let mut names = Vec::new();
@@ -131,7 +131,7 @@ fn damaged_transactions_are_refused() {
             Chunk::File {
                 rows: 2,
                 length: 3,
-                path: "sinks/sink-0/txns/g1/e1/a-1".into(),
+                path: "sinks/sink-0/rows/g1/e1/a-1".into(),
             },
         ],
     };
@@ -152,10 +152,10 @@ fn damaged_transactions_are_refused() {
 async fn only_this_sinks_files_are_touched() {
     let stage = stage();
     for path in [
-        "sinks/other/txns/g1/e1/a-1",
-        "sinks/sink-0/txns/g1/../a-1",
-        "sinks/sink-0/txns/g1/e1",
-        "sinks/sink-0/txns/g1/e1/a/b",
+        "sinks/other/rows/g1/e1/a-1",
+        "sinks/sink-0/rows/g1/../a-1",
+        "sinks/sink-0/rows/g1/e1",
+        "sinks/sink-0/rows/g1/e1/a/b",
         "offsets/1",
     ] {
         assert!(stage.own(path).is_err(), "{path}");
@@ -176,7 +176,7 @@ async fn only_this_sinks_files_are_touched() {
 async fn a_sweep_deletes_only_what_nothing_can_apply() {
     let stage = stage();
     let file =
-        |generation: u32, epoch: u64| format!("sinks/sink-0/txns/g{generation}/e{epoch}/a-1");
+        |generation: u32, epoch: u64| format!("sinks/sink-0/rows/g{generation}/e{epoch}/a-1");
     for (generation, epoch) in [(1, 0), (1, 4), (1, 6), (1, 7), (2, 8), (3, 9)] {
         let place = stage.place(&file(generation, epoch));
         stage
@@ -195,17 +195,23 @@ async fn a_sweep_deletes_only_what_nothing_can_apply() {
         }],
     };
     stage
-        .sweep(3, Some(5), Some((1, 4)), std::slice::from_ref(&keep))
+        .sweep(3, Some((1, 4)), std::slice::from_ref(&keep))
         .await
         .unwrap();
-    // Kept: 0 and 4 may be committed epochs, 6 is named, generation 3 is the running one.
+    // Kept: 0 and 4 lie in the floor, 6 is named, generation 3 is the running one.
     let left: Vec<String> = [(1, 0), (1, 4), (1, 6), (3, 9)]
         .map(|(generation, epoch)| format!("root/q/{}", file(generation, epoch)))
         .into();
     assert_eq!(files(&stage).await, left);
+    // Without a floor nothing but its name holds a file of an older generation, however old.
+    stage
+        .sweep(3, None, std::slice::from_ref(&keep))
+        .await
+        .unwrap();
+    assert_eq!(files(&stage).await, left[2..]);
     stage.discard(std::slice::from_ref(&keep)).await.unwrap();
     stage.discard(&[keep]).await.unwrap();
-    assert_eq!(files(&stage).await.len(), 3);
+    assert_eq!(files(&stage).await, left[3..]);
 }
 
 #[test]
