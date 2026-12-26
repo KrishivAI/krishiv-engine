@@ -507,7 +507,28 @@ impl Expander<'_> {
                 options: options.clone(),
             };
             let plan = Arc::new(LogicalPlan::new(PlanNode::Read(bare)).with_origin(plan.origin));
-            return self.expand_stored(plan, scope);
+            let read = self.expand_stored(plan, scope)?;
+            // A DataFrame temp view over files is still a view in Spark, with no metadata output.
+            // The scan below the alias keeps `_metadata`, which `input_file_name()` reads.
+            if !matches!(
+                self.catalog.get(view, self.case_sensitive).as_deref(),
+                Some(TempTable::Files {
+                    permanent: false,
+                    ..
+                })
+            ) {
+                return Ok(read);
+            }
+            self.temp_texts.push(Arc::clone(&read));
+            let origin = read.origin;
+            return Ok(Arc::new(
+                LogicalPlan::new(PlanNode::SubqueryAlias {
+                    input: read,
+                    alias: view.to_owned(),
+                    columns: Vec::new(),
+                })
+                .with_origin(origin),
+            ));
         }
         if let PlanNode::WithCte { input, ctes } = &plan.node {
             let (input, ctes) = (Arc::clone(input), ctes.clone());
