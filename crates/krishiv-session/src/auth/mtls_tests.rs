@@ -497,7 +497,7 @@ fn startup_incoherent_configs() {
     let tls = TlsConfig {
         cert_file: Some(fixture("server.pem").into()),
         key_file: Some(fixture("server.key").into()),
-        tls13_only: false,
+        tls13_only: true,
     };
     let plain = TlsConfig::default();
     let public: SocketAddr = "0.0.0.0:15002".parse().unwrap();
@@ -539,6 +539,10 @@ fn tls_settings_are_checked() {
     assert!(invalid_config(&e), "{e}");
     let only = TlsConfig::from_settings([("krishiv.server.tls.minVersion", "1.3")]).unwrap();
     assert!(!only.is_on() && only.tls13_only);
+    // TLS 1.3 only unless the setting asks for 1.2.
+    assert!(TlsConfig::from_settings([]).unwrap().tls13_only);
+    let old = TlsConfig::from_settings([("krishiv.server.tls.minVersion", "1.2")]).unwrap();
+    assert!(!old.tls13_only);
 }
 
 #[cfg(not(feature = "tls"))]
@@ -596,7 +600,7 @@ mod tls {
         TlsConfig {
             cert_file: Some(cert.to_owned()),
             key_file: Some(key.to_owned()),
-            tls13_only: false,
+            tls13_only: true,
         }
     }
 
@@ -625,12 +629,11 @@ mod tls {
         })
     }
 
-    /// One handshake in memory. On success, the server's view of the client's leaf and the
-    /// leaf the client saw from the server.
-    fn handshake(
+    /// One handshake in memory, both ends returned finished.
+    fn drive(
         server: &ServerTls,
         client: Arc<ClientConfig>,
-    ) -> Result<(Option<Vec<u8>>, Vec<u8>), String> {
+    ) -> Result<(ServerConnection, ClientConnection), String> {
         let mut s = ServerConnection::new(server.server_config()).map_err(|e| e.to_string())?;
         let name = ServerName::try_from("localhost").map_err(|e| e.to_string())?;
         let mut c = ClientConnection::new(client, name).map_err(|e| e.to_string())?;
@@ -658,6 +661,16 @@ mod tls {
         if c.is_handshaking() || s.is_handshaking() {
             return Err("handshake did not finish".to_owned());
         }
+        Ok((s, c))
+    }
+
+    /// One handshake in memory. On success, the server's view of the client's leaf and the
+    /// leaf the client saw from the server.
+    fn handshake(
+        server: &ServerTls,
+        client: Arc<ClientConfig>,
+    ) -> Result<(Option<Vec<u8>>, Vec<u8>), String> {
+        let (s, c) = drive(server, client)?;
         let peer = s
             .peer_certificates()
             .and_then(|chain| chain.first())
@@ -668,6 +681,29 @@ mod tls {
             .map(|leaf| leaf.as_ref().to_vec())
             .unwrap_or_default();
         Ok((peer, served))
+    }
+
+    /// Post-quantum key exchange is preferred (rustls `prefer-post-quantum`): a default client
+    /// and the listeners' server configuration agree on X25519MLKEM768, not plain X25519.
+    #[test]
+    fn tls_prefers_post_quantum_key_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = server_files(dir.path(), "server");
+        let server = ServerTls::new(&tls_config(&cert, &key), &MtlsConfig::default())
+            .unwrap()
+            .unwrap();
+        let (s, c) = drive(&server, client(None)).unwrap();
+        let want = rustls::NamedGroup::X25519MLKEM768;
+        assert_eq!(
+            c.negotiated_key_exchange_group()
+                .map(rustls::crypto::SupportedKxGroup::name),
+            Some(want)
+        );
+        assert_eq!(
+            s.negotiated_key_exchange_group()
+                .map(rustls::crypto::SupportedKxGroup::name),
+            Some(want)
+        );
     }
 
     #[test]
@@ -770,13 +806,15 @@ mod tls {
                 .unwrap()
                 .is_none()
         );
-        // TLS 1.3 only refuses a 1.2-only client.
+        // A 1.2-only client is refused by default and accepted with `minVersion = 1.2`.
         server_files(dir.path(), "server");
-        let mut only13 = tls_config(&cert, &key);
-        only13.tls13_only = true;
-        let server = ServerTls::new(&only13, &MtlsConfig::default())
-            .unwrap()
-            .unwrap();
+        let server = |tls13_only| {
+            let mut config = tls_config(&cert, &key);
+            config.tls13_only = tls13_only;
+            ServerTls::new(&config, &MtlsConfig::default())
+                .unwrap()
+                .unwrap()
+        };
         let mut roots = RootCertStore::empty();
         roots
             .add(CertificateDer::from_pem_file(fixture("ca.pem")).unwrap())
@@ -786,7 +824,10 @@ mod tls {
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        assert!(handshake(&server, Arc::new(old)).is_err());
+        let old = Arc::new(old);
+        assert!(tls_config(&cert, &key).tls13_only);
+        assert!(handshake(&server(true), Arc::clone(&old)).is_err());
+        assert!(handshake(&server(false), old).is_ok());
     }
 
     /// `SIGHUP` also replaces the CA that client certificates are checked against.

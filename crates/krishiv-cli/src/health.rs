@@ -215,6 +215,13 @@ mod tests {
                 let mut tls = StreamOwned::new(conn, stream);
                 let mut request = [0; 512];
                 if tls.read(&mut request).is_ok() {
+                    // The check, too, prefers the post-quantum key exchange.
+                    assert_eq!(
+                        tls.conn
+                            .negotiated_key_exchange_group()
+                            .map(rustls::crypto::SupportedKxGroup::name),
+                        Some(rustls::NamedGroup::X25519MLKEM768)
+                    );
                     tls.write_all(answer.as_bytes()).unwrap();
                     tls.conn.send_close_notify();
                     tls.flush().unwrap();

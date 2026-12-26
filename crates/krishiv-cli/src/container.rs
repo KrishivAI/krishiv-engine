@@ -437,6 +437,11 @@ mod tests {
                 c.process_new_packets().unwrap();
             }
             assert!(!c.is_handshaking() && !s.is_handshaking());
+            assert_eq!(
+                c.negotiated_key_exchange_group()
+                    .map(rustls::crypto::SupportedKxGroup::name),
+                Some(rustls::NamedGroup::X25519MLKEM768)
+            );
         }
     }
 
