@@ -139,7 +139,7 @@ pub use runtime_filter::{
     KeyFilterBuilder, KeyFilterOptions, Published, RangeSide, RowHash, RuntimeFilter, ScanFilter,
 };
 pub use scan::{ReadStats, ScanOptions, ScanStream};
-pub use scan_gate::{ScanGate, ScanTurn};
+pub use scan_gate::{ScanGate, ScanShare, ScanTurn};
 pub use schema_map::{FIELD_ID_KEY, SchemaMapper, has_field_ids};
 pub use shown_path::{scan_path, uri_path};
 pub use stats::{ColumnStatistics, FileStatistics, Precision, TriState, prune};

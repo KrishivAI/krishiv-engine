@@ -316,6 +316,8 @@ pub(crate) struct FileScans {
     /// key counts, reserves from a child of it, since the query's own pool
     /// exists only once planning is done.
     pub(crate) memory: Arc<dyn krishiv_memory::MemoryPool>,
+    /// The Lance tables the query reads.
+    pub(crate) lance: Arc<crate::lance::LanceReads>,
 }
 
 impl FileScans {
@@ -624,21 +626,20 @@ impl QueryCatalog {
         }
     }
 
-    /// Whether any scan of `plan` reads a Delta table: every tree
+    /// Whether any scan of `plan` reads a source that `is` accepts: every tree
     /// ([`PhysicalPlan::roots`]) and every node's inputs and subquery plans
     /// ([`PhysNode::children`]), not only the streaming pipeline.
-    #[cfg(feature = "delta")]
-    fn reads_delta(&self, plan: &PhysicalPlan) -> bool {
+    fn reads(&self, plan: &PhysicalPlan, is: impl Fn(&ReadSource) -> bool) -> bool {
         let mut stack: Vec<&PhysNode> = plan.roots().collect();
         while let Some(node) = stack.pop() {
             if let PhysNode::Scan(scan) = node {
-                let delta = match &scan.scan.source {
+                let found = match &scan.scan.source {
                     ReadSource::Table { name, .. } => self.loaded_for(name).is_some_and(
-                        |t| matches!(&*t, TempTable::Files { source, .. } if crate::delta::is_delta(source)),
+                        |t| matches!(&*t, TempTable::Files { source, .. } if is(source)),
                     ),
-                    source => crate::delta::is_delta(source),
+                    source => is(source),
                 };
-                if delta {
+                if found {
                     return true;
                 }
             }
@@ -715,13 +716,17 @@ impl QueryCatalog {
         // that reads Delta anywhere (a build side, a subquery or a shared
         // plan included, not only the streaming pipeline) leaves the driver.
         #[cfg(feature = "delta")]
-        if self.reads_delta(plan) {
+        if self.reads(plan, crate::delta::is_delta) {
             return Err(unsupported("a Delta scan in a distributed stage"));
+        }
+        // Nor the session's Lance tables.
+        if self.reads(plan, crate::lance::is_lance) {
+            return Err(unsupported("a Lance scan in a distributed stage"));
         }
         for scan in scans {
             match &scan.scan.source {
                 ReadSource::Table {
-                    time_travel: _,
+                    time_travel,
                     name,
                     options,
                 } => {
@@ -771,7 +776,7 @@ impl QueryCatalog {
                             permanent,
                             ..
                         } => {
-                            let key = if options.is_empty() {
+                            let key = if options.is_empty() && time_travel.is_none() {
                                 FilesKey::View(last.to_lowercase())
                             } else {
                                 // The key `open_files` and the provider build: the entry's own.
@@ -782,6 +787,7 @@ impl QueryCatalog {
                                     *permanent,
                                     source,
                                     options,
+                                    time_travel.as_ref(),
                                 )
                                 .0
                             };
@@ -925,7 +931,7 @@ impl<T> Drop for AbortGuard<T> {
 
 /// Runs `work` as a task of `runtime` and waits for it; dropping the
 /// returned future aborts the task.
-async fn run_on<T: Send + 'static>(
+pub(crate) async fn run_on<T: Send + 'static>(
     runtime: &tokio::runtime::Handle,
     work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
 ) -> Result<T, KrishivError> {
@@ -933,7 +939,7 @@ async fn run_on<T: Send + 'static>(
     match (&mut guard.0).await {
         Ok(result) => result,
         Err(e) => Err(KrishivError::from(InternalError {
-            message: format!("reading file footers ended without a result: {e}"),
+            message: format!("opening a table's files ended without a result: {e}"),
         })),
     }
 }
@@ -1077,7 +1083,7 @@ impl QueryCatalog {
         else {
             return Err(unsupported("a change data feed read of this table"));
         };
-        let (_, effective) = reference_key(key.clone(), *known, *permanent, source, &options);
+        let (_, effective) = reference_key(key.clone(), *known, *permanent, source, &options, None);
         // Only a catalog table over a Delta log has a feed; its options are checked here
         // (`readChangeFeed`'s value) as the read will be.
         if !crate::delta::is_delta(&effective) {
@@ -1472,7 +1478,7 @@ impl TableProviderResolver for QueryCatalog {
                     })
             }
             ReadSource::Table {
-                time_travel: _,
+                time_travel,
                 name,
                 options,
             } => {
@@ -1515,14 +1521,21 @@ impl TableProviderResolver for QueryCatalog {
                         // The source `file_scans` opened: a permanent table's
                         // reference options are merged in, and for a cloud
                         // path they are part of the store's key.
-                        let (key, effective) =
-                            reference_key(key, *known, *permanent, source, options);
+                        let (key, effective) = reference_key(
+                            key,
+                            *known,
+                            *permanent,
+                            source,
+                            options,
+                            time_travel.as_ref(),
+                        );
                         #[cfg(feature = "delta")]
                         if crate::delta::is_delta(&effective) {
                             return self.delta.provider(&effective);
                         }
-                        #[cfg(not(feature = "delta"))]
-                        let _ = effective;
+                        if crate::lance::is_lance(&effective) {
+                            return self.scans.lance.provider(&effective);
+                        }
                         self.files_provider(&key)
                     }
                     // Views are inlined as subqueries before analysis, so
@@ -1536,6 +1549,9 @@ impl TableProviderResolver for QueryCatalog {
             #[cfg(feature = "delta")]
             source @ ReadSource::Files { .. } if crate::delta::is_delta(source) => {
                 self.delta.provider(source)
+            }
+            source @ ReadSource::Files { .. } if crate::lance::is_lance(source) => {
+                self.scans.lance.provider(source)
             }
             source @ ReadSource::Files { .. } => {
                 self.files_provider(&FilesKey::Read(source.clone()))

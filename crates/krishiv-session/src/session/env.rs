@@ -330,6 +330,44 @@ pub(crate) fn read_files(
 }
 
 impl Session {
+    /// The Lance tables of one query: opened with its I/O, stores and configuration.
+    pub(super) fn lance_reads(
+        &self,
+        io: &krishiv_io::IoContext,
+        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
+        stores: Arc<StoreRegistry>,
+        config: &Arc<Config>,
+    ) -> Arc<crate::lance::LanceReads> {
+        Arc::new(crate::lance::LanceReads::new(crate::lance::LanceInputs {
+            io: io.clone(),
+            paths: Arc::clone(paths),
+            stores,
+            runtime: self.state.runtime.executor.io_handle().clone(),
+            config: Arc::clone(config),
+            cache: Arc::clone(&self.state.runtime.lance),
+            confine: self.declared_catalogs().confines(),
+            policy: Arc::clone(&self.state.policy),
+            principal: Arc::clone(&self.state.principal),
+        }))
+    }
+
+    /// The Delta tables of one query: opened with its I/O and configuration.
+    pub(super) fn delta_reads(
+        &self,
+        io: &krishiv_io::IoContext,
+        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
+        config: &Arc<Config>,
+    ) -> Arc<crate::delta::DeltaReads> {
+        Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
+            io: io.clone(),
+            paths: Arc::clone(paths),
+            runtime: self.state.runtime.executor.io_handle().clone(),
+            config: Arc::clone(config),
+            cache: Arc::clone(&self.state.runtime.delta),
+            credential: self.state.principal.id(),
+        }))
+    }
+
     /// What a query's plans are instantiated with in this process: the
     /// query's tables, its UDFs, and its spill scope under the session's
     /// spill directory (created at instantiation). Writes build their sink

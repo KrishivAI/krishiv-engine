@@ -39,6 +39,20 @@ pub static DELTA_SNAPSHOT_CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Most bytes the runtime's cache of Lance file metadata holds.
+pub static LANCE_METADATA_CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.lance.metadataCache.maxBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(64 * MIB)),
+    doc: "Experimental. Most bytes the runtime's cache of Lance file metadata holds: the \
+          manifests, file footers and deletion files of Lance tables, kept across queries so \
+          the next one reads less. Read when the runtime starts.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Most retries of a Delta commit that lost a race (delta-spark's `maxCommitAttempts`).
 pub static DELTA_MAX_COMMIT_ATTEMPTS: ConfigEntry = ConfigEntry {
     key: "krishiv.delta.maxCommitAttempts",

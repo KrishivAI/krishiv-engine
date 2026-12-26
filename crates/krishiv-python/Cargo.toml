@@ -50,6 +50,8 @@ catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # Delta tables (`USING delta`, `format("delta")`, DML, MERGE, the idempotency key) in every wheel: without it
 # every Delta statement fails with DATA_SOURCE_NOT_FOUND. A wheel smoke test pins it.
 delta = ["krishiv-session/delta"]
+# Lance tables (experimental, never on by default).
+lance = ["krishiv-session/lance"]
 
 [dependencies]
 arrow-array = { workspace = true, features = ["ffi"] }

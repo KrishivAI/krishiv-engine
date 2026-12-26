@@ -219,9 +219,9 @@ impl Scan {
 pub struct TableVersion(pub i64);
 
 /// A read's time-travel clause: `VERSION AS OF v`, `TIMESTAMP AS OF e` or the `@` suffix, or the
-/// `versionAsOf` / `timestampAsOf` read options (Spark's `TimeTravelSpec`). No table reads an older
-/// version yet: the session refuses a read that has one (`UNSUPPORTED_FEATURE.TIME_TRAVEL`) where
-/// the relation resolves.
+/// `versionAsOf` / `timestampAsOf` read options (Spark's `TimeTravelSpec`). Only Lance tables read
+/// an older version through it: the session refuses any other read that has one
+/// (`UNSUPPORTED_FEATURE.TIME_TRAVEL`) where the relation resolves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TimeTravel {

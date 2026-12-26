@@ -37,6 +37,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/catalog.rs` session catalog
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``
+- `src/lance.rs` (feature `lance`, off by default) Lance tables read by path: `spark.read.format("lance").load(p)`; `lance/reads.rs` opens them before planning
+- `src/table_root.rs` what the Delta and Lance reads share: the folder a read names, its query key and refusals
 - `src/carrier.rs` decimals and calendar intervals at the session's edges
 - `src/local_relation.rs` `Session::local_relation(ipc, user_schema)`
 - `src/view_schema.rs` schema binding modes of permanent views

@@ -502,9 +502,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - uses: $/.github/actions/setup-mold
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # telemetry-otlp is off in every default build: compile its code and tests here too, and
+      # The Lance half of the Arrow bridge (FFI) is off by default.
+      - run: cargo clippy -p krishiv-arrow-bridge --all-targets --features arrow-59 --locked -- -D warnings
+      # telemetry-otlp and lance are off in every default build: compile their code and tests here too, and
       # keep OpenTelemetry out of the default dependency tree (T125 section 6.5).
-      - run: cargo clippy -p krishiv-session --all-targets --features telemetry-otlp --locked -- -D warnings
+      - run: cargo clippy -p krishiv-session --all-targets --features telemetry-otlp,lance --locked -- -D warnings
       - run: |
           cargo tree -e normal -p krishiv --locked > "$RUNNER_TEMP/tree.txt"
           ! grep -q opentelemetry "$RUNNER_TEMP/tree.txt"
@@ -692,9 +694,14 @@ jobs:
           if in_scope krishiv-session; then
             cargo nextest run -p krishiv-session --test it -E 'test(/^delta_disabled::/)' --locked
             cargo nextest run -p krishiv-session --features telemetry-otlp --test otlp_collector --locked
+            cargo nextest run -p krishiv-session --features lance --test lance_tables --test lance_types --locked
             # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
             # and the JWT verifier against keys generated per run.
             cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/)' --locked
+          fi
+          # The Arrow 59 pairs (Lance) are off by default.
+          if in_scope krishiv-arrow-bridge; then
+            cargo nextest run -p krishiv-arrow-bridge --features arrow-59 --locked
           fi
           # The admin listener's authentication (P3-T002) is feature-gated, so default-feature runs skip it.
           if in_scope krishiv-server; then
@@ -1307,9 +1314,9 @@ jobs:
       - name: Miri (Arrow C stream bridge of krishiv-python)
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
-      - name: Miri (Arrow 58 to 60 bridge, krishiv-arrow-bridge)
+      - name: Miri (Arrow 58 to 60 and 59 <-> 60 bridges, krishiv-arrow-bridge)
         if: steps.gate.outputs.run == 'true'
-        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --locked
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --all-features --locked
       # Wheels are dist builds (release settings, no overflow checks): hostile producer
       # headers must be rejected before arrow-rs computes with them, not by a
       # debug-build overflow panic.

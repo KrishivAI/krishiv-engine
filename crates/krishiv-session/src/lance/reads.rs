@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: Apache-2.0
+//! [`LanceReads`], the Lance tables one query reads (feature `lance`): each opened once, before
+//! planning (see the parent module).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use futures::FutureExt as _;
+use krishiv_common::config::{
+    Config, ConfigValue, LANCE_METADATA_CACHE_MAX_BYTES, SESSION_TIME_ZONE,
+};
+use krishiv_common::error::{
+    InvalidTimeTravelTimestampExprOption, KrishivError, MultipleTimeTravelSpec,
+};
+use krishiv_common::secret::OptionValue;
+use krishiv_connectors_lance::{
+    ElsewhereCheck, LanceCaches, LanceReadOptions, LanceRef, LanceTable,
+};
+use krishiv_exec::planner::TableProvider;
+use krishiv_plan::analyzer::{
+    AccessPolicy, AllowAll, Principal, Privilege, Securable, SessionZone, TableColumn, allowed,
+    timestamp_micros,
+};
+use krishiv_plan::{ReadSource, TableVersionSpec, TimeTravel, TimeTravelOption};
+use url::Url;
+
+use super::LanceInputs;
+use crate::access::PathPrefixPolicy;
+use crate::table_root::{fields_columns, internal, located, same_columns, table_key, unsupported};
+
+/// The runtime's cross-query cache of Lance's file metadata.
+#[derive(Debug)]
+pub(crate) struct LanceCache(LanceCaches);
+
+impl LanceCache {
+    /// An empty cache of the size `config` sets. No index is read yet, so none is cached.
+    pub(crate) fn from_config(config: &Config) -> Self {
+        let bytes = config
+            .get(&LANCE_METADATA_CACHE_MAX_BYTES)
+            .and_then(ConfigValue::as_size)
+            .unwrap_or(0);
+        Self(LanceCaches::with_capacity(
+            0,
+            usize::try_from(bytes).unwrap_or(usize::MAX),
+        ))
+    }
+}
+
+/// Where a Lance read finds its table, and which version it reads.
+struct Wanted {
+    root: Url,
+    read: LanceReadOptions,
+    /// The query-local key: the table and the version asked for.
+    key: String,
+}
+
+/// Which files outside a table's folder its metadata may lead to: in a server (`confine`) those
+/// the path settings allow a user's own path, else those the session's access policy allows its
+/// principal, as if the query had named the file.
+///
+/// The check cannot wait, so a policy that does not answer at once refuses.
+fn elsewhere(inputs: &LanceInputs) -> Result<ElsewhereCheck, KrishivError> {
+    if inputs.confine {
+        return by_settings(&inputs.config);
+    }
+    Ok(by_policy(
+        Arc::clone(&inputs.policy),
+        Arc::clone(&inputs.principal),
+    ))
+}
+
+/// The files `config`'s path settings allow.
+fn by_settings(config: &Config) -> Result<ElsewhereCheck, KrishivError> {
+    let policy = PathPrefixPolicy::from_config(config, Arc::new(AllowAll))?;
+    Ok(Arc::new(move |place: &str, _| {
+        policy.allows(&OptionValue::Plain(place.to_owned()))
+    }))
+}
+
+/// The files `policy` allows `principal` to read, or to change.
+fn by_policy(policy: Arc<dyn AccessPolicy>, principal: Arc<Principal>) -> ElsewhereCheck {
+    Arc::new(move |place: &str, write| {
+        let path = Securable::Path(OptionValue::Plain(place.to_owned()));
+        let privilege = if write {
+            Privilege::Modify
+        } else {
+            Privilege::Select
+        };
+        allowed(&*policy, &principal, &path, privilege)
+            .now_or_never()
+            .unwrap_or(false)
+    })
+}
+
+/// The Lance tables of one query, by [`Wanted::key`].
+pub(crate) struct LanceReads {
+    inputs: LanceInputs,
+    opened: Mutex<Vec<(String, LanceTable)>>,
+}
+
+impl std::fmt::Debug for LanceReads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LanceReads")
+            .field("opened", &self.lock().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LanceReads {
+    pub(crate) fn new(inputs: LanceInputs) -> Self {
+        Self {
+            inputs,
+            opened: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<(String, LanceTable)>> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn find(&self, key: &str) -> Option<LanceTable> {
+        self.lock()
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, t)| t.clone())
+    }
+
+    /// The version the read's clause or its `versionAsOf` / `timestampAsOf` option names.
+    fn travelled(
+        &self,
+        options: &BTreeMap<String, OptionValue>,
+        clause: Option<&TimeTravel>,
+    ) -> Result<Option<LanceRef>, KrishivError> {
+        let zone = self
+            .inputs
+            .config
+            .get(&SESSION_TIME_ZONE)
+            .and_then(ConfigValue::as_str)
+            .and_then(|name| SessionZone::resolve(name.trim()));
+        let option = TableVersionSpec::from_reader_options(options, |t| timestamp_micros(t, zone));
+        let spec = match (clause, option) {
+            (None, None) => return Ok(None),
+            (Some(_), Some(_)) | (None, Some(TimeTravelOption::Both)) => {
+                return Err(MultipleTimeTravelSpec {}.into());
+            }
+            (None, Some(TimeTravelOption::InvalidTimestamp(text))) => {
+                return Err(InvalidTimeTravelTimestampExprOption {
+                    expr: format!("'{text}'"),
+                }
+                .into());
+            }
+            (Some(TimeTravel::Spec(spec)), None) => spec.clone(),
+            (None, Some(TimeTravelOption::Spec(spec))) => spec,
+            // Valid in Spark, or not: analysis could not tell (`krishiv_plan::TimeTravel`).
+            _ => {
+                return Err(unsupported(
+                    "TIMESTAMP AS OF with an expression that is not a constant the engine can \
+                     evaluate during analysis (write the timestamp as a literal)",
+                ));
+            }
+        };
+        match spec {
+            TableVersionSpec::Version(text) => LanceRef::from_version(&text).map(Some),
+            TableVersionSpec::TimestampMicros(micros) => Ok(Some(LanceRef::Timestamp(micros))),
+            _ => Err(unsupported("this time travel clause on a Lance table")),
+        }
+    }
+
+    /// The table and version the Lance read `source` asks for.
+    fn wanted(&self, source: &ReadSource) -> Result<Wanted, KrishivError> {
+        let ReadSource::Files {
+            paths,
+            options,
+            schema,
+            time_travel,
+            ..
+        } = source
+        else {
+            return Err(internal("a Lance read that is not a read of files"));
+        };
+        // The table's schema is its own; a declared one is refused, not ignored.
+        if schema.is_some() {
+            return Err(unsupported("a user-specified schema on a Lance read"));
+        }
+        let mut read = LanceReadOptions::parse(options)?;
+        if let Some(at) = self.travelled(options, time_travel.as_ref())? {
+            if read.at != LanceRef::Latest {
+                return Err(MultipleTimeTravelSpec {}.into());
+            }
+            read.at = at;
+        }
+        let (store, root) = located(self.inputs.paths.as_ref(), paths, options, "Lance")?;
+        let key = format!("{}\u{0}{read:?}", table_key(&store, &root));
+        Ok(Wanted { root, read, key })
+    }
+
+    /// The table `source` reads, opened on its first use in the query.
+    ///
+    /// # Errors
+    /// A read this build refuses, or a table that cannot be opened.
+    async fn open(&self, source: &ReadSource) -> Result<LanceTable, KrishivError> {
+        let wanted = self.wanted(source)?;
+        if let Some(table) = self.find(&wanted.key) {
+            return Ok(table);
+        }
+        let ReadSource::Files { options, .. } = source else {
+            return Err(internal("a Lance read that is not a read of files"));
+        };
+        let Wanted { root, read, key } = wanted;
+        let io = self.inputs.io.clone();
+        let stores = Arc::clone(&self.inputs.stores);
+        let options = options.clone();
+        let caches = self.inputs.cache.0.clone();
+        let elsewhere = elsewhere(&self.inputs)?;
+        // Lance starts tasks of its own while it opens a table, so this runs on the I/O runtime.
+        // Boxed: its type is nested too deeply for the compiler to prove `Send` from the query's
+        // own future.
+        let open = async move {
+            LanceTable::open(io, stores, options, caches, root, elsewhere, &read).await
+        }
+        .boxed();
+        let table = crate::catalog::run_on(&self.inputs.runtime, open).await?;
+        let mut opened = self.lock();
+        // Another scan may have opened it meanwhile; the first one stays, so that every scan of
+        // the query reads the same version.
+        if let Some((_, first)) = opened.iter().find(|(k, _)| *k == key) {
+            return Ok(first.clone());
+        }
+        opened.push((key, table.clone()));
+        Ok(table)
+    }
+
+    /// The columns of the table `source` reads (opening it).
+    ///
+    /// # Errors
+    /// As [`Self::open`]; a column type without a Spark type.
+    pub(crate) async fn columns(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Vec<TableColumn>, KrishivError> {
+        fields_columns(self.open(source).await?.schema())
+    }
+
+    /// Opens the table of a planned scan whose analyzed columns are `scanned`.
+    ///
+    /// # Errors
+    /// As [`Self::open`]; `KRISHIV_UNSUPPORTED_FEATURE` when the table's columns are no longer
+    /// the analyzed ones.
+    pub(crate) async fn open_scanned(
+        &self,
+        source: &ReadSource,
+        scanned: &arrow_schema::SchemaRef,
+    ) -> Result<(), KrishivError> {
+        let table = self.open(source).await?;
+        let older = !matches!(self.wanted(source)?.read.at, LanceRef::Latest);
+        same_columns(&fields_columns(table.schema())?, scanned, || {
+            if older {
+                return "reading a version of a Lance table whose columns are not the catalog \
+                        table's (read it by path: lance.`<path>` VERSION AS OF n)"
+                    .to_owned();
+            }
+            "reading a Lance table after its schema changed (the catalog keeps the schema the \
+             table was created with; create it again)"
+                .to_owned()
+        })
+    }
+
+    /// The provider of the scan of `source`, whose table was opened before planning.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a table this query did not open.
+    pub(crate) fn provider(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        self.find(&self.wanted(source)?.key)
+            .map(|t| Arc::new(t) as Arc<dyn TableProvider>)
+            .ok_or_else(|| internal("a Lance scan whose table was not opened before planning"))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::Arc;
+
+    use krishiv_common::config::Config;
+    use krishiv_common::error::KrishivError;
+    use krishiv_plan::analyzer::{
+        AccessDecision, AccessPolicy, AllowAll, BoxFuture, PolicyVersion, Principal, Privilege,
+        Securable,
+    };
+
+    use super::{by_policy, by_settings};
+    use crate::access::PathPrefixPolicy;
+
+    #[test]
+    fn a_server_reads_other_folders_only_where_the_path_settings_allow() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = dir.path().join("allowed");
+        let secret = dir.path().join("secret");
+        std::fs::create_dir(&allowed).unwrap();
+        std::fs::create_dir(&secret).unwrap();
+        let link = allowed.join("link");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let config = Config::from_pairs([
+            ("krishiv.io.local.allowedRoots", allowed.to_str().unwrap()),
+            ("krishiv.io.objectStore.allowedPrefixes", "s3://lake/data"),
+        ])
+        .unwrap()
+        .0;
+        let file = |p: &std::path::Path| format!("file:{}", p.join("a.lance").display());
+        let server = by_settings(&config).unwrap();
+        assert!(server(&file(&allowed), false));
+        assert!(server("s3://lake/data/a.lance", false));
+        for refused in [
+            file(&secret),
+            file(&link),
+            file(&allowed.join("../secret")),
+            "s3://lake/data2/a.lance".to_owned(),
+            "s3://other/data/a.lance".to_owned(),
+        ] {
+            assert!(!server(&refused, false), "{refused}");
+        }
+        // No setting: nothing is allowed.
+        let server = by_settings(&Config::default()).unwrap();
+        assert!(!server(&file(&allowed), false));
+    }
+
+    /// Answers a question about reading, and about anything else never.
+    struct ReadsOnly;
+
+    impl AccessPolicy for ReadsOnly {
+        fn version(&self) -> PolicyVersion {
+            AllowAll.version()
+        }
+
+        fn check<'a>(
+            &'a self,
+            principal: &'a Principal,
+            securable: &'a Securable,
+            privilege: Privilege,
+        ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+            if privilege == Privilege::Select {
+                AllowAll.check(principal, securable, privilege)
+            } else {
+                Box::pin(std::future::pending())
+            }
+        }
+    }
+
+    #[test]
+    fn outside_a_server_the_sessions_policy_decides_about_other_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = dir.path().join("allowed");
+        std::fs::create_dir(&allowed).unwrap();
+        let link = allowed.join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let file = |p: &std::path::Path| format!("file:{}", p.join("a.lance").display());
+        let asked =
+            |policy: Arc<dyn AccessPolicy>| by_policy(policy, Arc::new(Principal::local_user()));
+
+        let all = asked(Arc::new(AllowAll));
+        let paths = PathPrefixPolicy::new([&allowed], Arc::new(AllowAll)).unwrap();
+        let paths = asked(Arc::new(paths));
+        for write in [false, true] {
+            assert!(all(&file(dir.path()), write));
+            assert!(all("s3://lake/a.lance", write));
+            assert!(paths(&file(&allowed), write));
+            for refused in [
+                file(dir.path()),
+                file(&link),
+                "s3://lake/a.lance".to_owned(),
+            ] {
+                assert!(!paths(&refused, write), "{refused}");
+            }
+        }
+
+        // A write is asked about as one, and a policy that has to wait refuses.
+        let reads = asked(Arc::new(ReadsOnly));
+        assert!(reads(&file(&allowed), false));
+        assert!(!reads(&file(&allowed), true));
+    }
+}

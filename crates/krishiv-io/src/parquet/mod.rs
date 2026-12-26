@@ -64,6 +64,7 @@ use parquet::file::properties::WriterPropertiesBuilder;
 
 pub use self::meta::ParquetMetadata;
 use self::meta::SchemaOptions;
+pub use self::row_filter::RowMatcher;
 pub use self::write::SPARK_FILE_VERSION;
 use crate::error::{FormatError, FormatResult};
 use crate::format::{

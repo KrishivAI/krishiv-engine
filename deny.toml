@@ -69,6 +69,8 @@ exceptions = [
     { crate = "tiny-keccak", allow = ["CC0-1.0"] },
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
     { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
+    # Lance's hash of dictionary and cache keys (ADR 0028 update 2026-12-22).
+    { crate = "xxhash-rust", allow = ["BSL-1.0"] },
 ]
 
 [bans]
@@ -187,6 +189,20 @@ skip = [
     { crate = "arrow-buffer@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
     { crate = "arrow-data@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
     { crate = "arrow-schema@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
+    # ADR 0029 update 2026-12-22: Arrow 59, the major Lance 15 is on. Remove when the
+    # pinned Lance release uses the workspace's Arrow major.
+    { crate = "arrow-array@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59 (ADR 0029 update 2026-12-22)" },
+    { crate = "arrow-buffer@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
+    { crate = "arrow-data@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
+    { crate = "arrow-schema@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
+    { crate = "arrow-arith@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-cast@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-ipc@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-ord@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-row@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-select@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-string@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
+    { crate = "arrow-json@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
 ]
 # EXCEPTION (ADR 0028 update 2026-10-17 and 2026-11-06): the iceberg 0.11 subtree,
 # used only by krishiv-connectors-iceberg (metadata, manifests and catalogs; no data

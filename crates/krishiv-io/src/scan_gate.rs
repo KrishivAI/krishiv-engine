@@ -602,5 +602,55 @@ impl ScanGate {
     }
 }
 
+/// One stream's share of a [`ScanGate`], for a scan that decodes with its own
+/// reader instead of a [`ScanStream`](crate::ScanStream) (a table format's
+/// library). Admission, over-commit and revocation are the gate's (module
+/// docs); the share has no turn, and only its first bytes can wait: once it
+/// holds some, growth is over-committed. Dropping it returns the bytes.
+#[derive(Debug)]
+pub struct ScanShare {
+    gate: Arc<ScanGate>,
+    id: u64,
+}
+
+impl ScanShare {
+    /// An empty share of `gate`.
+    #[must_use]
+    pub fn new(gate: &Arc<ScanGate>) -> Self {
+        Self {
+            gate: Arc::clone(gate),
+            id: gate.stream_id(),
+        }
+    }
+
+    /// Sets the share to `bytes`. Growth waits for other streams' shares as
+    /// a unit's admission does, unless this share already holds bytes; what
+    /// the pool cannot give is over-committed. Shrinking never waits.
+    ///
+    /// # Errors
+    /// [`MemoryError`] if the query was aborted.
+    pub async fn resize(&mut self, bytes: usize) -> Result<(), MemoryError> {
+        let more = bytes.saturating_sub(self.bytes());
+        if more == 0 {
+            self.gate.shrink(self.id, bytes);
+        } else if !self.gate.try_acquire(self.id, more) {
+            self.gate.acquire(self.id, more, None).await?;
+        }
+        Ok(())
+    }
+
+    /// The share in bytes, reserved and over-committed.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.gate.share(self.id)
+    }
+}
+
+impl Drop for ScanShare {
+    fn drop(&mut self) {
+        self.gate.shrink(self.id, 0);
+    }
+}
+
 #[cfg(test)]
 mod tests;
