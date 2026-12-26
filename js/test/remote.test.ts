@@ -57,9 +57,12 @@ beforeAll(async () => {
         return cb({ code: grpc.status.INVALID_ARGUMENT, details: "Division by zero", metadata: md });
       }
       call.sendMetadata(reply(call.metadata));
-      cb(null, { schema: messages(ipc)[0]!.header, endpoint: [{ ticket: { ticket: Buffer.from("t") } }] });
+      // "elsewhere": the result names two addresses, a closed port and then this server.
+      const location = sql.includes("elsewhere") ? [{ uri: "grpc://127.0.0.1:1" }, { uri: `grpc+tcp://127.0.0.1:${port}` }] : [];
+      cb(null, { schema: messages(ipc)[0]!.header, endpoint: [{ ticket: { ticket: Buffer.from("t") }, location }] });
     },
     DoGet: (call: grpc.ServerWritableStream<unknown, unknown>) => {
+      check(call.metadata);
       for (const m of messages(ipc)) call.write({ data_header: m.header, data_body: m.body });
       call.end();
     },
@@ -89,6 +92,15 @@ describe("remote session", () => {
     expect(parseRemoteUrl("krishiv://h:1234")).toEqual({ host: "h", port: 1234, tls: false });
     expect(parseRemoteUrl("krishivs://h")).toEqual({ host: "h", port: 15002, tls: true });
     expect(() => parseRemoteUrl("http://h:1")).toThrow(KrishivError);
+  });
+
+  it("reads an endpoint from the first address that answers, without the cookie", async () => {
+    const s = await Session.builder().remote(`krishiv://127.0.0.1:${port}`).token("good").getOrCreate();
+    await s.sql("SELECT 1").toArrow(); // the server sets the session cookie here
+    expect((await s.sql("SELECT elsewhere").toArrow()).numRows).toBe(3);
+    expect(seen.auth.at(-1)).toBe("Bearer good");
+    expect(seen.cookies.at(-1)).toBeUndefined();
+    await s.close();
   });
 
   it("runs a query and returns Arrow, rows and counts", async () => {
