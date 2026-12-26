@@ -128,6 +128,7 @@ impl CallerCatalog for Lake {
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),
+                identity: None,
             };
             let table: Arc<dyn DeclaredTable> = if id.name == "w" {
                 Arc::new(writes::Writable(Arc::clone(&self.written)))

@@ -198,6 +198,7 @@ impl Resolver<'_> {
             },
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: meta.version,
+            identity: meta.identity.clone(),
         });
         let mut rel = self.make(p.origin, node, out, &[]);
         self.with_metadata_column(&mut rel, meta.file_metadata, &qual);
@@ -261,7 +262,8 @@ impl Resolver<'_> {
             variant_requests: Vec::new(),
             source: bound.read.clone(),
             output: out.iter().map(|a| a.col.clone()).collect(),
-            version: None,
+            version: bound.state.as_ref().map(|(v, _)| *v),
+            identity: bound.state.as_ref().map(|(_, id)| Arc::clone(id)),
         });
         let metadata = match &bound.read {
             ReadSource::Files { format, .. } => file_metadata(format),
@@ -292,10 +294,11 @@ impl Resolver<'_> {
             })
             .collect();
         let node = PlanNode::Scan(Scan {
-            source: bound.source.clone(),
+            source: bound.source.clone().with_connector_version(bound.version),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
             variant_requests: Vec::new(),
+            identity: None,
         });
         self.make(p.origin, node, out, &[])
     }
@@ -328,6 +331,7 @@ impl Resolver<'_> {
             source: ReadSource::Local(l.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
+            identity: None,
         });
         Ok(self.make(p.origin, node, out, &[]))
     }

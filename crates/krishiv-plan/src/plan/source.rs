@@ -10,6 +10,8 @@ use krishiv_common::secret::OptionValue;
 
 use crate::{BoundColumn, Expr};
 
+use super::TableIdentity;
+
 /// What an unresolved read reads.
 ///
 /// Option values are typed ([`OptionValue`], ADR 0038): front ends build
@@ -55,8 +57,8 @@ pub enum ReadSource {
     Local(crate::LocalRelation),
     /// A table read through a connector registered with the experimental
     /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
-    /// Local only in 0.4: the plan codec refuses it
-    /// (`KRISHIV_CONNECTOR_UNAVAILABLE`).
+    /// A plan carries it to another process by name and version: a node without the connector, or
+    /// with another major version, refuses it (`KRISHIV_CONNECTOR_UNAVAILABLE`).
     #[non_exhaustive]
     Connector {
         /// The name the connector was registered under (lower case).
@@ -65,7 +67,28 @@ pub enum ReadSource {
         options: BTreeMap<String, OptionValue>,
         /// The schema the user declared; `None` lets the connector report it.
         user_schema: Option<krishiv_types::StructType>,
+        /// The version the connector had at analysis; `None` before it.
+        version: Option<ConnectorVersion>,
+        /// The snapshot of the connector's table the whole query reads; `None` for a connector
+        /// without snapshots, or before one is chosen.
+        snapshot: Option<u64>,
     },
+}
+
+/// The version a registered connector reports, as a plan carries it. A node reads the plan with a
+/// connector of the same `major`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConnectorVersion {
+    /// Changes when the connector's options or behaviour are no longer compatible.
+    pub major: u16,
+    /// Changes when something compatible is added.
+    pub minor: u16,
+}
+
+impl std::fmt::Display for ConnectorVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
 }
 
 impl ReadSource {
@@ -127,7 +150,27 @@ impl ReadSource {
             name: name.into(),
             options,
             user_schema: None,
+            version: None,
+            snapshot: None,
         }
+    }
+
+    /// This read with the connector's `version` filled in; any other source is returned unchanged.
+    #[must_use]
+    pub fn with_connector_version(mut self, version: ConnectorVersion) -> Self {
+        if let Self::Connector { version: v, .. } = &mut self {
+            *v = Some(version);
+        }
+        self
+    }
+
+    /// This connector read of `snapshot`; any other source is returned unchanged.
+    #[must_use]
+    pub fn with_connector_snapshot(mut self, snapshot: Option<u64>) -> Self {
+        if let Self::Connector { snapshot: s, .. } = &mut self {
+            *s = snapshot;
+        }
+        self
     }
 
     /// This read with the user-declared `schema`; a table read is returned
@@ -158,6 +201,10 @@ pub struct Scan {
     /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
     /// Empty unless the variant-pushdown rule rewrote the scan.
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// Which table is read, for a process without its catalog; `None` for a source that is not an Iceberg or Delta
+    /// table. Copied from the catalog's answer ([`TableMeta::identity`](crate::TableMeta::identity)), never computed
+    /// later.
+    pub identity: Option<Arc<TableIdentity>>,
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated

@@ -12,7 +12,7 @@ mod fragment;
 mod stages;
 
 pub use deal::TableDealer;
-pub use fragment::{Stage, StageInput, fragment, streaming_scans};
+pub use fragment::{FragmentOptions, Stage, StageInput, fragment, fragment_with, streaming_scans};
 pub use stages::{Partials, StageRunner, StageSplits, merge_partials, produced, stage_tasks};
 
 #[cfg(test)]

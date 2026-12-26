@@ -714,6 +714,7 @@ mod tests {
                 source: files(path),
                 output: Vec::new(),
                 version: None,
+                identity: None,
             },
             projection: Vec::new(),
             filter: None,

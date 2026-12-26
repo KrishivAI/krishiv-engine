@@ -249,6 +249,52 @@ message TableRef {
   ReadSource source = 1;
   repeated BoundColumn output = 2;
   optional sint64 version = 3;
+  // 4 is taken by a feature in review.
+  // Which table is written, for a process without its catalog.
+  // feature: table_identity
+  optional TableIdentity identity = 5;
+}
+
+// Which table a scan reads or a write changes, so that a process without its
+// catalog opens the same one (design 0.4-scan-version).
+// feature: table_identity
+message TableIdentity {
+  oneof format {
+    IcebergIdentity iceberg = 1;
+    DeltaIdentity delta = 2;
+  }
+  TableStorage storage = 3;
+}
+
+// feature: table_identity
+message IcebergIdentity {
+  // The table's UUID, never nil. Absent for a format v1 table whose metadata
+  // has none.
+  optional string table_uuid = 1;
+  // The branch read: "main" for the current version. Absent when a snapshot
+  // was named, or a tag, which is one.
+  optional string ref_name = 2;
+  // The metadata file the plan was made from. A location with credentials, a
+  // query string or a fragment is not encodable.
+  OptionValue metadata_file = 3;
+}
+
+// feature: table_identity
+message DeltaIdentity {
+  // `metaData.id` at the version read.
+  string metadata_id = 1;
+  // The table's root directory; as `IcebergIdentity.metadata_file`.
+  OptionValue root = 2;
+}
+
+// How a table's files are reached.
+// feature: table_identity
+enum TableStorage {
+  TABLE_STORAGE_UNSPECIFIED = 0;
+  // With the identity of the node.
+  TABLE_STORAGE_NODE = 1;
+  // Only with credentials the table's catalog hands out.
+  TABLE_STORAGE_VENDED = 2;
 }
 
 // feature: table_write
@@ -1554,6 +1600,11 @@ message ScanNode {
   // named variant column is returned as the struct of its fields.
   // feature: variant_scan_request
   repeated VariantScanRequest variant_requests = 10;
+  // 11 is taken by a feature in review.
+  // Which table is read, for a process without its catalog; its version is
+  // `version`.
+  // feature: table_identity
+  optional TableIdentity identity = 12;
 }
 
 // The extractions of one variant column (`krishiv_io::VariantRequest`).
@@ -1606,6 +1657,10 @@ message ReadSource {
     FilesSource files = 2;
     // feature: local_relation_source
     LocalSource local = 3;
+    // A scan of one adds `connector_scan`, a table write into one adds
+    // `connector_write`.
+    // feature: connector_scan
+    ConnectorSource connector = 4;
   }
 }
 
@@ -1637,12 +1692,39 @@ message LocalSource {
   uint64 bytes = 5;
 }
 
-// A data source option: plain text or a reference to a secret. An inline
-// secret or a URL carrying credentials is not encodable (ADR 0038).
+// A table an SDK connector reads or writes, opened by the connector's
+// registered name in the process that runs the plan.
+// feature: connector_scan
+message ConnectorSource {
+  // The registered name: lower case, not empty.
+  string name = 1;
+  // The connector version the plan was made with; always present.
+  ConnectorVersion version = 2;
+  map<string, OptionValue> options = 3;
+  // The schema the user declared (a struct type); absent: the connector's own.
+  DataType user_schema = 4;
+  // The snapshot the plan pinned; absent: none.
+  optional uint64 snapshot = 5;
+}
+
+// Each part fits 16 bits.
+// feature: connector_scan
+message ConnectorVersion {
+  uint32 major = 1;
+  uint32 minor = 2;
+}
+
+// A data source option: plain text, a reference to a secret, or the slot of
+// a value sent beside the plan. The plan itself never holds an inline secret
+// or a URL carrying credentials (ADR 0038).
 message OptionValue {
   oneof kind {
     string plain = 1;
     SecretRef secret = 2;
+    // The place of the value among the task's secrets: 0, 1, 2.. in the
+    // order the plan is written, one for each occurrence.
+    // feature: task_secret
+    uint32 task_secret = 3;
   }
 }
 

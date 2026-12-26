@@ -406,6 +406,7 @@ fn stars_in_calls_and_elsewhere() {
         },
         output: Vec::new(),
         version: None,
+        identity: None,
     }));
     assert_eq!(class(&run(scan, &ctx)), "KRISHIV_UNSUPPORTED_FEATURE");
 }
@@ -440,6 +441,7 @@ fn resolved_output_follows_the_contract() {
             },
             output: ids.iter().map(|i| col(*i, "a")).collect(),
             version: None,
+            identity: None,
         })))
     };
     let join = |kind| {

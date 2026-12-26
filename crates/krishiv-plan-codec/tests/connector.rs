@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Reads and writes of SDK connectors, and the secrets that travel beside a plan (features `connector_scan`,
+//! `connector_write` and `task_secret`, design 0.4-gap13-connector-plans): what a reader without the features does,
+//! what a plan keeps over the wire, the damaged plans the decoder refuses, and the values that never enter the bytes.
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
+
+#[path = "common/inventory.rs"]
+mod inventory;
+#[path = "common/secrets.rs"]
+mod secrets;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use krishiv_common::secret::OptionValue;
+use krishiv_exec::physical::{PhysNode, PhysicalPlan};
+use krishiv_plan::{ReadSource, TableStorage};
+use krishiv_plan_codec::features::{Construct, feature_of};
+use krishiv_plan_codec::proto as pb;
+use krishiv_plan_codec::{
+    CodecError, Feature, FeatureKind, Limits, ReaderFeatures, TaskSecrets, decode, decode_with,
+    decode_with_secrets, encode, encode_with_secrets, to_message,
+};
+use prost::Message as _;
+
+use inventory::{
+    cases, connector_options, connector_scan, connector_source, connector_write, delta_identity,
+    file_scan, plan_of,
+};
+use secrets::{secret_cases, secret_options};
+
+const MISMATCH: &str = "the feature header does not match the plan's constructs";
+
+fn case(name: &str) -> PhysicalPlan {
+    let mut all = cases().into_iter().chain(secret_cases());
+    all.find(|(n, _)| n == name).unwrap().1
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test code over bytes the codec just wrote"
+)]
+fn parsed(bytes: &[u8]) -> pb::PhysicalPlan {
+    pb::PhysicalPlan::decode(bytes).unwrap()
+}
+
+/// The message of a case and the secrets beside it.
+fn message(name: &str) -> (pb::PhysicalPlan, TaskSecrets) {
+    let (bytes, secrets) = encode_with_secrets(&case(name)).unwrap();
+    (parsed(&bytes), secrets)
+}
+
+fn read(m: &pb::PhysicalPlan, secrets: &TaskSecrets) -> Result<PhysicalPlan, CodecError> {
+    let bytes = m.encode_to_vec();
+    decode_with_secrets(&bytes, &Limits::default(), &ReaderFeatures::all(), secrets)
+}
+
+/// Decoding `m` fails with exactly `text`.
+#[track_caller]
+fn corrupt(m: &pb::PhysicalPlan, secrets: &TaskSecrets, text: &str) {
+    match read(m, secrets) {
+        Err(CodecError::Corrupt(msg)) => assert_eq!(msg, text),
+        Err(other) => panic!("expected corrupt `{text}`, got {other}"),
+        // Not the plan: it holds the secret values.
+        Ok(_) => panic!("expected corrupt `{text}`, but the plan decoded"),
+    }
+}
+
+/// The source of the only scan or table write of `m`.
+fn source_of(m: &mut pb::PhysicalPlan) -> &mut Option<pb::ReadSource> {
+    let mut found = m.nodes.iter_mut().filter_map(|n| match &mut n.kind {
+        Some(pb::node::Kind::TableWrite(t)) => Some(&mut t.table.as_mut().unwrap().source),
+        Some(pb::node::Kind::Scan(s))
+            if matches!(
+                s.source.as_ref().and_then(|s| s.kind.as_ref()),
+                Some(pb::read_source::Kind::Connector(_))
+            ) =>
+        {
+            Some(&mut s.source)
+        }
+        _ => None,
+    });
+    let source = found.next().unwrap();
+    assert!(found.next().is_none(), "one connector");
+    source
+}
+
+fn connector_of(m: &mut pb::PhysicalPlan) -> &mut pb::ConnectorSource {
+    match source_of(m).as_mut().unwrap().kind.as_mut().unwrap() {
+        pb::read_source::Kind::Connector(c) => c,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn slot(n: u32) -> pb::OptionValue {
+    pb::OptionValue {
+        kind: Some(pb::option_value::Kind::TaskSecret(n)),
+    }
+}
+
+fn none() -> TaskSecrets {
+    TaskSecrets::default()
+}
+
+/// The secrets as a list, to build damaged ones.
+fn values(secrets: &TaskSecrets) -> Vec<OptionValue> {
+    secrets.iter().cloned().collect()
+}
+
+#[test]
+fn a_reader_without_a_feature_names_it() {
+    for (name, features) in [
+        ("connector_scan", vec![Feature::ConnectorScan]),
+        (
+            "connector_write",
+            vec![Feature::ConnectorWrite, Feature::TableWrite],
+        ),
+        (
+            "connector_scan_secrets",
+            vec![Feature::ConnectorScan, Feature::TaskSecret],
+        ),
+        (
+            "connector_write_secrets",
+            vec![
+                Feature::ConnectorWrite,
+                Feature::TableWrite,
+                Feature::TaskSecret,
+            ],
+        ),
+    ] {
+        let (m, secrets) = message(name);
+        let ids: Vec<&str> = features.iter().map(|f| f.id()).collect();
+        assert_eq!(m.features, ids, "{name}");
+        for f in features {
+            let older = ReaderFeatures::only(Feature::ALL.iter().copied().filter(|o| *o != f));
+            let bytes = m.encode_to_vec();
+            assert_eq!(
+                decode_with_secrets(&bytes, &Limits::default(), &older, &secrets).unwrap_err(),
+                CodecError::UnsupportedFeatures {
+                    missing: vec![f.id().to_owned()]
+                },
+                "{name}"
+            );
+        }
+    }
+    for (construct, feature) in [
+        (Construct::ConnectorScan, Feature::ConnectorScan),
+        (Construct::ConnectorWrite, Feature::ConnectorWrite),
+        (Construct::TaskSecret, Feature::TaskSecret),
+    ] {
+        assert_eq!(feature_of(construct), Some(feature));
+        assert_eq!(feature.kind(), FeatureKind::Semantic);
+    }
+}
+
+#[test]
+fn a_plan_without_a_connector_uses_none_of_the_features() {
+    let new = ["connector_scan", "connector_write", "task_secret"];
+    for (name, plan) in cases() {
+        if name.starts_with("connector_") {
+            continue;
+        }
+        let (bytes, secrets) = encode_with_secrets(&plan).unwrap();
+        assert!(secrets.is_empty(), "{name}");
+        assert_eq!(bytes, encode(&plan).unwrap(), "{name}");
+        let features = parsed(&bytes).features;
+        assert!(
+            !features.iter().any(|f| new.contains(&f.as_str())),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_connector_keeps_everything_over_the_wire() {
+    for snapshot in [None, Some(0), Some(u64::MAX)] {
+        for declared in [false, true] {
+            for options in [
+                BTreeMap::new(),
+                connector_options(),
+                secret_options("canary"),
+            ] {
+                let mut source = connector_source(options).with_connector_snapshot(snapshot);
+                if declared {
+                    source = source.with_schema(inventory::connector_schema());
+                }
+                for root in [
+                    PhysNode::Scan(connector_scan(source.clone())),
+                    connector_write(source.clone()),
+                ] {
+                    let plan = plan_of(root);
+                    let (bytes, secrets) = encode_with_secrets(&plan).unwrap();
+                    assert!(read(&parsed(&bytes), &secrets).unwrap() == plan);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn secrets_travel_beside_the_plan_only() {
+    // The messages name a case by its number: no value of a secret plan is printed.
+    for (case, (_, plan)) in secret_cases().into_iter().enumerate() {
+        let (bytes, secrets) = encode_with_secrets(&plan).unwrap();
+        // `password`, then `url`: options in byte order.
+        let expected = secret_options("golden");
+        let expected = ["password", "url"].map(|k| expected[k].clone());
+        assert!(values(&secrets) == expected, "case {case}: wrong secrets");
+        assert_eq!(secrets.len(), 2);
+        assert_eq!(format!("{secrets:?}"), "TaskSecrets(2 slots)");
+        for part in ["golden-inline", "golden-user", "golden-pass"] {
+            let found = bytes.windows(part.len()).any(|w| w == part.as_bytes());
+            assert!(!found, "case {case}: a secret is in the bytes");
+        }
+        let mut m = parsed(&bytes);
+        let options = &connector_of(&mut m).options;
+        assert!(options["password"] == slot(0), "case {case}: password");
+        assert!(options["url"] == slot(1), "case {case}: url");
+    }
+}
+
+#[test]
+fn the_bytes_do_not_depend_on_the_secrets() {
+    let bytes = |mark: &str| {
+        let source = connector_source(secret_options(mark));
+        let plan = plan_of(PhysNode::Scan(connector_scan(source)));
+        encode_with_secrets(&plan).unwrap().0
+    };
+    assert_eq!(bytes("one"), bytes("one"));
+    assert_eq!(bytes("one"), bytes("another"));
+}
+
+/// Two connectors in one plan: the slots go on counting, one per occurrence
+/// of a value.
+#[test]
+fn slots_are_numbered_through_the_plan() {
+    let source = connector_source(secret_options("same"));
+    let PhysNode::TableWrite { table, request, .. } = connector_write(source.clone()) else {
+        panic!("not a table write");
+    };
+    let plan = plan_of(PhysNode::TableWrite {
+        input: Box::new(PhysNode::Scan(connector_scan(source))),
+        table,
+        request,
+    });
+    let (bytes, secrets) = encode_with_secrets(&plan).unwrap();
+    assert_eq!(secrets.len(), 4);
+    assert!(read(&parsed(&bytes), &secrets).unwrap() == plan);
+}
+
+#[test]
+fn encode_alone_refuses_a_secret_and_names_only_its_option() {
+    for (key, value, what) in [
+        ("password", "canary-value", "an inline secret"),
+        (
+            "url",
+            "https://canary:value@host/x",
+            "a URL with credentials",
+        ),
+    ] {
+        let options = BTreeMap::from([(key.to_owned(), OptionValue::from_user(key, value))]);
+        let source = connector_source(options);
+        for root in [
+            PhysNode::Scan(connector_scan(source.clone())),
+            connector_write(source),
+        ] {
+            let plan = plan_of(root);
+            let expected = CodecError::Unsupported(format!(
+                "the option `{key}` is {what} (use a secret reference)"
+            ));
+            assert_eq!(encode(&plan).unwrap_err(), expected);
+            assert_eq!(to_message(&plan).unwrap_err(), expected);
+            encode_with_secrets(&plan).unwrap();
+        }
+    }
+}
+
+/// Slots are for connectors: a file read keeps its refusal.
+#[test]
+fn a_file_read_takes_no_slot() {
+    let mut scan = file_scan();
+    let ReadSource::Files { options, .. } = &mut scan.scan.source else {
+        panic!("not a file read");
+    };
+    options.insert(
+        "password".to_owned(),
+        OptionValue::from_user("password", "canary-value"),
+    );
+    let err = encode_with_secrets(&plan_of(PhysNode::Scan(scan))).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::Unsupported(
+            "the option `password` is an inline secret (use a secret reference)".to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_unfinished_connector_is_refused_at_encode() {
+    let refused = |source: ReadSource, text: &str| {
+        let plan = plan_of(PhysNode::Scan(connector_scan(source)));
+        assert_eq!(
+            encode(&plan).unwrap_err(),
+            CodecError::Unsupported(text.to_owned())
+        );
+    };
+    refused(
+        ReadSource::connector("range", BTreeMap::new()),
+        "the connector `range` without its version (an engine bug)",
+    );
+    for name in ["", "Range"] {
+        refused(
+            ReadSource::connector(name, BTreeMap::new()),
+            "a connector name that is empty or not lower case (an engine bug)",
+        );
+    }
+}
+
+#[test]
+fn a_damaged_connector_is_corrupt() {
+    for name in ["connector_scan", "connector_write"] {
+        let (m, _) = message(name);
+        let edited = |edit: &dyn Fn(&mut pb::ConnectorSource), text: &str| {
+            let mut m = m.clone();
+            edit(connector_of(&mut m));
+            corrupt(&m, &none(), text);
+        };
+        let bad_name = "a connector name that is empty or not lower case";
+        edited(&|c| c.name.clear(), bad_name);
+        edited(&|c| c.name = "Range".to_owned(), bad_name);
+        edited(&|c| c.version = None, "a connector's version is missing");
+        let wide = "a connector version part beyond 16 bits";
+        edited(&|c| c.version.as_mut().unwrap().major = 65_536, wide);
+        edited(&|c| c.version.as_mut().unwrap().minor = u32::MAX, wide);
+        edited(
+            &|c| {
+                c.user_schema = Some(pb::DataType {
+                    kind: pb::data_type::Kind::Integer.into(),
+                    ..pb::DataType::default()
+                });
+            },
+            "a declared connector schema that is not a struct",
+        );
+        edited(
+            &|c| {
+                let empty = pb::OptionValue { kind: None };
+                c.options.insert("start".to_owned(), empty);
+            },
+            "an option value is missing",
+        );
+    }
+}
+
+#[test]
+fn an_identity_on_a_connector_is_corrupt() {
+    let mut scan = connector_scan(connector_source(BTreeMap::new()));
+    scan.scan.identity = Some(Arc::new(delta_identity(TableStorage::Node)));
+    assert_eq!(
+        encode(&plan_of(PhysNode::Scan(scan))).unwrap_err(),
+        CodecError::Unsupported(
+            "the identity of a source that is not a table: the source is not a table of its format"
+                .to_owned()
+        )
+    );
+
+    // The same plan from a writer that does not check: a table read with an
+    // identity whose source became a connector.
+    let (_, plan) = cases()
+        .into_iter()
+        .find(|(_, plan)| {
+            let (bytes, _) = encode_with_secrets(plan).unwrap();
+            let m = parsed(&bytes);
+            m.nodes
+                .iter()
+                .any(|n| matches!(&n.kind, Some(pb::node::Kind::Scan(s)) if s.identity.is_some()))
+        })
+        .unwrap();
+    let mut m = parsed(&encode(&plan).unwrap());
+    let (mut with_connector, _) = message("connector_scan");
+    let connector = source_of(&mut with_connector).clone();
+    for node in &mut m.nodes {
+        if let Some(pb::node::Kind::Scan(s)) = &mut node.kind {
+            s.source.clone_from(&connector);
+        }
+    }
+    corrupt(
+        &m,
+        &none(),
+        "a table identity: the source is not a table of its format",
+    );
+}
+
+#[test]
+fn a_hidden_or_invented_feature_is_corrupt() {
+    for name in ["connector_scan_secrets", "connector_write_secrets"] {
+        let (m, secrets) = message(name);
+        for id in ["connector_scan", "connector_write", "task_secret"] {
+            let mut e = m.clone();
+            if e.features.iter().any(|f| f == id) {
+                e.features.retain(|f| f != id);
+            } else {
+                e.features.push(id.to_owned());
+                e.features.sort();
+            }
+            corrupt(&e, &secrets, MISMATCH);
+        }
+    }
+}
+
+#[test]
+fn a_slot_without_its_value_is_named_and_never_shown() {
+    let (m, secrets) = message("connector_scan_secrets");
+    let missing = |option: &str, slot| CodecError::MissingSecret {
+        option: option.to_owned(),
+        slot,
+    };
+    assert_eq!(read(&m, &none()).unwrap_err(), missing("password", 0));
+    let bytes = m.encode_to_vec();
+    assert_eq!(decode(&bytes).unwrap_err(), missing("password", 0));
+    let with = decode_with(&bytes, &Limits::default(), &ReaderFeatures::all());
+    assert_eq!(with.unwrap_err(), missing("password", 0));
+    let first: TaskSecrets = values(&secrets).into_iter().take(1).collect();
+    let err = read(&m, &first).unwrap_err();
+    assert_eq!(err, missing("url", 1));
+    assert!(!err.to_string().contains("golden"), "{err}");
+}
+
+#[test]
+fn slots_and_secrets_must_match() {
+    let (m, secrets) = message("connector_scan_secrets");
+    let order = "a task secret out of order";
+    for (password, url) in [(1, 0), (0, 0), (0, 2), (1, 2), (u32::MAX, 1)] {
+        let mut e = m.clone();
+        let options = &mut connector_of(&mut e).options;
+        options.insert("password".to_owned(), slot(password));
+        options.insert("url".to_owned(), slot(url));
+        corrupt(&e, &secrets, order);
+        // The order is checked before the lookup.
+        if password != 0 {
+            corrupt(&e, &none(), order);
+        }
+    }
+
+    let mut longer = values(&secrets);
+    longer.push(longer[0].clone());
+    let longer: TaskSecrets = longer.into_iter().collect();
+    let left = "more task secrets than the plan has slots";
+    corrupt(&m, &longer, left);
+    // A plan without slots takes no secrets.
+    corrupt(&message("connector_scan").0, &secrets, left);
+    corrupt(&message("table_write").0, &secrets, left);
+
+    // Values that need no slot are not what the header declares.
+    let plain: TaskSecrets = ["a", "b"]
+        .map(|v| OptionValue::Plain(v.to_owned()))
+        .into_iter()
+        .collect();
+    corrupt(&m, &plain, MISMATCH);
+}

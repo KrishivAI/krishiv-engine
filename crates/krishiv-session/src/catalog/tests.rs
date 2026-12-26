@@ -863,6 +863,7 @@ fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
             nullable: true,
         }],
         version: None,
+        identity: None,
     };
     PhysicalPlan::new(
         PhysNode::Scan(ScanNode {

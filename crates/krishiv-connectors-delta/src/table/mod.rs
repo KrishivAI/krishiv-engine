@@ -463,6 +463,19 @@ impl DeltaTable {
         self.inner.snapshot.version()
     }
 
+    /// The table id of the log's `metaData` action: another one after the table was dropped and
+    /// created again at the same path.
+    #[must_use]
+    pub fn metadata_id(&self) -> &str {
+        self.inner.snapshot.table_configuration().metadata().id()
+    }
+
+    /// The URL of the table's root directory.
+    #[must_use]
+    pub fn root(&self) -> &str {
+        self.inner.engine.table_root().as_str()
+    }
+
     /// The table's columns in the engine's Arrow forms.
     #[must_use]
     pub fn schema(&self) -> SchemaRef {

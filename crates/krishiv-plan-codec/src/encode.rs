@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::secret::OptionValue;
 use krishiv_exec::AsOfMergeDirection;
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{
@@ -25,7 +25,7 @@ use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
     AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin,
-    ReadSource, ResolvedExpr, ResolvedFunction, Scan,
+    ResolvedExpr, ResolvedFunction, Scan,
 };
 use krishiv_types::DataType;
 
@@ -35,7 +35,10 @@ use crate::encode_units::{day_time_field, year_month_field};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
+use crate::identity::encode_identity;
 use crate::proto as pb;
+use crate::secrets::SecretSink;
+use crate::source::{options, read_source};
 use crate::write_base::{encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
 
@@ -45,8 +48,9 @@ use crate::{EPOCH, FORMAT_VERSION};
 /// # Errors
 /// [`CodecError::Unsupported`] for an unresolved expression, an inline
 /// secret or a URL with credentials in a source's options or paths (a plan
-/// carries `secret(scope, key)` references only, ADR 0038), or a node kind
-/// this version does not know.
+/// carries `secret(scope, key)` references only, ADR 0038; see
+/// [`encode_with_secrets`](crate::encode_with_secrets) for a connector's),
+/// or a node kind this version does not know.
 pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
     use prost::Message as _;
     Ok(to_message(plan)?.encode_to_vec())
@@ -57,8 +61,19 @@ pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
 /// # Errors
 /// As [`encode`].
 pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
+    Ok(encode_plan(plan, SecretSink::default())?.0)
+}
+
+/// The message of `plan`, with the values it may not hold put into `secrets`.
+pub(crate) fn encode_plan(
+    plan: &PhysicalPlan,
+    secrets: SecretSink,
+) -> Result<(pb::PhysicalPlan, SecretSink)> {
     let features = plan_features(plan);
-    let mut e = Encoder::default();
+    let mut e = Encoder {
+        secrets,
+        ..Encoder::default()
+    };
     for tree in plan.roots() {
         let order = post_order(tree, |n| {
             let mut v = n.children();
@@ -98,7 +113,7 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         ));
     }
     let (explain, explain_root) = explain_table(plan.explain())?;
-    Ok(pb::PhysicalPlan {
+    let message = pb::PhysicalPlan {
         format_version: FORMAT_VERSION,
         min_reader_version: legacy_level(&features),
         nodes: e.table,
@@ -114,7 +129,8 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
         shared,
-    })
+    };
+    Ok((message, e.secrets))
 }
 
 /// The printable tree `root` as a post-order table, and its root's index.
@@ -207,6 +223,8 @@ pub(crate) struct Encoder {
     /// Whether a nested type was written: checked against the header,
     /// which [`plan_features`] derives from the plan on its own.
     nested: Cell<bool>,
+    /// Takes the secrets of connector options, if this encoding has slots.
+    secrets: SecretSink,
 }
 
 fn layout(layout: &[AttrId]) -> Vec<u64> {
@@ -803,6 +821,7 @@ impl Encoder {
             output,
             version,
             variant_requests,
+            identity: _,
         } = table;
         if !variant_requests.is_empty() {
             return Err(CodecError::Unsupported(
@@ -814,6 +833,7 @@ impl Encoder {
                 .map(|(k, v)| map_entry(k, v))
                 .collect::<Result<Vec<_>>>()
         };
+        let request_base = request.base();
         let request = match request {
             TableWriteRequest::Write(w) => {
                 let (mode, filter) = match &w.mode {
@@ -863,12 +883,13 @@ impl Encoder {
         Ok(pb::TableWriteNode {
             input: self.node_index(input)?,
             table: Some(pb::TableRef {
-                source: Some(read_source(source, &self.nested)?),
+                source: Some(read_source(source, &self.nested, &self.secrets)?),
                 output: output
                     .iter()
                     .map(|c| bound_column(c, &self.nested))
                     .collect::<Result<_>>()?,
                 version: version.map(|v| v.0),
+                identity: encode_identity(table, Some(request_base))?,
             }),
             request: Some(request),
         })
@@ -885,6 +906,7 @@ impl Encoder {
             output,
             version,
             variant_requests,
+            identity: _,
         } = &node.scan;
         let filter = node
             .filter
@@ -899,7 +921,7 @@ impl Encoder {
             .transpose()?;
         Ok(pb::ScanNode {
             id: node.id.0,
-            source: Some(read_source(source, &self.nested)?),
+            source: Some(read_source(source, &self.nested, &self.secrets)?),
             output: output
                 .iter()
                 .map(|c| bound_column(c, &self.nested))
@@ -918,6 +940,7 @@ impl Encoder {
                 .iter()
                 .map(|r| crate::encode_variant::variant_request(r, &self.nested))
                 .collect::<Result<_>>()?,
+            identity: encode_identity(&node.scan, None)?,
         })
     }
 
@@ -1314,7 +1337,7 @@ fn frame_bound(b: FrameBound) -> Result<pb::FrameBound> {
 
 /// `schema` as Arrow IPC bytes. The feature walk classifies a schema field by field, so the
 /// encoder's nested-types flag follows its fields too.
-fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> Vec<u8> {
+pub(crate) fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> Vec<u8> {
     if schema
         .fields()
         .iter()
@@ -1613,87 +1636,11 @@ pub(crate) fn percentile_expr(
     }
 }
 
-fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
-    use pb::read_source::Kind;
-    let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
-        options
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), option(k, v)?)))
-            .collect::<Result<_>>()
-    };
-    // A time travel clause has no codec feature yet (ADR 0040): refused, never read at the current version.
-    if matches!(
-        source,
-        ReadSource::Table {
-            time_travel: Some(_),
-            ..
-        } | ReadSource::Files {
-            time_travel: Some(_),
-            ..
-        }
-    ) {
-        return Err(CodecError::Unsupported(
-            "a read with a time travel clause".to_owned(),
-        ));
-    }
-    let kind = match source {
-        ReadSource::Table {
-            time_travel: _,
-            name,
-            options: o,
-        } => Kind::Table(pb::TableSource {
-            name: name.clone(),
-            options: options(o)?,
-        }),
-        ReadSource::Files {
-            format,
-            paths,
-            options: o,
-            schema,
-            ..
-        } => Kind::Files(pb::FilesSource {
-            format: format.clone(),
-            paths: paths
-                .iter()
-                .map(|p| option("path", p))
-                .collect::<Result<_>>()?,
-            options: options(o)?,
-            // Written only when declared: a plan that infers keeps its bytes.
-            schema: schema
-                .as_ref()
-                .map(|s| spark_type(&DataType::Struct(s.clone()), nested))
-                .transpose()?,
-        }),
-        ReadSource::Local(l) => Kind::Local(pb::LocalSource {
-            hash: l.relation().hash.as_bytes().to_vec(),
-            schema: flagged_schema_bytes(l.schema(), nested),
-            rows: l.rows(),
-            batches: l.batches() as u64,
-            bytes: l.bytes(),
-        }),
-        ReadSource::Connector { name, .. } => {
-            return Err(CodecError::ConnectorUnavailable {
-                connector: name.clone(),
-            });
-        }
-        _ => {
-            return Err(CodecError::Unsupported(
-                "a read source this version does not know".to_owned(),
-            ));
-        }
-    };
-    Ok(pb::ReadSource { kind: Some(kind) })
-}
-
 /// A file write as plan data.
 fn write_plan(write: &WritePlan, nested: &Cell<bool>) -> Result<pb::WritePlan> {
     Ok(pb::WritePlan {
         format: write.format.clone(),
-        options: write
-            .options
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), option(k, v)?)))
-            .collect::<Result<_>>()?,
+        options: options(&write.options)?,
         store: write.store.clone(),
         dir: write.dir.clone(),
         job_uuid: write.job_uuid.clone(),
@@ -1733,29 +1680,6 @@ fn map_entry(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
             "the option `{key}` is a URL with credentials (use a secret reference)"
         ))),
     }
-}
-
-/// A plan carries plain text and `secret(scope, key)` references only.
-fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
-    use pb::option_value::Kind;
-    let kind = match value {
-        OptionValue::Plain(s) => Kind::Plain(s.clone()),
-        OptionValue::Secret(SecretValue::Reference { scope, key }) => Kind::Secret(pb::SecretRef {
-            scope: scope.clone(),
-            key: key.clone(),
-        }),
-        OptionValue::Secret(SecretValue::Inline(_)) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is an inline secret (use a secret reference)"
-            )));
-        }
-        OptionValue::Url(_) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is a URL with credentials (use a secret reference)"
-            )));
-        }
-    };
-    Ok(pb::OptionValue { kind: Some(kind) })
 }
 
 /// The IPC bytes of the Arrow type `t`; `nested` is set when it is or holds an

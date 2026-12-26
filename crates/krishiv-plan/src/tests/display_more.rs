@@ -65,6 +65,7 @@ fn every_relation_prints_its_fields() {
                 },
                 output: vec![bound("a", 1), bound("b", 2)],
                 version: Some(crate::TableVersion(3)),
+                identity: None,
             }),
             "Scan db.t [a#1, b#2] @ version 3",
         ),

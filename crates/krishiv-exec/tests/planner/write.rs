@@ -334,6 +334,7 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
                 nullable: false,
             }],
             version: None,
+            identity: None,
         };
         let node = PhysNode::Scan(krishiv_exec::physical::ScanNode {
             decided: None,
@@ -527,6 +528,7 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
                 nullable: false,
             }],
             version: None,
+            identity: None,
         };
         let node = PhysNode::Scan(krishiv_exec::physical::ScanNode {
             decided: None,
@@ -737,6 +739,7 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
                 nullable: false,
             }],
             version: None,
+            identity: None,
         };
         let node = PhysNode::Scan(krishiv_exec::physical::ScanNode {
             decided: None,

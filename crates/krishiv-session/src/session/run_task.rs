@@ -28,6 +28,7 @@ impl Session {
         let node = instantiate_task(physical, &worker, task)?;
         let state = Arc::clone(&self.state);
         let config = Arc::clone(&env.config);
+        let task = task.clone();
         self.on_executor(async move {
             let id = QueryId(state.runtime.next_index());
             let pool = state.memory.child(&format!("query-task-{}", id.0), None);
@@ -37,9 +38,8 @@ impl Session {
                 ExecConfig::from_config(&config),
                 pool,
             );
-            let mut stream = state
-                .runtime
-                .runner
+            query.set_task(&task);
+            let mut stream = krishiv_exec::QueryRunner::new(Arc::clone(&state.runtime.executor))
                 .execute(node, Arc::clone(&query))
                 .await?;
             let mut out = Vec::new();

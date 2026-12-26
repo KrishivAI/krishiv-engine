@@ -88,6 +88,7 @@ mod tests {
             source,
             output: Vec::new(),
             version: None,
+            identity: None,
         }))
         .alias(name)
     }

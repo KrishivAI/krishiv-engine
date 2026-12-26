@@ -38,6 +38,7 @@ fn scan(ids: &[u64], names: &[&str]) -> LogicalPlan {
         },
         output,
         version: None,
+        identity: None,
     }))
 }
 
@@ -828,6 +829,67 @@ fn the_unversioned_hash_leaves_out_scan_versions_only() {
         base,
         "everything else still enters"
     );
+}
+
+/// A table dropped and created again can be at the version the old one was at: its id tells
+/// them apart, in the hash and in the ids a cache entry is compared by. The metadata file does
+/// not enter, and neither does an id in the unversioned hash.
+#[test]
+fn the_hash_and_the_table_ids_tell_a_recreated_table_apart() {
+    use crate::{TableFormatIdentity, TableIdentity, TableStorage};
+    use krishiv_common::secret::OptionValue;
+    let plan = |format: Option<TableFormatIdentity>| {
+        let mut s = scan(&[1], &["a"]);
+        if let PlanNode::Scan(sc) = &mut s.node {
+            sc.version = Some(TableVersion(0));
+            sc.identity = format.map(|f| Arc::new(TableIdentity::new(f, TableStorage::Node)));
+        }
+        filter(s, gt(rcol(1, "a"), 1))
+    };
+    let delta = |id: &str| {
+        plan(Some(TableFormatIdentity::Delta {
+            metadata_id: id.to_owned(),
+            root: OptionValue::from_user("root", "/t"),
+        }))
+    };
+    let iceberg = |id: Option<&str>, file: &str| {
+        plan(Some(TableFormatIdentity::Iceberg {
+            table_uuid: id.map(str::to_owned),
+            ref_name: Some("main".to_owned()),
+            metadata_file: OptionValue::from_user("metadata_file", file),
+        }))
+    };
+    assert_ne!(
+        normalized_subtree_hash(&delta("one")),
+        normalized_subtree_hash(&delta("two"))
+    );
+    assert_ne!(
+        normalized_subtree_hash(&delta("one")),
+        normalized_subtree_hash(&plan(None))
+    );
+    assert_eq!(
+        unversioned_subtree_hash(&delta("one")),
+        unversioned_subtree_hash(&delta("two"))
+    );
+    assert_ne!(
+        normalized_subtree_hash(&iceberg(Some("one"), "v1.json")),
+        normalized_subtree_hash(&iceberg(Some("two"), "v1.json"))
+    );
+    assert_eq!(
+        normalized_subtree_hash(&iceberg(Some("one"), "v1.json")),
+        normalized_subtree_hash(&iceberg(Some("one"), "v2.json")),
+        "a metadata file is not the table's data"
+    );
+    assert_eq!(table_ids(&Arc::new(delta("one"))), ["one"]);
+    assert_eq!(
+        table_ids(&Arc::new(iceberg(Some("two"), "v1.json"))),
+        ["two"]
+    );
+    assert!(
+        table_ids(&Arc::new(iceberg(None, "v1.json"))).is_empty(),
+        "v1 without a UUID"
+    );
+    assert!(table_ids(&Arc::new(plan(None))).is_empty());
 }
 
 #[test]

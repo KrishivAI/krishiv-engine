@@ -508,6 +508,7 @@ impl Gen<'_> {
                 source: self.source(),
                 output: self.many(0, 2, Gen::bound),
                 version: self.flag().then(|| TableVersion(i64::from(self.pick(9)))),
+                identity: None,
             }),
             3 => PlanNode::CteRef(CteRef {
                 name: self.name(),
@@ -1276,6 +1277,8 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             name: "other".to_owned(),
             options: options.clone(),
             user_schema: user_schema.clone(),
+            version: None,
+            snapshot: None,
         },
     };
     site!(w, *s = other);
@@ -1307,6 +1310,8 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
             name,
             options,
             user_schema,
+            version,
+            snapshot,
         } => {
             let flipped = user_schema.as_ref().map_or_else(
                 || {
@@ -1317,6 +1322,15 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
                 |_| None,
             );
             site!(w, *user_schema = flipped);
+            let other = version.map_or(0, |v| v.minor + 1);
+            site!(
+                w,
+                *version = Some(crate::ConnectorVersion {
+                    major: 1,
+                    minor: other
+                })
+            );
+            site!(w, *snapshot = Some(snapshot.map_or(0, |s| s + 1)));
             m_string(name, w) || m_options(options, w)
         }
         // Nothing inside to mutate: the hash and counts are the whole value.
@@ -1467,6 +1481,8 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             output,
             version,
             variant_requests,
+            // Not in the structural key yet (`encode.rs`).
+            identity: _,
         }) => {
             site!(
                 w,

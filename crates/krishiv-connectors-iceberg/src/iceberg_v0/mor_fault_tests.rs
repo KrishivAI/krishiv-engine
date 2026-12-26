@@ -235,10 +235,10 @@ fn an_aborted_task_leaves_nothing() {
     let w = mor.writer();
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
     env.rt.block_on(async {
-        let mut task = w.task(0, ConsumerHandle::register(Arc::clone(&pool), "a", None));
+        let mut task = w.task(0, 0, ConsumerHandle::register(Arc::clone(&pool), "a", None));
         task.insert(&mor.new_rows(5, 7)).await.unwrap();
         task.abort().await;
-        let mut task = w.task(1, ConsumerHandle::register(Arc::clone(&pool), "b", None));
+        let mut task = w.task(1, 0, ConsumerHandle::register(Arc::clone(&pool), "b", None));
         task.insert(&mor.new_rows(8, 9)).await.unwrap();
         drop(task);
     });
@@ -289,7 +289,7 @@ fn drive(
     before: &std::collections::BTreeSet<String>,
 ) -> Option<super::row_delta::TaskOutput> {
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-    let mut task = w.task(0, ConsumerHandle::register(pool, "t", None));
+    let mut task = w.task(0, 0, ConsumerHandle::register(pool, "t", None));
     for (f, p) in ids {
         task.delete(f, *p).unwrap();
     }
@@ -398,7 +398,7 @@ fn an_aborted_statement_deletes_its_finished_tasks_files() {
         let w = mor.writer();
         let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
         env.rt.block_on(async {
-            let mut first = w.task(0, ConsumerHandle::register(Arc::clone(&pool), "a", None));
+            let mut first = w.task(0, 0, ConsumerHandle::register(Arc::clone(&pool), "a", None));
             for (f, p) in &ids {
                 first.delete(f, *p).unwrap();
             }
@@ -408,7 +408,7 @@ fn an_aborted_statement_deletes_its_finished_tasks_files() {
             let out = first.finish().await.unwrap();
             assert_eq!(out.files.len(), 1, "v{version}");
             assert_eq!(out.data.len(), 1, "v{version}");
-            let mut second = w.task(1, ConsumerHandle::register(Arc::clone(&pool), "b", None));
+            let mut second = w.task(1, 0, ConsumerHandle::register(Arc::clone(&pool), "b", None));
             second.insert(&mor.new_rows(30, 32)).await.unwrap();
             second.abort().await;
             w.abort(vec![out]).await;

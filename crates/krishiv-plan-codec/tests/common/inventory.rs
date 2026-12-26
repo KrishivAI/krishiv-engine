@@ -36,7 +36,7 @@ use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, ReadSource, ResolvedExpr, ResolvedFunction, Scan, SourceId, Span,
-    TableVersion, YearMonthField,
+    TableFormatIdentity, TableIdentity, TableStorage, TableVersion, YearMonthField,
 };
 use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid, parse_data_type};
@@ -150,6 +150,86 @@ pub(crate) fn write_plan() -> krishiv_exec::physical::WritePlan {
     }
 }
 
+/// The UUID of the Iceberg tables with an identity.
+pub(crate) const ICEBERG_UUID: &str = "6c1f1f0e-3a5b-4f2d-9e1c-0a1b2c3d4e5f";
+
+/// An Iceberg table read at `ref_name`.
+pub(crate) fn iceberg_identity(ref_name: Option<&str>) -> TableIdentity {
+    TableIdentity::new(
+        TableFormatIdentity::Iceberg {
+            table_uuid: Some(ICEBERG_UUID.to_owned()),
+            ref_name: ref_name.map(str::to_owned),
+            metadata_file: OptionValue::Plain("s3://b/t/metadata/00003-a.metadata.json".to_owned()),
+        },
+        TableStorage::Node,
+    )
+}
+
+/// A Delta table reached through `storage`.
+pub(crate) fn delta_identity(storage: TableStorage) -> TableIdentity {
+    TableIdentity::new(
+        TableFormatIdentity::Delta {
+            metadata_id: "a1b2c3".to_owned(),
+            root: OptionValue::Plain("s3://b/t".to_owned()),
+        },
+        storage,
+    )
+}
+
+/// [`table_scan`] of the table `identity` names, at `version`.
+pub(crate) fn identified_scan(identity: TableIdentity, version: Option<i64>) -> ScanNode {
+    let mut node = table_scan();
+    node.scan.identity = Some(Arc::new(identity));
+    node.scan.version = version.map(TableVersion);
+    node
+}
+
+/// Options of a connector that hold no value a plan may not carry.
+pub(crate) fn connector_options() -> BTreeMap<String, OptionValue> {
+    BTreeMap::from([
+        ("start".to_owned(), OptionValue::Plain("0".to_owned())),
+        (
+            "token".to_owned(),
+            OptionValue::reference("prod", "connector-token"),
+        ),
+    ])
+}
+
+/// The schema a user declared for a connector.
+pub(crate) fn connector_schema() -> krishiv_types::StructType {
+    krishiv_types::StructType::new(vec![
+        krishiv_types::StructField::new("a", krishiv_types::DataType::Integer, true),
+        krishiv_types::StructField::new("b", krishiv_types::DataType::Long, false),
+    ])
+}
+
+/// The SDK connector `range` at version 1.4.
+pub(crate) fn connector_source(options: BTreeMap<String, OptionValue>) -> ReadSource {
+    ReadSource::connector("range", options)
+        .with_connector_version(krishiv_plan::ConnectorVersion { major: 1, minor: 4 })
+}
+
+/// [`table_scan`] of a connector's table.
+pub(crate) fn connector_scan(source: ReadSource) -> ScanNode {
+    let mut node = table_scan();
+    node.scan.source = source;
+    node.scan.version = None;
+    node
+}
+
+/// A write into a connector's table.
+pub(crate) fn connector_write(source: ReadSource) -> PhysNode {
+    PhysNode::TableWrite {
+        input: boxed(scan()),
+        table: connector_scan(source).scan,
+        request: TableWriteRequest::Write(WriteRequest::new(
+            WriteMode::Truncate,
+            "`range`",
+            written_schema(),
+        )),
+    }
+}
+
 /// A scan of a table, with a pushed filter and both runtime-filter specs.
 pub(crate) fn table_scan() -> ScanNode {
     let options = BTreeMap::from([
@@ -171,6 +251,7 @@ pub(crate) fn table_scan() -> ScanNode {
             },
             output: scan_columns(),
             version: Some(TableVersion(42)),
+            identity: None,
         },
         projection: vec![ColumnPath::new("a"), ColumnPath::nested(["s", "inner"])],
         filter: Some(ScanFilter {
@@ -209,6 +290,7 @@ pub(crate) fn file_scan() -> ScanNode {
             ),
             output: scan_columns(),
             version: None,
+            identity: None,
         },
         projection: vec![ColumnPath::new("a")],
         filter: None,
@@ -1548,6 +1630,91 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                             base
                         })
                         .with_read(Some(ReadContext::new(None, ReadFiles::Unknown))),
+                ),
+            },
+        ),
+        (
+            "connector_scan",
+            PhysNode::Scan(connector_scan(connector_source(connector_options()))),
+        ),
+        (
+            "connector_scan_declared",
+            PhysNode::Scan(connector_scan(
+                connector_source(BTreeMap::new())
+                    .with_schema(connector_schema())
+                    .with_connector_snapshot(Some(u64::MAX)),
+            )),
+        ),
+        (
+            "connector_write",
+            connector_write(connector_source(connector_options())),
+        ),
+        (
+            "identity_iceberg_branch",
+            PhysNode::Scan(identified_scan(iceberg_identity(Some("main")), Some(42))),
+        ),
+        (
+            "identity_iceberg_snapshot",
+            PhysNode::Scan(identified_scan(
+                iceberg_identity(None),
+                Some(-4_242_424_242),
+            )),
+        ),
+        (
+            "identity_iceberg_no_snapshot",
+            PhysNode::Scan(identified_scan(iceberg_identity(Some("main")), None)),
+        ),
+        (
+            "identity_iceberg_no_uuid",
+            PhysNode::Scan(identified_scan(
+                TableIdentity::new(
+                    TableFormatIdentity::Iceberg {
+                        table_uuid: None,
+                        ref_name: Some("audit".to_owned()),
+                        metadata_file: OptionValue::Plain(
+                            "/w/db/t/metadata/v1.metadata.json".to_owned(),
+                        ),
+                    },
+                    TableStorage::Node,
+                ),
+                Some(42),
+            )),
+        ),
+        (
+            "identity_delta",
+            PhysNode::Scan(identified_scan(
+                delta_identity(TableStorage::Node),
+                Some(17),
+            )),
+        ),
+        (
+            "identity_vended",
+            PhysNode::Scan(identified_scan(
+                delta_identity(TableStorage::Vended),
+                Some(17),
+            )),
+        ),
+        (
+            "identity_merge",
+            PhysNode::TableWrite {
+                input: Box::new(PhysNode::Scan(identified_scan(
+                    delta_identity(TableStorage::Node),
+                    Some(17),
+                ))),
+                table: identified_scan(iceberg_identity(Some("main")), Some(42)).scan,
+                request: TableWriteRequest::RowLevel(
+                    RowLevelWrite::new(
+                        RowLevelOperation::Merge,
+                        "`c`.`db`.`t`",
+                        written_schema(),
+                        vec![b"part-0.parquet".to_vec()],
+                        None,
+                    )
+                    .with_base(TableBase::new(BaseVersion::Iceberg {
+                        table_uuid: ICEBERG_UUID.to_owned(),
+                        ref_name: "main".to_owned(),
+                        snapshot_id: Some(42),
+                    })),
                 ),
             },
         ),

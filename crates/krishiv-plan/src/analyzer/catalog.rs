@@ -15,7 +15,10 @@ use krishiv_common::secret::OptionValue;
 use krishiv_types::DataType;
 
 use super::{AnalysisError, SparkProfile, SqlFunction};
-use crate::{Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableVersion};
+use crate::{
+    Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableIdentity, TableVersion,
+    TimeTravel,
+};
 
 /// How a relation name was written, for the catalog that loads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,9 @@ pub struct NameForm {
 
 /// A boxed `Send` future, as trait methods that may do I/O return.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The version and identity of a table read by path ([`FileSchemaResolver::table_state`]).
+pub type TableState = (TableVersion, Arc<TableIdentity>);
 
 /// A table's identity in its catalog.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -136,6 +142,8 @@ pub struct TableMeta {
     pub file_metadata: FileMetadata,
     /// Column comments by column name (Spark's `comment` field metadata); a column without one is absent.
     pub column_comments: BTreeMap<String, String>,
+    /// Which table this is, for a process without the catalog; `None` when it is not an Iceberg or Delta table.
+    pub identity: Option<Arc<crate::TableIdentity>>,
 }
 
 /// The metadata half of a catalog (spec 13 §7); scans and writes are an
@@ -784,6 +792,22 @@ pub trait FileSchemaResolver: Send + Sync {
             .into())
         })
     }
+    /// The version and identity of the table a read by path scans, for a table format whose log
+    /// has both (Delta); `None` for files, a change feed and a read this resolver cannot pin. The
+    /// scan must then read exactly that version.
+    ///
+    /// # Errors
+    /// The failure to open the table, as [`Self::infer`] gives it.
+    fn table_state<'a>(
+        &'a self,
+        format: &'a str,
+        paths: &'a [OptionValue],
+        options: &'a BTreeMap<String, OptionValue>,
+        time_travel: Option<&'a TimeTravel>,
+    ) -> BoxFuture<'a, Result<Option<TableState>, KrishivError>> {
+        let _ = (format, paths, options, time_travel);
+        Box::pin(async { Ok(None) })
+    }
     /// Whether a read of `format` keeps the nullability [`Self::infer`] gives. A file source's
     /// columns are made nullable at every depth (`HadoopFsRelation` over `dataSchema.asNullable`);
     /// a table format whose log declares the schema (Delta) keeps its `NOT NULL` columns and
@@ -813,6 +837,12 @@ pub trait ConnectorResolver: Send + Sync {
         options: &'a BTreeMap<String, OptionValue>,
         schema: Option<&'a krishiv_types::StructType>,
     ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>>;
+
+    /// The version of the connector `name`, which the scan carries to the processes that run it.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_NOT_FOUND` for a name nobody registered.
+    fn version(&self, name: &str) -> Result<crate::ConnectorVersion, KrishivError>;
 }
 
 /// Tables in memory, by namespace and name, stored lower-case like Spark's
@@ -856,6 +886,7 @@ impl MemoryCatalog {
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: BTreeMap::new(),
+            identity: None,
         };
         self.tables.insert((namespace, ident.name), meta);
         self.epoch += 1;

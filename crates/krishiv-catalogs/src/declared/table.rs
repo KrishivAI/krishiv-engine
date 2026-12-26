@@ -43,6 +43,7 @@ use krishiv_common::error::{
     ErrorClass, KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergProcedureTableNotFound,
     KrishivUnsupportedFeature,
 };
+use krishiv_common::secret::OptionValue;
 use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
@@ -50,11 +51,11 @@ use krishiv_connectors_iceberg::{
     StorageRegistration, TransportFailure, TransportReply,
 };
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
 };
 use krishiv_plan::procedure::Procedure;
+use krishiv_plan::{TableFormatIdentity, TableIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
@@ -456,6 +457,9 @@ impl CallerCatalog for RestCatalog {
                     column_comments.insert(f.name().to_owned(), c.to_owned());
                 }
             }
+            let relation = self.relation(&id.namespace, &id.name);
+            let vended =
+                self.vended_access(caller, &id.namespace, &id.name, &loaded, VendedOp::Read);
             let meta = TableMeta {
                 ident: TableIdent {
                     catalog: self.name.clone(),
@@ -467,10 +471,17 @@ impl CallerCatalog for RestCatalog {
                 kind: TableKind::Table,
                 file_metadata: FileMetadata::None,
                 column_comments,
+                identity: Some(iceberg_identity(
+                    loaded.metadata.table_uuid(),
+                    (!time_travel).then_some("main"),
+                    &loaded.metadata_location,
+                    if vended.is_some() {
+                        TableStorage::Vended
+                    } else {
+                        TableStorage::Node
+                    },
+                )),
             };
-            let relation = self.relation(&id.namespace, &id.name);
-            let vended =
-                self.vended_access(caller, &id.namespace, &id.name, &loaded, VendedOp::Read);
             // Only the current version writes: its commits are based on this answer's metadata.
             let committer = (self.writes && !time_travel).then(|| RestCommitter {
                 client: Arc::clone(&self.client),
@@ -1095,6 +1106,24 @@ impl LocationPolicy for EmbeddedLocations {
         }
         self.0.check_scheme(scheme)
     }
+}
+
+/// The identity of an Iceberg table read through `metadata_file` (design `0.4-scan-version.md`):
+/// `ref_name` is the branch the read follows, `None` for a pinned snapshot.
+pub(super) fn iceberg_identity(
+    table_uuid: Option<String>,
+    ref_name: Option<&str>,
+    metadata_file: &str,
+    storage: TableStorage,
+) -> Arc<TableIdentity> {
+    Arc::new(TableIdentity::new(
+        TableFormatIdentity::Iceberg {
+            table_uuid,
+            ref_name: ref_name.map(str::to_owned),
+            metadata_file: OptionValue::from_user("metadata_file", metadata_file),
+        },
+        storage,
+    ))
 }
 
 #[cfg(test)]

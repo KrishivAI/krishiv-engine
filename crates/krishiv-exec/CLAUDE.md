@@ -54,6 +54,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 ## Key files
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
+- `src/connector/mod.rs` the registry of SDK connectors, their options and errors
 - `src/mv_table.rs` the MV table contract the lake connectors implement
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
 - `src/carrier.rs` moves a value between decimal, string, binary and list carriers and between the calendar struct and `Interval(MonthDayNano)`

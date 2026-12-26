@@ -715,6 +715,7 @@ fn convert(
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: comments,
+            identity: None,
         },
         format,
         location,

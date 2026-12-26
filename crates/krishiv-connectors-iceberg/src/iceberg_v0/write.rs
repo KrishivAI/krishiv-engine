@@ -51,7 +51,7 @@
 //!   (`"%05d-%d-%s-%05d%s"` over partition id, task attempt id, operation id
 //!   and `fileCount.incrementAndGet()` from 0, so the first file is 1), placed
 //!   by [`DataLocations::location`] for the file's partition tuple. The
-//!   attempt id must be unique per attempt ([`TaskIds::attempt_id`]).
+//!   partition and the attempt must name one writer of the write ([`TaskIds`]).
 //! - **Abort:** [`DataFileWriter::finish`] failing, [`DataFileWriter::abort`]
 //!   and a drop before `finish` abort the open uploads (nothing becomes
 //!   visible) and delete the files already finished (a drop deletes in a
@@ -133,20 +133,34 @@ const FILE_FORMAT: &str = "write.format.default";
 /// `RollingFileWriter.ROWS_DIVISOR`).
 const ROWS_DIVISOR: u64 = 1000;
 
-/// Who writes: the task's partition id, the attempt's id and the write's
-/// id, which name its files ([`file_name`]).
+/// Who writes: the partition id, the attempt's id and the write's id, which
+/// name its files ([`file_name`]). No two writers of one write may share all
+/// three: a retried attempt would write the failed attempt's names, and that
+/// attempt's abort could then delete the files the retry commits.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TaskIds<'a> {
-    /// The task's partition id.
-    pub(crate) partition_id: u32,
-    /// The id of this attempt of the task, unique per attempt (Java's
+    /// The writer's partition id, unique over the drivers of every task of the
+    /// write ([`TaskContext::write_partition`](krishiv_exec::TaskContext::write_partition)).
+    pub(crate) partition_id: u64,
+    /// The attempt of that partition ([`attempt_id`]), 0 in one process. Java's
     /// `OutputFileFactory.builderFor(table, partitionId, taskId)` gets Spark's
-    /// `taskAttemptId`). Never a stable task index: a retried attempt would
-    /// write the failed attempt's names, and that attempt's abort could then
-    /// delete the files the retry commits.
+    /// `taskAttemptId`, a number per application; here it repeats across
+    /// partitions, which the partition id keeps apart.
     pub(crate) attempt_id: u64,
     /// The write's id (Java's operation id).
     pub(crate) write_id: &'a str,
+}
+
+/// The attempt id ([`TaskIds::attempt_id`]) of the driver `ctx` runs: the
+/// stage attempt in the high half, the task attempt in the low one, so the
+/// first stage attempt's is the plain task attempt.
+pub(crate) fn attempt_id(ctx: &krishiv_exec::TaskContext) -> u64 {
+    join_attempts(ctx.stage_attempt(), ctx.attempt())
+}
+
+/// [`attempt_id`] of the two attempts.
+pub(crate) fn join_attempts(stage_attempt: u32, attempt: u32) -> u64 {
+    (u64::from(stage_attempt) << 32) | u64::from(attempt)
 }
 
 /// How one partition field's value is found in a row.
@@ -191,7 +205,7 @@ pub(crate) struct DataFileWriter {
     /// The table sort order the batches come sorted by.
     sort_order_id: Option<i32>,
     max_open_files: usize,
-    partition_id: u32,
+    partition_id: u64,
     attempt_id: u64,
     write_id: String,
     /// The table's format version (row lineage from 3).

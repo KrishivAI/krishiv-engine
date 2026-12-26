@@ -9,8 +9,10 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::secret::OptionValue;
 use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
-use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::TableMeta;
+use krishiv_plan::{TableFormatIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
@@ -143,6 +145,36 @@ fn a_session_reads_a_table_of_the_file_and_sees_the_next_commit() {
     }
 }
 
+/// `meta` names the written table: its own UUID, the metadata file the catalog answered and
+/// `ref_name`, reached with this node's credentials.
+fn assert_iceberg(meta: &TableMeta, ref_name: Option<&str>, table: &WrittenTable) {
+    let identity = meta
+        .identity
+        .as_ref()
+        .expect("an Iceberg table has an identity");
+    assert_eq!(identity.storage, TableStorage::Node);
+    let TableFormatIdentity::Iceberg {
+        table_uuid,
+        ref_name: read,
+        metadata_file,
+    } = &identity.format
+    else {
+        panic!("not an Iceberg identity: {identity:?}");
+    };
+    let path = table
+        .metadata_location
+        .strip_prefix("file://")
+        .unwrap_or(&table.metadata_location);
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(table_uuid.as_deref(), json["table-uuid"].as_str());
+    assert!(table_uuid.is_some());
+    assert_eq!(read.as_deref(), ref_name);
+    assert_eq!(
+        *metadata_file,
+        OptionValue::from_user("metadata_file", table.metadata_location.as_str())
+    );
+}
+
 #[test]
 fn the_catalog_reads_a_snapshot_by_id() {
     let dir = tempfile::tempdir().unwrap();
@@ -155,6 +187,7 @@ fn the_catalog_reads_a_snapshot_by_id() {
         .unwrap()
         .unwrap();
     assert_eq!(at.meta.version, Some(first));
+    assert_iceberg(&at.meta, None, &table);
     assert_eq!(
         at.meta.column_comments.get("name").map(String::as_str),
         Some("the name")
@@ -164,6 +197,7 @@ fn the_catalog_reads_a_snapshot_by_id() {
         .unwrap()
         .unwrap();
     assert_eq!(current.version, Some(TableVersion(table.snapshots[1])));
+    assert_iceberg(&current, Some("main"), &table);
     let names: Vec<_> = current.columns.iter().map(|c| c.name.clone()).collect();
     assert_eq!(names, ["id", "name"]);
     // A snapshot the table never had is the connector's refusal.

@@ -43,7 +43,11 @@
 //! sources as table names or file paths. A credential is a
 //! `secret(scope, key)` reference. An inline secret or a URL with embedded
 //! credentials is not encodable ([`CodecError::Unsupported`]); the encoded
-//! bytes never hold secret plaintext. Registry functions travel as
+//! bytes never hold secret plaintext. The options of an SDK connector are
+//! the exception to the refusal, not to the rule: [`encode_with_secrets`]
+//! writes a numbered slot for such a value and returns the values beside
+//! the bytes ([`TaskSecrets`]), for the caller to send over a channel that
+//! may hold them; [`decode_with_secrets`] puts them back. Registry functions travel as
 //! (name, registry id): the worker must run the registry version the
 //! coordinator planned with (checked at worker registration, P3).
 //!
@@ -84,8 +88,12 @@ mod encode_units;
 mod encode_variant;
 mod error;
 pub mod features;
+mod identity;
+mod mask;
 /// The generated protobuf types of `krishiv.plan.v1`.
 pub mod proto;
+mod secrets;
+mod source;
 mod write_base;
 
 pub use decode::{PlanFeatures, decode, decode_with, features_of, from_message};
@@ -95,6 +103,8 @@ pub use features::{
     Feature, FeatureKind, MIN_READER_VERSION, POST_MIGRATION_READER_VERSION, ReaderFeatures,
     plan_features,
 };
+pub use mask::{mask_of, masked_config, masked_features};
+pub use secrets::{TaskSecrets, decode_with_secrets, encode_with_secrets};
 
 /// The `format_version` this crate writes: frozen at the last sequential
 /// version. Readers that predate features compare `min_reader_version`

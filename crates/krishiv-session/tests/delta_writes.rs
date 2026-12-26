@@ -1435,3 +1435,147 @@ fn write_to_replaces_a_delta_table_in_place() {
         "{e}"
     );
 }
+
+/// Makes a Delta table of one row at `dir`, whose only commit is version 0.
+fn made_at(s: &Session, dir: &Path, value: i64) {
+    run(
+        s,
+        &format!(
+            "CREATE TABLE made USING delta LOCATION '{}' AS SELECT CAST({value} AS BIGINT) AS id",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    run(s, "DROP TABLE made").unwrap();
+    assert_eq!(versions(dir), 1, "the CTAS is one commit");
+}
+
+/// A table deleted and created again at the same path is at the same version with other rows:
+/// the result cache does not answer with the old table's.
+#[test]
+fn a_recreated_table_at_the_same_version_is_not_answered_from_the_result_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("again");
+    let s = Session::new().unwrap();
+    s.conf().set("krishiv.resultCache.enabled", "true").unwrap();
+    let sql = format!("SELECT id FROM delta.`{}`", dir.display());
+    made_at(&s, &dir, 1);
+    assert_eq!(query(&s, &sql), serde_json::json!([[1]]));
+    assert_eq!(query(&s, &sql), serde_json::json!([[1]]));
+    std::fs::remove_dir_all(&dir).unwrap();
+    made_at(&s, &dir, 2);
+    assert_eq!(query(&s, &sql), serde_json::json!([[2]]));
+}
+
+/// As above for a cached frame's rows: a query of the new table does not read them.
+#[test]
+fn a_recreated_table_at_the_same_version_is_not_answered_from_a_cached_frame() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("again");
+    let s = Session::new().unwrap();
+    s.conf()
+        .set("krishiv.resultCache.enabled", "false")
+        .unwrap();
+    let sql = format!("SELECT id FROM delta.`{}`", dir.display());
+    made_at(&s, &dir, 1);
+    let cached = block_on(s.sql(&sql)).unwrap().cache();
+    assert_eq!(
+        rows_of(&block_on(cached.collect()).unwrap()),
+        serde_json::json!([[1]])
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    made_at(&s, &dir, 2);
+    assert_eq!(query(&s, &sql), serde_json::json!([[2]]));
+}
+
+/// The version and identity one scan carries.
+#[cfg(feature = "unstable-ir")]
+type ScanState = (
+    Option<krishiv_plan::TableVersion>,
+    Option<std::sync::Arc<krishiv_plan::TableIdentity>>,
+);
+
+/// The state of every scan of `sql`, as analyzed.
+#[cfg(feature = "unstable-ir")]
+fn scan_states(s: &Session, sql: &str) -> Vec<ScanState> {
+    let analyzed = block_on(block_on(s.sql(sql)).unwrap().analyzed()).unwrap();
+    let mut out = Vec::new();
+    let mut left = vec![analyzed.plan.root()];
+    while let Some(plan) = left.pop() {
+        if let krishiv_plan::PlanNode::Scan(scan) = &plan.node {
+            out.push((scan.version, scan.identity.clone()));
+        }
+        plan.for_each_child(&mut |child| left.push(child));
+    }
+    out
+}
+
+/// The `metaData.id` the table's first commit wrote.
+#[cfg(feature = "unstable-ir")]
+fn metadata_id(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("_delta_log/00000000000000000000.json"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find_map(|a| Some(a.get("metaData")?["id"].as_str()?.to_owned()))
+        .unwrap()
+}
+
+/// A read by path carries the version it reads and the table's own id, on both sides of a
+/// self-join; a new commit moves the version and keeps the id.
+#[cfg(feature = "unstable-ir")]
+#[test]
+fn a_path_read_names_the_version_and_the_table_it_reads() {
+    use krishiv_plan::{TableFormatIdentity, TableStorage, TableVersion};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = Session::new().unwrap();
+    made_at(&s, &dir, 1);
+    let table = format!("delta.`{}`", dir.display());
+    let join = format!("SELECT a.id FROM {table} a JOIN {table} b ON a.id = b.id");
+    let states = scan_states(&s, &join);
+    assert_eq!(states.len(), 2);
+    assert_eq!(states[0], states[1], "both sides read one state");
+    assert_eq!(states[0].0, Some(TableVersion(0)));
+    let identity = states[0].1.as_ref().unwrap();
+    assert_eq!(identity.storage, TableStorage::Node);
+    let TableFormatIdentity::Delta {
+        metadata_id: id, ..
+    } = &identity.format
+    else {
+        panic!("not a Delta identity: {identity:?}");
+    };
+    assert_eq!(*id, metadata_id(&dir));
+
+    run(&s, &format!("INSERT INTO {table} VALUES (2)")).unwrap();
+    let after = scan_states(&s, &format!("SELECT id FROM {table}"));
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].0, Some(TableVersion(1)));
+    assert_eq!(
+        after[0].1, states[0].1,
+        "a commit does not make another table"
+    );
+}
+
+/// Appends to an existing table plan with its version and identity, and that plan survives the
+/// wire format.
+#[test]
+fn an_append_to_an_existing_table_runs_through_the_wire_format() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = Session::new().unwrap();
+    made_at(&s, &dir, 1);
+    s.conf()
+        .set("krishiv.exec.debug.planRoundTrip", "true")
+        .unwrap();
+    let table = format!("delta.`{}`", dir.display());
+    let path = dir.display().to_string();
+    let frame = block_on(s.sql(&format!("SELECT id + 1 AS id FROM {table}"))).unwrap();
+    block_on(frame.write().format("delta").mode("append").save(&path)).unwrap();
+    assert_eq!(versions(&dir), 2);
+    assert_eq!(
+        query(&s, &format!("SELECT id FROM {table} ORDER BY id")),
+        serde_json::json!([[1], [2]])
+    );
+}

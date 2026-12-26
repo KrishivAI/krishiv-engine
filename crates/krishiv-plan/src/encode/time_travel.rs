@@ -25,13 +25,16 @@ impl<'a> Encoder<'_, 'a> {
         }
     }
 
-    /// Tag 8 of a read source: a connector read (name, options, optional declared schema). Its own
+    /// Tag 8 of a read source: a connector read (name, options, optional declared schema,
+    /// version and snapshot, both absent in a plan as written). Its own
     /// tag: 5 is a table read with a time-travel clause, whose first fields have the same shape.
     pub(super) fn connector(&mut self, s: &'a ReadSource) {
         let ReadSource::Connector {
             name,
             options,
             user_schema,
+            version,
+            snapshot,
         } = s
         else {
             return;
@@ -39,9 +42,20 @@ impl<'a> Encoder<'_, 'a> {
         self.u8(8);
         self.str(name);
         self.options(options);
-        self.bool(user_schema.is_some());
+        // Bit 0 a schema, bit 1 a version, bit 2 a snapshot: a read without the last two keeps the
+        // bytes it had before they existed.
+        self.u8(u8::from(user_schema.is_some())
+            | (u8::from(version.is_some()) << 1)
+            | (u8::from(snapshot.is_some()) << 2));
         if let Some(schema) = user_schema {
             self.lossless_type(&krishiv_types::DataType::Struct(schema.clone()));
+        }
+        if let Some(v) = version {
+            self.put(&v.major.to_le_bytes());
+            self.put(&v.minor.to_le_bytes());
+        }
+        if let Some(s) = snapshot {
+            self.put(&s.to_le_bytes());
         }
     }
 }

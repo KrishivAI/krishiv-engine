@@ -332,6 +332,7 @@ fn requests_and_facts_go_through_provider_statistics() {
         },
         output: Vec::<BoundColumn>::new(),
         version: None,
+        identity: None,
     };
     stats.want_unique(&scan, &cols(&["k"]));
     stats.want_unique(&scan, &cols(&["k"]));

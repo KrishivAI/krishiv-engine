@@ -20,6 +20,8 @@
 
 #[path = "common/inventory.rs"]
 mod inventory;
+#[path = "common/secrets.rs"]
+mod secrets;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -28,8 +30,8 @@ use krishiv_exec::physical::PhysicalPlan;
 use krishiv_plan_codec::features::RETIRED;
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
-    CodecError, Feature, Limits, ReaderFeatures, decode, decode_with, encode, features_of,
-    plan_features,
+    CodecError, Feature, Limits, ReaderFeatures, TaskSecrets, decode_with_secrets, encode,
+    encode_with_secrets, features_of, plan_features,
 };
 use prost::Message as _;
 
@@ -84,8 +86,34 @@ fn goldens() -> Vec<(Dir, String, PathBuf, Vec<u8>)> {
     out
 }
 
+/// Every plan with a golden file.
+fn cases() -> Vec<(String, PhysicalPlan)> {
+    let mut all = inventory::cases();
+    all.extend(secrets::secret_cases());
+    all
+}
+
+/// The bytes of `plan` and the secrets that travel beside them. The two
+/// encoders write the same bytes for a plan without such secrets.
+fn encoded(plan: &PhysicalPlan) -> (Vec<u8>, TaskSecrets) {
+    let (bytes, secrets) = encode_with_secrets(plan).unwrap();
+    match encode(plan) {
+        Ok(alone) => assert!(secrets.is_empty() && alone == bytes),
+        Err(e) => assert!(!secrets.is_empty(), "{e}"),
+    }
+    (bytes, secrets)
+}
+
+fn decoded(
+    bytes: &[u8],
+    reader: &ReaderFeatures,
+    secrets: &TaskSecrets,
+) -> Result<PhysicalPlan, CodecError> {
+    decode_with_secrets(bytes, &Limits::default(), reader, secrets)
+}
+
 fn case(name: &str, path: &Path) -> PhysicalPlan {
-    inventory::cases()
+    cases()
         .into_iter()
         .find(|(c, _)| c == name)
         .unwrap_or_else(|| panic!("{}: no such case in the inventory", path.display()))
@@ -100,7 +128,7 @@ fn bless() {
         .filter(|(d, ..)| !matches!(d, Dir::Legacy(_)))
         .map(|(_, name, ..)| name)
         .collect();
-    for (name, plan) in inventory::cases() {
+    for (name, plan) in cases() {
         if have.contains(&name) {
             continue;
         }
@@ -110,7 +138,7 @@ fn bless() {
             .to_owned();
         std::fs::create_dir_all(root().join(&dir)).unwrap();
         let path = root().join(dir).join(format!("{name}.bin"));
-        std::fs::write(path, encode(&plan).unwrap()).unwrap();
+        std::fs::write(path, encoded(&plan).0).unwrap();
     }
 }
 
@@ -123,7 +151,9 @@ fn every_golden_decodes_to_its_plan_and_current_ones_are_exact() {
     let mut legacy = BTreeSet::new();
     for (dir, name, path, bytes) in goldens() {
         let plan = case(&name, &path);
-        let decoded = decode(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let (current_bytes, secrets) = encoded(&plan);
+        let decoded = decoded(&bytes, &ReaderFeatures::all(), &secrets)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         assert!(
             decoded == plan,
             "{}: decodes to another plan",
@@ -143,7 +173,7 @@ fn every_golden_decodes_to_its_plan_and_current_ones_are_exact() {
             ),
         }
         assert!(
-            encode(&plan).unwrap() == bytes,
+            current_bytes == bytes,
             "{}: the encoder no longer writes these bytes; a format change needs a feature",
             path.display()
         );
@@ -155,7 +185,7 @@ fn every_golden_decodes_to_its_plan_and_current_ones_are_exact() {
             "{name}: two current golden files"
         );
     }
-    for (name, _) in inventory::cases() {
+    for (name, _) in cases() {
         assert!(current.contains(&name), "{name}: no golden file (bless it)");
     }
     assert_eq!(
@@ -195,7 +225,8 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
         // `nested_types`; and `nested_literals`, whose literal's type is a
         // nested type too, so its plans file there; and `table_delete_where`,
         // whose plan is always a table write, so its plans file under
-        // `table_write`.
+        // `table_write`, as do those of `connector_write` (or, with a secret,
+        // under `task_secret`).
         assert!(
             files > 0
                 || matches!(
@@ -205,6 +236,7 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
                         | Feature::NestedLiterals
                         | Feature::FileSourceSchema
                         | Feature::TableDeleteWhere
+                        | Feature::ConnectorWrite
                 ),
             "{id}: no golden files in {}",
             dir.display()
@@ -245,9 +277,10 @@ fn an_older_reader_reads_exactly_the_plans_whose_features_it_has() {
     for (_, name, path, bytes) in goldens() {
         let plan = case(&name, &path);
         let needs = plan_features(&plan);
+        let secrets = encoded(&plan).1;
         for set in reader_sets() {
             let reader = ReaderFeatures::only(set.iter().copied());
-            let result = decode_with(&bytes, &Limits::default(), &reader);
+            let result = decoded(&bytes, &reader, &secrets);
             let missing: Vec<String> = needs.difference(&set).map(|f| f.id().to_owned()).collect();
             if missing.is_empty() {
                 assert!(result.unwrap() == plan, "{}", path.display());
@@ -266,10 +299,11 @@ fn an_older_reader_reads_exactly_the_plans_whose_features_it_has() {
 #[test]
 fn a_header_that_hides_or_invents_a_feature_is_corrupt() {
     let mut checked = 0;
-    for (dir, _, path, bytes) in goldens() {
+    for (dir, name, path, bytes) in goldens() {
         if matches!(dir, Dir::Legacy(_)) {
             continue;
         }
+        let secrets = encoded(&case(&name, &path)).1;
         let m = message(&bytes);
         let mut edited = Vec::new();
         // Each declared feature stripped.
@@ -288,7 +322,7 @@ fn a_header_that_hides_or_invents_a_feature_is_corrupt() {
             }
         }
         for e in edited {
-            let err = decode(&e.encode_to_vec()).unwrap_err();
+            let err = decoded(&e.encode_to_vec(), &ReaderFeatures::all(), &secrets).unwrap_err();
             assert_eq!(
                 err,
                 CodecError::Corrupt(

@@ -31,10 +31,10 @@ use krishiv_common::error::{
 use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::{IcebergMetadata, StorageRegistration};
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
 };
+use krishiv_plan::{TableStorage, TableVersion};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
@@ -43,7 +43,7 @@ use krishiv_session::catalog_registry::{
     ScanInputs,
 };
 
-use super::table::{EmbeddedLocations, OpenTable, open_iceberg};
+use super::table::{EmbeddedLocations, OpenTable, iceberg_identity, open_iceberg};
 use super::{key_of, quoted, unsupported};
 use crate::iceberg_sql::{IcebergSqlCatalog, sqlite_path};
 use crate::location::{LocationPolicy, ServerLocations, check_location};
@@ -384,6 +384,12 @@ impl CallerCatalog for SqlCatalog {
                 kind: TableKind::Table,
                 file_metadata: FileMetadata::None,
                 column_comments,
+                identity: Some(iceberg_identity(
+                    found.metadata.table_uuid(),
+                    version.is_none().then_some("main"),
+                    &found.metadata_location,
+                    TableStorage::Node,
+                )),
             };
             let table = SqlTable {
                 relation: self.inner.relation(&id.namespace, &id.name),

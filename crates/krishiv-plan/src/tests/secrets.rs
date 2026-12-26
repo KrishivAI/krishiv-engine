@@ -60,6 +60,7 @@ fn scan(secret: &str) -> LogicalPlan {
         },
         output: Vec::new(),
         version: None,
+        identity: None,
     }))
 }
 

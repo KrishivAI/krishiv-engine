@@ -20,7 +20,7 @@ use futures::StreamExt as _;
 use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::physical::{
-    PhysicalPlan, ScanId, ScanSplits, SpillScopes, SplitFileRef, WorkerContext,
+    PhysNode, PhysicalPlan, ScanId, ScanSplits, SpillScopes, SplitFileRef, WorkerContext,
 };
 use krishiv_exec::planner::{
     DefaultPlanner, FileTable, MemoryTables, PhysicalPlanner, PlanningContext, ProviderStatistics,
@@ -365,6 +365,56 @@ fn stages_under_a_16_mib_pool_match() {
     assert_eq!(small.reserved(), 0);
 }
 
+/// Scopes that can never be made: a spill directory below a regular file.
+#[derive(Debug)]
+struct Unusable(std::path::PathBuf);
+
+impl SpillScopes for Unusable {
+    fn scope(&self) -> Result<SpillScope, KrishivError> {
+        let manager = SpillManager::open(&SpillConfig {
+            dir: self.0.clone(),
+            ..SpillConfig::default()
+        })?;
+        Ok(manager.scope()?)
+    }
+}
+
+/// RS-29: a spill directory that cannot be made does not fail a query that never spills; its
+/// shuffle stays in memory and the rows match the plain runner's.
+#[test]
+fn an_unusable_spill_directory_does_not_fail_a_query_that_never_spills() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let plain = QueryRunner::new(Arc::clone(&executor) as _);
+    let stages = StageRunner::new(Arc::clone(&executor) as _, 4)
+        .unwrap()
+        .with_splits(Arc::new(dealer(&tpch.files)));
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let dir = tempfile::tempdir().unwrap();
+    let spill = SpillManager::open(&SpillConfig {
+        dir: dir.path().join("spill"),
+        ..SpillConfig::default()
+    })
+    .unwrap();
+    let plan = tpch.plan(3).unwrap();
+    let worker =
+        WorkerContext::new(Arc::clone(&tpch.tables) as _).with_spill(spill.scope().unwrap());
+    let mut want = run(&plain, &plan, &worker, &pool, 1).unwrap();
+    let file = dir.path().join("a_file");
+    std::fs::write(&file, b"x").unwrap();
+    let broken = WorkerContext::new(Arc::clone(&tpch.tables) as _)
+        .with_spill_scopes(Arc::new(Unusable(file.join("spill"))) as _);
+    let mut got = run(&stages, &plan, &broken, &pool, 2).unwrap_or_else(|e| panic!("{e}"));
+    want.sort();
+    got.sort();
+    assert_eq!(got, want);
+    assert_eq!(pool.reserved(), 0);
+}
+
 /// Deals as [`dealer`] does, but task 1 of every dealt stage reads a file
 /// that does not exist.
 #[derive(Debug)]
@@ -574,6 +624,57 @@ fn a_filter_merged_from_every_build_task_crosses_stages() {
         want
     );
     assert_eq!(root.reserved(), 0);
+}
+
+/// While a live worker lacks plan feature `exchange_filters` (ADR 0040), the
+/// fragmenter keeps the filters off the exchanges: no stage of the plan of
+/// `a_filter_merged_from_every_build_task_crosses_stages` collects one or
+/// needs the feature, and the scans that would have read one keep no
+/// filter whose producer is in another stage.
+#[test]
+fn without_exchange_filters_no_stage_collects_a_filter() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
+    let mut config = Config::clone(&tpch.config);
+    config
+        .set("spark.sql.autoBroadcastJoinThreshold", "-1")
+        .unwrap();
+    let sql = "SELECT l_orderkey, l_linenumber, o_orderdate FROM lineitem JOIN orders \
+               ON l_orderkey = o_orderkey WHERE o_orderdate < DATE '1992-03-01' \
+               AND o_orderpriority = '1-URGENT'";
+    let plan = tpch.plan_sql(sql, Arc::new(config)).unwrap();
+    let schemas = krishiv_exec::physical::exchange_schemas(&plan, &worker).unwrap();
+    let feature = krishiv_plan_codec::Feature::ExchangeFilters;
+    let uses = |stages: &[krishiv_scheduler::Stage]| {
+        stages
+            .iter()
+            .any(|s| krishiv_plan_codec::plan_features(&s.plan).contains(&feature))
+    };
+    assert!(uses(&fragment(&plan, &schemas).unwrap()), "{plan}");
+    let options = krishiv_scheduler::FragmentOptions::default().with_exchange_filters(false);
+    let stages = krishiv_scheduler::fragment_with(&plan, &schemas, options).unwrap();
+    assert!(!uses(&stages));
+    for stage in &stages {
+        let mut stack: Vec<&PhysNode> = stage.plan.roots().collect();
+        let (mut scanned, mut produced) = (Vec::new(), Vec::new());
+        while let Some(n) = stack.pop() {
+            match n {
+                PhysNode::Scan(s) => scanned.extend(s.runtime_filters.iter().map(|f| f.id)),
+                PhysNode::HashJoin(j) => produced.extend(j.runtime_filters.iter().map(|f| f.id)),
+                _ => {}
+            }
+            stack.extend(n.children());
+        }
+        assert!(
+            scanned.iter().all(|id| produced.contains(id)),
+            "stage {}: a scan waits for a filter of another stage",
+            stage.id
+        );
+    }
 }
 
 /// The fixed Bloom sizes (`bloom_spill_bytes`) of the join filters and the
