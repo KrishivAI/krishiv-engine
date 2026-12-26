@@ -142,6 +142,7 @@ fn task_run() -> TaskRun {
         conf: Arc::new(BTreeMap::new()),
         query,
         executor,
+        released: crate::released::ReleasedThrough::default(),
     }
 }
 

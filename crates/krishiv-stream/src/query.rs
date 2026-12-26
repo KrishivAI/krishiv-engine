@@ -35,6 +35,7 @@ use crate::metadata::CheckpointMetadata;
 use crate::plan_check::{Matching, check_manifest_operators};
 use crate::record::{decode_record, pinned_conf};
 use crate::recovery::{StartChecks, StartConfig, Started, VerifyError, start};
+use crate::released::ReleasedThrough;
 use crate::sink::StreamSink;
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
@@ -230,6 +231,7 @@ async fn run_generation(
         )
         .await?;
 
+    let released = ReleasedThrough::default();
     let tasks = run.lowered.tasks(
         &TaskRun {
             query_id: metadata.query_id,
@@ -237,6 +239,7 @@ async fn run_generation(
             conf: Arc::new(settings.clone()),
             query: Arc::clone(&run.query),
             executor: Arc::clone(&run.executor),
+            released: released.clone(),
         },
         run.parallelism,
     );
@@ -283,7 +286,10 @@ async fn run_generation(
         conf,
         commit_every: cadence.commit_every,
         close_timeout: cadence.close_timeout,
-        previous_tasks: Vec::new(),
+        aligned_tasks: Vec::new(),
+        previous: None,
+        destructive_hold_back: true,
+        released,
         cancel_grace_period: cadence.cancel_grace_period,
     };
     let mut epochs = EpochBatchedLoop::new(
@@ -402,7 +408,7 @@ impl Stored {
             else {
                 continue;
             };
-            records.push((decode_record(&bytes)?.body, bytes));
+            records.push((decode_record(EpochId(epoch), &bytes)?.body, bytes));
         }
         Ok(Self {
             records,
@@ -455,6 +461,10 @@ impl Stored {
             ended_splits: restored.map(ended_splits).unwrap_or_default(),
             cuts: Vec::new(),
             committed: self.committed,
+            manifests: restored
+                .map(|m| (m.epoch, m.source_offsets.clone()))
+                .into_iter()
+                .collect(),
         })
     }
 }
@@ -493,7 +503,6 @@ fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
     };
     LocalStart {
         offsets: manifest.source_offsets.clone(),
-        ended_splits: ended_splits(manifest),
         committed_through: manifest
             .sinks
             .get(sink_id)

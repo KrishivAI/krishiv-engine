@@ -200,6 +200,8 @@ pub enum DriveEnd {
     Terminated,
     /// The query was cancelled.
     Cancelled,
+    /// A `Stop` was read: the open lake-commit group is committed and no later epoch ran.
+    Stopped,
 }
 
 /// The loop a driver drives; [`EpochBatchedLoop`] is the real one, tests use a fake. Its futures
@@ -222,7 +224,7 @@ pub trait EpochRunner {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
-    ) -> LocalBoxFuture<'a, Result<Offsets, KrishivError>>;
+    ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>>;
 
     /// The epoch the next cut takes (an idle progress's pending batch id).
     fn next_epoch(&self) -> EpochId;
@@ -235,6 +237,12 @@ pub trait EpochRunner {
 
     /// [`EpochBatchedLoop::close_group`].
     fn close_group(&mut self) -> LocalBoxFuture<'_, Result<Option<()>, KrishivError>>;
+
+    /// [`EpochBatchedLoop::stop_requested`].
+    fn stop_requested(&self) -> bool;
+
+    /// [`EpochBatchedLoop::stop`].
+    fn stop(&mut self) -> LocalBoxFuture<'_, Result<EpochOutcome, KrishivError>>;
 }
 
 impl EpochRunner for EpochBatchedLoop<'_> {
@@ -261,7 +269,7 @@ impl EpochRunner for EpochBatchedLoop<'_> {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
-    ) -> LocalBoxFuture<'a, Result<Offsets, KrishivError>> {
+    ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>> {
         Box::pin(EpochBatchedLoop::available_now_targets(self, wrapped))
     }
 
@@ -278,6 +286,14 @@ impl EpochRunner for EpochBatchedLoop<'_> {
 
     fn close_group(&mut self) -> LocalBoxFuture<'_, Result<Option<()>, KrishivError>> {
         Box::pin(EpochBatchedLoop::close_group(self))
+    }
+
+    fn stop_requested(&self) -> bool {
+        EpochBatchedLoop::stop_requested(self)
+    }
+
+    fn stop(&mut self) -> LocalBoxFuture<'_, Result<EpochOutcome, KrishivError>> {
+        Box::pin(EpochBatchedLoop::stop(self))
     }
 }
 
@@ -390,12 +406,18 @@ async fn epoch_batched(
         last_ms: None,
     };
     loop {
+        // Read during the last epoch or a wait, which it ended.
+        if runner.stop_requested() {
+            return stop(runner).await;
+        }
+        // One clock reading is both the epoch's start and its place on the grid: with two, a grid
+        // point between them would give that point two epochs.
         env.tick();
-        let trigger_ms = env.now_ms();
+        let (outcome, trigger_ms) = one_epoch(runner, env).await?;
         let next_ms = next_batch_time(trigger_ms, interval_ms);
-        let (outcome, _) = one_epoch(runner, env).await?;
         match outcome {
             EpochOutcome::Cancelled => return Ok(DriveEnd::Cancelled),
+            EpochOutcome::Stopped => return Ok(DriveEnd::Stopped),
             EpochOutcome::Ran(_) => idle.executed(env.now_ms()),
             EpochOutcome::NoData => {
                 env.idle();
@@ -447,6 +469,7 @@ async fn once(
     let (outcome, _) = one_epoch(runner, env).await?;
     match outcome {
         EpochOutcome::Cancelled => Ok(DriveEnd::Cancelled),
+        EpochOutcome::Stopped => Ok(DriveEnd::Stopped),
         EpochOutcome::Ran(_) | EpochOutcome::NoData => terminate(runner).await,
     }
 }
@@ -490,12 +513,18 @@ async fn available_now(
             ));
         }
     }
-    let targets = runner.available_now_targets(&wrapped).await?;
+    let Some(targets) = runner.available_now_targets(&wrapped).await? else {
+        return Ok(DriveEnd::Cancelled);
+    };
     runner.set_bound(CutBound::UpTo { targets, wrapped });
     loop {
+        if runner.stop_requested() {
+            return stop(runner).await;
+        }
         let (outcome, _) = one_epoch(runner, env).await?;
         match outcome {
             EpochOutcome::Cancelled => return Ok(DriveEnd::Cancelled),
+            EpochOutcome::Stopped => return Ok(DriveEnd::Stopped),
             EpochOutcome::Ran(_) => {}
             EpochOutcome::NoData => {
                 env.info(
@@ -514,6 +543,14 @@ async fn terminate(runner: &mut dyn EpochRunner) -> Result<DriveEnd, KrishivErro
     Ok(match runner.close_group().await? {
         Some(()) => DriveEnd::Terminated,
         None => DriveEnd::Cancelled,
+    })
+}
+
+/// A `Stop`'s end: the open lake-commit group is committed, and no later epoch runs.
+async fn stop(runner: &mut dyn EpochRunner) -> Result<DriveEnd, KrishivError> {
+    Ok(match runner.stop().await? {
+        EpochOutcome::Cancelled => DriveEnd::Cancelled,
+        _ => DriveEnd::Stopped,
     })
 }
 

@@ -178,7 +178,7 @@ def test_run_suite_checks_answers_only_for_matching_generator(root: Path, monkey
     monkeypatch.setattr(
         compare, "load_tpch_answers", lambda sf: calls.append(sf) or {"q01": [list(r) for r in ORACLE_ANSWER]}
     )
-    out = runner.run_suite("fake", "tpch", 1, iterations=1, warmup=0, dataset="tpch-dbgen")
+    out = runner.run_suite("fake", "tpch", 1, iterations=1, warmup=0, dataset="tpch-dbgen", min_mem_avail=None)
     assert calls == []
     rec = json.loads(out.read_text())
     assert rec["answers_available"] is False
@@ -187,7 +187,7 @@ def test_run_suite_checks_answers_only_for_matching_generator(root: Path, monkey
 
     _make_ds(f"tpch-dbgen@{ver}")
     calls.clear()
-    out = runner.run_suite("fake", "tpch", 1, iterations=1, warmup=0, dataset=f"tpch-dbgen@{ver}")
+    out = runner.run_suite("fake", "tpch", 1, iterations=1, warmup=0, dataset=f"tpch-dbgen@{ver}", min_mem_avail=None)
     assert calls == [1]
     rec = json.loads(out.read_text())
     assert rec["answers_available"] is True
@@ -206,6 +206,6 @@ def test_run_suite_checks_answers_only_for_matching_generator(root: Path, monkey
         raise RuntimeError("offline")
 
     monkeypatch.setattr(compare, "load_tpch_answers", _boom)
-    out = runner.run_suite("fake", "tpch", 1, iterations=1, warmup=0, dataset=f"tpch-dbgen@{ver}")
+    out = runner.run_suite("fake", "tpch", 1, iterations=1, warmup=0, dataset=f"tpch-dbgen@{ver}", min_mem_avail=None)
     rec = json.loads(out.read_text())
     assert rec["answers_available"] is False
