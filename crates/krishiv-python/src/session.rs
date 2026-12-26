@@ -7,6 +7,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_exec::SourceFilter;
 use krishiv_plan::ARROW_TABLE_PREFIX;
 use krishiv_session::{PlannedRead, Session, SessionBuilder, SourcePlanner};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::column::PyColumn;
@@ -272,6 +273,41 @@ impl PySession {
             }
         })?;
         Ok(PyDataFrame::new(inner))
+    }
+
+    /// `sql` with its `?` markers bound to the single row of `data`, one column per marker in
+    /// order, as a Flight SQL server binds a prepared statement's parameter row (the
+    /// `krishiv.dbapi` embedded backend). `${name}` is already substituted in the result, so it
+    /// runs as `sql(.., substituted=True)`. A column count other than the marker count is a
+    /// `ValueError`.
+    fn bind_parameters(
+        &self,
+        py: Python<'_>,
+        sql: &str,
+        data: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let (_, batches) = ArrowStream::from_arrow(data)?.read_all()?;
+        // `${name}` is substituted in the statement's text before binding, never in a bound value.
+        let sql = self
+            .inner
+            .substitute_variables(sql)
+            .map_err(|e| to_py(py, &e))?;
+        let markers = krishiv_sql::parameter_markers(
+            &sql,
+            self.inner.parser_options().double_quoted_identifiers,
+        )
+        .len();
+        let batch = match batches.as_slice() {
+            [batch] if batch.num_rows() == 1 && batch.num_columns() == markers => batch,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "the statement has {markers} parameter markers: pass one row with {markers} columns"
+                )));
+            }
+        };
+        self.inner
+            .bind_parameters(&sql, batch, 0)
+            .map_err(|e| to_py(py, &e))
     }
 
     /// `query`, whose text reads each of `frames` by its name (`spark.sql(.., t=df)`; the
