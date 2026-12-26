@@ -146,7 +146,9 @@ pub fn check(metadata_json: &str, map: &LayerMap) -> Result<Vec<String>, String>
 fn hack_errors(members: &HashMap<&str, &Package>, hack: &WorkspaceHack) -> Vec<String> {
     let package = hack.package.as_str();
     if !members.contains_key(package) {
-        return Vec::new();
+        return vec![format!(
+            "[workspace-hack] names `{package}`, which is not a workspace member"
+        )];
     }
     let mut errors = Vec::new();
     for (name, pkg) in members {
