@@ -732,6 +732,29 @@ fn rewrite_manifests_row(
     })
 }
 
+impl IcebergTable {
+    /// Points the tag `tag` at the snapshot `snapshot_id`, creating it when it is missing: a
+    /// CDC stream puts its position tag back at start, after maintenance dropped it. A tag that
+    /// is already there commits nothing.
+    pub async fn put_position_tag(&self, tag: &str, snapshot_id: i64) -> Result<(), KrishivError> {
+        let (committer, io, clock) = self.maintenance_parts(io_clock)?;
+        let cx = super::commit::CommitContext {
+            io: &io,
+            clock: clock.as_ref(),
+            max_metadata_bytes: self.max_metadata_bytes(),
+        };
+        let change = refs::RefChange::Put {
+            kind: refs::RefKind::Tag,
+            name: tag.to_owned(),
+            mode: refs::CreateMode::CreateOrReplace,
+            snapshot_id: Some(snapshot_id),
+            retention: refs::Retention::default(),
+        };
+        refs::change_refs(committer.as_ref(), cx, &change).await?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod order_tests {
     use super::*;

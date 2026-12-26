@@ -583,7 +583,10 @@ fn a_stream_position_is_committed_with_and_without_rows() {
             "ns",
             "t",
         ))
-        .unwrap();
+        .unwrap()
+        .with_committer(
+            std::sync::Arc::clone(&catalog) as std::sync::Arc<dyn super::commit::CommitTable>
+        );
     let head = table.head_snapshot_id().unwrap();
     let last = table.position_commit(head).unwrap();
     assert_eq!(last.position.as_deref(), Some("p-2"));
@@ -591,6 +594,15 @@ fn a_stream_position_is_committed_with_and_without_rows() {
     assert_eq!(first.position.as_deref(), Some("p-1"));
     assert_eq!(first.parent, None);
     assert_eq!(table.position_commit(head.wrapping_add(1)), None);
+    // A stream start puts a tag back on the commit it found, twice without harm.
+    for _ in 0..2 {
+        env.rt
+            .block_on(table.put_position_tag("krishiv_cdc_y", last.parent.unwrap()))
+            .unwrap();
+    }
+    let refs = super::scan::snapshot_refs(&catalog.metadata()).unwrap();
+    assert_eq!(refs["krishiv_cdc_y"].snapshot_id, last.parent.unwrap());
+    assert_eq!(refs["krishiv_cdc_x"].snapshot_id, head);
     assert_eq!(read_back(&env, &catalog), expected(0..10));
 }
 

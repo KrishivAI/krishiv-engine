@@ -15,6 +15,19 @@ const RESTORED_FROM: &str = "krishiv.restored_from";
 #[derive(Debug, Clone, Copy)]
 pub struct DeltaHistory<'a>(pub &'a DeltaTable);
 
+impl DeltaHistory<'_> {
+    /// Sets `krishiv.cdc.attached = true` when it is missing, before a stream's first commit.
+    /// `Some(version)` is the table version that lacked it, for the platform to report
+    /// (design/platform-specs/ingest-and-cdc.md §8.5).
+    ///
+    /// # Errors
+    ///
+    /// The table's commit errors.
+    pub async fn attach(&self, table: &str) -> Result<Option<u64>, KrishivError> {
+        self.0.attach_cdc(table).await
+    }
+}
+
 impl History for DeltaHistory<'_> {
     async fn commit(&self, id: &str) -> Result<Option<Commit>, KrishivError> {
         // An id that is not a version, or a version whose commit file is gone, is a gap.

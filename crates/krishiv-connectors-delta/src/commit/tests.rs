@@ -1491,3 +1491,27 @@ fn a_metadata_commit_the_reader_would_refuse_is_never_written() {
 }
 
 mod sink;
+
+/// A stream start marks the table once: the version that lacked the mark is returned, and a
+/// marked table is left alone.
+#[test]
+fn attaching_cdc_sets_the_property_once() {
+    let env = Env::new();
+    let open = || {
+        env.rt
+            .block_on(crate::table::DeltaTable::open(
+                env.engine.clone(),
+                None,
+                &krishiv_common::config::Config::default(),
+            ))
+            .unwrap()
+    };
+    let first = env.latest();
+    let table = open();
+    let lacked = env.rt.block_on(table.attach_cdc("t")).unwrap();
+    assert_eq!(lacked, Some(first));
+    assert_eq!(env.latest(), first + 1);
+    let again = env.rt.block_on(open().attach_cdc("t")).unwrap();
+    assert_eq!(again, None);
+    assert_eq!(env.latest(), first + 1);
+}

@@ -103,6 +103,9 @@ pub enum AlterAction {
     /// table's implied features are listed); the configuration keeps no `delta.feature.*` key.
     /// The key as written (the commit's `operationParameters` name it in lower case).
     SupportColumnDefaults(String),
+    /// Sets `krishiv.cdc.attached = true`, the mark of a table a CDC stream writes
+    /// ([`DeltaTable::attach_cdc`]).
+    AttachCdc,
     /// `ALTER COLUMN path ..`, with the path as written.
     ChangeColumn {
         /// The column path as written, one entry per part.
@@ -174,6 +177,14 @@ impl DeltaTable {
             ));
         };
         body.retain(|_, v| !v.is_null());
+        if matches!(request.action, AlterAction::AttachCdc)
+            && let Some(map) = body
+                .entry("configuration")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+        {
+            map.insert(CDC_ATTACHED.to_owned(), Value::from("true"));
+        }
         if let Some(description) = &plan.description {
             match description {
                 Some(text) => body.insert("description".to_owned(), Value::from(text.clone())),
@@ -209,6 +220,33 @@ impl DeltaTable {
     }
 }
 
+/// The table property of a table a CDC stream writes.
+const CDC_ATTACHED: &str = "krishiv.cdc.attached";
+
+impl DeltaTable {
+    /// Sets `krishiv.cdc.attached = true` unless this snapshot already has it: a CDC stream
+    /// does this at every start, before its first commit. Returns the version that lacked the
+    /// mark, or `None` when nothing was committed (a commit that changes metadata fails the
+    /// transactions running beside it, so a marked table gets none). `table` is the quoted name.
+    pub async fn attach_cdc(&self, table: &str) -> Result<Option<u64>, KrishivError> {
+        let snapshot = self.snapshot();
+        let metadata = serde_json::to_value(snapshot.table_configuration().metadata())
+            .map_err(|e| from_kernel(&delta_kernel::KernelError::generic(e.to_string()), table))?;
+        if metadata["configuration"][CDC_ATTACHED] == "true" {
+            return Ok(None);
+        }
+        let lacked = snapshot.version();
+        self.alter(&AlterRequest {
+            action: AlterAction::AttachCdc,
+            table: table.to_owned(),
+            case_sensitive: false,
+            user_metadata: None,
+        })
+        .await?;
+        Ok(Some(lacked))
+    }
+}
+
 /// What `request` changes in the table of `snapshot`.
 fn plan(
     request: &AlterRequest,
@@ -216,6 +254,20 @@ fn plan(
     column_mapped: bool,
 ) -> Result<Plan, KrishivError> {
     match &request.action {
+        AlterAction::AttachCdc => {
+            let mut parameters = Map::new();
+            parameters.insert(
+                "properties".to_owned(),
+                Value::from(format!("{{\"{CDC_ATTACHED}\":\"true\"}}")),
+            );
+            Ok(Plan {
+                operation: "SET TBLPROPERTIES",
+                parameters,
+                description: None,
+                schema: None,
+                protocol: None,
+            })
+        }
         AlterAction::SetDescription(text) => {
             let mut parameters = Map::new();
             parameters.insert(
