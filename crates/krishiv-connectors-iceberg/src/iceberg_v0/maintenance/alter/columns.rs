@@ -905,15 +905,30 @@ fn chain<'a>(node: &'a Node, name: &str) -> Option<Vec<&'a Field>> {
     Some(fields)
 }
 
-/// The innermost list or map around the field with the full name `name`, as Java prints its type.
-pub(super) fn collection_around(schema: &Schema, name: &str) -> Option<String> {
-    let root = root_of(schema);
-    let fields = chain(&root, name)?;
-    let (_, parents) = fields.split_last()?;
-    let mut parents = parents.iter().rev();
-    parents
-        .find(|f| !matches!(f.node, Node::Struct(_)))
-        .map(|f| node_text(&f.node))
+/// The list or map around the field with id `id`, as Java prints it; `None` when only structs are.
+pub(super) fn collection_around(schema: &Schema, id: i32) -> Option<String> {
+    let fields = schema.as_struct().fields();
+    let around = fields.iter().find_map(|f| around_of(f, id, None))?;
+    around.map(type_text)
+}
+
+/// Looks for `id` in `field`: when found, the innermost list or map above it.
+fn around_of<'a>(
+    field: &'a NestedField,
+    id: i32,
+    around: Option<&'a Type>,
+) -> Option<Option<&'a Type>> {
+    if field.id == id {
+        return Some(around);
+    }
+    let ty = field.field_type.as_ref();
+    match ty {
+        Type::Primitive(_) | Type::Variant(_) => None,
+        Type::Struct(s) => s.fields().iter().find_map(|f| around_of(f, id, around)),
+        Type::List(list) => around_of(&list.element_field, id, Some(ty)),
+        Type::Map(map) => around_of(&map.key_field, id, Some(ty))
+            .or_else(|| around_of(&map.value_field, id, Some(ty))),
+    }
 }
 
 /// A type as Java prints it.

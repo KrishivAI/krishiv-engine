@@ -19,6 +19,9 @@ use super::columns::collection_around;
 use super::terms::{Bound, Term};
 use super::{Change, unsupported, unsupported_change};
 
+/// The id of a table's first partition field (Java's `PARTITION_DATA_ID_START`).
+const FIRST_FIELD_ID: i32 = 1000;
+
 /// Applies one partition-field change; `None` when the spec stays the same. A spec the table had before is used again.
 pub(super) fn change(
     table: &str,
@@ -183,7 +186,7 @@ impl<'a> Spec<'a> {
     fn add(&mut self, written: &FieldTransform, name: Option<&str>) -> Result<(), KrishivError> {
         let term = Term::read(self.table, written)?;
         let bound = self.bind(&term)?;
-        if let Some(collection) = collection_around(self.meta.current_schema(), &term.column) {
+        if let Some(collection) = collection_around(self.meta.current_schema(), bound.source_id) {
             return Err(self.refused(format!("Invalid partition field parent: {collection}")));
         }
         let found = self.find(&bound);
@@ -205,7 +208,13 @@ impl<'a> Spec<'a> {
         let added = self.recycled(&bound, name).map_or_else(
             || {
                 let default = || default_name(&term.column, bound.transform);
-                let field_id = self.meta.last_partition_id().checked_add(1);
+                // Java counts from 999 at least. The last id read from v1 metadata without one is a spec id.
+                let fields = self.meta.partition_specs_iter().flat_map(|s| s.fields());
+                let last = self.meta.last_partition_id().max(FIRST_FIELD_ID - 1);
+                let field_id = fields
+                    .map(|f| f.field_id)
+                    .fold(last, i32::max)
+                    .checked_add(1);
                 Ok(PartitionField {
                     source_id: bound.source_id,
                     field_id: field_id.ok_or_else(|| {
@@ -226,7 +235,10 @@ impl<'a> Spec<'a> {
                 )));
             }
             let retired = format!("{}_{}", holder.name, holder.field_id);
-            if holder.transform == Transform::Void {
+            // On v1 a removed field stays as `void`, so its new name can push another one on.
+            let stays = holder.transform == Transform::Void
+                || self.meta.format_version() == FormatVersion::V1;
+            if stays {
                 self.rename(at, &retired);
             } else {
                 holder.name = retired;
@@ -292,6 +304,7 @@ impl<'a> Spec<'a> {
         } in &fields
         {
             let column = schema.field_by_name(name);
+            // Java checks the source column only, for every transform of an altered spec.
             let reason = if column.is_some_and(|c| c.id != *source_id) {
                 "Cannot create identity partition sourced from different field in schema"
             } else if name.is_empty() {

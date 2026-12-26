@@ -146,11 +146,22 @@ pub(crate) fn resolve(
                 fields,
                 case_sensitive,
                 ..
-            } => order = Some(order::change(table, meta, fields, *case_sensitive)?),
+            } => {
+                if order.is_some() {
+                    let message = "more than one change of the write order in one statement";
+                    return Err(unsupported_change(table, message));
+                }
+                order = Some(order::change(table, meta, fields, *case_sensitive)?);
+            }
             TableChange::SetProperty { key, value } => properties.set(key, value)?,
             TableChange::RemoveProperty { key } => properties.remove(key),
             other => columns.apply(other)?,
         }
+    }
+    // Partition fields and the write order are read against the table as it is, not as the other changes leave it.
+    if (spec.is_some() || order.is_some()) && (columns.touched() || properties.format.is_some()) {
+        let message = "partition fields or write order together with a schema or format change";
+        return Err(unsupported_change(table, message));
     }
     if properties.edited {
         columns::check_metrics_columns(table, meta.current_schema(), &properties.values)?;
