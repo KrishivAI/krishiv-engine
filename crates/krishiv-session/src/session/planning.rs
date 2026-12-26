@@ -205,6 +205,8 @@ impl Session {
         // A metric-view read no aggregate rewrote, or a `measure(..)` left over, is analyzable but
         // never plannable (design note `P3-metric-views.md` §4).
         krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
+        // Nor is a stream, by a batch action (`EXPLAIN` included, as in Spark).
+        krishiv_plan::analyzer::check_batch(analyzed.plan.root())?;
         // A recursive CTE runs as an operator of the physical plan; the
         // session only tells each loop how many rows its readers need.
         let limited;

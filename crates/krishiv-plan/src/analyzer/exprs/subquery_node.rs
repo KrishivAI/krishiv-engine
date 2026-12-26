@@ -23,6 +23,12 @@ impl Resolver<'_> {
         let stale = std::mem::replace(&mut self.lambdas, saved);
         debug_assert!(stale.is_empty(), "a subquery leaks lambda scopes");
         let rel = rel?;
+        if self.streams(&rel.plan) {
+            return Err(AnalysisError::new(
+                InvalidSubqueryExpressionStreamingQuery {},
+                e.origin,
+            ));
+        }
         let (data_type, nullable) = match kind {
             SubqueryKind::Scalar => {
                 if rel.out.len() != 1 {

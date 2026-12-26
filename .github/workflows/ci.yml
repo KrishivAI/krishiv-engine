@@ -723,6 +723,9 @@ jobs:
             # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
             # the JWT verifier against keys generated per run, and the MCP tokens (`auth::mcp*`).
             cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/) | test(/auth::mcp/)' --locked
+            # The streaming query builders (`streaming`), off by default until a query can run.
+            cargo nextest run -p krishiv-session --features streaming --test streaming_refusals --locked
+            cargo test -p krishiv-session --features streaming --doc --locked streaming
           fi
           # The admin listener's authentication (P3-T002) is feature-gated, so default-feature runs skip it.
           if in_scope krishiv-server; then

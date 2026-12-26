@@ -437,6 +437,13 @@ fn every_node_and_expression_form_hashes_distinctly() {
                 }),
             ),
             (
+                "stream-scan",
+                node(PlanNode::StreamScan(crate::StreamScan {
+                    source: ReadSource::table(vec!["t".to_owned()], BTreeMap::new()),
+                    output: vec![bound(4, "id")],
+                })),
+            ),
+            (
                 "range",
                 node(PlanNode::Range {
                     start: 0,
