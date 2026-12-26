@@ -372,10 +372,6 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 /// # Errors
 /// `PermissionDenied` for a root others may use; `Other` when it is not a directory.
 fn check_private_root(dir: &Path) -> io::Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "at start-up, before any query runs"
-    )]
     let meta = fs::symlink_metadata(dir)?;
     if meta.file_type().is_symlink() {
         return Err(io::Error::other(format!(

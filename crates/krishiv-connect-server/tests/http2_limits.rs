@@ -2,6 +2,11 @@
 //! The HTTP/2 limits against a client that ignores them (F-33, T-D1): raw
 //! frames, because a well-behaved client never goes past the advertised cap.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers fail the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,7 +106,9 @@ async fn connect(addr: SocketAddr) -> (TcpStream, Option<u32>) {
     };
     let cap = settings
         .payload
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .find(|s| s[..2] == [0, 3])
         .map(|s| word(&s[2..]));
     let mut ack = Vec::new();
