@@ -5,7 +5,7 @@
 
 ## Purpose
 Change data capture source connectors. Today: the PostgreSQL replication client and messages (feature
-`postgres-cdc`); no source yet, so no artifact links the crate.
+`postgres-cdc`, on by default so that PR CI and coverage run the tests); no source yet, so no artifact links the crate.
 
 ## Layout
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any

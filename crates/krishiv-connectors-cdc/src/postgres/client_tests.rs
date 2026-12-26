@@ -292,6 +292,25 @@ async fn an_abandoned_query_breaks_the_connection() {
         client.query("next").await,
         Err(ClientError::Broken)
     ));
+    // Broken comes first, also for a request that could not have been sent.
+    assert!(matches!(
+        client.query("zero\0byte").await,
+        Err(ClientError::Broken)
+    ));
+}
+
+/// A slice of the receive buffer would keep all of it alive, uncounted.
+#[tokio::test]
+async fn a_row_does_not_keep_the_receive_buffer_alive() {
+    let (mut client, mut server) = signed_in();
+    let row = message(b'D', &[0, 1, 0, 0, 0, 1, b'x']);
+    let answer = [row.clone(), row, message(b'Z', b"I")];
+    server.write_all(&answer.concat()).await.unwrap();
+    let rows = client.query("two").await.unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert!(row[0].as_ref().unwrap().is_unique());
+    }
 }
 
 /// Nulls are 4 bytes on the wire and eight times that in memory.
