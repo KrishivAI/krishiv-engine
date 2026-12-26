@@ -1142,7 +1142,9 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             )));
         }
         // Spark prints the item only.
-        ExprNode::Pipe { expr, .. } | ExprNode::StoredField { expr, .. } => {
+        ExprNode::Pipe { expr, .. }
+        | ExprNode::StoredField { expr, .. }
+        | ExprNode::WithMetadata { expr, .. } => {
             out.push(Piece::Expr(expr));
         }
         ExprNode::MultiAlias { expr, names } => {

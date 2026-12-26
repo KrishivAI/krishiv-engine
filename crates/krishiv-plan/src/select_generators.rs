@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Generators (`explode`, `posexplode`, `inline` and their `_outer` forms) in the select lists
+//! Generators (`explode`, `posexplode`, `inline`, their `_outer` forms and `stack`) in the select lists
 //! the DataFrame front ends build (native `select`/`selectExpr`/`withColumn` and the Connect
 //! `Project`/`WithColumns` translation): each top-level generator call becomes a
 //! [`PlanNode::Generate`] under the projection, the item reading the generated columns through
@@ -45,7 +45,23 @@ fn generator_call(item: &Expr, builtin_qualifiers: bool) -> Option<Call> {
     if !qualified_ok || call.distinct || call.filter.is_some() || !call.within_group.is_empty() {
         return None;
     }
-    let (kind, outer) = GeneratorKind::of_name(&call.name.to_ascii_lowercase())?;
+    let lower = call.name.to_ascii_lowercase();
+    // `stack(n, e1, ..)` is an `inline` of the array of structs the analyzer makes of the call, as
+    // the SQL front end lowers it. Named arguments and too few of them are the analyzer's errors.
+    if lower == "stack" {
+        if call.args.len() < 2 || call.arg_names.iter().any(Option::is_some) {
+            return None;
+        }
+        return Some(Call {
+            kind: GeneratorKind::Inline,
+            outer: false,
+            arg: Arc::new(inner.clone()),
+            names,
+            aliased,
+            listed,
+        });
+    }
+    let (kind, outer) = GeneratorKind::of_name(&lower)?;
     // `variant_explode` is a table function only: the analyzer refuses it here
     // (`NOT_A_SCALAR_FUNCTION`), so it is never lifted.
     if matches!(kind, GeneratorKind::VariantExplode) {
@@ -197,8 +213,17 @@ pub fn with_column_generator(
     mut origin: impl FnMut() -> Origin,
 ) -> Option<PlanNode> {
     let mut bare = value;
-    while let ExprNode::Alias { expr, .. } | ExprNode::MultiAlias { expr, .. } = &bare.node {
-        bare = expr;
+    // Metadata given with the column belongs to the column, not to the call; the outermost wins.
+    let mut explicit = None;
+    loop {
+        match &bare.node {
+            ExprNode::Alias { expr, .. } | ExprNode::MultiAlias { expr, .. } => bare = expr,
+            ExprNode::WithMetadata { expr, metadata } => {
+                explicit = explicit.or(Some(metadata));
+                bare = expr;
+            }
+            _ => break,
+        }
     }
     // The generated column gets a name of its own, so it replaces no column of `name`'s.
     let generated = format!("__krishiv_generated_{name}");
@@ -210,7 +235,14 @@ pub fn with_column_generator(
     let call = generator_call(&named, builtin_qualifiers)?;
     let qualifier = generate_qualifier(0, true);
     let (plan, _) = generate(Arc::clone(input), call, 0, value.origin, origin());
-    let read = Expr::column([qualifier, generated]).with_origin(value.origin);
+    let mut read = Expr::column([qualifier, generated]).with_origin(value.origin);
+    if let Some(metadata) = explicit {
+        read = Expr::new(ExprNode::WithMetadata {
+            expr: Arc::new(read),
+            metadata: metadata.clone(),
+        })
+        .with_origin(value.origin);
+    }
     let with = LogicalPlan::new(PlanNode::WithColumns {
         input: plan,
         columns: vec![(name.to_owned(), Arc::new(read))],

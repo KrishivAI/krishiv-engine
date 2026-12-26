@@ -288,6 +288,24 @@ impl QueryCatalog {
             .then(|| k.clone())
     }
 
+    /// The URIs of the files the scans in `plan` list, each once, in the order the scans list them.
+    /// Subquery plans count; a table format's files (Iceberg, Delta) are not listed.
+    pub(crate) async fn input_files(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Vec<String>, KrishivError> {
+        self.open_files_unsampled(plan).await?;
+        let mut seen = std::collections::HashSet::new();
+        let mut uris = Vec::new();
+        for (key, ..) in self.file_scans(plan) {
+            let Some(table) = self.opened(&key) else {
+                continue;
+            };
+            uris.extend(table.file_uris().filter(|u| seen.insert(u.clone())));
+        }
+        Ok(uris)
+    }
+
     /// The scans of files in `plan`: what each reads, and the columns the
     /// analyzer bound (the view's, for a view), which the files map to by
     /// name.

@@ -210,13 +210,14 @@ impl Gen<'_> {
 
     fn expr(&mut self, depth: u8) -> Expr {
         let origin = self.origin();
-        let kinds = if depth == 0 { 5 } else { 22 };
+        let kinds = if depth == 0 { 5 } else { 24 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => ExprNode::Column(ColumnRef {
                 name: self.many(1, 2, Gen::name),
                 plan_id: self.plan_ref(),
                 by_identifier: self.flag(),
+                metadata: self.flag(),
             }),
             1 => ExprNode::Literal(self.literal()),
             2 => ExprNode::Star(Star {
@@ -381,6 +382,10 @@ impl Gen<'_> {
             19 => ExprNode::StoredField {
                 expr: Arc::new(self.expr(d)),
                 comment: self.flag().then(|| self.name()),
+            },
+            22 => ExprNode::WithMetadata {
+                expr: Arc::new(self.expr(d)),
+                metadata: krishiv_types::Metadata::with_comment(self.name()),
             },
             _ => ExprNode::Subquery {
                 kind: match self.pick(3) {
@@ -744,7 +749,7 @@ impl Gen<'_> {
                 }),
             },
         };
-        LogicalPlan { node, origin }
+        LogicalPlan::new(node).with_origin(origin)
     }
 }
 
@@ -1035,6 +1040,17 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
             m_string(name, w) || m_expr(expr, w)
         }
         ExprNode::Alias { expr, name } => m_string(name, w) || m_expr(expr, w),
+        ExprNode::WithMetadata { expr, metadata } => {
+            site!(
+                w,
+                *metadata = if metadata.is_empty() {
+                    krishiv_types::Metadata::with_comment("c")
+                } else {
+                    krishiv_types::Metadata::empty()
+                }
+            );
+            m_expr(expr, w)
+        }
         ExprNode::StoredField { expr, comment } => {
             site!(
                 w,

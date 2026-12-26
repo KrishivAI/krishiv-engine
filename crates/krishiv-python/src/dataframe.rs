@@ -18,6 +18,9 @@ use crate::column::PyColumn;
 use crate::errors::{block_on, to_py};
 use crate::stream::{ArrowStream, QueryReader};
 
+/// `(name, type JSON, nullable, metadata JSON)` of one column.
+type SchemaJsonField = (String, String, bool, Option<String>);
+
 /// A lazily evaluated query.
 #[pyclass(name = "DataFrame", module = "krishiv._native", frozen)]
 #[derive(Debug)]
@@ -121,7 +124,17 @@ impl PyDataFrame {
             owned: self.owned.clone(),
         }
     }
+
+    /// The frame to make a subquery column of: the column keeps this frame's tables alive.
+    pub(crate) fn as_subquery(&self) -> DataFrame {
+        let owned = self.owned.iter().cloned();
+        let owned = owned.map(|t| -> Arc<dyn std::any::Any + Send + Sync> { t });
+        self.inner.clone().keeping(owned)
+    }
 }
+
+/// A clause of [`PyDataFrame::merge_into`]: kind, condition, action, assignments.
+type PyMergeClause = (String, Option<PyColumn>, String, Vec<(String, PyColumn)>);
 
 fn columns(cols: Vec<PyColumn>) -> impl Iterator<Item = krishiv_session::Column> {
     cols.into_iter().map(|c| c.inner)
@@ -233,6 +246,12 @@ impl PyDataFrame {
         self.derive(self.inner.with_column(name, value.inner.clone()))
     }
 
+    /// `name` with the JSON object `metadata` as its metadata (`DataFrame.withMetadata`).
+    fn with_metadata(&self, py: Python<'_>, name: &str, metadata: &str) -> PyResult<Self> {
+        let metadata = krishiv_types::parse_metadata(metadata).map_err(|e| to_py(py, &e))?;
+        Ok(self.derive(self.inner.with_metadata(name, metadata)))
+    }
+
     fn group_by(&self, cols: Vec<PyColumn>) -> PyGroupedData {
         PyGroupedData {
             inner: self.inner.group_by(columns(cols)),
@@ -337,6 +356,56 @@ impl PyDataFrame {
             }
         };
         Ok(self.derive_with(inner, other))
+    }
+
+    /// `lateralJoin`: `other` reads this frame's columns; `outer` keeps rows without a match.
+    #[pyo3(signature = (other, on=None, outer=false))]
+    fn lateral_join(&self, other: &Self, on: Option<&PyColumn>, outer: bool) -> Self {
+        let on = on.map(|c| c.inner.clone());
+        self.derive_with(self.inner.lateral_join(&other.inner, on, outer), other)
+    }
+
+    /// `nearestByJoin`: the `num_results` rows of `other` nearest to each row by `ranking`.
+    #[expect(clippy::too_many_arguments, reason = "PySpark's arguments")]
+    fn nearest_by_join(
+        &self,
+        py: Python<'_>,
+        other: &Self,
+        ranking: &PyColumn,
+        num_results: i32,
+        mode: &str,
+        direction: &str,
+        join_type: &str,
+    ) -> PyResult<Self> {
+        let inner = self
+            .inner
+            .nearest_by_join(
+                &other.inner,
+                ranking.inner.clone(),
+                num_results,
+                mode,
+                direction,
+                join_type,
+            )
+            .map_err(|e| to_py(py, &e))?;
+        Ok(self.derive_with(inner, other))
+    }
+
+    /// `zip`: the columns of `other` beside this frame's.
+    fn zip(&self, other: &Self) -> Self {
+        self.derive_with(self.inner.zip(&other.inner), other)
+    }
+
+    /// `scalar`: this frame as a one-value subquery.
+    fn scalar(&self, py: Python<'_>) -> PyResult<PyColumn> {
+        let column = self.as_subquery().scalar();
+        column.map(PyColumn::wrap).map_err(|e| to_py(py, &e))
+    }
+
+    /// `exists`: whether this frame has a row, as a condition.
+    fn exists(&self, py: Python<'_>) -> PyResult<PyColumn> {
+        let column = self.as_subquery().exists();
+        column.map(PyColumn::wrap).map_err(|e| to_py(py, &e))
     }
 
     fn order_by(&self, cols: Vec<PyColumn>) -> Self {
@@ -493,6 +562,12 @@ impl PyDataFrame {
         Ok(self.derive(inner))
     }
 
+    /// The URIs of the files this frame reads, each once.
+    fn input_files(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        let df = self.inner.clone();
+        block_on(py, async move { df.input_files().await })
+    }
+
     /// Whether this frame's plan is cached now.
     fn is_cached(&self, py: Python<'_>) -> PyResult<bool> {
         let df = self.inner.clone();
@@ -521,6 +596,13 @@ impl PyDataFrame {
     fn col(&self, name: &str) -> PyColumn {
         PyColumn {
             inner: self.inner.col(name),
+        }
+    }
+
+    /// The metadata column `name` of this DataFrame (`DataFrame.metadataColumn`).
+    fn metadata_column(&self, name: &str) -> PyColumn {
+        PyColumn {
+            inner: self.inner.metadata_column(name),
         }
     }
 
@@ -661,6 +743,40 @@ impl PyDataFrame {
         })
     }
 
+    /// Runs a collected `mergeInto` in one call (PySpark's `MergeIntoWriter`):
+    /// each clause is its kind (`matched`, `notMatched`, `notMatchedBySource`),
+    /// condition, action (`update`, `updateAll`, `delete`, `insert`,
+    /// `insertAll`) and assignments, in the order they were added.
+    fn merge_into(
+        &self,
+        py: Python<'_>,
+        table: String,
+        condition: &PyColumn,
+        clauses: Vec<PyMergeClause>,
+        schema_evolution: bool,
+    ) -> PyResult<()> {
+        let df = self.inner.clone();
+        let condition = condition.inner.clone();
+        let clauses = clauses
+            .into_iter()
+            .map(|(kind, condition, action, assignments)| {
+                let assignments = assignments
+                    .into_iter()
+                    .map(|(name, value)| (name, value.inner));
+                (
+                    kind,
+                    condition.map(|c| c.inner),
+                    action,
+                    assignments.collect(),
+                )
+            })
+            .collect();
+        block_on(py, async move {
+            df.merge_into_with(&table, condition, clauses, schema_evolution)
+                .await
+        })
+    }
+
     /// The text (or, with `json`, the JSON document) of explain `mode`:
     /// Spark's `simple`, `extended`, `codegen`, `cost`, `formatted`, or
     /// Krishiv's `analyze` (runs the query) and `verbose`. JSON exists for
@@ -732,17 +848,24 @@ impl PyDataFrame {
         })
     }
 
-    /// `(name, Spark JSON type, nullable)` per column, by analysis. The JSON form keeps every
-    /// nested field name and field exactly (the simple string does not quote names).
-    fn schema_json(&self, py: Python<'_>) -> PyResult<Vec<(String, String, bool)>> {
+    /// `(name, Spark JSON type, nullable, metadata JSON)` per column, by analysis. The JSON form
+    /// keeps every nested field name and field exactly (the simple string does not quote names);
+    /// the metadata is `None` when the column has none.
+    fn schema_json(&self, py: Python<'_>) -> PyResult<Vec<SchemaJsonField>> {
         let df = self.inner.clone();
-        let schema = block_on(py, async move { df.schema().await })?;
+        let schema = block_on(py, async move { df.schema_with_metadata().await })?;
         schema
             .fields()
             .iter()
             .map(|f| {
                 let data_type = DataType::from_arrow_field(f).map_err(|e| to_py(py, &e))?;
-                Ok((f.name().clone(), data_type.json(), f.is_nullable()))
+                let metadata = f.metadata().get(krishiv_types::arrow::SPARK_METADATA_KEY);
+                Ok((
+                    f.name().clone(),
+                    data_type.json(),
+                    f.is_nullable(),
+                    metadata.cloned(),
+                ))
             })
             .collect()
     }

@@ -104,7 +104,7 @@ Calls the registry function `approx_count_distinct`.
 ### `approx_percentile`
 
 ```python
-def approx_percentile(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
+def approx_percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
 ```
 
 Calls the registry function `approx_percentile`.
@@ -112,7 +112,7 @@ Calls the registry function `approx_percentile`.
 ### `array`
 
 ```python
-def array(*cols: ColumnOrName) -> Column
+def array(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `array`.
@@ -827,7 +827,7 @@ Calls the registry function `crc32`.
 ### `create_map`
 
 ```python
-def create_map(*cols: ColumnOrName) -> Column
+def create_map(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `map`.
@@ -2087,7 +2087,7 @@ A year-month interval; an omitted field is zero.
 ### `map_concat`
 
 ```python
-def map_concat(*cols: ColumnOrName) -> Column
+def map_concat(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `map_concat`.
@@ -2415,7 +2415,7 @@ Calls the registry function `percent_rank`.
 ### `percentile`
 
 ```python
-def percentile(col: ColumnOrName, percentage: Column | float, frequency: Column | int=1) -> Column
+def percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], frequency: Column | int=1) -> Column
 ```
 
 Calls the registry function `percentile`.
@@ -2423,7 +2423,7 @@ Calls the registry function `percentile`.
 ### `percentile_approx`
 
 ```python
-def percentile_approx(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
+def percentile_approx(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
 ```
 
 Calls the registry function `percentile_approx`.
@@ -3207,7 +3207,7 @@ Not available: DISTINCT aggregates have no Column builder yet.
 ### `struct`
 
 ```python
-def struct(*cols: ColumnOrName) -> Column
+def struct(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `struct`.

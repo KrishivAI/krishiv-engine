@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-__all__ = ["CatalogMetadata", "Column", "Database", "Function", "Table"]
+__all__ = ["CatalogMetadata", "Column", "Database", "Function", "Table", "TablePartition"]
 
 
 class CatalogMetadata(NamedTuple):
@@ -61,3 +61,9 @@ class Function(NamedTuple):
     description: str | None
     className: str
     isTemporary: bool
+
+
+class TablePartition(NamedTuple):
+    """A partition of a table, as ``pyspark.sql.catalog.TablePartition``: its spec string (``p=1/q=a``)."""
+
+    partition: str

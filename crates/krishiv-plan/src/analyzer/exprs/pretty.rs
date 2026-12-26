@@ -122,6 +122,7 @@ pub(super) fn pretty_node(
         // (`CAST(array() AS ARRAY<FLOAT>)` is `array()`).
         ExprNode::Pipe { .. }
         | ExprNode::StoredField { .. }
+        | ExprNode::WithMetadata { .. }
         | ExprNode::Cast {
             to: DataType::Array(_) | DataType::Map(_) | DataType::Struct(_),
             ..

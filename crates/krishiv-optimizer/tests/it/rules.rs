@@ -1087,17 +1087,17 @@ fn a_file_scan_may_read_no_column() {
         let root = Arc::clone(plan.root())
             .transform_up(&mut |n: Arc<LogicalPlan>| {
                 Ok::<_, std::convert::Infallible>(match &n.node {
-                    PlanNode::Scan(s) => Arc::new(LogicalPlan {
-                        node: PlanNode::Scan(Scan {
+                    PlanNode::Scan(s) => Arc::new(
+                        LogicalPlan::new(PlanNode::Scan(Scan {
                             source: krishiv_plan::ReadSource::files(
                                 format,
                                 Vec::new(),
                                 std::collections::BTreeMap::new(),
                             ),
                             ..s.clone()
-                        }),
-                        origin: n.origin,
-                    }),
+                        }))
+                        .with_origin(n.origin),
+                    ),
                     _ => n,
                 })
             })
@@ -1124,17 +1124,17 @@ fn a_renaming_projection_lets_a_file_scan_read_no_column() {
         let root = Arc::clone(plan.root())
             .transform_up(&mut |n: Arc<LogicalPlan>| {
                 Ok::<_, std::convert::Infallible>(match &n.node {
-                    PlanNode::Scan(s) => Arc::new(LogicalPlan {
-                        node: PlanNode::Scan(Scan {
+                    PlanNode::Scan(s) => Arc::new(
+                        LogicalPlan::new(PlanNode::Scan(Scan {
                             source: krishiv_plan::ReadSource::files(
                                 "parquet",
                                 Vec::new(),
                                 std::collections::BTreeMap::new(),
                             ),
                             ..s.clone()
-                        }),
-                        origin: n.origin,
-                    }),
+                        }))
+                        .with_origin(n.origin),
+                    ),
                     _ => n,
                 })
             })

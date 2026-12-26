@@ -39,6 +39,8 @@ Source = "https://github.com/KrishivAI/krishiv-engine"
 # `toPandas` needs the `pandas` extra (pandas and numpy; not bundled in the wheel).
 pyarrow = []
 pandas = ["pandas>=2.2", "numpy>=1.26", "pyarrow>=18"]
+# `DataFrame.plot` (not bundled either).
+plotly = ["plotly>=4.8", "pandas>=2.2", "numpy>=1.26"]
 # `krishiv.dbapi` (PEP 249). Its embedded mode needs only the package; a server connection needs the
 # Arrow Flight SQL driver.
 dbapi = ["adbc-driver-flightsql>=1.13"]
@@ -108,6 +110,9 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
     "F811",
     "F841",
 ]
+# The plotting package, ported from PySpark 4.2.1 in the same way.
+"krishiv/sql/plot/*.py" = ["E", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
+"tests/test_plot.py" = ["I", "PT", "RUF"]
 
 # The adapted PySpark 4.2.0 tests (tests/pyspark_udf, see its README) keep Spark's shape too.
 "tests/pyspark_udf/{test_udf,test_pandas_udf_scalar,test_arrow_python_udf,goldenutils}.py" = ["ALL"]
@@ -116,6 +121,8 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
 
 [tool.ruff.format]
 exclude = [
+    "krishiv/sql/plot/*.py",
+    "tests/test_plot.py",
     "krishiv/_udf/{conversion,pandas_types,pandas_utils,typehints,loose_version}.py",
     "tests/pyspark_udf/{test_udf,test_pandas_udf_scalar,test_arrow_python_udf,goldenutils}.py",
     "tests/pyspark_udf/coercion/*.py",
@@ -132,6 +139,7 @@ exclude = [
     "krishiv/_udf/pandas_utils.py",
     "krishiv/_udf/typehints.py",
     "krishiv/_udf/loose_version.py",
+    "krishiv/sql/plot",
     # The adapted PySpark tests (tests/pyspark_udf/README.md) are dynamically typed in Spark's way.
     "tests/pyspark_udf/test_udf.py",
     "tests/pyspark_udf/test_pandas_udf_scalar.py",
@@ -148,7 +156,7 @@ exclude = [
 [tool.ty.analysis]
 # The compiled extension only exists after `maturin develop`; when it is missing
 # (or its stub is), the import is allowed to stay unresolved.
-allowed-unresolved-imports = ["krishiv._native", "pandas"]
+allowed-unresolved-imports = ["krishiv._native", "pandas", "plotly"]
 
 # pyspark-client is optional: this test skips without it, so ty may not resolve its imports.
 [[tool.ty.overrides]]

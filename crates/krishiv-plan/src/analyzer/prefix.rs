@@ -39,6 +39,7 @@ pub(super) struct PrefixEntry {
     end_id: u64,
     declared: HashMap<AttrId, Arc<str>>,
     comments: HashMap<AttrId, Arc<str>>,
+    field_metadata: HashMap<AttrId, Arc<krishiv_types::Metadata>>,
     session_ranges: std::collections::HashSet<AttrId>,
     window_columns: std::collections::HashSet<AttrId>,
     pass_exprs: HashMap<AttrId, Arc<crate::Expr>>,
@@ -149,6 +150,7 @@ impl Resolver<'_> {
             end_id: self.next_id,
             declared: self.declared.clone(),
             comments: self.comments.clone(),
+            field_metadata: self.field_metadata.clone(),
             session_ranges: self.session_ranges.clone(),
             window_columns: self.window_columns.clone(),
             pass_exprs: self.pass_exprs.clone(),
@@ -238,6 +240,7 @@ impl Resolver<'_> {
         self.next_id = entry.end_id;
         self.declared = entry.declared.clone();
         self.comments = entry.comments.clone();
+        self.field_metadata = entry.field_metadata.clone();
         self.session_ranges = entry.session_ranges.clone();
         self.window_columns = entry.window_columns.clone();
         self.pass_exprs = entry.pass_exprs.clone();

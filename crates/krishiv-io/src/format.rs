@@ -478,6 +478,15 @@ pub trait Decoder: Send {
         false
     }
 
+    /// Asked of a decoder that [holds batches](Self::holds_batches) when what it announces it will build
+    /// does not fit beside other streams' shares: drop the fetched bytes and ask for them again, so that
+    /// they and what is built on them are reserved in one request, made while this stream holds nothing.
+    /// Waiting with the bytes in hand, streams could fill the memory with files none of which can be
+    /// decoded. Returns whether it did; default: no.
+    fn give_back(&mut self) -> bool {
+        false
+    }
+
     /// Counters so far.
     fn metrics(&self) -> ScanUnitMetrics;
 

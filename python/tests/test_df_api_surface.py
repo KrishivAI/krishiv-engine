@@ -300,10 +300,21 @@ def test_same_semantics(df) -> None:
     assert -(2**31) <= df.semanticHash() < 2**31
 
 
+def test_input_files(spark, tmp_path) -> None:
+    path = str(tmp_path / "a b")
+    spark.range(3).coalesce(1).write.parquet(path)
+    read = spark.read.parquet(path)
+    files = read.inputFiles()
+    assert len(files) == 1
+    assert files[0].startswith("file:///")
+    assert "/a%20b/" in files[0]
+    assert read.union(read).inputFiles() == files
+    assert spark.range(3).inputFiles() == []
+
+
 @pytest.mark.parametrize(
     "call",
     [
-        lambda df: df.inputFiles(),
         lambda df: df.writeStream,
         lambda df: df.withWatermark("a", "1 minute"),
         lambda df: df.dropDuplicatesWithinWatermark(),
@@ -393,7 +404,7 @@ def test_active_session() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["readStream", "streams", "tvf"],
+    ["readStream", "streams"],
 )
 def test_session_properties_the_engine_lacks_are_not_implemented(spark: SparkSession, name: str) -> None:
     with pytest.raises(errors.PySparkNotImplementedError, match="NOT_IMPLEMENTED"):

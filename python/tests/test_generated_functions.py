@@ -518,3 +518,42 @@ def test_json_tuple_field_names_are_literals_not_columns() -> None:
     assert row[0] == "1"
     row = df.select(F.json_tuple("j", "a", "b")).collect()[0]
     assert (row[0], row[1]) == ("1", "2")
+
+
+def _one(*columns: Any) -> list[Any]:
+    spark = SparkSession.builder.getOrCreate()
+    df = spark.createDataFrame([(1, 10), (2, 20), (3, 30), (4, 40)], "a int, b int")
+    return list(df.orderBy("a").select(*columns).head())
+
+
+def test_the_column_builders_take_one_list_or_set_as_pyspark_does() -> None:
+    array, struct = _one(F.array(["a", F.col("b")]), F.struct(["a", "b"]))
+    assert array == [1, 10]
+    assert tuple(struct) == (1, 10)
+    made, joined, single = _one(
+        F.create_map(["a", "b"]), F.map_concat([F.create_map("a", "b"), F.create_map("b", "a")]), F.array({"a"})
+    )
+    assert (made, joined, single) == ({1: 10}, {1: 10, 10: 1}, [1])
+
+
+@pytest.mark.parametrize("percentages", [[0.25, 0.5], (0.25, 0.5)])
+def test_the_percentiles_take_a_list_or_tuple(percentages: Any) -> None:
+    exact, approx, alias = _one_aggregate(
+        F.percentile("a", percentages), F.percentile_approx("a", percentages), F.approx_percentile("a", percentages)
+    )
+    assert exact == [1.75, 2.5]
+    assert approx == alias == [1, 2]
+
+
+def _one_aggregate(*columns: Any) -> list[Any]:
+    spark = SparkSession.builder.getOrCreate()
+    df = spark.createDataFrame([(1,), (2,), (3,), (4,)], "a int")
+    return list(df.agg(*columns).head())
+
+
+def test_other_variadic_functions_refuse_a_list() -> None:
+    for function in (F.coalesce, F.hash):
+        with pytest.raises(errors.PySparkTypeError):
+            function(["a", "b"])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(errors.PySparkTypeError):
+        F.array(["a"], ["b"])

@@ -15,8 +15,8 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Builtin, CastMode, ColumnNamesOp, Expr, ExprNode,
-    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PivotValue, PlanId, PlanNode,
-    ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
+    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, NearestBy, Origin, PivotValue, PlanId,
+    PlanNode, ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
 };
 
 use super::errors::{
@@ -71,6 +71,7 @@ impl Translator<'_> {
             },
             RelType::Join(j) => self.join(j)?,
             RelType::AsOfJoin(j) => self.as_of_join(j)?,
+            RelType::NearestByJoin(j) => self.nearest_by_join(j)?,
             RelType::Sort(s) => {
                 if s.order.is_empty() {
                     return Err(assertion("'order' must be present and contain elements."));
@@ -993,6 +994,39 @@ impl Translator<'_> {
         })
     }
 
+    /// `NearestByJoin`, as Spark's `transformNearestByJoin` and `Dataset.nearestByJoin` (v4.2.1): the
+    /// message's own checks, both sides and the ranking, then the arguments.
+    #[inline(never)]
+    fn nearest_by_join(&mut self, j: &pb::NearestByJoin) -> Result<PlanNode> {
+        let (Some(left), Some(right)) = (&j.left, &j.right) else {
+            return Err(assertion("Both join sides must be present"));
+        };
+        let Some(ranking) = &j.ranking_expression else {
+            return Err(assertion("Ranking expression must be present"));
+        };
+        for (name, value) in [
+            ("join_type", &j.join_type),
+            ("mode", &j.mode),
+            ("direction", &j.direction),
+        ] {
+            if value.is_empty() {
+                return Err(assertion(format!("NearestByJoin.{name} must be set")));
+            }
+        }
+        let left = self.relation(left)?;
+        let right = self.relation(right)?;
+        let ranking = self.expression(ranking)?;
+        let by = NearestBy::parse(
+            &j.join_type,
+            &j.mode,
+            &j.direction,
+            i64::from(j.num_results),
+            self.conf.parser.cross_join,
+        )?;
+        let plan = krishiv_plan::nearest_by_join(left, right, ranking, by, Origin::default());
+        Ok(plan.node.clone())
+    }
+
     /// `AsOfJoin`, as Spark's `transformAsOfJoin` and `Dataset.joinAsOf` (v4.3.0): an inner or
     /// left join (`JoinType`'s names, case and `_` ignored), `backward`, `forward` or `nearest`
     /// (any case), the as-of values per side as given (no reordering, unlike the SQL match), the
@@ -1293,16 +1327,10 @@ impl Translator<'_> {
                     .into(),
                 );
             };
-            if alias.metadata.as_deref().is_some_and(|m| !m.is_empty()) {
-                return Err(unsupported_field(
-                    "Expression.Alias",
-                    "metadata",
-                    "column aliases with metadata",
-                ));
-            }
+            let value = self.required_expression(alias.expr.as_deref())?;
             columns.push((
                 name.clone(),
-                self.required_expression(alias.expr.as_deref())?,
+                super::expression::with_metadata(value, alias.metadata.as_deref())?,
             ));
         }
         let input = self.input("WithColumns", w.input.as_deref())?;

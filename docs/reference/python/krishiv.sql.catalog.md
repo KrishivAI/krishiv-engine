@@ -56,3 +56,11 @@ def database(self) -> str | None
 ```
 
 The database, as `pyspark.sql.catalog.Table.database`: the one-part namespace, else `None`.
+
+## `TablePartition`
+
+```python
+class TablePartition(NamedTuple)
+```
+
+A partition of a table, as `pyspark.sql.catalog.TablePartition`: its spec string (`p=1/q=a`).

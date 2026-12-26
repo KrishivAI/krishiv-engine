@@ -331,6 +331,7 @@ impl Resolver<'_> {
                         out: c.out.iter().map(named).collect::<Vec<_>>().into(),
                         star_only: c.star_only,
                         ambiguous: c.ambiguous,
+                        metadata: c.metadata.iter().map(named).collect(),
                     }));
             }
         }

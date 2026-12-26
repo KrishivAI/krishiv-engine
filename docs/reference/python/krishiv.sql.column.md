@@ -28,6 +28,9 @@ A column expression. Build one with `F.col`, `df["name"]` or an operator.
 def alias(self, *alias: str, **kwargs: Any) -> Column
 ```
 
+This column named `alias`. With one name, `metadata=` (a dict) sets the metadata of the
+resulting column; several names are for a generator.
+
 ### `asc`
 
 ```python
@@ -301,6 +304,9 @@ def isNull(self) -> Column
 def isin(self, *cols: Any) -> Column
 ```
 
+Whether this value is one of `cols`: values, one list of them, or a DataFrame whose rows are the
+values (`struct(a, b).isin(df)` compares `a` and `b` with its two columns).
+
 ### `like`
 
 ```python
@@ -331,6 +337,15 @@ Sets the `ELSE` value of a `when` chain, as
 |  Bob|                                    1|
 +-----+-------------------------------------+
 ```
+
+### `outer`
+
+```python
+def outer(self) -> Column
+```
+
+This column, marked as one of the outer query for a subquery or a lateral join. A name the inner query
+has wins over the outer one, so give the outer DataFrame an alias when both have it.
 
 ### `over`
 
@@ -412,6 +427,23 @@ The substring from `startPos` of `length` characters, as
 >>> df = spark.createDataFrame([("Alice",), ("Bob",)], ["name"])
 >>> df.select(df.name.substr(1, 3).alias("col")).collect()
 [Row(col='Ali'), Row(col='Bob')]
+```
+
+### `transform`
+
+```python
+def transform(self, f: Callable[[Column], Column]) -> Column
+```
+
+`f` applied to this column, so that functions of a column chain, as
+`pyspark.sql.Column.transform`.
+
+**Examples**
+
+```python
+>>> df = spark.createDataFrame([("  hello  ",)], ["t"])
+>>> df.select(df.t.transform(sf.trim).transform(sf.upper).alias("r")).collect()
+[Row(r='HELLO')]
 ```
 
 ### `try_cast`

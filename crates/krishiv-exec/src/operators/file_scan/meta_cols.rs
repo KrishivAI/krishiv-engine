@@ -116,6 +116,15 @@ pub(super) fn spark_file_path(file: &FileRef, roots: &PathRoots) -> String {
     )
 }
 
+/// [`spark_file_path`] as Spark's `SparkPath.urlEncoded` prints it: a local file is `file:///dir/f`.
+pub(super) fn spark_file_uri(file: &FileRef, roots: &PathRoots) -> String {
+    let path = spark_file_path(file, roots);
+    match path.strip_prefix("file:/") {
+        Some(rest) if !rest.starts_with('/') => format!("file:///{rest}"),
+        _ => path,
+    }
+}
+
 /// The directory `dir` of `store` as Spark's errors print a Hadoop `Path` (`Path.toString`): as
 /// [`spark_file_path`] prints a file, the path not quoted (`file:/tmp/données x/k=1`).
 pub(crate) fn spark_dir_text(store: &StoreId, dir: &Path, roots: &PathRoots) -> String {

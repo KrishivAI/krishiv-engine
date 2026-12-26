@@ -54,11 +54,12 @@ Paths are relative to this crate.
   (`SetExprKind::Pipe`: input plus a flat `PipeOp` list; pipes bind below set operators; `lower/pipe.rs`) lower,
   each behind a `PipeOperator` boundary. `TABLESAMPLE` lowers `n ROWS` to a limit and `PERCENT` / `BUCKET x OUT OF y` (with
   `REPEATABLE`) to `PlanNode::Sample` (goldens `tests/fixtures/spark-4.2.0/tablesample.json`, `src/tests/sample.rs`);
-  `SYSTEM` is `KRISHIV_UNSUPPORTED_FEATURE`, as are `COLLATE`, `NEAREST BY`, `TABLE(...)` arguments,
+  `SYSTEM` is `KRISHIV_UNSUPPORTED_FEATURE`, as are `COLLATE`, `TABLE(...)` arguments,
   `IDENTIFIER(...)` (names, function names, identifier literals unless `legacy_identifier_clause`), variant paths
   and `TRANSFORM`. Spark 4.3's `ASOF JOIN` is Spark's `UNSUPPORTED_FEATURE.ASOF_JOIN` while
   `spark.sql.join.asofJoin.enabled` is off, and lowers to `PlanNode::AsOfJoin` when it is on; it is parsed with its
   `AstBuilder` checks in `validate/relation.rs` (the gate, `ParserOptions::asof_join`, and the match operator).
+  `NEAREST BY` joins lower through `krishiv_plan::nearest_by_join` (shared with the DataFrame API and Connect).
 - `FROM ... SELECT ...` stores its `FROM` once (`FromStatement`); never copy subtrees per use.
 - Ambiguities ANTLR resolves by prediction are decided deterministically; every decision is checked
   against a real Spark run (`tests/fixtures/spark-4.2.0/sql-parse-probe.json`,

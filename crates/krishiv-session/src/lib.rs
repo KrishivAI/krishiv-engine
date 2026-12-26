@@ -133,6 +133,7 @@ mod system;
 mod system_catalogs;
 mod system_groups;
 mod table_commands;
+mod table_functions;
 mod telemetry;
 mod trace_context;
 mod udfs;
@@ -162,7 +163,8 @@ pub use column::Column;
 pub use conf::{RuntimeConf, SparkConfValue};
 pub use dataframe::{
     DataFrame, DataFrameReader, DataFrameWriter, DataFrameWriterV2, ExplainMode, GroupedData,
-    JoinType, ObservedSink, StorageLevel,
+    JoinType, MergeIntoWriter, ObservedSink, StorageLevel, WhenMatched, WhenNotMatched,
+    WhenNotMatchedBySource,
 };
 pub use explain::Estimate;
 pub use explain_graph::{

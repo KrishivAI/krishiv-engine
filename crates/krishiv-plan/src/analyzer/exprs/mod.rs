@@ -789,6 +789,17 @@ fn carriers(cx: &Cx<'_>, id: crate::PlanId) -> Vec<Attr> {
         .collect()
 }
 
+/// The metadata columns of the relations carrying `id`, for `df.metadataColumn(name)`.
+fn metadata_carriers(cx: &Cx<'_>, id: crate::PlanId) -> Vec<Attr> {
+    cx.rels
+        .iter()
+        .filter_map(|r| r.carriers.get(&id))
+        .flatten()
+        .filter(|c| !c.star_only)
+        .flat_map(|c| c.metadata.iter().cloned())
+        .collect()
+}
+
 /// Whether `e` holds no nondeterministic call: a struct update repeats its
 /// base (in the null check, in every kept field and in the new struct), so a
 /// nondeterministic base would read a different value per use (the analyzer

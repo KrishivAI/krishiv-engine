@@ -270,9 +270,9 @@ impl Resolver<'_> {
                     inner.scope = input;
                     inner.extra = None;
                     inner.agg_scope = None;
-                    self.plan_column(id, &c.name, &inner, origin)?
+                    self.plan_column(id, &c.name, c.metadata, &inner, origin)?
                 }
-                _ => self.plan_column(id, &c.name, cx, origin)?,
+                _ => self.plan_column(id, &c.name, c.metadata, cx, origin)?,
             };
             self.used(&a);
             let col = renamed(&a, &c.name, c.name.len());
@@ -644,15 +644,24 @@ impl Resolver<'_> {
     }
 
     /// `df["a"]`: the column `name` of the relations carrying `id` in the
-    /// operator's subtree.
+    /// operator's subtree. With `metadata`, `df.metadataColumn("a")`: only
+    /// their metadata columns.
     pub(super) fn plan_column(
         &self,
         id: crate::PlanId,
         name: &[String],
+        metadata: bool,
         cx: &Cx<'_>,
         origin: Origin,
     ) -> Result<Attr, AnalysisError> {
         let cs = self.ctx.conf.case_sensitive;
+        let carried = || {
+            if metadata {
+                metadata_carriers(cx, id)
+            } else {
+                carriers(cx, id)
+            }
+        };
         let pick = |carried: Vec<Attr>, scope: &[Attr]| {
             let mut hits: Vec<Attr> = Vec::new();
             for a in carried {
@@ -691,7 +700,7 @@ impl Resolver<'_> {
         // Only the operator's own subtree: Spark 4.2 does not resolve a
         // DataFrame reference against an enclosing query (golden case
         // `outer`).
-        let mut hits = pick(carriers(cx, id), cx.scope);
+        let mut hits = pick(carried(), cx.scope);
         if hits.is_empty() {
             // A key a `USING` join merged away (`right["id"]` after
             // `left.join(right, "id")`) is hidden, not gone: Spark resolves
@@ -702,16 +711,17 @@ impl Resolver<'_> {
                 .iter()
                 .flat_map(|r| r.hidden.iter().cloned())
                 .collect();
-            hits = pick(carriers(cx, id), &hidden);
+            hits = pick(carried(), &hidden);
         }
         // A filter's or sort's retry: the columns a projection below
         // dropped, which Spark adds back (`ResolveMissingReferences`).
         if hits.is_empty()
             && let Some(extra) = cx.extra
         {
-            hits = pick(carriers(cx, id), extra);
+            hits = pick(carried(), extra);
         }
         if hits.is_empty()
+            && !metadata
             && !(cx.widens && cx.extra.is_none())
             && self.ctx.profile < crate::analyzer::SparkProfile::V4_0
             && let Some(err) = self.missing_on_3_5(id, name, cx, origin)
@@ -724,6 +734,7 @@ impl Resolver<'_> {
         // (`RemoveTempResolvedColumn`): `CheckAnalysis` proposes the operator's input (Spark 4.2.1
         // Connect `a.groupBy(a["id"]).count().filter(a["x"] > 1)`).
         if hits.is_empty()
+            && !metadata
             && self.ctx.profile >= crate::analyzer::SparkProfile::V4_0
             && let Some(input) = cx.agg_scope
             && let [n] = name

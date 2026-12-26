@@ -56,10 +56,7 @@ pub(crate) fn collapse(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
         _ => None,
     };
     match rebuilt {
-        Some(n) => Arc::new(LogicalPlan {
-            node: n,
-            origin: node.origin,
-        }),
+        Some(n) => Arc::new(LogicalPlan::new(n).with_origin(node.origin)),
         None => node,
     }
 }

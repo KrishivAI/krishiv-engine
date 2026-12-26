@@ -1118,7 +1118,17 @@ fn a_delta_update_reads_the_whole_table_only_when_a_subquery_reads_the_target() 
 
 mod merge {
     use super::*;
-    use crate::table_commands::merge::{ClauseAction, ClauseKind, MergeClause, MergeStatement};
+    use crate::table_commands::merge::{
+        ClauseAction, ClauseKind, MergeClause, MergeExpr, MergeStatement,
+    };
+
+    fn set(column: &str, value: &str) -> Assignment<MergeExpr> {
+        Assignment {
+            nested: false,
+            column: column.to_owned(),
+            value: Some(value.into()),
+        }
+    }
 
     const SOURCE: &str =
         "SELECT CAST(id AS BIGINT) AS id, s FROM VALUES (2, 'u2'), (10, 'n10') AS v(id, s)";
@@ -1126,7 +1136,7 @@ mod merge {
     fn clause(kind: ClauseKind, condition: Option<&str>, action: ClauseAction) -> MergeClause {
         MergeClause {
             kind,
-            condition: condition.map(str::to_owned),
+            condition: condition.map(MergeExpr::from),
             action,
         }
     }
@@ -1135,9 +1145,9 @@ mod merge {
         MergeStatement {
             target: "`t`".to_owned(),
             target_alias: "t".to_owned(),
-            source: source.to_owned(),
+            source: source.to_owned().into(),
             source_alias: "src".to_owned(),
-            on: "t.id = src.id".to_owned(),
+            on: "t.id = src.id".into(),
             clauses,
         }
     }
@@ -1222,7 +1232,7 @@ mod merge {
         let out = merge(
             &session,
             MergeStatement {
-                on: "t.id = src.id".to_owned(),
+                on: "t.id = src.id".into(),
                 ..statement(
                     "SELECT CAST(id AS BIGINT) AS id, s FROM VALUES (1, 'a'), (4, 'b'), (7, 'c') AS v(id, s)",
                     vec![clause(
@@ -1746,7 +1756,7 @@ mod merge {
         e.error_class()
     }
 
-    fn update(assignments: Vec<Assignment>) -> MergeClause {
+    fn update(assignments: Vec<Assignment<MergeExpr>>) -> MergeClause {
         clause(ClauseKind::Matched, None, ClauseAction::Update(assignments))
     }
 
@@ -1770,7 +1780,7 @@ mod merge {
         let nested = Assignment {
             nested: true,
             column: "s.x".to_owned(),
-            value: Some("'x'".to_owned()),
+            value: Some("'x'".into()),
         };
         assert_eq!(
             refused_class(vec![update(vec![nested])]),

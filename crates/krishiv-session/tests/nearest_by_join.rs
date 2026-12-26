@@ -182,3 +182,118 @@ fn a_window_ordered_by_a_map_is_invalid_ordering_type() {
     assert!(msg.contains("INVALID_ORDERING_TYPE"), "{msg}");
     assert!(msg.contains("sortorder"), "{msg}");
 }
+
+mod dataframe {
+    use super::*;
+    use krishiv_session::DataFrame;
+    use krishiv_session::functions::{abs, col};
+
+    fn rows(df: &DataFrame) -> Vec<String> {
+        let batches = block_on(df.collect()).unwrap();
+        let mut out: Vec<String> = batches
+            .iter()
+            .flat_map(|b| {
+                (0..b.num_rows()).map(|r| {
+                    let cells: Vec<_> = b.columns().iter().map(|c| cell(c.as_ref(), r)).collect();
+                    cells.join("|")
+                })
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn the_method_gives_the_rows_of_the_sql_join() {
+        let s = session();
+        let (u, p) = (s.table("u").alias("u"), s.table("p").alias("p"));
+        let gap = abs(col("u.s") - col("p.s"));
+        let df = u
+            .nearest_by_join(&p, gap, 2, "approx", "distance", "inner")
+            .unwrap();
+        let (_, sql) = run(
+            &s,
+            "SELECT * FROM u JOIN p APPROX NEAREST 2 BY DISTANCE abs(u.s - p.s)",
+        );
+        assert_eq!(rows(&df), sql);
+        assert_eq!(sql.len(), 8);
+    }
+
+    #[test]
+    fn a_left_outer_join_keeps_rows_without_a_match() {
+        let s = session();
+        let none = s
+            .table("p")
+            .filter(col("name").eq(krishiv_session::functions::lit("Z")));
+        let df = s
+            .table("u")
+            .alias("u")
+            .nearest_by_join(
+                &none.alias("p"),
+                col("p.s"),
+                1,
+                "exact",
+                "similarity",
+                "LEFT_OUTER",
+            )
+            .unwrap();
+        assert_eq!(
+            rows(&df),
+            [
+                "1|10|NULL|NULL",
+                "2|20|NULL|NULL",
+                "2|20|NULL|NULL",
+                "3|30|NULL|NULL"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bad_argument_is_refused_at_the_call_in_sparks_order() {
+        let s = session();
+        let class = |k, mode, direction, how| {
+            s.table("u")
+                .nearest_by_join(&s.table("p"), col("name"), k, mode, direction, how)
+                .unwrap_err()
+                .error_class()
+                .to_owned()
+        };
+        for (got, want) in [
+            (
+                class(0, "x", "x", "full"),
+                "NEAREST_BY_JOIN.UNSUPPORTED_JOIN_TYPE",
+            ),
+            (
+                class(0, "x", "x", "inner"),
+                "NEAREST_BY_JOIN.UNSUPPORTED_MODE",
+            ),
+            (
+                class(0, "exact", "x", "inner"),
+                "NEAREST_BY_JOIN.UNSUPPORTED_DIRECTION",
+            ),
+            (
+                class(0, "exact", "distance", "inner"),
+                "NEAREST_BY_JOIN.NUM_RESULTS_OUT_OF_RANGE",
+            ),
+            (
+                class(100_001, "exact", "distance", "inner"),
+                "NEAREST_BY_JOIN.NUM_RESULTS_OUT_OF_RANGE",
+            ),
+        ] {
+            assert_eq!(got.name(), want);
+        }
+    }
+
+    #[test]
+    fn zip_puts_two_selections_of_a_frame_side_by_side() {
+        let s = session();
+        let u = s.table("u");
+        let df = u.select([col("s")]).zip(&u.select([col("id")]));
+        assert_eq!(rows(&df), ["10|1", "20|2", "20|2", "30|3"]);
+        let other = u
+            .select([col("s")])
+            .zip(&s.table("p").select([col("name")]));
+        let e = block_on(other.collect()).unwrap_err();
+        assert_eq!(e.error_class().name(), "ZIP_PLANS_NOT_MERGEABLE");
+    }
+}

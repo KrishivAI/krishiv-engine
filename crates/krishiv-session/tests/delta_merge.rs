@@ -22,6 +22,7 @@ use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_session::Session;
+use krishiv_session::functions::{col, concat_ws, lit};
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {
@@ -1214,5 +1215,132 @@ fn a_merge_keeps_a_ctas_struct_column_whose_field_is_not_null() {
             .unwrap()
             .1,
         serde_json::json!([[1], [2]])
+    );
+}
+
+/// A Delta table `t` with (1, 'a'), (2, 'b'), (3, 'c'), and the frame of rows (2, 'B'), (4, 'D').
+fn builder_tables(dir: &Path) -> (Session, krishiv_session::DataFrame) {
+    let session = Session::new().unwrap();
+    sql(
+        &session,
+        &format!(
+            "CREATE TABLE t USING delta LOCATION '{}' AS SELECT * FROM VALUES \
+             (1, 'a'), (2, 'b'), (3, 'c') AS v(id, s)",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let source =
+        block_on(session.sql("SELECT * FROM VALUES (2, 'B'), (4, 'D') AS v(id, s)")).unwrap();
+    (session, source)
+}
+
+fn table_t(session: &Session) -> Value {
+    sql(session, "SELECT id, s FROM t ORDER BY id").unwrap().1
+}
+
+#[test]
+fn merge_into_updates_and_inserts_all_columns_of_an_aliased_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, source) = builder_tables(&tmp.path().join("t"));
+    block_on(
+        source
+            .alias("src")
+            .merge_into("t", col("t.id").eq(col("src.id")))
+            .when_matched(None)
+            .update_all()
+            .when_not_matched(None)
+            .insert_all()
+            .merge(),
+    )
+    .unwrap();
+    assert_eq!(
+        table_t(&session),
+        serde_json::json!([[1, "a"], [2, "B"], [3, "c"], [4, "D"]])
+    );
+}
+
+/// `df.col(..)` names the source without an alias; clauses run in their order.
+#[test]
+fn merge_into_runs_assignments_and_conditions_over_the_frames_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, source) = builder_tables(&tmp.path().join("t"));
+    block_on(
+        source
+            .merge_into("t", col("t.id").eq(source.col("id")))
+            .when_matched(Some(source.col("s").eq(lit("B"))))
+            .update([("s", concat_ws("", [col("t.s"), source.col("s")]))])
+            .when_not_matched(Some(source.col("id").gt(lit(3))))
+            .insert([("id", source.col("id")), ("s", lit("new"))])
+            .when_not_matched_by_source(Some(col("t.id").eq(lit(1))))
+            .delete()
+            .when_not_matched_by_source(None)
+            .update([("s", lit("left"))])
+            .merge(),
+    )
+    .unwrap();
+    assert_eq!(
+        table_t(&session),
+        serde_json::json!([[2, "bB"], [3, "left"], [4, "new"]])
+    );
+}
+
+/// The source is a read of the target itself: a reference by the table's name means both sides
+/// and is refused; under another name the source and the target are told apart.
+#[test]
+fn merge_into_the_table_the_frame_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, _) = builder_tables(&tmp.path().join("t"));
+    let source = session.table("t").filter(col("id").gt(lit(1)));
+    let error = block_on(
+        source
+            .merge_into("t", col("t.id").eq(source.col("id")))
+            .when_matched(None)
+            .delete()
+            .merge(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("names both the source and the target"),
+        "{error}"
+    );
+    let source = source.alias("s");
+    block_on(
+        source
+            .merge_into("t", col("t.id").eq(source.col("id")))
+            .when_matched(Some(source.col("id").eq(lit(3))))
+            .delete()
+            .when_not_matched_by_source(None)
+            .update([("s", lit("one"))])
+            .merge(),
+    )
+    .unwrap();
+    assert_eq!(table_t(&session), serde_json::json!([[1, "one"], [2, "b"]]));
+}
+
+#[test]
+fn merge_into_refuses_what_it_cannot_run_and_leaves_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (session, source) = builder_tables(&tmp.path().join("t"));
+    let writer = || {
+        source
+            .alias("src")
+            .merge_into("t", col("t.id").eq(col("src.id")))
+    };
+    let class =
+        |w: krishiv_session::MergeIntoWriter| block_on(w.merge()).unwrap_err().error_class().name();
+    assert_eq!(class(writer()), "NO_MERGE_ACTION_SPECIFIED");
+    assert_eq!(
+        class(writer().with_schema_evolution().when_matched(None).delete()),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    assert_eq!(
+        class(writer().when_not_matched_by_source(None).update_all()),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    assert_eq!(
+        table_t(&session),
+        serde_json::json!([[1, "a"], [2, "b"], [3, "c"]])
     );
 }

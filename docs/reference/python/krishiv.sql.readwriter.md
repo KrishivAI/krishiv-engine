@@ -23,6 +23,19 @@ Reads files and tables into DataFrames.
 
 `spark.read.format(...).option(...).load(path)`, or the `csv`, `json` and `parquet` shorthands.
 
+### `changes`
+
+```python
+def changes(self, tableName: str) -> DataFrame
+```
+
+The row-level changes of the table `tableName`, over the range the options `startingVersion` and
+`endingVersion`, or `startingTimestamp` and `endingTimestamp`, give.
+
+No catalog serves change data this way yet, so valid options raise
+`UNSUPPORTED_FEATURE.CHANGE_DATA_CAPTURE`. Read a Delta table's change data feed with
+`option("readChangeFeed", "true")` or SQL's `table_changes`.
+
 ### `csv`
 
 ```python

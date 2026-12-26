@@ -24,12 +24,14 @@ from krishiv.errors import (
     PySparkException,
     PySparkTypeError,
     PySparkValueError,
+    classic_only_attribute,
     not_expected_type,
     not_implemented,
     not_implemented_attribute,
     unsupported_attribute,
+    unsupported_feature,
 )
-from krishiv.sql import _convert, _stats
+from krishiv.sql import _convert, _stats, _transpose
 from krishiv.sql.column import Column, _literal, _named
 from krishiv.sql.functions import first as _first
 from krishiv.sql.group import GroupedData
@@ -41,16 +43,22 @@ from krishiv.sql.stat import DataFrameStatFunctions
 from krishiv.sql.types import (
     ArrayType,
     DataType,
+    IntegerType,
+    LongType,
     MapType,
+    NullType,
     StringType,
     StructField,
     StructType,
+    TimestampType,
     _parse_datatype_json_string,
     _parse_datatype_json_value,
 )
 from krishiv.storagelevel import StorageLevel
 
 if TYPE_CHECKING:
+    from krishiv.sql.merge import MergeIntoWriter
+    from krishiv.sql.plot import PySparkPlotAccessor
     from krishiv.sql.readwriter import DataFrameWriter, DataFrameWriterV2
     from krishiv.sql.session import SparkSession
 
@@ -143,6 +151,25 @@ def _has_duplicates(columns: list[str], case_sensitive: bool) -> bool:
     return len({c if case_sensitive else c.lower() for c in columns}) != len(columns)
 
 
+_TRANSPOSE_MAX_VALUES_KEY = "spark.sql.transposeMaxValues"
+
+#: The first words of a statement that is a query, not a command.
+_QUERY_WORDS = frozenset({"select", "with", "from", "table", "map", "reduce", ""})
+
+
+def _first_word(statement: str) -> str:
+    """The first keyword of a SQL text in lower case, after comments and opening parentheses."""
+    lead = re.match(r"(?:\s|\(|--[^\n]*(?:\n|$)|/\*.*?\*/)*", statement, re.DOTALL)
+    word = re.match(r"[A-Za-z]*", statement[lead.end() if lead else 0 :])
+    return word.group().lower() if word else ""
+
+
+def _invalid_transpose_index(reason: str) -> AnalysisException:
+    return AnalysisException(
+        errorClass="TRANSPOSE_INVALID_INDEX_COLUMN", messageParameters={"reason": reason}, sqlState="42804"
+    )
+
+
 def _check_partitions(count: int) -> None:
     """PySpark's check of a ``repartition``/``coalesce`` partition count."""
     if count <= 0:
@@ -194,6 +221,8 @@ class DataFrame:
     def __init__(self, native: _native.DataFrame, session: SparkSession) -> None:
         self._df = native
         self._session = session
+        #: The text ``spark.sql`` ran for this frame; a transformed frame has none.
+        self._statement: str | None = None
 
     @property
     def sparkSession(self) -> SparkSession:
@@ -205,7 +234,10 @@ class DataFrame:
     def schema(self) -> StructType:
         """The result schema, by analysis."""
         return StructType(
-            [StructField(n, _parse_datatype_json_string(t), nullable) for n, t, nullable in self._df.schema_json()]
+            [
+                StructField(n, _parse_datatype_json_string(t), nullable, json.loads(metadata) if metadata else None)
+                for n, t, nullable, metadata in self._df.schema_json()
+            ]
         )
 
     def _spatial_schema(self) -> StructType:
@@ -213,7 +245,7 @@ class DataFrame:
         names one is parsed, so a column of another type the schema parser lacks (``time(6)``) cannot fail a
         ``collect()`` that holds no spatial value there."""
         fields = []
-        for n, t, nullable in self._df.schema_json():
+        for n, t, nullable, _ in self._df.schema_json():
             kind: DataType = StringType()
             if "geometry" in t.lower() or "geography" in t.lower():
                 with contextlib.suppress(Exception):
@@ -262,6 +294,8 @@ class DataFrame:
             raise unsupported_attribute("DataFrame.rdd (RDDs; use the DataFrame API)")
         if name == "writeStream":  # the property raised an AttributeError: Python lands here
             raise not_implemented_attribute("DataFrame.writeStream (streaming)")
+        if name == "executionInfo":  # likewise
+            raise classic_only_attribute("queryExecution")
         if name.startswith("_") or name not in self.columns:
             raise PySparkAttributeError(
                 errorClass="ATTRIBUTE_NOT_SUPPORTED",
@@ -530,13 +564,15 @@ class DataFrame:
         )
 
     def _map_in_python(self, udf: Any, barrier: bool, profile: Any) -> DataFrame:
-        from krishiv.errors import unsupported_feature
-
         if barrier:
             raise unsupported_feature("barrier execution mode of mapInPandas and mapInArrow")
         if profile is not None:
             raise unsupported_feature("stage-level scheduling resource profiles")
         return DataFrame(self._df.map_in_python(udf._unwrapped._handle, False), self._session)
+
+    def asTable(self) -> Any:
+        """This DataFrame as a table argument of a Python table function; refused, as the package has none yet."""
+        raise unsupported_feature("DataFrame.asTable (Python table functions)")
 
     groupby = groupBy
 
@@ -593,6 +629,102 @@ class DataFrame:
                 "arg_type": "mixed list",
             },
         )
+
+    def lateralJoin(self, other: DataFrame, on: Column | None = None, how: str | None = None) -> DataFrame:
+        """Joins each row with the rows ``other`` gives for it; ``other`` reads this DataFrame's columns through
+        :meth:`Column.outer`. ``how`` is ``inner`` (the default), ``cross`` or ``left_outer``.
+
+        Examples
+        --------
+        >>> from krishiv.sql import functions as F
+        >>> older = spark.range(1).select((F.col("age").outer() + 1).alias("next_age"))
+        >>> df.lateralJoin(older).select("name", "next_age").orderBy("name").collect()
+        [Row(name='Alice', next_age=3), Row(name='Bob', next_age=6)]
+        """
+        if not isinstance(other, DataFrame):
+            raise not_expected_type("other", "DataFrame", other)
+        if on is not None and not isinstance(on, Column):
+            raise not_expected_type("on", "Column", on)
+        kind = "inner" if how is None else how.lower().replace("_", "")
+        if kind not in ("inner", "cross", "left", "leftouter"):
+            raise AnalysisException(
+                errorClass="UNSUPPORTED_JOIN_TYPE",
+                messageParameters={
+                    "typ": cast("str", how),
+                    "supported": "'inner', 'leftouter', 'left', 'left_outer', 'cross'",
+                },
+            )
+        condition = None if on is None else on._c
+        return self._new(self._df.lateral_join(other._df, condition, outer=kind.startswith("left")))
+
+    def nearestByJoin(
+        self,
+        other: DataFrame,
+        rankingExpression: Column,
+        numResults: int,
+        mode: str,
+        direction: str,
+        *,
+        joinType: str = "inner",
+    ) -> DataFrame:
+        """Joins each row with the ``numResults`` rows of ``other`` (1 to 100,000) nearest to it by
+        ``rankingExpression``. ``direction`` is ``similarity`` (the largest value is the nearest) or ``distance`` (the
+        smallest is); ``mode`` is ``exact`` or ``approx``, and both give the exact result; ``joinType`` is ``inner`` or
+        ``leftouter``, which keeps the rows without a match.
+
+        Examples
+        --------
+        >>> from krishiv.sql import functions as F
+        >>> sizes = spark.createDataFrame([("S", 1), ("M", 4), ("L", 9)], ["size", "fits"])
+        >>> near = df.nearestByJoin(sizes, F.abs(df.age - sizes.fits), 1, "exact", "distance")
+        >>> near.select("name", "size").orderBy("name").collect()
+        [Row(name='Alice', size='S'), Row(name='Bob', size='M')]
+        """
+        if not isinstance(other, DataFrame):
+            raise not_expected_type("other", "DataFrame", other)
+        if not isinstance(rankingExpression, Column):
+            raise not_expected_type("rankingExpression", "Column", rankingExpression)
+        return self._new(
+            self._df.nearest_by_join(other._df, rankingExpression._c, int(numResults), mode, direction, joinType)
+        )
+
+    def zip(self, other: DataFrame) -> DataFrame:
+        """The columns of this DataFrame beside those of ``other``, row by row (PySpark 4.3). Both must select from the
+        same DataFrame.
+
+        Examples
+        --------
+        >>> df.select("name").zip(df.select("age")).orderBy("name").collect()
+        [Row(name='Alice', age=2), Row(name='Bob', age=5)]
+        """
+        if not isinstance(other, DataFrame):
+            raise not_expected_type("other", "DataFrame", other)
+        return self._new(self._df.zip(other._df))
+
+    def scalar(self) -> Column:
+        """This DataFrame of one column as a value: ``NULL`` without a row, an error with more than one. It may
+        read the columns of the DataFrame it is used in through :meth:`Column.outer`.
+
+        Examples
+        --------
+        >>> from krishiv.sql import functions as F
+        >>> df.where(F.col("age") == df.select(F.max("age")).scalar()).collect()
+        [Row(age=5, name='Bob')]
+        """
+        return Column(self._df.scalar())
+
+    def exists(self) -> Column:
+        """Whether this DataFrame has a row, as a condition. It may read the columns of the DataFrame it is used in
+        through :meth:`Column.outer`.
+
+        Examples
+        --------
+        >>> from krishiv.sql import functions as F
+        >>> named = spark.createDataFrame([("Bob",)], ["who"]).where(F.col("who") == F.col("name").outer())
+        >>> df.where(named.exists()).collect()
+        [Row(age=5, name='Bob')]
+        """
+        return Column(self._df.exists())
 
     def crossJoin(self, other: DataFrame) -> DataFrame:
         """The Cartesian product of this DataFrame and ``other``."""
@@ -1323,6 +1455,16 @@ class DataFrame:
     def stat(self) -> DataFrameStatFunctions:
         """Functionality for statistic functions (:class:`DataFrameStatFunctions`)."""
         return DataFrameStatFunctions(self)
+
+    @property
+    def plot(self) -> PySparkPlotAccessor:
+        """Plotting (:class:`PySparkPlotAccessor`): ``df.plot(kind="line", ...)`` or ``df.plot.line(...)``.
+
+        Returns plotly figures; needs ``plotly`` and ``pandas`` (``krishiv[plotly]``).
+        """
+        from krishiv.sql.plot import PySparkPlotAccessor
+
+        return PySparkPlotAccessor(self)
 
     def dropna(
         self,
@@ -2346,6 +2488,29 @@ class DataFrame:
         picked.extend(v.alias(n) for n, v in values.items() if n not in taken)
         return self.select(*picked)
 
+    def withMetadata(self, columnName: str, metadata: dict[str, Any]) -> DataFrame:
+        """This DataFrame with ``metadata`` as the metadata of the column ``columnName``, in place of
+        what the column had (its comment included). An unknown column is an analysis error."""
+        if not isinstance(metadata, dict):
+            raise not_expected_type("metadata", "dict", metadata)
+        return DataFrame(self._df.with_metadata(columnName, json.dumps(metadata)), self._session)
+
+    def metadataColumn(self, colName: str) -> Column:
+        """The metadata column ``colName`` of this DataFrame, such as the ``_metadata`` struct of a DataFrame read from
+        files: never a data column, and found after a ``select`` that left it out. A name that is not a metadata column
+        is an analysis error when the DataFrame is used. Unlike in Spark, files with a data column ``_metadata`` have
+        no metadata column.
+
+        Examples
+        --------
+        >>> df.write.mode("overwrite").parquet("/tmp/krishiv-doc-metadata")  # doctest: +SKIP
+        >>> files = spark.read.parquet("/tmp/krishiv-doc-metadata")  # doctest: +SKIP
+        >>> files.select("name", files.metadataColumn("_metadata").file_name)  # doctest: +SKIP
+        """
+        if not isinstance(colName, str):
+            raise not_expected_type("colName", "str", colName)
+        return Column(self._df.metadata_column(colName), colName)
+
     def colRegex(self, colName: str) -> Column:
         """The columns whose names match the regular expression ``colName`` (in backquotes,
         optionally qualified by a DataFrame alias, which then selects the columns of that alias), for
@@ -2394,8 +2559,156 @@ class DataFrame:
         return self._new(self._df)
 
     def inputFiles(self) -> list[str]:
-        """Not available: the engine does not report the files a plan reads (``NOT_IMPLEMENTED``)."""
-        raise not_implemented("DataFrame.inputFiles")
+        """The URIs of the files this DataFrame reads, each once (``file:///dir/f`` for a local file).
+
+        The files are listed, not read, and no filter prunes them. A cached DataFrame has none, and the files of
+        Iceberg and Delta tables are not listed.
+        """
+        return self._df.input_files()
+
+    @property
+    def executionInfo(self) -> Any:
+        """Spark Connect only: raises ``CLASSIC_OPERATION_NOT_SUPPORTED_ON_DF``, as a classic Spark frame does."""
+        raise classic_only_attribute("queryExecution")
+
+    def isLocal(self) -> bool:
+        """Whether :meth:`collect` and :meth:`take` run without executors, as Spark's ``isLocal``: ``True``
+        for the result of a command (``spark.sql("SHOW TABLES")``) and for a query that is only a
+        ``VALUES`` list. Any other DataFrame, one from ``createDataFrame`` too, gives ``False``."""
+        if self._statement is None:
+            return False
+        word = _first_word(self._statement)
+        if word != "values":
+            return word not in _QUERY_WORDS
+        # The parsed plan keeps the list and a table alias as nodes; analysis turns the list into projections.
+        parsed = self._plan_text().split("== Parsed Logical Plan ==", 1)[-1].split("\n== ", 1)[0]
+        nodes = [line for line in parsed.splitlines() if line.strip()]
+        return len(nodes) == 1 and nodes[0].startswith("InlineTable")
+
+    def repartitionById(self, numPartitions: int, partitionIdCol: ColumnOrName) -> DataFrame:
+        """Partitions by the id in ``partitionIdCol``, an ``int`` column; accepted and ignored on one node,
+        as :meth:`repartition`."""
+        if not isinstance(numPartitions, int):
+            raise not_expected_type("numPartitions", "int", numPartitions)
+        _check_partitions(numPartitions)
+        if not isinstance(partitionIdCol, str | Column):
+            raise not_expected_type("col", "Column or str", partitionIdCol)
+        (field,) = self.select(partitionIdCol).schema.fields
+        if not isinstance(field.dataType, IntegerType | NullType):
+            raise AnalysisException(
+                errorClass="DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+                messageParameters={
+                    "sqlExpr": f'"direct_shuffle_partition_id({field.name})"',
+                    "paramIndex": "first",
+                    "requiredType": '"INT"',
+                    "inputSql": f'"{field.name}"',
+                    "inputType": f'"{_transpose.sql_type_name(field.dataType)}"',
+                },
+                sqlState="42K09",
+            )
+        return self._new(self._df)
+
+    def zipWithIndex(self, indexColName: str = "index") -> DataFrame:
+        """Appends the column ``indexColName`` (``bigint``) numbering the rows ``0, 1, ...`` in the
+        DataFrame's current row order, as Spark 4.2's ``zipWithIndex``. A column that already has
+        that name is kept."""
+        from krishiv.sql import functions as F
+        from krishiv.sql.window import Window
+
+        if not isinstance(indexColName, str):
+            raise not_expected_type("indexColName", "str", indexColName)
+        order = Window.orderBy(F.monotonically_increasing_id())
+        return self.select("*", (F.row_number().over(order).cast("bigint") - F.lit(1)).alias(indexColName))
+
+    def transpose(self, indexColumn: ColumnOrName | None = None) -> DataFrame:
+        """Swaps rows and columns around ``indexColumn`` (default: the first column), as Spark 4.0's
+        ``transpose``: each index value becomes a column, in the order of the values, and each other
+        column becomes a row named in the ``key`` column.
+
+        Rows whose index value is null are left out. The other columns must share a common type
+        (``TRANSPOSE_NO_LEAST_COMMON_TYPE``), and at most ``spark.sql.transposeMaxValues`` (500) rows are
+        allowed (``TRANSPOSE_EXCEED_ROW_LIMIT``). The rows are read when ``transpose`` is called."""
+        from krishiv.sql import functions as F
+
+        if indexColumn is not None and not isinstance(indexColumn, str | Column):
+            raise not_expected_type("col", "Column or str", indexColumn)
+        fields = self.schema.fields
+        if not fields:
+            return self._session.createDataFrame([], StructType([]))
+        index = 0 if indexColumn is None else self._transpose_index(indexColumn)
+        if not _transpose.is_atomic(fields[index].dataType):
+            found = _transpose.catalyst_type_name(fields[index].dataType)
+            raise _invalid_transpose_index(f"Index column must be of atomic type, but found: {found}")
+        others = [i for i in range(len(fields)) if i != index]
+        case_sensitive = _case_sensitive(self._session)
+        common: DataType = StringType()
+        for n, i in enumerate(others):
+            right = _transpose.value_type(fields[i].dataType)
+            wider = right if n == 0 else _transpose.common_type(common, right, case_sensitive)
+            if wider is None:
+                raise AnalysisException(
+                    errorClass="TRANSPOSE_NO_LEAST_COMMON_TYPE",
+                    messageParameters={
+                        "dt1": f'"{_transpose.sql_type_name(common)}"',
+                        "dt2": f'"{_transpose.sql_type_name(right)}"',
+                    },
+                    sqlState="42K09",
+                )
+            common = wider
+        # A timestamp crosses Python as microseconds: a local datetime is ambiguous when clocks go back.
+        as_micros = bool(others) and isinstance(common, TimestampType)
+
+        def value(i: int) -> Column:
+            column = F.col(f"c{i}")
+            if fields[i].dataType != common:
+                column = column.cast(common)
+            return (F.unix_micros(column) if as_micros else column).alias(f"v{i}")
+
+        limit = int(str(self._session.conf.get(_TRANSPOSE_MAX_VALUES_KEY, "500")))
+        # Positional names: the frame's own may repeat.
+        numbered = self.toDF(*[f"c{i}" for i in range(len(fields))])
+        ordered = numbered.filter(F.col(f"c{index}").isNotNull()).orderBy(f"c{index}").limit(limit + 1)
+        rows = ordered.select(F.col(f"c{index}").cast("string").alias("name"), *[value(i) for i in others]).collect()
+        if len(rows) > limit:
+            raise AnalysisException(
+                errorClass="TRANSPOSE_EXCEED_ROW_LIMIT",
+                messageParameters={"maxValues": str(limit), "config": _TRANSPOSE_MAX_VALUES_KEY},
+                sqlState="54006",
+            )
+        stored = LongType() if as_micros else common
+        schema = StructType(
+            [StructField("key", StringType(), False), *[StructField(row[0], stored, True) for row in rows]]
+        )
+        data = [(fields[i].name, *[row[n + 1] for row in rows]) for n, i in enumerate(others)]
+        # Positional names here too: `createDataFrame` refuses names that repeat, which `transpose` may give.
+        plain = StructType([StructField(f"c{n}", f.dataType, f.nullable) for n, f in enumerate(schema.fields)])
+        values = [
+            (F.timestamp_micros(f"c{n + 1}") if as_micros else F.col(f"c{n + 1}")).alias(row[0])
+            for n, row in enumerate(rows)
+        ]
+        return self._session.createDataFrame(data, plain).select(F.col("c0").alias("key"), *values)
+
+    def _transpose_index(self, column: ColumnOrName) -> int:
+        """The position of the column that ``transpose`` turns into column names."""
+        reference = (Column(_native.col(column)) if isinstance(column, str) else column)._c.plain_reference_sql()
+        if reference is None:
+            raise _invalid_transpose_index("Index column must be an atomic attribute")
+        _ = self.select(column).schema  # an unknown or ambiguous name fails here
+        parts = _transpose.name_parts(reference)
+        case_sensitive = _case_sensitive(self._session)
+        if len(parts) > 1 and any(_same(c, parts[0], case_sensitive) for c in self.columns):
+            raise _invalid_transpose_index("Index column must be an atomic attribute")
+        matches = [i for i, c in enumerate(self.columns) if _same(c, parts[-1], case_sensitive)]
+        if len(matches) != 1:
+            raise AnalysisException(
+                errorClass="AMBIGUOUS_REFERENCE",
+                messageParameters={
+                    "name": f"`{parts[-1]}`",
+                    "referenceNames": "[" + ", ".join(f"`{self.columns[i]}`" for i in matches) + "]",
+                },
+                sqlState="42704",
+            )
+        return matches[0]
 
     def _plan_text(self) -> str:
         return self._df.explain("extended", False)
@@ -2459,3 +2772,13 @@ class DataFrame:
         if not isinstance(table, str):
             raise not_expected_type("table", "str", table)
         return DataFrameWriterV2(self, table)
+
+    def mergeInto(self, table: str, condition: Column) -> MergeIntoWriter:
+        """Merges this :class:`DataFrame`'s rows into the table ``table``, as
+        ``pyspark.sql.DataFrame.mergeInto``: ``condition`` says when a source row matches a target
+        row, the clauses of the returned writer what then happens."""
+        from krishiv.sql.merge import MergeIntoWriter
+
+        if not isinstance(table, str):
+            raise not_expected_type("table", "str", table)
+        return MergeIntoWriter(self, table, condition)

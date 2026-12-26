@@ -24,6 +24,7 @@ fn chain(depth: i64) -> Plan {
             name: vec!["a".to_owned()],
             plan_id: Some(PlanId(i - 1)),
             by_identifier: false,
+            metadata: false,
         }));
         plan = plan.filter(reference).with_origin(Origin::plan(PlanId(i)));
     }

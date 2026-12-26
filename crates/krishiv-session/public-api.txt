@@ -2709,6 +2709,7 @@ pub fn krishiv_session::Column::gt(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::gt_eq(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::ilike(self, &str) -> Self
 pub fn krishiv_session::Column::is_in(self, impl core::iter::traits::collect::IntoIterator<Item = Self>) -> Self
+pub fn krishiv_session::Column::is_in_query(self, &krishiv_session::DataFrame) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Column::is_nan(self) -> Self
 pub fn krishiv_session::Column::is_not_null(self) -> Self
 pub fn krishiv_session::Column::is_null(self) -> Self
@@ -2799,6 +2800,7 @@ pub fn krishiv_session::DataFrame::agg(&self, impl core::iter::traits::collect::
 pub fn krishiv_session::DataFrame::alias(&self, &str) -> Self
 pub fn krishiv_session::DataFrame::cache(&self) -> Self
 pub fn krishiv_session::DataFrame::col(&self, &str) -> krishiv_session::Column
+pub fn krishiv_session::DataFrame::metadata_column(&self, &str) -> krishiv_session::Column
 pub async fn krishiv_session::DataFrame::collect(&self) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::cross_join(&self, &Self) -> Self
 pub fn krishiv_session::DataFrame::cube(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> krishiv_session::GroupedData
@@ -2808,18 +2810,22 @@ pub async fn krishiv_session::DataFrame::crosstab(&self, &str, &str) -> core::re
 pub async fn krishiv_session::DataFrame::describe(&self, &[&str]) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::execute_stream(&self) -> core::result::Result<krishiv_session::RecordBatchStream, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::explain(&self, krishiv_session::ExplainMode) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::exists(&self) -> core::result::Result<krishiv_session::Column, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::filter(&self, krishiv_session::Column) -> Self
 pub fn krishiv_session::DataFrame::filter_expr(&self, &str) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::group_by(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> krishiv_session::GroupedData
 pub fn krishiv_session::DataFrame::grouping_sets(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>>, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> krishiv_session::GroupedData
 pub fn krishiv_session::DataFrame::input_tables(&self) -> alloc::vec::Vec<alloc::string::String>
+pub async fn krishiv_session::DataFrame::input_files(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::is_cached(&self) -> core::result::Result<bool, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::join(&self, &Self, krishiv_session::Column, krishiv_session::JoinType) -> Self
 pub fn krishiv_session::DataFrame::join_using<'a>(&self, &Self, impl core::iter::traits::collect::IntoIterator<Item = &'a str>, krishiv_session::JoinType) -> Self
+pub fn krishiv_session::DataFrame::lateral_join(&self, &Self, core::option::Option<krishiv_session::Column>, bool) -> Self
 pub fn krishiv_session::DataFrame::order_by(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> Self
 pub fn krishiv_session::DataFrame::persist(&self, krishiv_session::StorageLevel) -> Self
 pub fn krishiv_session::DataFrame::rollup(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> krishiv_session::GroupedData
 pub fn krishiv_session::DataFrame::sample(&self, bool, f64, i64) -> Self
+pub fn krishiv_session::DataFrame::scalar(&self) -> core::result::Result<krishiv_session::Column, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::schema(&self) -> core::result::Result<arrow_schema::schema::SchemaRef, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::schema_tree_string(&self) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::show(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
@@ -2859,6 +2865,8 @@ pub async fn krishiv_session::DataFrame::explain_analyze_verbose(&self) -> core:
 pub async fn krishiv_session::DataFrame::explain_analyze_with(&self, krishiv_session::GraphFormat) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::explain_verbose(&self) -> core::result::Result<krishiv_session::ExplainVerbose, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::explain_verbose_with(&self, krishiv_session::GraphFormat) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
+impl krishiv_session::DataFrame
+pub fn krishiv_session::DataFrame::merge_into(&self, &str, krishiv_session::Column) -> krishiv_session::MergeIntoWriter
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::columns(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::print_schema(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
@@ -2909,6 +2917,9 @@ pub async fn krishiv_session::DataFrame::schema_for_metadata(&self) -> core::res
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::explain_with(&self, krishiv_session::ExplainMode, krishiv_session::GraphFormat) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 impl krishiv_session::DataFrame
+pub fn krishiv_session::DataFrame::nearest_by_join(&self, &Self, krishiv_session::Column, i32, &str, &str, &str) -> core::result::Result<Self, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::zip(&self, &Self) -> Self
+impl krishiv_session::DataFrame
 pub fn krishiv_session::DataFrame::observe(&self, &krishiv_session::Observation, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 impl core::clone::Clone for krishiv_session::DataFrame
 pub fn krishiv_session::DataFrame::clone(&self) -> krishiv_session::DataFrame
@@ -2916,6 +2927,7 @@ impl core::fmt::Debug for krishiv_session::DataFrame
 pub fn krishiv_session::DataFrame::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::DataFrameReader
 impl krishiv_session::DataFrameReader
+pub fn krishiv_session::DataFrameReader::changes(self, &str) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrameReader::csv<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::format(self, &str) -> Self
 pub fn krishiv_session::DataFrameReader::json<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
@@ -3097,6 +3109,17 @@ pub fn krishiv_session::IntersectionPolicy::denied(&self, &krishiv_common::princ
 pub fn krishiv_session::IntersectionPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)]) -> futures_core::future::BoxFuture<'a, ()>
 pub fn krishiv_session::IntersectionPolicy::refusal_label(&self) -> core::option::Option<&'static str>
 pub fn krishiv_session::IntersectionPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
+pub struct krishiv_session::MergeIntoWriter
+impl krishiv_session::MergeIntoWriter
+pub async fn krishiv_session::MergeIntoWriter::merge(self) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub fn krishiv_session::MergeIntoWriter::when_matched(self, core::option::Option<krishiv_session::Column>) -> krishiv_session::WhenMatched
+pub fn krishiv_session::MergeIntoWriter::when_not_matched(self, core::option::Option<krishiv_session::Column>) -> krishiv_session::WhenNotMatched
+pub fn krishiv_session::MergeIntoWriter::when_not_matched_by_source(self, core::option::Option<krishiv_session::Column>) -> krishiv_session::WhenNotMatchedBySource
+pub fn krishiv_session::MergeIntoWriter::with_schema_evolution(self) -> Self
+impl core::clone::Clone for krishiv_session::MergeIntoWriter
+pub fn krishiv_session::MergeIntoWriter::clone(&self) -> krishiv_session::MergeIntoWriter
+impl core::fmt::Debug for krishiv_session::MergeIntoWriter
+pub fn krishiv_session::MergeIntoWriter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::Observation
 impl krishiv_session::Observation
 pub fn krishiv_session::Observation::get(&self) -> core::result::Result<arrow_array::record_batch::RecordBatch, krishiv_common::error::KrishivError>
@@ -3680,6 +3703,32 @@ impl krishiv_session::AdmissionController for krishiv_session::Unlimited
 pub fn krishiv_session::Unlimited::admit<'a>(&'a self, &'a krishiv_session::QueryRequest) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_session::Permit, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::Unlimited::queued_group(&self, &krishiv_session::QueryRequest) -> core::option::Option<alloc::string::String>
 pub fn krishiv_session::Unlimited::uses_estimate(&self) -> bool
+pub struct krishiv_session::WhenMatched
+impl krishiv_session::WhenMatched
+pub fn krishiv_session::WhenMatched::delete(self) -> krishiv_session::MergeIntoWriter
+pub fn krishiv_session::WhenMatched::update<K: core::convert::Into<alloc::string::String>>(self, impl core::iter::traits::collect::IntoIterator<Item = (K, krishiv_session::Column)>) -> krishiv_session::MergeIntoWriter
+pub fn krishiv_session::WhenMatched::update_all(self) -> krishiv_session::MergeIntoWriter
+impl core::clone::Clone for krishiv_session::WhenMatched
+pub fn krishiv_session::WhenMatched::clone(&self) -> krishiv_session::WhenMatched
+impl core::fmt::Debug for krishiv_session::WhenMatched
+pub fn krishiv_session::WhenMatched::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::WhenNotMatched
+impl krishiv_session::WhenNotMatched
+pub fn krishiv_session::WhenNotMatched::insert<K: core::convert::Into<alloc::string::String>>(self, impl core::iter::traits::collect::IntoIterator<Item = (K, krishiv_session::Column)>) -> krishiv_session::MergeIntoWriter
+pub fn krishiv_session::WhenNotMatched::insert_all(self) -> krishiv_session::MergeIntoWriter
+impl core::clone::Clone for krishiv_session::WhenNotMatched
+pub fn krishiv_session::WhenNotMatched::clone(&self) -> krishiv_session::WhenNotMatched
+impl core::fmt::Debug for krishiv_session::WhenNotMatched
+pub fn krishiv_session::WhenNotMatched::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::WhenNotMatchedBySource
+impl krishiv_session::WhenNotMatchedBySource
+pub fn krishiv_session::WhenNotMatchedBySource::delete(self) -> krishiv_session::MergeIntoWriter
+pub fn krishiv_session::WhenNotMatchedBySource::update<K: core::convert::Into<alloc::string::String>>(self, impl core::iter::traits::collect::IntoIterator<Item = (K, krishiv_session::Column)>) -> krishiv_session::MergeIntoWriter
+pub fn krishiv_session::WhenNotMatchedBySource::update_all(self) -> krishiv_session::MergeIntoWriter
+impl core::clone::Clone for krishiv_session::WhenNotMatchedBySource
+pub fn krishiv_session::WhenNotMatchedBySource::clone(&self) -> krishiv_session::WhenNotMatchedBySource
+impl core::fmt::Debug for krishiv_session::WhenNotMatchedBySource
+pub fn krishiv_session::WhenNotMatchedBySource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::WindowSpec
 impl krishiv_session::WindowSpec
 pub const fn krishiv_session::WindowSpec::current_row() -> i64

@@ -138,6 +138,22 @@ fn a_registered_function_without_a_signature_is_an_error() {
 }
 
 #[test]
+fn some_functions_take_a_list_where_pyspark_does() {
+    let g = generated_for(&["array", "map", "percentile", "greatest"]);
+    let columns = "*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]";
+    for text in [&g.py, &g.pyi] {
+        assert!(text.contains(&format!("def array({columns}) -> Column:")));
+        assert!(text.contains(&format!("def create_map({columns}) -> Column:")));
+        assert!(text.contains("percentage: Column | float | list[float] | tuple[float, ...]"));
+        assert!(text.contains("def greatest(*cols: ColumnOrName) -> Column:"));
+    }
+    assert!(g.py.contains("_call(\"array\", *_cols_or_list(cols))"));
+    assert!(g.py.contains("_call(\"map\", *_cols_or_list(cols))"));
+    assert!(g.py.contains("_lit_or_list(percentage, \"percentage\")"));
+    assert!(g.py.contains("_call(\"greatest\", *_cols(cols))"));
+}
+
+#[test]
 fn renders_optional_reversed_checked_and_deprecated_calls() {
     let g = generated_for(&[
         "ceil",

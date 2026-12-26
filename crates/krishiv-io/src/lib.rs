@@ -37,6 +37,7 @@ pub mod csv;
 mod error;
 pub mod excel;
 mod format;
+mod image_source;
 pub mod io;
 pub mod json;
 mod local_path;

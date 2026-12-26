@@ -266,6 +266,19 @@ hints, also through the projections, filters, `GROUP BY`, `DISTINCT` and window 
 grouping set above a one-partition input may write several files, where Spark may write one. Krishiv then runs the whole
 pipeline of the write on one thread (Spark computes the input of `repartition(1)` in parallel). A count above 1 is accepted and does not set the number of files, which follows the engine's threads.
 
+## Files with a data column named `_metadata`
+
+Spark keeps the hidden file metadata of such a file under another name, and `metadataColumn("_metadata")`
+still finds it. In Krishiv the file then has no metadata column: `_metadata` is the data column, and
+`metadataColumn("_metadata")` fails with `CANNOT_RESOLVE_DATAFRAME_COLUMN`.
+
+## Box plots hold every outlier in memory
+
+`df.plot.box` draws at most 1,001 outliers per column, as PySpark's does. Spark keeps only those while it reads the
+data; Krishiv collects all outliers of the column first and then takes the largest. A column with very many
+outliers needs memory for all of them: filter or sample it before plotting. `boxpoints=False` hides the
+outliers in the figure but still collects them, as in PySpark.
+
 ## `TABLESAMPLE` rows follow the input's partitions
 
 `TABLESAMPLE (x PERCENT)` and `(BUCKET x OUT OF y)` sample as Spark's `SampleExec` does: each row of
@@ -479,8 +492,8 @@ past the server's size limit fail the session's UDF calls with `KRISHIV_PYTHON_A
 ## Python table functions (UDTFs)
 
 A Spark Connect client registers and calls Python UDTFs (`spark.udtf.register`, or a `@udtf` object called on columns). The
-embedded `krishiv` Python package has no `udtf`, `arrow_udtf` or `spark.udtf` yet. `df.asTable()` as an argument over
-Connect raises `KRISHIV_UNSUPPORTED_FEATURE`; use SQL's `TABLE(..)`.
+embedded `krishiv` Python package has no `udtf`, `arrow_udtf` or `spark.udtf` yet, so its `DataFrame.asTable`
+raises `KRISHIV_UNSUPPORTED_FEATURE`. `df.asTable()` as an argument over Connect raises the same; use SQL's `TABLE(..)`.
 
 Registered Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
 `TABLE(t)` arguments with `PARTITION BY` / `ORDER BY` / `WITH SINGLE PARTITION`, `LATERAL f(..)`), with `analyze` at
@@ -1521,8 +1534,11 @@ Each line names what does not work and what to use instead.
   `NOT_IMPLEMENTED`. Make the module importable by the Python process itself. For a server, see
   [Python artifacts in server mode](#python-artifacts-in-server-mode). (`addTag` works; see
   [Tags and global views](#tags-and-global-views).)
-- **`spark.tvf`, `df.inputFiles()` (the Python API) and the XML and JDBC readers and writers** raise an error. Call
-  table functions in SQL, keep your own list of input paths, and exchange data through Parquet, CSV or JSON files.
+- **The XML and JDBC readers and writers** raise an error. Exchange data through Parquet, CSV or JSON files.
+- **`spark.tvf.collations()` and `spark.tvf.python_worker_logs()`** fail at the first action: the engine does not have
+  these two table functions, in SQL either.
+- **`df.inputFiles()`** lists the files of file reads and file-backed tables, those of a subquery included (Spark
+  leaves them out), and no files of Iceberg and Delta tables. Partition filters do not shorten the list.
   A Spark Connect client's `inputFiles()` works: the server's `AnalyzePlan` `input_files` returns the scan paths as
   written (not the files under them) and needs `Select` on them.
 - **Streaming** (`spark.readStream`, `spark.streams`, `df.writeStream`, `withWatermark`,
@@ -1600,3 +1616,17 @@ what Spark 3.5.9, 4.0.0 and 4.1.0 return:
 
 Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
 result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.
+
+## `DataFrame.mergeInto` without schema evolution
+
+`df.mergeInto(table, condition)` runs as the SQL `MERGE INTO` does, on the same tables. Two parts of the builder fail
+with `KRISHIV_UNSUPPORTED_FEATURE` before anything is written: `withSchemaEvolution()`, and
+`whenNotMatchedBySource().updateAll()`. Name the columns with `update({...})` in place of the second.
+
+A source that reads the target table under the target's own name has to be given an alias, or its columns named as
+`df["c"]`; a column qualified by the name both sides share is refused.
+
+## Column metadata over Spark Connect
+
+A Spark Connect client's `withColumn("c", col("c"))` keeps the metadata of the column it reads; Spark's own server
+drops it unless the client sends metadata. `withMetadata` and `alias(..., metadata=...)` give the same result on both.

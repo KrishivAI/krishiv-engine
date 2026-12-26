@@ -47,6 +47,7 @@ fn warm_equals_cold(name: &str, text: &str, ctx: &AnalysisContext) -> bool {
                 );
                 assert_eq!(w.output_declared, c.output_declared, "{name}");
                 assert_eq!(w.output_comments, c.output_comments, "{name}");
+                assert_eq!(w.output_metadata, c.output_metadata, "{name}");
             }
             (Err(w), Err(c)) => assert_eq!(w.to_string(), c.to_string(), "{name}"),
             (w, c) => panic!("{name}: warm {:?} but cold {:?}", w.err(), c.err()),

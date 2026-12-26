@@ -80,6 +80,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [JARs, archives and ORC](../concepts/known-differences.md#jars-archives-and-orc) |
 | [`DISTRIBUTE BY` under a `LIMIT`, and partition numbers](../concepts/known-differences.md#distribute-by-under-a-limit-and-partition-numbers) |
 | [`repartition(n)`, `coalesce(n)` and the files a write makes](../concepts/known-differences.md#repartitionn-coalescen-and-the-files-a-write-makes) |
+| [Files with a data column named `_metadata`](../concepts/known-differences.md#files-with-a-data-column-named-_metadata) |
+| [Box plots hold every outlier in memory](../concepts/known-differences.md#box-plots-hold-every-outlier-in-memory) |
 | [`TABLESAMPLE` rows follow the input's partitions](../concepts/known-differences.md#tablesample-rows-follow-the-inputs-partitions) |
 | [`histogram_numeric` bins depend on where partial histograms merge](../concepts/known-differences.md#histogram_numeric-bins-depend-on-where-partial-histograms-merge) |
 | [`approx_top_k` argument checks and window use](../concepts/known-differences.md#approx_top_k-argument-checks-and-window-use) |
@@ -142,6 +144,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
 | [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
 | [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
+| [`DataFrame.mergeInto` without schema evolution](../concepts/known-differences.md#dataframemergeinto-without-schema-evolution) |
+| [Column metadata over Spark Connect](../concepts/known-differences.md#column-metadata-over-spark-connect) |
 
 ## Where it runs
 

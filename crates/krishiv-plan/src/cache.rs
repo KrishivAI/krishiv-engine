@@ -529,6 +529,11 @@ impl Encoder {
                 self.debug(to);
                 self.debug(mode);
             }
+            ExprNode::WithMetadata { expr, metadata } => {
+                self.tag("with_metadata");
+                self.expr(expr, bias);
+                self.debug(metadata);
+            }
             ExprNode::StoredField { expr, comment } => {
                 self.tag("stored_field");
                 self.expr(expr, bias);

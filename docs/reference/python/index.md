@@ -21,16 +21,21 @@ description: "Every public module of the krishiv Python package: classes, functi
 | [`krishiv.sql.datasource`](krishiv.sql.datasource.md) | The Python Data Source API (batch), shaped like `pyspark.sql.datasource` of Spark 4.3.0. |
 | [`krishiv.sql.functions`](krishiv.sql.functions.md) | `pyspark.sql.functions`: column builders. A function resolves by name in the engine's |
 | [`krishiv.sql.group`](krishiv.sql.group.md) | `GroupedData`: a DataFrame grouped by key columns, as `pyspark.sql.GroupedData`. |
+| [`krishiv.sql.merge`](krishiv.sql.merge.md) | `MergeIntoWriter`: a `MERGE INTO` whose source is a DataFrame, as `pyspark.sql.merge`. |
 | [`krishiv.sql.na`](krishiv.sql.na.md) | `DataFrameNaFunctions` (`DataFrame.na`): handling of missing data, as `pyspark.sql.DataFrameNaFunctions`. |
 | [`krishiv.sql.observation`](krishiv.sql.observation.md) | `Observation`: named metrics of a DataFrame, collected as an action runs (`pyspark.sql.Observation`, 4.2). |
 | [`krishiv.sql.pandas`](krishiv.sql.pandas.md) | `pyspark.sql.pandas`: the pandas and Arrow vectorized UDFs (`krishiv.sql.pandas.functions`). |
 | [`krishiv.sql.pandas.functions`](krishiv.sql.pandas.functions.md) | `pyspark.sql.pandas.functions`: `pandas_udf` and `arrow_udf`. |
 | [`krishiv.sql.pandas.utils`](krishiv.sql.pandas.utils.md) | `pyspark.sql.pandas.utils`: the version checks Spark's example scripts import. |
+| [`krishiv.sql.plot`](krishiv.sql.plot.md) | This package includes the plotting APIs for PySpark DataFrame. |
+| [`krishiv.sql.plot.core`](krishiv.sql.plot.core.md) |  |
+| [`krishiv.sql.plot.plotly`](krishiv.sql.plot.plotly.md) |  |
 | [`krishiv.sql.profile_view`](krishiv.sql.profile_view.md) | An offline viewer for `krishiv.query-profile` documents. |
 | [`krishiv.sql.readwriter`](krishiv.sql.readwriter.md) | `DataFrameReader` (`spark.read`), `DataFrameWriter` (`df.write`) |
 | [`krishiv.sql.row`](krishiv.sql.row.md) | `Row`: a result row, as `pyspark.sql.Row` (a tuple with field names). |
 | [`krishiv.sql.session`](krishiv.sql.session.md) | `SparkSession`: the entry point, as `pyspark.sql.SparkSession` (embedded: no server). |
 | [`krishiv.sql.stat`](krishiv.sql.stat.md) | `DataFrameStatFunctions` (`DataFrame.stat`), as `pyspark.sql.DataFrameStatFunctions`. |
+| [`krishiv.sql.tvf`](krishiv.sql.tvf.md) | `spark.tvf`: the table-valued functions as methods, as `pyspark.sql.tvf.TableValuedFunction`. |
 | [`krishiv.sql.types`](krishiv.sql.types.md) | Spark data types, as `pyspark.sql.types`. |
 | [`krishiv.sql.udf`](krishiv.sql.udf.md) | `pyspark.sql.udf`: `UserDefinedFunction` and `UDFRegistration`. |
 | [`krishiv.sql.variant`](krishiv.sql.variant.md) | `VariantVal`: a `VARIANT` value as PySpark hands it out (`pyspark.sql.types.VariantVal`). |

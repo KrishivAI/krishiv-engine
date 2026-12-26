@@ -298,10 +298,6 @@ const KNOWN_GAPS: &[(usize, &str)] = &[
         "CACHE TABLE ca AS SELECT * FROM a does not serve later reads of a from the cache (Spark substitutes it: '')",
     ),
     (
-        54,
-        "a DataFrame temporary view over files offers `_metadata` here; Spark's does not (UNRESOLVED_COLUMN)",
-    ),
-    (
         66,
         "a sort-merge semi join (autoBroadcastJoinThreshold=-1) gives Spark ''; Krishiv's join keeps the file",
     ),
@@ -633,6 +629,10 @@ fn a_metadata_data_column_gives_the_no_file_value() {
     );
     let (rows, _) = run_sql(&s, &sql).unwrap();
     assert_eq!(rows, vec![vec![String::new(), "2".to_owned()]]);
+    // Nor has it a metadata column: Spark renames the file's own out of the way.
+    let df = s.read().parquet([root.join("m").to_str().unwrap()]);
+    let read = df.select([df.metadata_column("_metadata")]);
+    assert!(block_on(read.schema()).is_err());
 }
 
 /// The check counts a CTE reference's definition once per scope: 30 chained CTEs that each read the previous one

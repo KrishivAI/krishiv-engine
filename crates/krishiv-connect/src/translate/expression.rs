@@ -65,13 +65,6 @@ impl Translator<'_> {
         let node = match kind {
             ExprType::Literal(l) => ExprNode::Literal(literal(l)?),
             ExprType::UnresolvedAttribute(a) => {
-                if a.is_metadata_column == Some(true) {
-                    return Err(unsupported_field(
-                        "Expression.UnresolvedAttribute",
-                        "is_metadata_column",
-                        "metadata columns",
-                    ));
-                }
                 let name = parse_attribute_name(&a.unparsed_identifier)?;
                 // The analyzer binds a lambda body's names without a plan id to the lambda's
                 // parameters first (a one-part name, or the first part of `x.field`), so a
@@ -84,6 +77,7 @@ impl Translator<'_> {
                     name,
                     plan_id: a.plan_id.map(PlanId),
                     by_identifier: false,
+                    metadata: a.is_metadata_column == Some(true),
                 })
             }
             ExprType::UnresolvedFunction(f) => self.function(f)?,
@@ -129,6 +123,7 @@ impl Translator<'_> {
                     name: v.name_parts.clone(),
                     plan_id: None,
                     by_identifier: false,
+                    metadata: false,
                 })
             }
             ExprType::CallFunction(c) => self.call_function(c)?,
@@ -163,13 +158,6 @@ impl Translator<'_> {
                 return Ok(parsed);
             }
             ExprType::Alias(a) => {
-                if a.metadata.as_deref().is_some_and(|m| !m.is_empty()) {
-                    return Err(unsupported_field(
-                        "Expression.Alias",
-                        "metadata",
-                        "column aliases with metadata",
-                    ));
-                }
                 let [name] = a.name.as_slice() else {
                     return if a.name.is_empty() {
                         Err(field_empty("name", "spark.connect.Expression.Alias"))
@@ -181,8 +169,9 @@ impl Translator<'_> {
                         ))
                     };
                 };
+                let value = self.required_expression(a.expr.as_deref())?;
                 ExprNode::Alias {
-                    expr: self.required_expression(a.expr.as_deref())?,
+                    expr: with_metadata(value, a.metadata.as_deref())?,
                     name: name.clone(),
                 }
             }
@@ -475,6 +464,21 @@ impl Translator<'_> {
 
 /// The arguments of a call and the parameter name of each (empty when all are positional).
 type CallArgs = (Vec<Arc<Expr>>, Vec<Option<String>>);
+
+/// `value` with an alias's `metadata` (a JSON object). Unset or empty JSON text adds none, so the
+/// column keeps what it inherits.
+pub(super) fn with_metadata(value: Arc<Expr>, metadata: Option<&str>) -> Result<Arc<Expr>> {
+    let Some(json) = metadata.filter(|m| !m.is_empty()) else {
+        return Ok(value);
+    };
+    let origin = value.origin;
+    let metadata = krishiv_types::parse_metadata(json)?;
+    let node = ExprNode::WithMetadata {
+        expr: value,
+        metadata,
+    };
+    Ok(Arc::new(Expr::new(node).with_origin(origin)))
+}
 
 /// `*`, `t.*` (the target ends in `.*`) or the star of one DataFrame
 /// (`plan_id`); not both, as in Spark.

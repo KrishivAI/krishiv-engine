@@ -219,6 +219,24 @@ impl Metadata {
         Self(map)
     }
 
+    /// The metadata written as a JSON object (Spark's `Metadata.fromJson`), or `None` when `json` is not one.
+    ///
+    /// ```
+    /// use krishiv_types::Metadata;
+    /// let m = Metadata::from_json(r#"{"unit":"ms","comment":"c"}"#).unwrap();
+    /// assert_eq!(m.comment(), Some("c"));
+    /// assert_eq!(m.json(), r#"{"comment":"c","unit":"ms"}"#);
+    /// assert!(Metadata::from_json("[1]").is_none());
+    /// ```
+    pub fn from_json(json: &str) -> Option<Self> {
+        serde_json::from_str(json).ok().map(Self)
+    }
+
+    /// The JSON object of the entries, keys sorted (Spark's `Metadata.json`).
+    pub fn json(&self) -> String {
+        Value::Object(self.0.clone()).to_string()
+    }
+
     /// Whether there are no entries.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

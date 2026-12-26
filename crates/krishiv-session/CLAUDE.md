@@ -41,13 +41,19 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/local_relation.rs` `Session::local_relation(ipc, user_schema)`
 - `src/view_schema.rs` schema binding modes of permanent views
 - `src/view_session_refs.rs` the objects of the session a permanent view may not reference
+- `src/table_functions.rs` `Session::table_function`, a table-valued function called with columns (`spark.tvf`)
 - `src/dataframe.rs` DataFrame transformations and async actions
 - `src/functions/generated/` the generated builders, re-exported from `functions`
 - `src/query_fold.rs` the bookkeeping around one running query
 - `src/admission.rs` the admission seam: `AdmissionController::admit(&QueryRequest) -> Permit` asked once per query in `run_on_query_logged`
 - `src/store_catalog.rs` `StoreCatalog`: the in-memory `CatalogStore` as a `krishiv_plan` `Catalog` and `CatalogWrite`
 - `src/resource_groups/` `ResourceGroups`, an `AdmissionController` over a Trino-shaped group file, selectors, and the tree with its dispatcher
+- `src/dataframe/merge.rs` `DataFrame::merge_into` and `MergeIntoWriter`, run through the SQL merge
 - `src/dataframe/metadata.rs` `DataFrame::schema_for_metadata` / `analyzed_for_metadata`
+- `src/dataframe/input_files.rs` `DataFrame::input_files` (Spark's `inputFiles`)
+- `src/dataframe/changes.rs` `DataFrameReader::changes`: the option checks and the refusal
+- `src/dataframe/pairs.rs` nearest-by joins and `zip`
+- `src/dataframe/subquery.rs` lateral joins and frames as subquery columns (`scalar`, `exists`, `Column::is_in_query`)
 - `src/access.rs` `StatementInfo` / `Session::statement_info`, write/DDL checks, `Session::authorize_privilege`, the `krishiv::audit` denial record
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`

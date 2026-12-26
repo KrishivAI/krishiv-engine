@@ -16,6 +16,22 @@ are wrapped here as `QueryContext` objects.
 
 ## Functions
 
+### `classic_only_attribute`
+
+```python
+def classic_only_attribute(member: str) -> PySparkValueError
+```
+
+Spark's error of a classic DataFrame for a property only Spark Connect frames have.
+
+### `connect_only_attribute`
+
+```python
+def connect_only_attribute(feature: str) -> PySparkRuntimeError
+```
+
+`only_with_connect` for a property: `hasattr` is `False`.
+
 ### `not_expected_type`
 
 ```python
@@ -35,6 +51,14 @@ def not_implemented_attribute(feature: str) -> PySparkNotImplementedAttributeErr
 ```
 
 `not_implemented` for a property: `hasattr` is `False` and the error still says `NOT_IMPLEMENTED`.
+
+### `only_with_connect`
+
+```python
+def only_with_connect(feature: str) -> PySparkRuntimeError
+```
+
+Spark's error of a classic session for a member only its Spark Connect sessions have.
 
 ### `unsupported_attribute`
 

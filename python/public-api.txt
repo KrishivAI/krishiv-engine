@@ -18,6 +18,7 @@ ArrowStream.def use_placeholder_names(self) -> None
 Column.def add(self, other: Column) -> Column
 Column.def alias(self, name: str) -> Column
 Column.def alias_all(self, names: list[str]) -> Column
+Column.def alias_with_metadata(self, name: str, metadata_json: str) -> Column
 Column.def and_(self, other: Column) -> Column
 Column.def between(self, low: Column, high: Column) -> Column
 Column.def cast(self, to: str) -> Column
@@ -32,6 +33,7 @@ Column.def invert(self) -> Column
 Column.def is_not_null(self) -> Column
 Column.def is_null(self) -> Column
 Column.def isin(self, values: list[Column]) -> Column
+Column.def isin_query(self, query: DataFrame) -> Column
 Column.def le(self, other: Column) -> Column
 Column.def like(self, pattern: str) -> Column
 Column.def lt(self, other: Column) -> Column
@@ -68,26 +70,33 @@ DataFrame.def distinct(self) -> DataFrame
 DataFrame.def except_all(self, other: DataFrame) -> DataFrame
 DataFrame.def execute(self) -> ArrowStream
 DataFrame.def execute_spark(self, time_zone: str | None=...) -> ArrowStream
+DataFrame.def exists(self) -> Column
 DataFrame.def explain(self, mode: str, json: bool=...) -> str
 DataFrame.def filter(self, condition: Column) -> DataFrame
 DataFrame.def filter_expr(self, condition: str) -> DataFrame
 DataFrame.def group_by(self, cols: list[Column]) -> GroupedData
 DataFrame.def grouping_sets(self, sets: list[list[Column]], keys: list[Column]) -> GroupedData
 DataFrame.def hint(self, name: str, params: list[Column]) -> DataFrame
+DataFrame.def input_files(self) -> list[str]
 DataFrame.def intersect(self, other: DataFrame) -> DataFrame
 DataFrame.def intersect_all(self, other: DataFrame) -> DataFrame
 DataFrame.def is_cached(self) -> bool
 DataFrame.def join(self, other: DataFrame, on: Column | None=..., using: list[str] | None=..., how: str=...) -> DataFrame
+DataFrame.def lateral_join(self, other: DataFrame, on: Column | None=..., outer: bool=...) -> DataFrame
 DataFrame.def limit(self, n: int) -> DataFrame
 DataFrame.def local_checkpoint(self, eager: bool=..., level: tuple[bool, bool, bool, bool, int] | None=...) -> DataFrame
 DataFrame.def map_in_python(self, udf: AnonymousPythonUdf, barrier: bool) -> DataFrame
+DataFrame.def merge_into(self, table: str, condition: Column, clauses: list[tuple[str, Column | None, str, list[tuple[str, Column]]]], schema_evolution: bool) -> None
+DataFrame.def metadata_column(self, name: str) -> Column
+DataFrame.def nearest_by_join(self, other: DataFrame, ranking: Column, num_results: int, mode: str, direction: str, join_type: str) -> DataFrame
 DataFrame.def observe(self, observation: Observation, metrics: list[Column]) -> DataFrame
 DataFrame.def offset(self, n: int) -> DataFrame
 DataFrame.def order_by(self, cols: list[Column]) -> DataFrame
 DataFrame.def persist(self, use_disk: bool, use_memory: bool, use_offheap: bool, deserialized: bool, replication: int) -> DataFrame
 DataFrame.def rollup(self, cols: list[Column]) -> GroupedData
+DataFrame.def scalar(self) -> Column
 DataFrame.def schema(self) -> list[tuple[str, str, bool]]
-DataFrame.def schema_json(self) -> list[tuple[str, str, bool]]
+DataFrame.def schema_json(self) -> list[tuple[str, str, bool, str | None]]
 DataFrame.def select(self, cols: list[Column]) -> DataFrame
 DataFrame.def select_expr(self, exprs: list[str]) -> DataFrame
 DataFrame.def sort_within_partitions(self, cols: list[Column]) -> DataFrame
@@ -99,9 +108,11 @@ DataFrame.def union_by_name(self, other: DataFrame, allow_missing_columns: bool)
 DataFrame.def unpersist(self, blocking: bool=...) -> DataFrame
 DataFrame.def unpivot(self, ids: list[Column], values: list[tuple[str, Column]], variable: str, value: str) -> DataFrame
 DataFrame.def with_column(self, name: str, value: Column) -> DataFrame
+DataFrame.def with_metadata(self, name: str, metadata_json: str) -> DataFrame
 DataFrame.def write(self, format: str, mode: str, path: str, options: list[tuple[str, str]] | None=..., partition_by: list[str] | None=..., bucket_by: tuple[int, list[str]] | None=..., sort_by: list[str] | None=...) -> None
 DataFrame.def write_table(self, insert_into: bool, table: str, format: str | None, mode: str, options: list[tuple[str, str]] | None=..., partition_by: list[str] | None=..., bucket_by: tuple[int, list[str]] | None=..., sort_by: list[str] | None=...) -> None
 DataFrame.def write_to_table(self, table: str, mode: str, provider: str | None=..., options: list[tuple[str, str]] | None=..., properties: list[tuple[str, str]] | None=..., partitioned_by: list[str] | None=..., cluster_by: list[str] | None=..., condition: str | None=...) -> None
+DataFrame.def zip(self, other: DataFrame) -> DataFrame
 GroupedData.def agg(self, cols: list[Column]) -> DataFrame
 GroupedData.def apply_in_python(self, udf: AnonymousPythonUdf) -> DataFrame
 GroupedData.def pivot(self, col: Column, values: list[Column]) -> GroupedData
@@ -158,6 +169,7 @@ Session.def register_python_udf(self, name: str, eval_type: int, return_type: st
 Session.def sql(self, query: str, substituted: bool=False) -> DataFrame
 Session.def sql_over(self, query: str, frames: list[tuple[str, DataFrame]], substituted: bool=False) -> DataFrame
 Session.def table(self, name: str, options: list[tuple[str, str]]=...) -> DataFrame
+Session.def table_function(self, name: str, args: list[Column]) -> DataFrame
 Session.def tagged(self, tags: list[str]) -> Session
 Session.def temp_table_names(self) -> list[str]
 Session.def uncache_table(self, name: str) -> None
@@ -269,9 +281,12 @@ class UnknownException(PySparkException)
 class UnsupportedFeatureAttributeError(UnsupportedOperationException, AttributeError)
 class UnsupportedFeatureImportError(UnsupportedOperationException, ImportError)
 class UnsupportedOperationException(PySparkException)
+def classic_only_attribute(member: str) -> PySparkValueError
+def connect_only_attribute(feature: str) -> PySparkRuntimeError
 def not_expected_type(arg_name: str, expected: str, value: object) -> PySparkTypeError
 def not_implemented(feature: str) -> PySparkNotImplementedError
 def not_implemented_attribute(feature: str) -> PySparkNotImplementedAttributeError
+def only_with_connect(feature: str) -> PySparkRuntimeError
 def unsupported_attribute(feature: str) -> UnsupportedFeatureAttributeError
 def unsupported_feature(feature: str) -> UnsupportedOperationException
 def unsupported_module(feature: str) -> UnsupportedFeatureImportError
@@ -1281,13 +1296,15 @@ Table.isTemporary: bool
 Table.name: str
 Table.namespace: list[str] | None
 Table.tableType: str
+TablePartition.partition: str
 __all__
-__all__ = ['CatalogMetadata', 'Column', 'Database', 'Function', 'Table']
+__all__ = ['CatalogMetadata', 'Column', 'Database', 'Function', 'Table', 'TablePartition']
 class CatalogMetadata(NamedTuple)
 class Column(NamedTuple)
 class Database(NamedTuple)
 class Function(NamedTuple)
 class Table(NamedTuple)
+class TablePartition(NamedTuple)
 ## sql/column.py
 Column.astype
 Column.def __add__(self, other: Any) -> Column
@@ -1345,10 +1362,12 @@ Column.def isNull(self) -> Column
 Column.def isin(self, *cols: Any) -> Column
 Column.def like(self, other: str) -> Column
 Column.def otherwise(self, value: Any) -> Column
+Column.def outer(self) -> Column
 Column.def over(self, window: WindowSpec) -> Column
 Column.def rlike(self, other: str) -> Column
 Column.def startswith(self, other: Any) -> Column
 Column.def substr(self, startPos: Any, length: Any) -> Column
+Column.def transform(self, f: Callable[[Column], Column]) -> Column
 Column.def try_cast(self, dataType: DataType | str) -> Column
 Column.def when(self, condition: Column, value: Any) -> Column
 Column.def withField(self, fieldName: str, col: Column) -> Column
@@ -1367,6 +1386,7 @@ ColumnOrName
 ColumnsOrNames
 DataFrame.@property def columns(self) -> list[str]
 DataFrame.@property def dtypes(self) -> list[tuple[str, str]]
+DataFrame.@property def executionInfo(self) -> Any
 DataFrame.@property def isStreaming(self) -> bool
 DataFrame.@property def is_cached(self) -> bool
 DataFrame.@property def na(self) -> DataFrameNaFunctions
@@ -1406,6 +1426,7 @@ DataFrame.def dropDuplicates(self, subset: list[str] | tuple[str, ...] | None=No
 DataFrame.def dropDuplicatesWithinWatermark(self, subset: list[str] | None=None) -> DataFrame
 DataFrame.def dropna(self, how: str | None='any', thresh: int | None=None, subset: str | tuple[str, ...] | list[str] | None=None) -> DataFrame
 DataFrame.def exceptAll(self, other: DataFrame) -> DataFrame
+DataFrame.def exists(self) -> Column
 DataFrame.def explain(self, extended: bool | str | None=None, mode: str | None=None, *, analyze: bool=False, verbose: bool=False) -> None
 DataFrame.def explainString(self, extended: bool | str | None=None, mode: str | None=None, *, analyze: bool=False, verbose: bool=False, json: bool=False) -> str
 DataFrame.def fillna(self, value: float | str | bool | dict[str, Any], subset: str | tuple[str, ...] | list[str] | None=None) -> DataFrame
@@ -1422,12 +1443,17 @@ DataFrame.def inputFiles(self) -> list[str]
 DataFrame.def intersect(self, other: DataFrame) -> DataFrame
 DataFrame.def intersectAll(self, other: DataFrame) -> DataFrame
 DataFrame.def isEmpty(self) -> bool
+DataFrame.def isLocal(self) -> bool
 DataFrame.def join(self, other: DataFrame, on: str | list[str] | Column | list[Column] | None=None, how: str | None=None) -> DataFrame
+DataFrame.def lateralJoin(self, other: DataFrame, on: Column | None=None, how: str | None=None) -> DataFrame
 DataFrame.def limit(self, num: int) -> DataFrame
 DataFrame.def localCheckpoint(self, eager: bool=True, storageLevel: StorageLevel | None=None) -> DataFrame
 DataFrame.def mapInArrow(self, func: Any, schema: Any, barrier: bool=False, profile: Any=None) -> DataFrame
 DataFrame.def mapInPandas(self, func: Any, schema: Any, barrier: bool=False, profile: Any=None) -> DataFrame
 DataFrame.def melt(self, ids: ColumnOrName | list[ColumnOrName] | tuple[ColumnOrName, ...], values: ColumnOrName | list[ColumnOrName] | tuple[ColumnOrName, ...] | None, variableColumnName: str, valueColumnName: str) -> DataFrame
+DataFrame.def mergeInto(self, table: str, condition: Column) -> MergeIntoWriter
+DataFrame.def metadataColumn(self, colName: str) -> Column
+DataFrame.def nearestByJoin(self, other: DataFrame, rankingExpression: Column, numResults: int, mode: str, direction: str, *, joinType: str='inner') -> DataFrame
 DataFrame.def observe(self, observation: Observation | str, *exprs: Column) -> DataFrame
 DataFrame.def offset(self, num: int) -> DataFrame
 DataFrame.def orderBy(self, *cols: ColumnsOrNames, ascending: bool | list[bool]=True) -> DataFrame
@@ -1437,12 +1463,14 @@ DataFrame.def profile(self) -> ProfileView
 DataFrame.def randomSplit(self, weights: list[float], seed: int | None=None) -> list[DataFrame]
 DataFrame.def registerTempTable(self, name: str) -> None
 DataFrame.def repartition(self, numPartitions: int | ColumnOrName, *cols: ColumnOrName) -> DataFrame
+DataFrame.def repartitionById(self, numPartitions: int, partitionIdCol: ColumnOrName) -> DataFrame
 DataFrame.def repartitionByRange(self, numPartitions: int | ColumnOrName, *cols: ColumnOrName) -> DataFrame
 DataFrame.def replace(self, to_replace: Any, value: Any=_NO_VALUE, subset: str | tuple[str, ...] | list[str] | None=None) -> DataFrame
 DataFrame.def rollup(self, *cols: ColumnsOrNames) -> GroupedData
 DataFrame.def sameSemantics(self, other: DataFrame) -> bool
 DataFrame.def sample(self, withReplacement: bool | float | None=None, fraction: float | None=None, seed: int | None=None) -> DataFrame
 DataFrame.def sampleBy(self, col: ColumnOrName, fractions: dict[Any, float], seed: int | None=None) -> DataFrame
+DataFrame.def scalar(self) -> Column
 DataFrame.def select(self, *cols: ColumnsOrNames) -> DataFrame
 DataFrame.def selectExpr(self, *expr: str | list[str]) -> DataFrame
 DataFrame.def semanticHash(self) -> int
@@ -1459,6 +1487,7 @@ DataFrame.def toJSON(self, use_unicode: bool=True) -> DataFrame
 DataFrame.def toLocalIterator(self, prefetchPartitions: bool=False) -> Iterator[Row]
 DataFrame.def toPandas(self) -> Any
 DataFrame.def transform(self, func: Any, *args: Any, **kwargs: Any) -> DataFrame
+DataFrame.def transpose(self, indexColumn: ColumnOrName | None=None) -> DataFrame
 DataFrame.def union(self, other: DataFrame) -> DataFrame
 DataFrame.def unionAll(self, other: DataFrame) -> DataFrame
 DataFrame.def unionByName(self, other: DataFrame, allowMissingColumns: bool=False) -> DataFrame
@@ -1468,8 +1497,11 @@ DataFrame.def withColumn(self, colName: str, col: Column) -> DataFrame
 DataFrame.def withColumnRenamed(self, existing: str, new: str) -> DataFrame
 DataFrame.def withColumns(self, colsMap: dict[str, Column | str]) -> DataFrame
 DataFrame.def withColumnsRenamed(self, colsMap: dict[str, str]) -> DataFrame
+DataFrame.def withMetadata(self, columnName: str, metadata: dict[str, Any]) -> DataFrame
 DataFrame.def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame
 DataFrame.def writeTo(self, table: str) -> DataFrameWriterV2
+DataFrame.def zip(self, other: DataFrame) -> DataFrame
+DataFrame.def zipWithIndex(self, indexColName: str='index') -> DataFrame
 DataFrame.drop_duplicates
 DataFrame.groupby
 DataFrame.sort
@@ -1660,6 +1692,30 @@ PandasCogroupedOps.def applyInArrow(self, func: Any, schema: Any) -> DataFrame
 PandasCogroupedOps.def applyInPandas(self, func: Any, schema: Any) -> DataFrame
 class GroupedData()
 class PandasCogroupedOps()
+## sql/merge.py
+MergeIntoWriter.WhenMatched.def __init__(self, writer: MergeIntoWriter, condition: Column | None) -> None
+MergeIntoWriter.WhenMatched.def delete(self) -> MergeIntoWriter
+MergeIntoWriter.WhenMatched.def update(self, assignments: dict[str, Column]) -> MergeIntoWriter
+MergeIntoWriter.WhenMatched.def updateAll(self) -> MergeIntoWriter
+MergeIntoWriter.WhenNotMatched.def __init__(self, writer: MergeIntoWriter, condition: Column | None) -> None
+MergeIntoWriter.WhenNotMatched.def insert(self, assignments: dict[str, Column]) -> MergeIntoWriter
+MergeIntoWriter.WhenNotMatched.def insertAll(self) -> MergeIntoWriter
+MergeIntoWriter.WhenNotMatchedBySource.def __init__(self, writer: MergeIntoWriter, condition: Column | None) -> None
+MergeIntoWriter.WhenNotMatchedBySource.def delete(self) -> MergeIntoWriter
+MergeIntoWriter.WhenNotMatchedBySource.def update(self, assignments: dict[str, Column]) -> MergeIntoWriter
+MergeIntoWriter.WhenNotMatchedBySource.def updateAll(self) -> MergeIntoWriter
+MergeIntoWriter.class WhenMatched()
+MergeIntoWriter.class WhenNotMatched()
+MergeIntoWriter.class WhenNotMatchedBySource()
+MergeIntoWriter.def __init__(self, df: DataFrame, table: str, condition: Column) -> None
+MergeIntoWriter.def merge(self) -> None
+MergeIntoWriter.def whenMatched(self, condition: Column | None=None) -> MergeIntoWriter.WhenMatched
+MergeIntoWriter.def whenNotMatched(self, condition: Column | None=None) -> MergeIntoWriter.WhenNotMatched
+MergeIntoWriter.def whenNotMatchedBySource(self, condition: Column | None=None) -> MergeIntoWriter.WhenNotMatchedBySource
+MergeIntoWriter.def withSchemaEvolution(self) -> MergeIntoWriter
+__all__
+__all__ = ['MergeIntoWriter']
+class MergeIntoWriter()
 ## sql/na.py
 DataFrameNaFunctions.def __init__(self, df: DataFrame) -> None
 DataFrameNaFunctions.def drop(self, how: str | None='any', thresh: int | None=None, subset: Any=None) -> DataFrame
@@ -1766,25 +1822,34 @@ Row.def asDict(self, recursive: bool=False) -> dict[str, Any]
 class Row(tuple[Any, ...])
 ## sql/session.py
 Catalog.def __init__(self, session: SparkSession) -> None
+Catalog.def analyzeTable(self, tableName: str, noScan: bool=False) -> None
 Catalog.def cacheTable(self, tableName: str, storageLevel: StorageLevel | None=None) -> None
 Catalog.def clearCache(self) -> None
+Catalog.def createDatabase(self, dbName: str, ifNotExists: bool=False, properties: dict[str, str] | None=None) -> None
 Catalog.def createExternalTable(self, tableName: str, path: str | None=None, source: str | None=None, schema: StructType | None=None, **options: str) -> DataFrame
 Catalog.def createTable(self, tableName: str, path: str | None=None, source: str | None=None, schema: StructType | None=None, description: str | None=None, **options: str) -> DataFrame
 Catalog.def currentCatalog(self) -> str
 Catalog.def currentDatabase(self) -> str
 Catalog.def databaseExists(self, dbName: str) -> bool
+Catalog.def dropDatabase(self, dbName: str, ifExists: bool=False, cascade: bool=False) -> None
 Catalog.def dropGlobalTempView(self, viewName: str) -> bool
+Catalog.def dropTable(self, tableName: str, ifExists: bool=False, purge: bool=False) -> None
 Catalog.def dropTempView(self, viewName: str) -> bool
+Catalog.def dropView(self, viewName: str, ifExists: bool=False) -> None
 Catalog.def functionExists(self, functionName: str, dbName: str | None=None) -> bool
+Catalog.def getCreateTableString(self, tableName: str, asSerde: bool=False) -> str
 Catalog.def getDatabase(self, dbName: str) -> Database
 Catalog.def getFunction(self, functionName: str) -> Function
 Catalog.def getTable(self, tableName: str) -> Table
+Catalog.def getTableProperties(self, tableName: str) -> dict[str, str]
 Catalog.def isCached(self, tableName: str) -> bool
 Catalog.def listCatalogs(self, pattern: str | None=None) -> list[CatalogMetadata]
 Catalog.def listColumns(self, tableName: str, dbName: str | None=None) -> list[Column]
 Catalog.def listDatabases(self, pattern: str | None=None) -> list[Database]
 Catalog.def listFunctions(self, dbName: str | None=None, pattern: str | None=None) -> list[Function]
+Catalog.def listPartitions(self, tableName: str) -> list[TablePartition]
 Catalog.def listTables(self, dbName: str | None=None, pattern: str | None=None) -> list[Table]
+Catalog.def listViews(self, dbName: str | None=None, pattern: str | None=None) -> list[Table]
 Catalog.def recoverPartitions(self, tableName: str) -> None
 Catalog.def refreshByPath(self, path: str) -> None
 Catalog.def refreshTable(self, tableName: str) -> DataFrame
@@ -1792,11 +1857,13 @@ Catalog.def registerFunction(self, name: str, f: Any, returnType: Any=None) -> A
 Catalog.def setCurrentCatalog(self, catalogName: str) -> None
 Catalog.def setCurrentDatabase(self, dbName: str) -> None
 Catalog.def tableExists(self, tableName: str, dbName: str | None=None) -> bool
+Catalog.def truncateTable(self, tableName: str) -> None
 Catalog.def uncacheTable(self, tableName: str) -> None
 SPARK_VERSION
 SparkSession.@classmethod def active(cls) -> SparkSession
 SparkSession.@classmethod def getActiveSession(cls) -> SparkSession | None
 SparkSession.@property def catalog(self) -> Catalog
+SparkSession.@property def client(self) -> Any
 SparkSession.@property def conf(self) -> RuntimeConfig
 SparkSession.@property def dataSource(self) -> DataSourceRegistration
 SparkSession.@property def profile(self) -> Profile
@@ -1804,7 +1871,7 @@ SparkSession.@property def read(self) -> DataFrameReader
 SparkSession.@property def readStream(self) -> Any
 SparkSession.@property def sparkContext(self) -> Any
 SparkSession.@property def streams(self) -> Any
-SparkSession.@property def tvf(self) -> Any
+SparkSession.@property def tvf(self) -> TableValuedFunction
 SparkSession.@property def udf(self) -> UDFRegistration
 SparkSession.@property def udtf(self) -> Any
 SparkSession.@property def version(self) -> str
@@ -1822,6 +1889,7 @@ SparkSession.class Builder()
 SparkSession.def __init__(self, native: _NativeSession, config: list[tuple[str, str]] | None=None) -> None
 SparkSession.def addArtifacts(self, *path: str, pyfile: bool=False, archive: bool=False, file: bool=False) -> None
 SparkSession.def addTag(self, tag: str) -> None
+SparkSession.def clearProgressHandlers(self) -> None
 SparkSession.def clearTags(self) -> None
 SparkSession.def copyFromLocalToFs(self, local_path: str, dest_path: str) -> None
 SparkSession.def createDataFrame(self, data: Any, schema: Any=None, samplingRatio: float | None=None, verifySchema: bool=True) -> DataFrame
@@ -1832,6 +1900,8 @@ SparkSession.def interruptOperation(self, op_id: str) -> list[str]
 SparkSession.def interruptTag(self, tag: str) -> list[str]
 SparkSession.def newSession(self) -> SparkSession
 SparkSession.def range(self, start: int, end: int | None=None, step: int=1, numPartitions: int | None=None) -> DataFrame
+SparkSession.def registerProgressHandler(self, handler: Callable[..., None]) -> None
+SparkSession.def removeProgressHandler(self, handler: Callable[..., None]) -> None
 SparkSession.def removeTag(self, tag: str) -> None
 SparkSession.def sql(self, sqlQuery: str, args: dict[str, Any] | list[Any] | None=None, **kwargs: Any) -> DataFrame
 SparkSession.def stop(self) -> None
@@ -1849,6 +1919,25 @@ DataFrameStatFunctions.def sampleBy(self, col: Column | str, fractions: dict[Any
 PIVOT_MAX_VALUES_DEFAULT
 PIVOT_MAX_VALUES_KEY
 class DataFrameStatFunctions()
+## sql/tvf.py
+TableValuedFunction.def __init__(self, sparkSession: SparkSession) -> None
+TableValuedFunction.def collations(self) -> DataFrame
+TableValuedFunction.def explode(self, collection: Column) -> DataFrame
+TableValuedFunction.def explode_outer(self, collection: Column) -> DataFrame
+TableValuedFunction.def inline(self, input: Column) -> DataFrame
+TableValuedFunction.def inline_outer(self, input: Column) -> DataFrame
+TableValuedFunction.def json_tuple(self, input: Column, *fields: Column) -> DataFrame
+TableValuedFunction.def posexplode(self, collection: Column) -> DataFrame
+TableValuedFunction.def posexplode_outer(self, collection: Column) -> DataFrame
+TableValuedFunction.def python_worker_logs(self) -> DataFrame
+TableValuedFunction.def range(self, start: int, end: int | None=None, step: int=1, numPartitions: int | None=None) -> DataFrame
+TableValuedFunction.def sql_keywords(self) -> DataFrame
+TableValuedFunction.def stack(self, n: Column, *fields: Column) -> DataFrame
+TableValuedFunction.def variant_explode(self, input: Column) -> DataFrame
+TableValuedFunction.def variant_explode_outer(self, input: Column) -> DataFrame
+__all__
+__all__ = ['TableValuedFunction']
+class TableValuedFunction()
 ## sql/types.py
 ArrayType.@classmethod def fromJson(cls, json: dict[str, Any]) -> ArrayType
 ArrayType.def __init__(self, elementType: DataType, containsNull: bool=True) -> None

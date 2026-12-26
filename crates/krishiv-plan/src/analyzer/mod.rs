@@ -946,8 +946,8 @@ pub struct AnalysisTimings {
 }
 
 /// A resolved plan and what a cache, the policy layer and EXPLAIN need.
-/// Equality ignores [`Self::timings`], [`Self::output_declared`] and [`Self::output_comments`] (which follow from
-/// the plan, the catalog and `spark.sql.legacy.charVarcharAsString`, all in the fingerprint).
+/// Equality ignores [`Self::timings`], [`Self::output_declared`], [`Self::output_comments`] and
+/// [`Self::output_metadata`] (which follow from the plan, the catalog and `spark.sql.legacy.charVarcharAsString`, all in the fingerprint).
 #[derive(Debug, Clone)]
 pub struct AnalyzedPlan {
     /// The resolved plan.
@@ -961,6 +961,9 @@ pub struct AnalyzedPlan {
     /// and CTE references; any other expression, a written cast included, has none). Known limit: a read of a
     /// permanent view gives its columns the comments of the columns under them, not the view's stored ones.
     pub output_comments: Vec<Option<String>>,
+    /// Per output column, its field metadata: what `Column.alias(name, metadata=...)` or `DataFrame.withMetadata`
+    /// gave it, else its comment. It follows a column as the comment does.
+    pub output_metadata: Vec<krishiv_types::Metadata>,
     /// The version pinned per table.
     pub pins: BTreeMap<TableIdent, TableVersion>,
     /// The securables read, in first-use order.
@@ -1375,6 +1378,7 @@ async fn analyze_with(
         warnings,
         output_declared,
         output_comments,
+        output_metadata,
         entry,
         warm_started,
         hinted,
@@ -1451,6 +1455,7 @@ async fn analyze_with(
         output,
         output_declared,
         output_comments,
+        output_metadata,
         pins,
         securables,
         input_key: input.structural_hash(),

@@ -813,7 +813,7 @@ impl Session {
         }
     }
 
-    pub(super) fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
+    pub(crate) fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
         let parsed = krishiv_sql::parse_multipart_identifier(table, &self.parser_options())
             .map_err(|e| e.error)?;
         Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())

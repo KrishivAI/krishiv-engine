@@ -14,18 +14,21 @@ from krishiv.errors import (
     PySparkRuntimeError,
     PySparkTypeError,
     PySparkValueError,
+    connect_only_attribute,
     not_expected_type,
     not_implemented,
     not_implemented_attribute,
+    only_with_connect,
     unsupported_attribute,
     unsupported_feature,
 )
 from krishiv.sql import _rowconv
-from krishiv.sql.catalog import CatalogMetadata, Column, Database, Function, Table
+from krishiv.sql.catalog import CatalogMetadata, Column, Database, Function, Table, TablePartition
 from krishiv.sql.column import _operand
 from krishiv.sql.conf import RuntimeConfig, _warn_if_cluster_setting
 from krishiv.sql.dataframe import DataFrame
 from krishiv.sql.readwriter import DataFrameReader
+from krishiv.sql.tvf import TableValuedFunction
 from krishiv.sql.types import DataType, StructField, StructType, TimestampNTZType, TimestampType, _parse_datatype_string
 from krishiv.storagelevel import StorageLevel
 
@@ -33,6 +36,7 @@ from krishiv.storagelevel import StorageLevel
 _NativeSession = _native.Session
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import tzinfo
 
     from krishiv._console import Console
@@ -262,6 +266,11 @@ class SparkSession:
         """
         return Catalog(self)
 
+    def _sql_frame(self, native: Any, statement: str) -> DataFrame:
+        frame = DataFrame(native, self)
+        frame._statement = statement
+        return frame
+
     def sql(self, sqlQuery: str, args: dict[str, Any] | list[Any] | None = None, **kwargs: Any) -> DataFrame:
         """Parses and analyzes ``sqlQuery`` now.
 
@@ -285,7 +294,7 @@ class SparkSession:
             raise not_expected_type("sqlQuery", "str", sqlQuery)
         if not kwargs:
             # Text `args=` bound is already substituted: native substitution must not run on it again.
-            return DataFrame(self._native.sql(self._bound_text(sqlQuery, args), bool(args)), self)
+            return self._sql_frame(self._native.sql(self._bound_text(sqlQuery, args), bool(args)), sqlQuery)
         from krishiv.sql._formatter import SQLStringFormatter
 
         formatter = SQLStringFormatter(self)
@@ -294,7 +303,7 @@ class SparkSession:
             frames = [(name, frame._df) for frame, name in formatter.views]
             substituted = bool(args)
             native = self._native.sql_over(text, frames, substituted) if frames else self._native.sql(text, substituted)
-            return DataFrame(native, self)
+            return self._sql_frame(native, text)
         finally:
             formatter.clear()
 
@@ -368,7 +377,8 @@ class SparkSession:
         ids = range(start, end, step)
         chunk = 1 << 20
         table = pa.table(
-            {"id": pa.chunked_array([ids[i : i + chunk] for i in range(0, len(ids), chunk)], type=pa.int64())}
+            {"id": pa.chunked_array([ids[i : i + chunk] for i in range(0, len(ids), chunk)], type=pa.int64())},
+            schema=pa.schema([pa.field("id", pa.int64(), nullable=False)]),
         )
         return DataFrame(self._native.create_dataframe(table), self)
 
@@ -775,24 +785,48 @@ class SparkSession:
         raise not_implemented_attribute("SparkSession.streams (streaming)")
 
     @property
-    def tvf(self) -> Any:
-        """Not available: the ``TableValuedFunction`` namespace (``NOT_IMPLEMENTED``)."""
-        raise not_implemented_attribute("SparkSession.tvf")
+    def tvf(self) -> TableValuedFunction:
+        """The table-valued functions as methods that return a :class:`DataFrame`: ``spark.tvf.explode(...)``."""
+        return TableValuedFunction(self)
 
     @property
     def udtf(self) -> Any:
         """Not available: Python table functions (UDTF) are not supported yet (``KRISHIV_UNSUPPORTED_FEATURE``)."""
         raise unsupported_attribute("SparkSession.udtf (Python table functions)")
 
+    @property
+    def client(self) -> Any:
+        """Spark Connect only: raises ``ONLY_SUPPORTED_WITH_SPARK_CONNECT``, as a classic Spark session does."""
+        raise connect_only_attribute("SparkSession.client")
+
     def addArtifacts(self, *path: str, pyfile: bool = False, archive: bool = False, file: bool = False) -> None:
-        """Not available: artifacts belong to Spark Connect sessions (``NOT_IMPLEMENTED``)."""
+        """Not available: sending files to the Python workers (``NOT_IMPLEMENTED``). At most one of
+        ``pyfile``, ``archive`` and ``file`` may be true, as in Spark
+        (``INVALID_MULTIPLE_ARGUMENT_CONDITIONS``)."""
+        if sum([file, pyfile, archive]) > 1:
+            raise PySparkValueError(
+                errorClass="INVALID_MULTIPLE_ARGUMENT_CONDITIONS",
+                messageParameters={"arg_names": "'pyfile', 'archive' and/or 'file'", "condition": "True together"},
+            )
         raise not_implemented("SparkSession.addArtifacts")
 
     addArtifact = addArtifacts
 
     def copyFromLocalToFs(self, local_path: str, dest_path: str) -> None:
-        """Not available: artifacts belong to Spark Connect sessions (``NOT_IMPLEMENTED``)."""
-        raise not_implemented("SparkSession.copyFromLocalToFs")
+        """Spark Connect only (``ONLY_SUPPORTED_WITH_SPARK_CONNECT``)."""
+        raise only_with_connect("SparkSession.copyFromLocalToFs")
+
+    def registerProgressHandler(self, handler: Callable[..., None]) -> None:
+        """Spark Connect only (``ONLY_SUPPORTED_WITH_SPARK_CONNECT``)."""
+        raise only_with_connect("SparkSession.registerProgressHandler")
+
+    def removeProgressHandler(self, handler: Callable[..., None]) -> None:
+        """Spark Connect only (``ONLY_SUPPORTED_WITH_SPARK_CONNECT``)."""
+        raise only_with_connect("SparkSession.removeProgressHandler")
+
+    def clearProgressHandlers(self) -> None:
+        """Spark Connect only (``ONLY_SUPPORTED_WITH_SPARK_CONNECT``)."""
+        raise only_with_connect("SparkSession.clearProgressHandlers")
 
     def stop(self) -> None:
         """Ends this session; the next ``getOrCreate`` makes a new one."""
@@ -926,6 +960,16 @@ def _qualified(name: str, db: str | None, *, global_temp_bare: bool = False) -> 
         return name
     parts = (db, name) if global_temp_bare and db.lower() == "global_temp" else ("spark_catalog", db, name)
     return ".".join("`" + part.replace("`", "``") + "`" for part in parts)
+
+
+def _check_str(name: str, value: Any) -> None:
+    if not isinstance(value, str):
+        raise not_expected_type(name, "str", value)
+
+
+def _sql_str(text: str) -> str:
+    """A SQL string literal for ``text``."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 class Catalog:
@@ -1128,6 +1172,74 @@ class Catalog:
             "createExternalTable is deprecated since Spark 2.2, use createTable instead.", FutureWarning, stacklevel=2
         )
         return self.createTable(tableName, path, source, schema, None, **options)
+
+    def dropTable(self, tableName: str, ifExists: bool = False, purge: bool = False) -> None:
+        """Drops a persistent table (``DROP TABLE``); temporary views stay (:meth:`dropTempView`)."""
+        _check_str("tableName", tableName)
+        self._session.sql(f"DROP TABLE{' IF EXISTS' if ifExists else ''} {tableName}{' PURGE' if purge else ''}")
+
+    def dropView(self, viewName: str, ifExists: bool = False) -> None:
+        """Drops a persistent view (``DROP VIEW``)."""
+        _check_str("viewName", viewName)
+        self._session.sql(f"DROP VIEW{' IF EXISTS' if ifExists else ''} {viewName}")
+
+    def createDatabase(self, dbName: str, ifNotExists: bool = False, properties: dict[str, str] | None = None) -> None:
+        """Creates a namespace (``CREATE NAMESPACE``); ``properties`` become its ``WITH DBPROPERTIES``."""
+        _check_str("dbName", dbName)
+        props = ""
+        if properties:
+            props = (
+                " WITH DBPROPERTIES ("
+                + ", ".join(f"{_sql_str(k)} = {_sql_str(v)}" for k, v in properties.items())
+                + ")"
+            )
+        self._session.sql(f"CREATE NAMESPACE{' IF NOT EXISTS' if ifNotExists else ''} {dbName}{props}")
+
+    def dropDatabase(self, dbName: str, ifExists: bool = False, cascade: bool = False) -> None:
+        """Drops a namespace (``DROP NAMESPACE``); ``cascade`` also drops its tables."""
+        _check_str("dbName", dbName)
+        self._session.sql(f"DROP NAMESPACE{' IF EXISTS' if ifExists else ''} {dbName}{' CASCADE' if cascade else ''}")
+
+    def listPartitions(self, tableName: str) -> list[TablePartition]:
+        """The partitions of ``tableName`` (``SHOW PARTITIONS``), each as its spec string."""
+        _check_str("tableName", tableName)
+        return [
+            TablePartition(partition=str(r[0])) for r in self._session.sql(f"SHOW PARTITIONS {tableName}").collect()
+        ]
+
+    def listViews(self, dbName: str | None = None, pattern: str | None = None) -> list[Table]:
+        """The views of ``dbName`` (default: the current database), filtered by the ``LIKE`` ``pattern``."""
+        if dbName is not None:
+            _check_str("dbName", dbName)
+        if pattern is not None:
+            _check_str("pattern", pattern)
+        if pattern is not None and dbName is None:
+            dbName = self.currentDatabase()
+        clause = f" IN {dbName}" if dbName is not None else ""
+        like = f" LIKE {_sql_str(pattern)}" if pattern is not None else ""
+        names = {str(r["viewName"]) for r in self._session.sql(f"SHOW VIEWS{clause}{like}").collect()}
+        return [t for t in self.listTables(dbName) if t.name in names]
+
+    def getTableProperties(self, tableName: str) -> dict[str, str]:
+        """The properties of the table or view (``SHOW TBLPROPERTIES``)."""
+        _check_str("tableName", tableName)
+        return {str(r[0]): str(r[1]) for r in self._session.sql(f"SHOW TBLPROPERTIES {tableName}").collect()}
+
+    def getCreateTableString(self, tableName: str, asSerde: bool = False) -> str:
+        """The ``SHOW CREATE TABLE`` DDL of a table or view; ``asSerde`` asks for the Hive serde form."""
+        _check_str("tableName", tableName)
+        rows = self._session.sql(f"SHOW CREATE TABLE {tableName}{' AS SERDE' if asSerde else ''}").collect()
+        return str(rows[0][0]) if rows else ""
+
+    def truncateTable(self, tableName: str) -> None:
+        """Removes all rows of a table (``TRUNCATE TABLE``); views are refused."""
+        _check_str("tableName", tableName)
+        self._session.sql(f"TRUNCATE TABLE {tableName}")
+
+    def analyzeTable(self, tableName: str, noScan: bool = False) -> None:
+        """Computes table statistics (``ANALYZE TABLE ... COMPUTE STATISTICS``); ``noScan`` skips reading the data."""
+        _check_str("tableName", tableName)
+        self._session.sql(f"ANALYZE TABLE {tableName} COMPUTE STATISTICS{' NOSCAN' if noScan else ''}")
 
     def recoverPartitions(self, tableName: str) -> None:
         """Recovers all the partitions of the table found in its location (``MSCK REPAIR TABLE``)."""

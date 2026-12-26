@@ -105,13 +105,13 @@ pub(crate) fn with_conf_user_metadata(
 /// A column of the statement's `SET` list: the column and the value's SQL text (`None`:
 /// `DEFAULT`).
 #[derive(Debug, Clone)]
-pub(crate) struct Assignment {
+pub(crate) struct Assignment<V = String> {
     /// The column's name parts joined by `.` (one part for a top-level column, whose name may
     /// itself hold a `.` when it was quoted).
     pub(crate) column: String,
     /// The key names a nested field (more than one name part).
     pub(crate) nested: bool,
-    pub(crate) value: Option<String>,
+    pub(crate) value: Option<V>,
 }
 
 /// The target as a provider: the one row-level table, read whole or restricted to `files`.

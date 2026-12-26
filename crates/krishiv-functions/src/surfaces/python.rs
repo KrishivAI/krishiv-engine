@@ -24,9 +24,11 @@ const HELPERS: &[&str] = &[
     "_at_least",
     "_call",
     "_cols",
+    "_cols_or_list",
     "_deprecated",
     "_int_or_col",
     "_lit",
+    "_lit_or_list",
     "_named",
     "_num_or_col",
     "_one_of",
@@ -35,6 +37,27 @@ const HELPERS: &[&str] = &[
     "_random_int",
     "_unsupported",
 ];
+
+/// The functions (PySpark names) that take one list or set of columns in place of the columns
+/// (`array(["a", "b"])`); PySpark's other variadic functions refuse a list.
+const COLUMN_LISTS: &[&str] = &["array", "create_map", "map_concat", "struct"];
+
+/// The functions (PySpark names) whose `percentage` may be a list or tuple of numbers, an array literal.
+const PERCENTAGE_LISTS: &[&str] = &["approx_percentile", "percentile", "percentile_approx"];
+
+/// The list form PySpark gives the parameter `p` of `function`, if any: its annotation and its argument.
+fn list_form(function: &str, p: &Param) -> Option<(&'static str, String)> {
+    let name = &p.name;
+    if COLUMN_LISTS.contains(&function) && matches!(p.kind, Kind::Varargs(_)) {
+        let annotation = "ColumnOrName | list[ColumnOrName] | set[ColumnOrName]";
+        return Some((annotation, format!("*_cols_or_list({name})")));
+    }
+    if PERCENTAGE_LISTS.contains(&function) && name == "percentage" {
+        let annotation = "Column | float | list[float] | tuple[float, ...]";
+        return Some((annotation, format!("_lit_or_list({name}, \"{name}\")")));
+    }
+    None
+}
 
 /// The generated files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,11 +187,23 @@ pub(super) fn natural_cmp(a: &str, b: &str) -> Ordering {
 
 /// One wrapper: the definition, and its stub.
 fn render_function(row: &Row, params: &[Param], unsupported: bool) -> (String, String) {
-    let declarations: Vec<String> = params.iter().map(declaration).collect();
+    let declarations: Vec<String> = params
+        .iter()
+        .map(|p| match list_form(row.py, p) {
+            Some((annotation, _)) => declaration(&Param {
+                annotation: annotation.into(),
+                ..p.clone()
+            }),
+            None => declaration(p),
+        })
+        .collect();
     let head = format!("def {}(", row.py);
     let mut args: Vec<String> = params
         .iter()
-        .map(|p| argument(p, row.always == Some(p.name.as_str())))
+        .map(|p| match list_form(row.py, p) {
+            Some((_, list_argument)) => list_argument,
+            None => argument(p, row.always == Some(p.name.as_str())),
+        })
         .collect();
     if let Some(name) = row.random
         && let Some(at) = params.iter().position(|p| p.name == name)

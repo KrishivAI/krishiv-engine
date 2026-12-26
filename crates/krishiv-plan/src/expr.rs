@@ -146,6 +146,15 @@ pub enum ExprNode {
         /// The stored column comment.
         comment: Option<String>,
     },
+    /// The value with explicit field metadata (`Column.alias(name, metadata=...)`, `DataFrame.withMetadata`:
+    /// Spark's `Alias.explicitMetadata`). It is under the alias that names the column; the analyzer resolves it
+    /// away and gives the alias's attribute `metadata` in place of what the column under it has.
+    WithMetadata {
+        /// The value.
+        expr: Arc<Expr>,
+        /// The field metadata, a comment included.
+        metadata: krishiv_types::Metadata,
+    },
     /// `expr COLLATE name` / `collate(expr, name)`: the value with an *explicit* collation
     /// (the strongest of the coercion pass, ADR 0043). It resolves to a cast to the collated
     /// type, free at run time; a non-string child is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE`.
@@ -217,6 +226,11 @@ pub struct ColumnRef {
     /// (`variablereference(system.session.v='x')`, `c1.c2` for a field),
     /// while an attribute keeps its own name.
     pub by_identifier: bool,
+    /// PySpark's `df.metadataColumn("_metadata")`: with a `plan_id`, only a
+    /// metadata column of that DataFrame answers, never a data column of the
+    /// name (Spark's `getMetadataAttributeByName`). Without one it is a
+    /// reference by name.
+    pub metadata: bool,
 }
 
 impl ColumnRef {
@@ -227,6 +241,7 @@ impl ColumnRef {
             name,
             plan_id: None,
             by_identifier: false,
+            metadata: false,
         }
     }
 }
@@ -725,6 +740,7 @@ impl Expr {
             name: parts.into_iter().map(Into::into).collect(),
             plan_id: None,
             by_identifier: false,
+            metadata: false,
         }))
     }
 
@@ -857,6 +873,7 @@ impl Expr {
             ExprNode::Cast { expr, .. }
             | ExprNode::Collate { expr, .. }
             | ExprNode::StoredField { expr, .. }
+            | ExprNode::WithMetadata { expr, .. }
             | ExprNode::Alias { expr, .. }
             | ExprNode::Pipe { expr, .. }
             | ExprNode::MultiAlias { expr, .. }
@@ -931,6 +948,7 @@ impl Expr {
             ExprNode::Cast { expr, .. }
             | ExprNode::Collate { expr, .. }
             | ExprNode::StoredField { expr, .. }
+            | ExprNode::WithMetadata { expr, .. }
             | ExprNode::Alias { expr, .. }
             | ExprNode::Pipe { expr, .. }
             | ExprNode::MultiAlias { expr, .. }

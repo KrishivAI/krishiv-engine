@@ -9,9 +9,11 @@ use std::sync::Arc;
 
 use krishiv_plan::{
     Builtin, CastMode, ColumnRef, Expr, ExprNode, FieldOp, FunctionCall, Literal, NullOrdering,
-    PlanId, SortDirection, SortOrder, Star,
+    PlanId, SortDirection, SortOrder, Star, SubqueryKind,
 };
 use krishiv_types::DataType;
+
+use crate::dataframe::DataFrame;
 
 /// An expression over a DataFrame's columns. Comparisons and boolean
 /// logic are methods (`eq`, `lt`, `and`, ...), arithmetic uses Rust's
@@ -54,9 +56,20 @@ impl Column {
                 name: parts,
                 plan_id,
                 by_identifier: false,
+                metadata: false,
             })
         };
         Self::new(Expr::new(node))
+    }
+
+    /// The metadata column named `name`, taken whole, of the DataFrame `plan_id`.
+    pub(crate) fn metadata(name: &str, plan_id: Option<PlanId>) -> Self {
+        Self::new(Expr::new(ExprNode::Column(ColumnRef {
+            name: vec![name.to_owned()],
+            plan_id,
+            by_identifier: false,
+            metadata: true,
+        })))
     }
 
     /// The name a plain column reference is written as in SQL text (Spark's `quoteIfNeeded`
@@ -96,6 +109,24 @@ impl Column {
     #[must_use]
     pub fn alias(self, name: &str) -> Self {
         Self::new(self.expr.alias(name))
+    }
+
+    /// The expression under `name`, with `metadata` as the column's Spark metadata in place of
+    /// what it would inherit (PySpark's `alias(name, metadata=...)`).
+    ///
+    /// ```
+    /// # use krishiv_session::functions::col;
+    /// let metadata = krishiv_types::parse_metadata(r#"{"unit":"m"}"#)?;
+    /// let c = col("a").alias_with_metadata("b", metadata);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn alias_with_metadata(self, name: &str, metadata: krishiv_types::Metadata) -> Self {
+        let value = Expr::new(ExprNode::WithMetadata {
+            expr: Arc::new(self.expr),
+            metadata,
+        });
+        Self::new(value.alias(name))
     }
 
     /// `self AS (a, b, ..)`: one name per output column of a generator
@@ -299,6 +330,30 @@ impl Column {
         let mut args = vec![self];
         args.extend(values);
         Self::call(Builtin::In, args)
+    }
+
+    /// `self IN (subquery)`: whether a row of `query` equals this value (PySpark's `isin(df)`). A
+    /// `struct(a, b)` compares its fields with the columns of `query`.
+    ///
+    /// # Errors
+    ///
+    /// The error found while building `query` (an invalid table name).
+    ///
+    /// ```
+    /// # use krishiv_session::functions::col;
+    /// # let s = krishiv_session::Session::new()?;
+    /// let big = s.table("orders").filter(col("total").gt(100)).select([col("customer")]);
+    /// let df = s.table("customers").filter(col("id").is_in_query(&big)?);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn is_in_query(self, query: &DataFrame) -> Result<Self, KrishivError> {
+        let values = match &self.expr.node {
+            ExprNode::Function(call) if call.name == "struct" && call.qualifier.is_empty() => {
+                call.args.clone()
+            }
+            _ => vec![Arc::new(self.expr)],
+        };
+        query.subquery(SubqueryKind::In(values))
     }
 
     /// `self BETWEEN low AND high`.
