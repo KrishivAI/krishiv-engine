@@ -88,18 +88,18 @@ pub use io::local_dirs::LocalDirsAsMissing;
 pub use io::local_listing::SettledLocalFileSystem;
 pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
-    FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
-    IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, MetadataPins,
-    ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory,
-    ReadBudget, SampleKey, SecretResolver, StoreId, StorePolicy, StoreRegistry, StoreSettings,
-    Tail, VersionToken, infer_schema_cached, is_server_scoped_option, parse_object_url,
-    query_registry, register, register_with_options,
+    FileRef, Held, HeldIntoIter, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext,
+    IoCounters, IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram,
+    MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore, PutIfAbsent,
+    QueryIoMemory, ReadBudget, SampleKey, SecretResolver, StoreId, StorePolicy, StoreRegistry,
+    StoreSettings, Tail, VersionToken, infer_schema_cached, is_server_scoped_option,
+    parse_object_url, query_registry, register, register_with_options,
 };
 pub use json::JsonFormat;
 /// Whether this build has the cloud store builders, from `krishiv-store`.
 pub use krishiv_store::CLOUD_BUILDERS;
-/// Refuses an `hf://` directory or glob (no listing), from `krishiv-store`.
-pub use krishiv_store::check_hf_file_path;
+/// A store that publishes a write at once, from `StoreRegistry::staged_write`.
+pub use krishiv_store::StagedStore;
 /// The egress address rule (design P3-T067 §5.1), from `krishiv-store`.
 pub use krishiv_store::egress;
 /// Per-location credential sources (design P3-T067 §4.1), from `krishiv-store`.

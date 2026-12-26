@@ -530,6 +530,7 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
         ),
         ("telemetry-otlp", cfg!(feature = "telemetry-otlp")),
         ("platform", cfg!(feature = "platform")),
+        ("hdfs", cfg!(feature = "hdfs")),
         ("full", cfg!(feature = "full")),
     ]
 }

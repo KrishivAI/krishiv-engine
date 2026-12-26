@@ -95,6 +95,8 @@ loom.workspace = true
 # inside the dependency and binary-size budgets. Without it, cloud URLs fail
 # with `KRISHIV_UNSUPPORTED_FEATURE`.
 cloud = ["krishiv-store/cloud"]
+# `hdfs://` in embedded sessions (ADR 0080), via `krishiv-store/hdfs`.
+hdfs = ["cloud", "krishiv-store/hdfs"]
 
 # The emulator round-trips need the cloud builders.
 [[test]]

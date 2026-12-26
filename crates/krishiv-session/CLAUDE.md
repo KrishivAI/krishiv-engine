@@ -62,6 +62,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/analysis_stage.rs` `AnalysisStage`
 - `src/access/intersection.rs` `IntersectionPolicy`
 - `src/metric_view.rs` `parse_metric_view_yaml`
+- `src/lerobot.rs` `format("lerobot")`: LeRobot datasets as tables, a plan rewrite after view expansion
 - `src/table_commands/metric_view.rs` `exec_create_metric_view`
 - `src/partition_keys.rs` the partition columns of `key=value` directories, for a `CREATE TABLE... LOCATION` without columns
 - `src/partitions.rs` partitioned and bucketed tables

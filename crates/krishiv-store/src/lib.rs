@@ -37,12 +37,17 @@
 mod credentials;
 pub mod egress;
 mod error;
+#[cfg(feature = "cloud")]
+mod hf;
+#[cfg(feature = "cloud")]
+mod hf_write;
 mod http_clients;
 mod id;
 mod policy;
 mod refreshing;
 mod scope;
 mod settings;
+mod staged;
 mod stores;
 
 /// Whether this build has the cloud store builders (the `cloud` feature). Another crate in the
@@ -65,6 +70,11 @@ pub use policy::StorePolicy;
 pub use refreshing::RefreshingStore;
 pub use scope::CacheScope;
 pub use settings::{SettingValue, StoreSettings};
+pub use staged::StagedStore;
+#[cfg(feature = "hdfs")]
+pub use stores::hdfs::{
+    HDFS_CONF_DIR, HDFS_KERBEROS_CACHE, HDFS_KERBEROS_KEYTAB, HDFS_KERBEROS_PRINCIPAL, HDFS_USER,
+};
 pub use stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_AUTH_TYPE, AZURE_ENDPOINT,
     AZURE_OAUTH_ACCESS_TOKEN, AZURE_OAUTH_CLIENT_ENDPOINT, AZURE_OAUTH_CLIENT_ID,
@@ -73,6 +83,5 @@ pub use stores::{
     AZURE_SAS_FIXED_TOKEN, AZURE_SAS_TOKEN_PROVIDER_TYPE, GCS_ENDPOINT, GCS_KEY, GCS_KEYFILE,
     GCS_STORAGE_ROOT_URL, HF_ENDPOINT, HF_TOKEN, ObjectScheme, OpenedStore, ParsedUrl,
     S3_ACCESS_KEY, S3_ENDPOINT, S3_ENDPOINT_REGION, S3_PATH_STYLE_ACCESS, S3_REGION, S3_SECRET_KEY,
-    S3_SESSION_TOKEN, StoreRegistry, check_hf_file_path, is_server_scoped_option, is_store_option,
-    parse_object_url,
+    S3_SESSION_TOKEN, StoreRegistry, is_server_scoped_option, is_store_option, parse_object_url,
 };
