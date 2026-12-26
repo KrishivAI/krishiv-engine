@@ -34,7 +34,8 @@
 //! - **Refusals**, each before any commit: CHECK/generated/identity metadata and their features
 //!   (`DELTA_UNSUPPORTED_FEATURES_FOR_WRITE`, §3.3); a feature Krishiv's writer does not honour
 //!   (the same class); `variant` columns (the same class); enabling In-Commit Timestamps on an
-//!   existing table (`KRISHIV_UNSUPPORTED_FEATURE`); a replace with files changing
+//!   existing table (`KRISHIV_UNSUPPORTED_FEATURE`), except where [`OnIct::Enable`] allows it; a
+//!   replace with files changing
 //!   partitioning, the mapping mode or a partition column's physical name or type
 //!   (`UNSUPPORTED_FEATURE.TABLE_OPERATION`); widening a partition column inside a write
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`); a column mapping mode change other than none to name
@@ -47,8 +48,9 @@
 //! version.**
 //!
 //! # Known differences
-//! - Enabling In-Commit Timestamps on an existing table is refused (delta-spark allows it); see
-//!   the design note's 0.5 item.
+//! - Enabling In-Commit Timestamps on an existing table is refused on the kernel's commit path.
+//!   Krishiv's own path allows it on a writer 7 table; delta-spark also upgrades writer 2 to 6
+//!   tables for it, which Krishiv refuses (design note `0.4-delta-own-commit` §2).
 //! - A column mapping mode change other than none to name on an existing table is refused as
 //!   `KRISHIV_UNSUPPORTED_FEATURE`; delta-spark refuses it as
 //!   `DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE`, which is not in the registry yet.
@@ -240,6 +242,9 @@ pub(crate) struct Injected {
     pub(crate) changes_metadata: bool,
     /// The commit changes the protocol (conflict checker input, §3.4).
     pub(crate) changes_protocol: bool,
+    /// The commit turns In-Commit Timestamps on ([`OnIct::Enable`]): the caller writes the
+    /// enablement's version and time into `metadata`.
+    pub(crate) enables_ict: bool,
 }
 
 impl Injected {
@@ -379,7 +384,7 @@ fn has_type(schema: &StructType, pred: &dyn Fn(&DataType) -> bool) -> bool {
 
 /// The refusals a metaData carries: CHECK constraints, generated and identity columns (§3.3)
 /// and `variant` columns, which Krishiv's writer does not write.
-fn refused_features(
+pub(in crate::commit) fn refused_features(
     configuration: &HashMap<String, String>,
     schema: &StructType,
 ) -> BTreeSet<&'static str> {
@@ -421,6 +426,17 @@ fn has_files(staged: &StagedCommit) -> bool {
         || !staged.dv_descriptors.is_empty()
 }
 
+/// What a commit path does with a metaData that turns In-Commit Timestamps on for an existing
+/// table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnIct {
+    /// The path cannot write the enablement: [`ict_refused`].
+    Refuse,
+    /// The path writes the enablement's version and time ([`Injected::enables_ict`]). Allowed for
+    /// an evolved metaData without data files on a writer 7 table, else [`ict_refused`].
+    Enable,
+}
+
 /// Checks `staged.actions` against `snapshot`, the snapshot its statement read, and builds what
 /// the committer writes. Runs before any attempt, so a refusal leaves no commit.
 ///
@@ -430,6 +446,7 @@ fn has_files(staged: &StagedCommit) -> bool {
 pub(crate) fn prepare(
     snapshot: &Snapshot,
     staged: &StagedCommit,
+    on_ict: OnIct,
 ) -> Result<Injected, KrishivError> {
     let actions = &staged.actions;
     let table = staged.table.as_str();
@@ -471,6 +488,15 @@ pub(crate) fn prepare(
     };
     let effective = new_protocol.as_ref().unwrap_or(&read_protocol);
 
+    let enables_ict = actions.metadata.as_ref().is_some_and(|change| {
+        !is_true(read_metadata.configuration(), ICT_KEY)
+            && is_true(change.metadata().configuration(), ICT_KEY)
+    });
+    // A legacy protocol is not upgraded for them (design note `0.4-delta-own-commit` §2).
+    let may_enable_ict = on_ict == OnIct::Enable
+        && matches!(actions.metadata, Some(MetadataChange::Evolve(_)))
+        && !files
+        && read_protocol.writer >= 7;
     let metadata = match &actions.metadata {
         None => None,
         Some(change) => Some(check_metadata(
@@ -479,6 +505,7 @@ pub(crate) fn prepare(
             effective,
             change,
             files,
+            enables_ict && !may_enable_ict,
         )?),
     };
 
@@ -525,6 +552,7 @@ pub(crate) fn prepare(
         changes_metadata: metadata.is_some() || !actions.schema_ops.is_empty(),
         metadata,
         cdc,
+        enables_ict,
     })
 }
 
@@ -535,6 +563,7 @@ fn check_metadata(
     protocol: &Protocol,
     change: &MetadataChange,
     files: bool,
+    refuse_ict: bool,
 ) -> Result<Value, KrishivError> {
     let new = change.metadata();
     let replace = matches!(change, MetadataChange::Replace(_));
@@ -555,8 +584,7 @@ fn check_metadata(
             &refused.into_iter().collect::<Vec<_>>(),
         ));
     }
-    // Enabling In-Commit Timestamps on an existing table, by any route.
-    if !is_true(read_config, ICT_KEY) && is_true(new_config, ICT_KEY) {
+    if refuse_ict {
         return Err(ict_refused());
     }
     if !replace && new.id() != read.id() {

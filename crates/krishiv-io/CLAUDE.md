@@ -28,6 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `runtime_filter/`: `RuntimeFilter`, `ScanFilter`, `KeyFilter` and `KeyFilterBuilder`, `KeyFilterOptions::side`, `merge.rs` `KeyFilter::merge`
 - `write.rs` FileWriter
 - `commit.rs` `SaveMode` + `DirectoryWrite`
+- `spark_sink_log.rs` readers of Spark's `_spark_metadata` sink log
 - `io/` IoScheduler, IoContext, coalescing, metadata cache, the cloud stores, multipart `Upload`, `block_cache.rs` `CachingStore`
 - `decode.rs` the sans-IO decoder
 - `write.rs` the encoder: `ArrowWriter` over a drained buffer, Spark codec names and file suffixes

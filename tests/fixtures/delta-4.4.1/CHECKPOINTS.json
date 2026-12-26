@@ -1,0 +1,4817 @@
+{
+ "checksum": [
+  {
+   "crc": {
+    "allFiles": [],
+    "domainMetadata": [],
+    "fileSizeHistogram": {
+     "fileCounts": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "sortedBinBoundaries": [
+      0,
+      8192,
+      16384,
+      32768,
+      65536,
+      131072,
+      262144,
+      524288,
+      1048576,
+      2097152,
+      4194304,
+      8388608,
+      12582912,
+      16777216,
+      20971520,
+      25165824,
+      29360128,
+      33554432,
+      37748736,
+      41943040,
+      50331648,
+      58720256,
+      67108864,
+      75497472,
+      83886080,
+      92274688,
+      100663296,
+      109051904,
+      117440512,
+      125829120,
+      130023424,
+      134217728,
+      138412032,
+      142606336,
+      146800640,
+      150994944,
+      167772160,
+      184549376,
+      201326592,
+      218103808,
+      234881024,
+      251658240,
+      268435456,
+      285212672,
+      301989888,
+      318767104,
+      335544320,
+      352321536,
+      369098752,
+      385875968,
+      402653184,
+      419430400,
+      436207616,
+      452984832,
+      469762048,
+      486539264,
+      503316480,
+      520093696,
+      536870912,
+      553648128,
+      570425344,
+      587202560,
+      603979776,
+      671088640,
+      738197504,
+      805306368,
+      872415232,
+      939524096,
+      1006632960,
+      1073741824,
+      1140850688,
+      1207959552,
+      1275068416,
+      1342177280,
+      1409286144,
+      1476395008,
+      1610612736,
+      1744830464,
+      1879048192,
+      2013265920,
+      2147483648,
+      2415919104,
+      2684354560,
+      2952790016,
+      3221225472,
+      3489660928,
+      3758096384,
+      4026531840,
+      4294967296,
+      8589934592,
+      17179869184,
+      34359738368,
+      68719476736,
+      137438953472,
+      274877906944
+     ],
+     "totalBytes": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    },
+    "metadata": {
+     "configuration": {},
+     "createdTime": "<createdTime>",
+     "format": {
+      "options": {},
+      "provider": "parquet"
+     },
+     "id": "00000000-0000-0000-0000-000000000001",
+     "partitionColumns": [
+      "p"
+     ],
+     "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+    },
+    "numFiles": 0,
+    "numMetadata": 1,
+    "numProtocol": 1,
+    "protocol": {
+     "minReaderVersion": 1,
+     "minWriterVersion": 2
+    },
+    "setTransactions": [],
+    "tableSizeBytes": 0,
+    "txnId": "<txnId>"
+   },
+   "sql": "CREATE TABLE delta.`<path>` (id BIGINT, p STRING) USING delta PARTITIONED BY (p)"
+  },
+  {
+   "crc": {
+    "allFiles": [
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "a"
+      },
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000002.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
+     },
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "b"
+      },
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+     }
+    ],
+    "domainMetadata": [],
+    "fileSizeHistogram": {
+     "fileCounts": [
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "sortedBinBoundaries": [
+      0,
+      8192,
+      16384,
+      32768,
+      65536,
+      131072,
+      262144,
+      524288,
+      1048576,
+      2097152,
+      4194304,
+      8388608,
+      12582912,
+      16777216,
+      20971520,
+      25165824,
+      29360128,
+      33554432,
+      37748736,
+      41943040,
+      50331648,
+      58720256,
+      67108864,
+      75497472,
+      83886080,
+      92274688,
+      100663296,
+      109051904,
+      117440512,
+      125829120,
+      130023424,
+      134217728,
+      138412032,
+      142606336,
+      146800640,
+      150994944,
+      167772160,
+      184549376,
+      201326592,
+      218103808,
+      234881024,
+      251658240,
+      268435456,
+      285212672,
+      301989888,
+      318767104,
+      335544320,
+      352321536,
+      369098752,
+      385875968,
+      402653184,
+      419430400,
+      436207616,
+      452984832,
+      469762048,
+      486539264,
+      503316480,
+      520093696,
+      536870912,
+      553648128,
+      570425344,
+      587202560,
+      603979776,
+      671088640,
+      738197504,
+      805306368,
+      872415232,
+      939524096,
+      1006632960,
+      1073741824,
+      1140850688,
+      1207959552,
+      1275068416,
+      1342177280,
+      1409286144,
+      1476395008,
+      1610612736,
+      1744830464,
+      1879048192,
+      2013265920,
+      2147483648,
+      2415919104,
+      2684354560,
+      2952790016,
+      3221225472,
+      3489660928,
+      3758096384,
+      4026531840,
+      4294967296,
+      8589934592,
+      17179869184,
+      34359738368,
+      68719476736,
+      137438953472,
+      274877906944
+     ],
+     "totalBytes": [
+      1382,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    },
+    "metadata": {
+     "configuration": {},
+     "createdTime": "<createdTime>",
+     "format": {
+      "options": {},
+      "provider": "parquet"
+     },
+     "id": "00000000-0000-0000-0000-000000000001",
+     "partitionColumns": [
+      "p"
+     ],
+     "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+    },
+    "numFiles": 2,
+    "numMetadata": 1,
+    "numProtocol": 1,
+    "protocol": {
+     "minReaderVersion": 1,
+     "minWriterVersion": 2
+    },
+    "setTransactions": [],
+    "tableSizeBytes": 1382,
+    "txnId": "<txnId>"
+   },
+   "sql": "INSERT INTO delta.`<path>` VALUES (1, 'a'), (2, 'b')"
+  },
+  {
+   "crc": {
+    "allFiles": [
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "a"
+      },
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000002.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
+     },
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "a"
+      },
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000004.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+     },
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "b"
+      },
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+     }
+    ],
+    "domainMetadata": [],
+    "fileSizeHistogram": {
+     "fileCounts": [
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "sortedBinBoundaries": [
+      0,
+      8192,
+      16384,
+      32768,
+      65536,
+      131072,
+      262144,
+      524288,
+      1048576,
+      2097152,
+      4194304,
+      8388608,
+      12582912,
+      16777216,
+      20971520,
+      25165824,
+      29360128,
+      33554432,
+      37748736,
+      41943040,
+      50331648,
+      58720256,
+      67108864,
+      75497472,
+      83886080,
+      92274688,
+      100663296,
+      109051904,
+      117440512,
+      125829120,
+      130023424,
+      134217728,
+      138412032,
+      142606336,
+      146800640,
+      150994944,
+      167772160,
+      184549376,
+      201326592,
+      218103808,
+      234881024,
+      251658240,
+      268435456,
+      285212672,
+      301989888,
+      318767104,
+      335544320,
+      352321536,
+      369098752,
+      385875968,
+      402653184,
+      419430400,
+      436207616,
+      452984832,
+      469762048,
+      486539264,
+      503316480,
+      520093696,
+      536870912,
+      553648128,
+      570425344,
+      587202560,
+      603979776,
+      671088640,
+      738197504,
+      805306368,
+      872415232,
+      939524096,
+      1006632960,
+      1073741824,
+      1140850688,
+      1207959552,
+      1275068416,
+      1342177280,
+      1409286144,
+      1476395008,
+      1610612736,
+      1744830464,
+      1879048192,
+      2013265920,
+      2147483648,
+      2415919104,
+      2684354560,
+      2952790016,
+      3221225472,
+      3489660928,
+      3758096384,
+      4026531840,
+      4294967296,
+      8589934592,
+      17179869184,
+      34359738368,
+      68719476736,
+      137438953472,
+      274877906944
+     ],
+     "totalBytes": [
+      2073,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    },
+    "metadata": {
+     "configuration": {},
+     "createdTime": "<createdTime>",
+     "format": {
+      "options": {},
+      "provider": "parquet"
+     },
+     "id": "00000000-0000-0000-0000-000000000001",
+     "partitionColumns": [
+      "p"
+     ],
+     "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+    },
+    "numFiles": 3,
+    "numMetadata": 1,
+    "numProtocol": 1,
+    "protocol": {
+     "minReaderVersion": 1,
+     "minWriterVersion": 2
+    },
+    "setTransactions": [],
+    "tableSizeBytes": 2073,
+    "txnId": "<txnId>"
+   },
+   "sql": "INSERT INTO delta.`<path>` VALUES (3, 'a')"
+  },
+  {
+   "crc": {
+    "allFiles": [
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "a"
+      },
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000004.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+     },
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "b"
+      },
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+     }
+    ],
+    "domainMetadata": [],
+    "fileSizeHistogram": {
+     "fileCounts": [
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "sortedBinBoundaries": [
+      0,
+      8192,
+      16384,
+      32768,
+      65536,
+      131072,
+      262144,
+      524288,
+      1048576,
+      2097152,
+      4194304,
+      8388608,
+      12582912,
+      16777216,
+      20971520,
+      25165824,
+      29360128,
+      33554432,
+      37748736,
+      41943040,
+      50331648,
+      58720256,
+      67108864,
+      75497472,
+      83886080,
+      92274688,
+      100663296,
+      109051904,
+      117440512,
+      125829120,
+      130023424,
+      134217728,
+      138412032,
+      142606336,
+      146800640,
+      150994944,
+      167772160,
+      184549376,
+      201326592,
+      218103808,
+      234881024,
+      251658240,
+      268435456,
+      285212672,
+      301989888,
+      318767104,
+      335544320,
+      352321536,
+      369098752,
+      385875968,
+      402653184,
+      419430400,
+      436207616,
+      452984832,
+      469762048,
+      486539264,
+      503316480,
+      520093696,
+      536870912,
+      553648128,
+      570425344,
+      587202560,
+      603979776,
+      671088640,
+      738197504,
+      805306368,
+      872415232,
+      939524096,
+      1006632960,
+      1073741824,
+      1140850688,
+      1207959552,
+      1275068416,
+      1342177280,
+      1409286144,
+      1476395008,
+      1610612736,
+      1744830464,
+      1879048192,
+      2013265920,
+      2147483648,
+      2415919104,
+      2684354560,
+      2952790016,
+      3221225472,
+      3489660928,
+      3758096384,
+      4026531840,
+      4294967296,
+      8589934592,
+      17179869184,
+      34359738368,
+      68719476736,
+      137438953472,
+      274877906944
+     ],
+     "totalBytes": [
+      1382,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    },
+    "metadata": {
+     "configuration": {},
+     "createdTime": "<createdTime>",
+     "format": {
+      "options": {},
+      "provider": "parquet"
+     },
+     "id": "00000000-0000-0000-0000-000000000001",
+     "partitionColumns": [
+      "p"
+     ],
+     "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+    },
+    "numFiles": 2,
+    "numMetadata": 1,
+    "numProtocol": 1,
+    "protocol": {
+     "minReaderVersion": 1,
+     "minWriterVersion": 2
+    },
+    "setTransactions": [],
+    "tableSizeBytes": 1382,
+    "txnId": "<txnId>"
+   },
+   "sql": "DELETE FROM delta.`<path>` WHERE id = 1"
+  },
+  {
+   "crc": {
+    "allFiles": [
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "a"
+      },
+      "path": "p=a/part-00000-00000000-0000-0000-0000-000000000004.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+     },
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "b"
+      },
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+     }
+    ],
+    "domainMetadata": [],
+    "fileSizeHistogram": {
+     "fileCounts": [
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "sortedBinBoundaries": [
+      0,
+      8192,
+      16384,
+      32768,
+      65536,
+      131072,
+      262144,
+      524288,
+      1048576,
+      2097152,
+      4194304,
+      8388608,
+      12582912,
+      16777216,
+      20971520,
+      25165824,
+      29360128,
+      33554432,
+      37748736,
+      41943040,
+      50331648,
+      58720256,
+      67108864,
+      75497472,
+      83886080,
+      92274688,
+      100663296,
+      109051904,
+      117440512,
+      125829120,
+      130023424,
+      134217728,
+      138412032,
+      142606336,
+      146800640,
+      150994944,
+      167772160,
+      184549376,
+      201326592,
+      218103808,
+      234881024,
+      251658240,
+      268435456,
+      285212672,
+      301989888,
+      318767104,
+      335544320,
+      352321536,
+      369098752,
+      385875968,
+      402653184,
+      419430400,
+      436207616,
+      452984832,
+      469762048,
+      486539264,
+      503316480,
+      520093696,
+      536870912,
+      553648128,
+      570425344,
+      587202560,
+      603979776,
+      671088640,
+      738197504,
+      805306368,
+      872415232,
+      939524096,
+      1006632960,
+      1073741824,
+      1140850688,
+      1207959552,
+      1275068416,
+      1342177280,
+      1409286144,
+      1476395008,
+      1610612736,
+      1744830464,
+      1879048192,
+      2013265920,
+      2147483648,
+      2415919104,
+      2684354560,
+      2952790016,
+      3221225472,
+      3489660928,
+      3758096384,
+      4026531840,
+      4294967296,
+      8589934592,
+      17179869184,
+      34359738368,
+      68719476736,
+      137438953472,
+      274877906944
+     ],
+     "totalBytes": [
+      1382,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    },
+    "metadata": {
+     "configuration": {
+      "delta.enableDeletionVectors": "true"
+     },
+     "createdTime": "<createdTime>",
+     "format": {
+      "options": {},
+      "provider": "parquet"
+     },
+     "id": "00000000-0000-0000-0000-000000000001",
+     "partitionColumns": [
+      "p"
+     ],
+     "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+    },
+    "numFiles": 2,
+    "numMetadata": 1,
+    "numProtocol": 1,
+    "protocol": {
+     "minReaderVersion": 3,
+     "minWriterVersion": 7,
+     "readerFeatures": [
+      "deletionVectors"
+     ],
+     "writerFeatures": [
+      "deletionVectors",
+      "invariants",
+      "appendOnly"
+     ]
+    },
+    "setTransactions": [],
+    "tableSizeBytes": 1382,
+    "txnId": "<txnId>"
+   },
+   "sql": "ALTER TABLE delta.`<path>` SET TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')"
+  },
+  {
+   "crc": {
+    "allFiles": [
+     {
+      "dataChange": false,
+      "modificationTime": "<modificationTime>",
+      "partitionValues": {
+       "p": "b"
+      },
+      "path": "p=b/part-00000-00000000-0000-0000-0000-000000000003.c000.snappy.parquet",
+      "size": 691,
+      "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+     }
+    ],
+    "deletedRecordCountsHistogramOpt": {
+     "deletedRecordCounts": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    },
+    "domainMetadata": [],
+    "fileSizeHistogram": {
+     "fileCounts": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "sortedBinBoundaries": [
+      0,
+      8192,
+      16384,
+      32768,
+      65536,
+      131072,
+      262144,
+      524288,
+      1048576,
+      2097152,
+      4194304,
+      8388608,
+      12582912,
+      16777216,
+      20971520,
+      25165824,
+      29360128,
+      33554432,
+      37748736,
+      41943040,
+      50331648,
+      58720256,
+      67108864,
+      75497472,
+      83886080,
+      92274688,
+      100663296,
+      109051904,
+      117440512,
+      125829120,
+      130023424,
+      134217728,
+      138412032,
+      142606336,
+      146800640,
+      150994944,
+      167772160,
+      184549376,
+      201326592,
+      218103808,
+      234881024,
+      251658240,
+      268435456,
+      285212672,
+      301989888,
+      318767104,
+      335544320,
+      352321536,
+      369098752,
+      385875968,
+      402653184,
+      419430400,
+      436207616,
+      452984832,
+      469762048,
+      486539264,
+      503316480,
+      520093696,
+      536870912,
+      553648128,
+      570425344,
+      587202560,
+      603979776,
+      671088640,
+      738197504,
+      805306368,
+      872415232,
+      939524096,
+      1006632960,
+      1073741824,
+      1140850688,
+      1207959552,
+      1275068416,
+      1342177280,
+      1409286144,
+      1476395008,
+      1610612736,
+      1744830464,
+      1879048192,
+      2013265920,
+      2147483648,
+      2415919104,
+      2684354560,
+      2952790016,
+      3221225472,
+      3489660928,
+      3758096384,
+      4026531840,
+      4294967296,
+      8589934592,
+      17179869184,
+      34359738368,
+      68719476736,
+      137438953472,
+      274877906944
+     ],
+     "totalBytes": [
+      691,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ]
+    },
+    "metadata": {
+     "configuration": {
+      "delta.enableDeletionVectors": "true"
+     },
+     "createdTime": "<createdTime>",
+     "format": {
+      "options": {},
+      "provider": "parquet"
+     },
+     "id": "00000000-0000-0000-0000-000000000001",
+     "partitionColumns": [
+      "p"
+     ],
+     "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+    },
+    "numDeletedRecordsOpt": 0,
+    "numDeletionVectorsOpt": 0,
+    "numFiles": 1,
+    "numMetadata": 1,
+    "numProtocol": 1,
+    "protocol": {
+     "minReaderVersion": 3,
+     "minWriterVersion": 7,
+     "readerFeatures": [
+      "deletionVectors"
+     ],
+     "writerFeatures": [
+      "deletionVectors",
+      "invariants",
+      "appendOnly"
+     ]
+    },
+    "setTransactions": [],
+    "tableSizeBytes": 691,
+    "txnId": "<txnId>"
+   },
+   "sql": "DELETE FROM delta.`<path>` WHERE id = 3"
+  }
+ ],
+ "delta_spark": "4.4.1",
+ "format_version": 1,
+ "generator": "tests/scripts/gen_delta_checkpoint_goldens.py",
+ "isolation": [
+  {
+   "level": null,
+   "steps": [
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "CREATE TABLE"
+      }
+     ],
+     "error": null,
+     "sql": "CREATE TABLE delta.`<path>` (id BIGINT, v STRING) USING delta"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` VALUES (1, 'a'), (2, 'b')"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` VALUES (3, 'c')"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` SELECT id + 10, v FROM delta.`<path>` WHERE id = 1"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "UPDATE"
+      }
+     ],
+     "error": null,
+     "sql": "UPDATE delta.`<path>` SET v = 'u' WHERE id = 1"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "DELETE"
+      }
+     ],
+     "error": null,
+     "sql": "DELETE FROM delta.`<path>` WHERE id = 2"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "MERGE"
+      }
+     ],
+     "error": null,
+     "sql": "MERGE INTO delta.`<path>` d USING (SELECT 3L AS id) s ON d.id = s.id WHEN MATCHED THEN DELETE"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT OVERWRITE delta.`<path>` VALUES (4, 'd')"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` VALUES (5, 'e')"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "SnapshotIsolation",
+       "operation": "OPTIMIZE"
+      }
+     ],
+     "error": null,
+     "sql": "OPTIMIZE delta.`<path>`"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "SET TBLPROPERTIES"
+      }
+     ],
+     "error": null,
+     "sql": "ALTER TABLE delta.`<path>` SET TBLPROPERTIES ('k' = 'v')"
+    }
+   ]
+  },
+  {
+   "level": "Serializable",
+   "steps": [
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "CREATE TABLE"
+      }
+     ],
+     "error": null,
+     "sql": "CREATE TABLE delta.`<path>` (id BIGINT, v STRING) USING delta TBLPROPERTIES ('delta.isolationLevel' = 'Serializable')"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` VALUES (1, 'a'), (2, 'b')"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` VALUES (3, 'c')"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` SELECT id + 10, v FROM delta.`<path>` WHERE id = 1"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "UPDATE"
+      }
+     ],
+     "error": null,
+     "sql": "UPDATE delta.`<path>` SET v = 'u' WHERE id = 1"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "DELETE"
+      }
+     ],
+     "error": null,
+     "sql": "DELETE FROM delta.`<path>` WHERE id = 2"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "MERGE"
+      }
+     ],
+     "error": null,
+     "sql": "MERGE INTO delta.`<path>` d USING (SELECT 3L AS id) s ON d.id = s.id WHEN MATCHED THEN DELETE"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT OVERWRITE delta.`<path>` VALUES (4, 'd')"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "WRITE"
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` VALUES (5, 'e')"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": false,
+       "isolationLevel": "SnapshotIsolation",
+       "operation": "OPTIMIZE"
+      }
+     ],
+     "error": null,
+     "sql": "OPTIMIZE delta.`<path>`"
+    },
+    {
+     "commits": [
+      {
+       "isBlindAppend": true,
+       "isolationLevel": "Serializable",
+       "operation": "SET TBLPROPERTIES"
+      }
+     ],
+     "error": null,
+     "sql": "ALTER TABLE delta.`<path>` SET TBLPROPERTIES ('k' = 'v')"
+    }
+   ]
+  },
+  {
+   "level": "WriteSerializable",
+   "steps": [
+    {
+     "commits": [],
+     "error": {
+      "condition": null,
+      "message": "requirement failed: delta.isolationLevel must be Serializable",
+      "parameters": {},
+      "sqlstate": null
+     },
+     "sql": "CREATE TABLE delta.`<path>` (id BIGINT, v STRING) USING delta TBLPROPERTIES ('delta.isolationLevel' = 'WriteSerializable')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03;",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT INTO delta.`<path>` VALUES (1, 'a'), (2, 'b')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03;",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT INTO delta.`<path>` VALUES (3, 'c')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT INTO delta.`<path>` SELECT id + 10, v FROM delta.`<path>` WHERE id = 1"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "UPDATE delta.`<path>` SET v = 'u' WHERE id = 1"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "DELETE FROM delta.`<path>` WHERE id = 2"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "MERGE INTO delta.`<path>` d USING (SELECT 3L AS id) s ON d.id = s.id WHEN MATCHED THEN DELETE"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03;",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT OVERWRITE delta.`<path>` VALUES (4, 'd')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03;",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT INTO delta.`<path>` VALUES (5, 'e')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "DELTA_MISSING_DELTA_TABLE",
+      "message": "[DELTA_MISSING_DELTA_TABLE] `<path>` is not a Delta table.",
+      "parameters": {
+       "tableName": "`<path>`"
+      },
+      "sqlstate": "42P01"
+     },
+     "sql": "OPTIMIZE delta.`<path>`"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "DELTA_MISSING_DELTA_TABLE",
+      "message": "[DELTA_MISSING_DELTA_TABLE] `<path>` is not a Delta table.",
+      "parameters": {
+       "tableName": "`<path>`"
+      },
+      "sqlstate": "42P01"
+     },
+     "sql": "ALTER TABLE delta.`<path>` SET TBLPROPERTIES ('k' = 'v')"
+    }
+   ]
+  },
+  {
+   "level": "SnapshotIsolation",
+   "steps": [
+    {
+     "commits": [],
+     "error": {
+      "condition": null,
+      "message": "requirement failed: delta.isolationLevel must be Serializable",
+      "parameters": {},
+      "sqlstate": null
+     },
+     "sql": "CREATE TABLE delta.`<path>` (id BIGINT, v STRING) USING delta TBLPROPERTIES ('delta.isolationLevel' = 'SnapshotIsolation')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03;",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT INTO delta.`<path>` VALUES (1, 'a'), (2, 'b')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03;",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT INTO delta.`<path>` VALUES (3, 'c')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT INTO delta.`<path>` SELECT id + 10, v FROM delta.`<path>` WHERE id = 1"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "UPDATE delta.`<path>` SET v = 'u' WHERE id = 1"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "DELETE FROM delta.`<path>` WHERE id = 2"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "MERGE INTO delta.`<path>` d USING (SELECT 3L AS id) s ON d.id = s.id WHEN MATCHED THEN DELETE"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03;",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT OVERWRITE delta.`<path>` VALUES (4, 'd')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "PATH_NOT_FOUND",
+      "message": "[PATH_NOT_FOUND] Path does not exist: <path>. SQLSTATE: 42K03;",
+      "parameters": {
+       "path": "<path>"
+      },
+      "sqlstate": "42K03"
+     },
+     "sql": "INSERT INTO delta.`<path>` VALUES (5, 'e')"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "DELTA_MISSING_DELTA_TABLE",
+      "message": "[DELTA_MISSING_DELTA_TABLE] `<path>` is not a Delta table.",
+      "parameters": {
+       "tableName": "`<path>`"
+      },
+      "sqlstate": "42P01"
+     },
+     "sql": "OPTIMIZE delta.`<path>`"
+    },
+    {
+     "commits": [],
+     "error": {
+      "condition": "DELTA_MISSING_DELTA_TABLE",
+      "message": "[DELTA_MISSING_DELTA_TABLE] `<path>` is not a Delta table.",
+      "parameters": {
+       "tableName": "`<path>`"
+      },
+      "sqlstate": "42P01"
+     },
+     "sql": "ALTER TABLE delta.`<path>` SET TBLPROPERTIES ('k' = 'v')"
+    }
+   ]
+  }
+ ],
+ "spark": "4.2.0",
+ "v2": {
+  "json": {
+   "last_checkpoint": {
+    "checksum": "<checksum>",
+    "numOfAddFiles": 2,
+    "size": 7,
+    "sizeInBytes": "<sizeInBytes>",
+    "v2Checkpoint": {
+     "modificationTime": "<modificationTime>",
+     "nonFileActions": [
+      {
+       "protocol": {
+        "minReaderVersion": 3,
+        "minWriterVersion": 7,
+        "readerFeatures": [
+         "v2Checkpoint"
+        ],
+        "writerFeatures": [
+         "v2Checkpoint",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      },
+      {
+       "metaData": {
+        "configuration": {
+         "delta.checkpointInterval": "3",
+         "delta.checkpointPolicy": "v2"
+        },
+        "createdTime": "<createdTime>",
+        "format": {
+         "options": {},
+         "provider": "parquet"
+        },
+        "id": "00000000-0000-0000-0000-000000000005",
+        "partitionColumns": [
+         "p"
+        ],
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+       }
+      },
+      {
+       "checkpointMetadata": {
+        "tags": {
+         "numOfAddFiles": "2",
+         "sidecarFileSchema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"add\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"modificationTime\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"tags\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"clusteringProvider\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"stats\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"stats_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"numRecords\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"minValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"maxValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"nullCount\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"remove\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionTimestamp\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extendedFileMetadata\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+         "sidecarNumActions": "3",
+         "sidecarSizeInBytes": "<sidecarSizeInBytes>"
+        },
+        "version": 3
+       }
+      }
+     ],
+     "path": "00000000000000000003.checkpoint.00000000-0000-0000-0000-000000000006.json",
+     "sidecarFiles": [
+      {
+       "modificationTime": "<modificationTime>",
+       "path": "00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000007.parquet",
+       "sizeInBytes": "<sizeInBytes>"
+      }
+     ],
+     "sizeInBytes": "<sizeInBytes>"
+    },
+    "version": 3
+   },
+   "log": [
+    "00000000000000000000.crc",
+    "00000000000000000000.json",
+    "00000000000000000001.crc",
+    "00000000000000000001.json",
+    "00000000000000000002.crc",
+    "00000000000000000002.json",
+    "00000000000000000003.checkpoint.00000000-0000-0000-0000-000000000006.json",
+    "00000000000000000003.crc",
+    "00000000000000000003.json",
+    "_last_checkpoint",
+    "_sidecars/00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000007.parquet"
+   ],
+   "sidecars": [
+    {
+     "rows": [
+      {
+       "add": {
+        "dataChange": false,
+        "modificationTime": "<modificationTime>",
+        "partitionValues": {
+         "p": "a"
+        },
+        "partitionValues_parsed": {
+         "p": "a"
+        },
+        "path": "p=a/part-00000-00000000-0000-0000-0000-000000000008.c000.snappy.parquet",
+        "size": 691,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}",
+        "stats_parsed": {
+         "maxValues": {
+          "id": 3
+         },
+         "minValues": {
+          "id": 3
+         },
+         "nullCount": {
+          "id": 0
+         },
+         "numRecords": 1
+        }
+       }
+      },
+      {
+       "add": {
+        "dataChange": false,
+        "modificationTime": "<modificationTime>",
+        "partitionValues": {
+         "p": "b"
+        },
+        "partitionValues_parsed": {
+         "p": "b"
+        },
+        "path": "p=b/part-00000-00000000-0000-0000-0000-000000000009.c000.snappy.parquet",
+        "size": 691,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}",
+        "stats_parsed": {
+         "maxValues": {
+          "id": 2
+         },
+         "minValues": {
+          "id": 2
+         },
+         "nullCount": {
+          "id": 0
+         },
+         "numRecords": 1
+        }
+       }
+      },
+      {
+       "remove": {
+        "dataChange": false,
+        "deletionTimestamp": "<deletionTimestamp>",
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "a"
+        },
+        "path": "p=a/part-00000-00000000-0000-0000-0000-000000000010.c000.snappy.parquet",
+        "size": 691
+       }
+      }
+     ],
+     "schema": {
+      "fields": [
+       {
+        "metadata": {},
+        "name": "add",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "path",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "partitionValues",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "size",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "modificationTime",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "dataChange",
+           "nullable": true,
+           "type": "boolean"
+          },
+          {
+           "metadata": {},
+           "name": "tags",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "deletionVector",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "storageType",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "pathOrInlineDv",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "offset",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "sizeInBytes",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "cardinality",
+              "nullable": true,
+              "type": "long"
+             },
+             {
+              "metadata": {},
+              "name": "maxRowIndex",
+              "nullable": true,
+              "type": "long"
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "baseRowId",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "defaultRowCommitVersion",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "clusteringProvider",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "stats",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "partitionValues_parsed",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "p",
+              "nullable": true,
+              "type": "string"
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "stats_parsed",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "numRecords",
+              "nullable": true,
+              "type": "long"
+             },
+             {
+              "metadata": {},
+              "name": "minValues",
+              "nullable": true,
+              "type": {
+               "fields": [
+                {
+                 "metadata": {},
+                 "name": "id",
+                 "nullable": true,
+                 "type": "long"
+                }
+               ],
+               "type": "struct"
+              }
+             },
+             {
+              "metadata": {},
+              "name": "maxValues",
+              "nullable": true,
+              "type": {
+               "fields": [
+                {
+                 "metadata": {},
+                 "name": "id",
+                 "nullable": true,
+                 "type": "long"
+                }
+               ],
+               "type": "struct"
+              }
+             },
+             {
+              "metadata": {},
+              "name": "nullCount",
+              "nullable": true,
+              "type": {
+               "fields": [
+                {
+                 "metadata": {},
+                 "name": "id",
+                 "nullable": true,
+                 "type": "long"
+                }
+               ],
+               "type": "struct"
+              }
+             }
+            ],
+            "type": "struct"
+           }
+          }
+         ],
+         "type": "struct"
+        }
+       },
+       {
+        "metadata": {},
+        "name": "remove",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "path",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "deletionTimestamp",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "dataChange",
+           "nullable": true,
+           "type": "boolean"
+          },
+          {
+           "metadata": {},
+           "name": "extendedFileMetadata",
+           "nullable": true,
+           "type": "boolean"
+          },
+          {
+           "metadata": {},
+           "name": "partitionValues",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "size",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "deletionVector",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "storageType",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "pathOrInlineDv",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "offset",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "sizeInBytes",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "cardinality",
+              "nullable": true,
+              "type": "long"
+             },
+             {
+              "metadata": {},
+              "name": "maxRowIndex",
+              "nullable": true,
+              "type": "long"
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "baseRowId",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "defaultRowCommitVersion",
+           "nullable": true,
+           "type": "long"
+          }
+         ],
+         "type": "struct"
+        }
+       }
+      ],
+      "type": "struct"
+     }
+    }
+   ],
+   "top_level": [
+    {
+     "actions": [
+      {
+       "checkpointMetadata": {
+        "tags": {
+         "numOfAddFiles": "2",
+         "sidecarFileSchema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"add\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"modificationTime\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"tags\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"clusteringProvider\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"stats\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"stats_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"numRecords\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"minValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"maxValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"nullCount\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"remove\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionTimestamp\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extendedFileMetadata\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+         "sidecarNumActions": "3",
+         "sidecarSizeInBytes": "<sidecarSizeInBytes>"
+        },
+        "version": 3
+       }
+      },
+      {
+       "metaData": {
+        "configuration": {
+         "delta.checkpointInterval": "3",
+         "delta.checkpointPolicy": "v2"
+        },
+        "createdTime": "<createdTime>",
+        "format": {
+         "options": {},
+         "provider": "parquet"
+        },
+        "id": "00000000-0000-0000-0000-000000000005",
+        "partitionColumns": [
+         "p"
+        ],
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 3,
+        "minWriterVersion": 7,
+        "readerFeatures": [
+         "v2Checkpoint"
+        ],
+        "writerFeatures": [
+         "v2Checkpoint",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      },
+      {
+       "sidecar": {
+        "modificationTime": "<modificationTime>",
+        "path": "00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000007.parquet",
+        "sizeInBytes": "<sizeInBytes>"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "parquet": {
+   "last_checkpoint": {
+    "checkpointSchema": {
+     "fields": [
+      {
+       "metadata": {},
+       "name": "txn",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "appId",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "version",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "lastUpdated",
+          "nullable": true,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "add",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "path",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "partitionValues",
+          "nullable": true,
+          "type": {
+           "keyType": "string",
+           "type": "map",
+           "valueContainsNull": true,
+           "valueType": "string"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "size",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "modificationTime",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "dataChange",
+          "nullable": true,
+          "type": "boolean"
+         },
+         {
+          "metadata": {},
+          "name": "stats",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "tags",
+          "nullable": true,
+          "type": {
+           "keyType": "string",
+           "type": "map",
+           "valueContainsNull": true,
+           "valueType": "string"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "deletionVector",
+          "nullable": true,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "storageType",
+             "nullable": true,
+             "type": "string"
+            },
+            {
+             "metadata": {},
+             "name": "pathOrInlineDv",
+             "nullable": true,
+             "type": "string"
+            },
+            {
+             "metadata": {},
+             "name": "offset",
+             "nullable": true,
+             "type": "integer"
+            },
+            {
+             "metadata": {},
+             "name": "sizeInBytes",
+             "nullable": true,
+             "type": "integer"
+            },
+            {
+             "metadata": {},
+             "name": "cardinality",
+             "nullable": true,
+             "type": "long"
+            },
+            {
+             "metadata": {},
+             "name": "maxRowIndex",
+             "nullable": true,
+             "type": "long"
+            }
+           ],
+           "type": "struct"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "baseRowId",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "defaultRowCommitVersion",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "clusteringProvider",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "backReference",
+          "nullable": true,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "manifest",
+             "nullable": true,
+             "type": "string"
+            },
+            {
+             "metadata": {},
+             "name": "pos",
+             "nullable": true,
+             "type": "long"
+            }
+           ],
+           "type": "struct"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "amtPassthrough",
+          "nullable": true,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "spec_id",
+             "nullable": true,
+             "type": "integer"
+            }
+           ],
+           "type": "struct"
+          }
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "remove",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "path",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "deletionTimestamp",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "dataChange",
+          "nullable": true,
+          "type": "boolean"
+         },
+         {
+          "metadata": {},
+          "name": "extendedFileMetadata",
+          "nullable": true,
+          "type": "boolean"
+         },
+         {
+          "metadata": {},
+          "name": "partitionValues",
+          "nullable": true,
+          "type": {
+           "keyType": "string",
+           "type": "map",
+           "valueContainsNull": true,
+           "valueType": "string"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "size",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "tags",
+          "nullable": true,
+          "type": {
+           "keyType": "string",
+           "type": "map",
+           "valueContainsNull": true,
+           "valueType": "string"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "deletionVector",
+          "nullable": true,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "storageType",
+             "nullable": true,
+             "type": "string"
+            },
+            {
+             "metadata": {},
+             "name": "pathOrInlineDv",
+             "nullable": true,
+             "type": "string"
+            },
+            {
+             "metadata": {},
+             "name": "offset",
+             "nullable": true,
+             "type": "integer"
+            },
+            {
+             "metadata": {},
+             "name": "sizeInBytes",
+             "nullable": true,
+             "type": "integer"
+            },
+            {
+             "metadata": {},
+             "name": "cardinality",
+             "nullable": true,
+             "type": "long"
+            },
+            {
+             "metadata": {},
+             "name": "maxRowIndex",
+             "nullable": true,
+             "type": "long"
+            }
+           ],
+           "type": "struct"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "baseRowId",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "defaultRowCommitVersion",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "stats",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "backReference",
+          "nullable": true,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "manifest",
+             "nullable": true,
+             "type": "string"
+            },
+            {
+             "metadata": {},
+             "name": "pos",
+             "nullable": true,
+             "type": "long"
+            }
+           ],
+           "type": "struct"
+          }
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "metaData",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "id",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "name",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "description",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "format",
+          "nullable": true,
+          "type": {
+           "fields": [
+            {
+             "metadata": {},
+             "name": "provider",
+             "nullable": true,
+             "type": "string"
+            },
+            {
+             "metadata": {},
+             "name": "options",
+             "nullable": true,
+             "type": {
+              "keyType": "string",
+              "type": "map",
+              "valueContainsNull": true,
+              "valueType": "string"
+             }
+            }
+           ],
+           "type": "struct"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "schemaString",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "partitionColumns",
+          "nullable": true,
+          "type": {
+           "containsNull": true,
+           "elementType": "string",
+           "type": "array"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "configuration",
+          "nullable": true,
+          "type": {
+           "keyType": "string",
+           "type": "map",
+           "valueContainsNull": true,
+           "valueType": "string"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "createdTime",
+          "nullable": true,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "protocol",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "minReaderVersion",
+          "nullable": true,
+          "type": "integer"
+         },
+         {
+          "metadata": {},
+          "name": "minWriterVersion",
+          "nullable": true,
+          "type": "integer"
+         },
+         {
+          "metadata": {},
+          "name": "readerFeatures",
+          "nullable": true,
+          "type": {
+           "containsNull": true,
+           "elementType": "string",
+           "type": "array"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "writerFeatures",
+          "nullable": true,
+          "type": {
+           "containsNull": true,
+           "elementType": "string",
+           "type": "array"
+          }
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "domainMetadata",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "domain",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "configuration",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "removed",
+          "nullable": true,
+          "type": "boolean"
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "checkpointMetadata",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "version",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "tags",
+          "nullable": true,
+          "type": {
+           "keyType": "string",
+           "type": "map",
+           "valueContainsNull": true,
+           "valueType": "string"
+          }
+         }
+        ],
+        "type": "struct"
+       }
+      },
+      {
+       "metadata": {},
+       "name": "sidecar",
+       "nullable": true,
+       "type": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "path",
+          "nullable": true,
+          "type": "string"
+         },
+         {
+          "metadata": {},
+          "name": "sizeInBytes",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "modificationTime",
+          "nullable": true,
+          "type": "long"
+         },
+         {
+          "metadata": {},
+          "name": "tags",
+          "nullable": true,
+          "type": {
+           "keyType": "string",
+           "type": "map",
+           "valueContainsNull": true,
+           "valueType": "string"
+          }
+         },
+         {
+          "metadata": {},
+          "name": "sidecarType",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       }
+      }
+     ],
+     "type": "struct"
+    },
+    "checksum": "<checksum>",
+    "numOfAddFiles": 2,
+    "size": 7,
+    "sizeInBytes": "<sizeInBytes>",
+    "v2Checkpoint": {
+     "modificationTime": "<modificationTime>",
+     "nonFileActions": [
+      {
+       "protocol": {
+        "minReaderVersion": 3,
+        "minWriterVersion": 7,
+        "readerFeatures": [
+         "v2Checkpoint"
+        ],
+        "writerFeatures": [
+         "v2Checkpoint",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      },
+      {
+       "metaData": {
+        "configuration": {
+         "delta.checkpointInterval": "3",
+         "delta.checkpointPolicy": "v2"
+        },
+        "createdTime": "<createdTime>",
+        "format": {
+         "options": {},
+         "provider": "parquet"
+        },
+        "id": "00000000-0000-0000-0000-000000000011",
+        "partitionColumns": [
+         "p"
+        ],
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+       }
+      },
+      {
+       "checkpointMetadata": {
+        "tags": {
+         "numOfAddFiles": "2",
+         "sidecarFileSchema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"add\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"modificationTime\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"tags\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"clusteringProvider\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"stats\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"stats_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"numRecords\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"minValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"maxValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"nullCount\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"remove\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionTimestamp\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extendedFileMetadata\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+         "sidecarNumActions": "3",
+         "sidecarSizeInBytes": "<sidecarSizeInBytes>"
+        },
+        "version": 3
+       }
+      }
+     ],
+     "path": "00000000000000000003.checkpoint.00000000-0000-0000-0000-000000000012.parquet",
+     "sidecarFiles": [
+      {
+       "modificationTime": "<modificationTime>",
+       "path": "00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000013.parquet",
+       "sizeInBytes": "<sizeInBytes>"
+      }
+     ],
+     "sizeInBytes": "<sizeInBytes>"
+    },
+    "version": 3
+   },
+   "log": [
+    "00000000000000000000.crc",
+    "00000000000000000000.json",
+    "00000000000000000001.crc",
+    "00000000000000000001.json",
+    "00000000000000000002.crc",
+    "00000000000000000002.json",
+    "00000000000000000003.checkpoint.00000000-0000-0000-0000-000000000012.parquet",
+    "00000000000000000003.crc",
+    "00000000000000000003.json",
+    "_last_checkpoint",
+    "_sidecars/00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000013.parquet"
+   ],
+   "sidecars": [
+    {
+     "rows": [
+      {
+       "add": {
+        "dataChange": false,
+        "modificationTime": "<modificationTime>",
+        "partitionValues": {
+         "p": "a"
+        },
+        "partitionValues_parsed": {
+         "p": "a"
+        },
+        "path": "p=a/part-00000-00000000-0000-0000-0000-000000000014.c000.snappy.parquet",
+        "size": 691,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}",
+        "stats_parsed": {
+         "maxValues": {
+          "id": 3
+         },
+         "minValues": {
+          "id": 3
+         },
+         "nullCount": {
+          "id": 0
+         },
+         "numRecords": 1
+        }
+       }
+      },
+      {
+       "add": {
+        "dataChange": false,
+        "modificationTime": "<modificationTime>",
+        "partitionValues": {
+         "p": "b"
+        },
+        "partitionValues_parsed": {
+         "p": "b"
+        },
+        "path": "p=b/part-00000-00000000-0000-0000-0000-000000000015.c000.snappy.parquet",
+        "size": 691,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}",
+        "stats_parsed": {
+         "maxValues": {
+          "id": 2
+         },
+         "minValues": {
+          "id": 2
+         },
+         "nullCount": {
+          "id": 0
+         },
+         "numRecords": 1
+        }
+       }
+      },
+      {
+       "remove": {
+        "dataChange": false,
+        "deletionTimestamp": "<deletionTimestamp>",
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "a"
+        },
+        "path": "p=a/part-00000-00000000-0000-0000-0000-000000000016.c000.snappy.parquet",
+        "size": 691
+       }
+      }
+     ],
+     "schema": {
+      "fields": [
+       {
+        "metadata": {},
+        "name": "add",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "path",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "partitionValues",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "size",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "modificationTime",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "dataChange",
+           "nullable": true,
+           "type": "boolean"
+          },
+          {
+           "metadata": {},
+           "name": "tags",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "deletionVector",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "storageType",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "pathOrInlineDv",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "offset",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "sizeInBytes",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "cardinality",
+              "nullable": true,
+              "type": "long"
+             },
+             {
+              "metadata": {},
+              "name": "maxRowIndex",
+              "nullable": true,
+              "type": "long"
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "baseRowId",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "defaultRowCommitVersion",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "clusteringProvider",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "stats",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "partitionValues_parsed",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "p",
+              "nullable": true,
+              "type": "string"
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "stats_parsed",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "numRecords",
+              "nullable": true,
+              "type": "long"
+             },
+             {
+              "metadata": {},
+              "name": "minValues",
+              "nullable": true,
+              "type": {
+               "fields": [
+                {
+                 "metadata": {},
+                 "name": "id",
+                 "nullable": true,
+                 "type": "long"
+                }
+               ],
+               "type": "struct"
+              }
+             },
+             {
+              "metadata": {},
+              "name": "maxValues",
+              "nullable": true,
+              "type": {
+               "fields": [
+                {
+                 "metadata": {},
+                 "name": "id",
+                 "nullable": true,
+                 "type": "long"
+                }
+               ],
+               "type": "struct"
+              }
+             },
+             {
+              "metadata": {},
+              "name": "nullCount",
+              "nullable": true,
+              "type": {
+               "fields": [
+                {
+                 "metadata": {},
+                 "name": "id",
+                 "nullable": true,
+                 "type": "long"
+                }
+               ],
+               "type": "struct"
+              }
+             }
+            ],
+            "type": "struct"
+           }
+          }
+         ],
+         "type": "struct"
+        }
+       },
+       {
+        "metadata": {},
+        "name": "remove",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "path",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "deletionTimestamp",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "dataChange",
+           "nullable": true,
+           "type": "boolean"
+          },
+          {
+           "metadata": {},
+           "name": "extendedFileMetadata",
+           "nullable": true,
+           "type": "boolean"
+          },
+          {
+           "metadata": {},
+           "name": "partitionValues",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "size",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "deletionVector",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "storageType",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "pathOrInlineDv",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "offset",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "sizeInBytes",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "cardinality",
+              "nullable": true,
+              "type": "long"
+             },
+             {
+              "metadata": {},
+              "name": "maxRowIndex",
+              "nullable": true,
+              "type": "long"
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "baseRowId",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "defaultRowCommitVersion",
+           "nullable": true,
+           "type": "long"
+          }
+         ],
+         "type": "struct"
+        }
+       }
+      ],
+      "type": "struct"
+     }
+    }
+   ],
+   "top_level": [
+    {
+     "rows": [
+      {
+       "checkpointMetadata": {
+        "tags": {
+         "numOfAddFiles": "2",
+         "sidecarFileSchema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"add\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"modificationTime\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"tags\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"clusteringProvider\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"stats\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"stats_parsed\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"numRecords\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"minValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"maxValues\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"nullCount\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"remove\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"path\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionTimestamp\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"dataChange\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extendedFileMetadata\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}},{\"name\":\"partitionValues\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"string\",\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"size\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"deletionVector\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"storageType\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"pathOrInlineDv\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"offset\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"sizeInBytes\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"cardinality\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"maxRowIndex\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"baseRowId\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"defaultRowCommitVersion\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+         "sidecarNumActions": "3",
+         "sidecarSizeInBytes": "<sidecarSizeInBytes>"
+        },
+        "version": 3
+       }
+      },
+      {
+       "metaData": {
+        "configuration": {
+         "delta.checkpointInterval": "3",
+         "delta.checkpointPolicy": "v2"
+        },
+        "createdTime": "<createdTime>",
+        "format": {
+         "options": {},
+         "provider": "parquet"
+        },
+        "id": "00000000-0000-0000-0000-000000000011",
+        "partitionColumns": [
+         "p"
+        ],
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 3,
+        "minWriterVersion": 7,
+        "readerFeatures": [
+         "v2Checkpoint"
+        ],
+        "writerFeatures": [
+         "v2Checkpoint",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      },
+      {
+       "sidecar": {
+        "modificationTime": "<modificationTime>",
+        "path": "00000000000000000003.checkpoint.0000000001.0000000001.00000000-0000-0000-0000-000000000013.parquet",
+        "sizeInBytes": "<sizeInBytes>"
+       }
+      }
+     ],
+     "schema": {
+      "fields": [
+       {
+        "metadata": {},
+        "name": "txn",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "appId",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "version",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "lastUpdated",
+           "nullable": true,
+           "type": "long"
+          }
+         ],
+         "type": "struct"
+        }
+       },
+       {
+        "metadata": {},
+        "name": "add",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "path",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "partitionValues",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "size",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "modificationTime",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "dataChange",
+           "nullable": true,
+           "type": "boolean"
+          },
+          {
+           "metadata": {},
+           "name": "stats",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "tags",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "deletionVector",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "storageType",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "pathOrInlineDv",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "offset",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "sizeInBytes",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "cardinality",
+              "nullable": true,
+              "type": "long"
+             },
+             {
+              "metadata": {},
+              "name": "maxRowIndex",
+              "nullable": true,
+              "type": "long"
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "baseRowId",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "defaultRowCommitVersion",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "clusteringProvider",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "backReference",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "manifest",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "pos",
+              "nullable": true,
+              "type": "long"
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "amtPassthrough",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "spec_id",
+              "nullable": true,
+              "type": "integer"
+             }
+            ],
+            "type": "struct"
+           }
+          }
+         ],
+         "type": "struct"
+        }
+       },
+       {
+        "metadata": {},
+        "name": "remove",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "path",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "deletionTimestamp",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "dataChange",
+           "nullable": true,
+           "type": "boolean"
+          },
+          {
+           "metadata": {},
+           "name": "extendedFileMetadata",
+           "nullable": true,
+           "type": "boolean"
+          },
+          {
+           "metadata": {},
+           "name": "partitionValues",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "size",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "tags",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "deletionVector",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "storageType",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "pathOrInlineDv",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "offset",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "sizeInBytes",
+              "nullable": true,
+              "type": "integer"
+             },
+             {
+              "metadata": {},
+              "name": "cardinality",
+              "nullable": true,
+              "type": "long"
+             },
+             {
+              "metadata": {},
+              "name": "maxRowIndex",
+              "nullable": true,
+              "type": "long"
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "baseRowId",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "defaultRowCommitVersion",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "stats",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "backReference",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "manifest",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "pos",
+              "nullable": true,
+              "type": "long"
+             }
+            ],
+            "type": "struct"
+           }
+          }
+         ],
+         "type": "struct"
+        }
+       },
+       {
+        "metadata": {},
+        "name": "metaData",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "id",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "name",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "description",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "format",
+           "nullable": true,
+           "type": {
+            "fields": [
+             {
+              "metadata": {},
+              "name": "provider",
+              "nullable": true,
+              "type": "string"
+             },
+             {
+              "metadata": {},
+              "name": "options",
+              "nullable": true,
+              "type": {
+               "keyType": "string",
+               "type": "map",
+               "valueContainsNull": true,
+               "valueType": "string"
+              }
+             }
+            ],
+            "type": "struct"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "schemaString",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "partitionColumns",
+           "nullable": true,
+           "type": {
+            "containsNull": true,
+            "elementType": "string",
+            "type": "array"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "configuration",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "createdTime",
+           "nullable": true,
+           "type": "long"
+          }
+         ],
+         "type": "struct"
+        }
+       },
+       {
+        "metadata": {},
+        "name": "protocol",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "minReaderVersion",
+           "nullable": true,
+           "type": "integer"
+          },
+          {
+           "metadata": {},
+           "name": "minWriterVersion",
+           "nullable": true,
+           "type": "integer"
+          },
+          {
+           "metadata": {},
+           "name": "readerFeatures",
+           "nullable": true,
+           "type": {
+            "containsNull": true,
+            "elementType": "string",
+            "type": "array"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "writerFeatures",
+           "nullable": true,
+           "type": {
+            "containsNull": true,
+            "elementType": "string",
+            "type": "array"
+           }
+          }
+         ],
+         "type": "struct"
+        }
+       },
+       {
+        "metadata": {},
+        "name": "domainMetadata",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "domain",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "configuration",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "removed",
+           "nullable": true,
+           "type": "boolean"
+          }
+         ],
+         "type": "struct"
+        }
+       },
+       {
+        "metadata": {},
+        "name": "checkpointMetadata",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "version",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "tags",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          }
+         ],
+         "type": "struct"
+        }
+       },
+       {
+        "metadata": {},
+        "name": "sidecar",
+        "nullable": true,
+        "type": {
+         "fields": [
+          {
+           "metadata": {},
+           "name": "path",
+           "nullable": true,
+           "type": "string"
+          },
+          {
+           "metadata": {},
+           "name": "sizeInBytes",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "modificationTime",
+           "nullable": true,
+           "type": "long"
+          },
+          {
+           "metadata": {},
+           "name": "tags",
+           "nullable": true,
+           "type": {
+            "keyType": "string",
+            "type": "map",
+            "valueContainsNull": true,
+            "valueType": "string"
+           }
+          },
+          {
+           "metadata": {},
+           "name": "sidecarType",
+           "nullable": true,
+           "type": "string"
+          }
+         ],
+         "type": "struct"
+        }
+       }
+      ],
+      "type": "struct"
+     }
+    }
+   ]
+  }
+ }
+}

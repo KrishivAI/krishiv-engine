@@ -27,9 +27,11 @@
 //! combined with the cached segment.
 
 pub mod cache;
+pub mod catalog;
 pub mod predicate;
 pub mod scan;
 mod summary;
+pub mod travel;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -52,7 +54,7 @@ use krishiv_optimizer::TableStats;
 use crate::engine::DeltaEngine;
 use crate::engine::schema::{scalar_to_array, to_arrow_field};
 use crate::error::from_kernel;
-use crate::features::{ReadProtocol, check_read, snapshot_error};
+use crate::features::{ReadProtocol, check_catalog_read, check_read, snapshot_error};
 
 pub use self::cache::{CacheKey, SnapshotCache, listing_bytes};
 pub use self::scan::{DeltaScan, DeltaScanSource};
@@ -69,6 +71,9 @@ pub struct OpenOptions {
     /// The cross-query snapshot cache and this table's key in it. Used for the latest version
     /// only.
     pub cache: Option<(Arc<SnapshotCache>, CacheKey)>,
+    /// What the table's catalog says of its commits, for a table a catalog manages: the version
+    /// read is the catalog's, and `cache` is not used. Without it such a table is refused.
+    pub catalog: Option<catalog::CatalogTail>,
 }
 
 /// The Hadoop `Path` form of the table root `url`, as delta-spark names a table read by path:
@@ -329,11 +334,12 @@ impl DeltaTable {
             version,
             name,
             cache,
+            catalog,
         } = options;
         let path_based = name.is_none();
         let name = name.unwrap_or_else(|| hadoop_path(engine.table_root()));
         let root = engine.table_root().as_str().to_owned();
-        let cache = cache.filter(|_| version.is_none());
+        let cache = cache.filter(|_| version.is_none() && catalog.is_none());
         let cached = cache.as_ref().and_then(|(c, k)| c.lookup(k));
         let summarize = config
             .get(&METADATA_ANSWERS)
@@ -359,20 +365,30 @@ impl DeltaTable {
                         cache.invalidate_if(key, c.snapshot.version(), c.last);
                     }
                 }
-                let mut builder =
-                    Snapshot::builder_for(&root).with_cancellation_token(e.kernel_cancellation());
-                if let Some(v) = version {
-                    builder = builder.at_version(v);
-                }
-                let snapshot = match builder.build(e) {
-                    Ok(snapshot) => snapshot,
-                    Err(err) => {
-                        return Err(missing_table_error(e, &root, path_based, &label)
-                            .unwrap_or_else(|| snapshot_error(&err, &label)));
-                    }
-                };
                 // The allow-list before the file listing: a refused table reads no more.
-                check_read(&label, &ReadProtocol::of(&snapshot))?;
+                let snapshot = if let Some(tail) = &catalog {
+                    let (snapshot, managed) =
+                        catalog::catalog_snapshot(e, &root, tail, version, &label)?;
+                    let protocol = ReadProtocol::of(&snapshot);
+                    if managed {
+                        check_catalog_read(&label, &protocol)?;
+                    } else {
+                        check_read(&label, &protocol)?;
+                    }
+                    snapshot
+                } else {
+                    let mut builder = Snapshot::builder_for(&root)
+                        .with_cancellation_token(e.kernel_cancellation());
+                    if let Some(v) = version {
+                        builder = builder.at_version(v);
+                    }
+                    let snapshot = builder.build(e).map_err(|err| {
+                        missing_table_error(e, &root, path_based, &label)
+                            .unwrap_or_else(|| snapshot_error(&err, &label))
+                    })?;
+                    check_read(&label, &ReadProtocol::of(&snapshot))?;
+                    snapshot
+                };
                 let (units, summary) =
                     list_all(e, &snapshot, summarize).map_err(|err| from_kernel(&err, &label))?;
                 let stamp = entry.as_ref().and_then(|_| listed_commit(e, &snapshot));
@@ -1017,6 +1033,8 @@ fn internal(message: String) -> KrishivError {
 
 #[cfg(test)]
 mod cache_tests;
+#[cfg(test)]
+mod catalog_tests;
 #[cfg(test)]
 pub(crate) mod oracle_tests;
 #[cfg(test)]

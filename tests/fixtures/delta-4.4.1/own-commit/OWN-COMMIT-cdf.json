@@ -1,0 +1,1654 @@
+{
+ "part": "cdf",
+ "cases": [
+  {
+   "name": "full",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p) TBLPROPERTIES ('delta.enableChangeDataFeed'='true','delta.enableDeletionVectors'='false')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,1),(3,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (9,1)",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.enableChangeDataFeed\":\"true\",\"delta.enableDeletionVectors\":\"false\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "delta.enableChangeDataFeed": "true",
+         "delta.enableDeletionVectors": "false"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "changeDataFeed",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "3",
+         "numOutputBytes": "1384"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-04ed9dba-e7a5-49f7-acab-22a7b44c42f2.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-1db28eec-8b0f-46c6-8302-d26322a4a969.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "2",
+         "numRemovedBytes": "1384",
+         "numOutputRows": "1",
+         "numOutputBytes": "673"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-54c1ddc6-6dfb-46e2-9597-072e6175c5a7.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":9},\"maxValues\":{\"id\":9},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-04ed9dba-e7a5-49f7-acab-22a7b44c42f2.c000.snappy.parquet",
+        "deletionTimestamp": 1797989601015,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711
+       }
+      },
+      {
+       "remove": {
+        "path": "p=2/part-00000-1db28eec-8b0f-46c6-8302-d26322a4a969.c000.snappy.parquet",
+        "deletionTimestamp": 1797989601015,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "2"
+        },
+        "size": 673
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1,
+   "feed": [
+    [
+     1,
+     1,
+     "delete"
+    ],
+    [
+     2,
+     1,
+     "delete"
+    ],
+    [
+     3,
+     2,
+     "delete"
+    ],
+    [
+     9,
+     1,
+     "insert"
+    ]
+   ]
+  },
+  {
+   "name": "dynamic",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p) TBLPROPERTIES ('delta.enableChangeDataFeed'='true','delta.enableDeletionVectors'='false')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,1),(3,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (9,1)",
+     "conf": {
+      "spark.sql.sources.partitionOverwriteMode": "dynamic"
+     },
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.enableChangeDataFeed\":\"true\",\"delta.enableDeletionVectors\":\"false\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "delta.enableChangeDataFeed": "true",
+         "delta.enableDeletionVectors": "false"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "changeDataFeed",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "3",
+         "numOutputBytes": "1384"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-e80cb4ce-b589-48a9-86fe-3f68a053fef6.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-d0210224-303b-429a-a2ec-e4236a772f46.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]",
+         "isDynamicPartitionOverwrite": true
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "711",
+         "numOutputRows": "1",
+         "numOutputBytes": "673"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-41b305c2-68e5-4161-ad85-cd9c6062feec.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":9},\"maxValues\":{\"id\":9},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-e80cb4ce-b589-48a9-86fe-3f68a053fef6.c000.snappy.parquet",
+        "deletionTimestamp": 1797989617724,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 2,
+   "feed": [
+    [
+     1,
+     1,
+     "delete"
+    ],
+    [
+     2,
+     1,
+     "delete"
+    ],
+    [
+     9,
+     1,
+     "insert"
+    ]
+   ]
+  },
+  {
+   "name": "replace_where_part",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p) TBLPROPERTIES ('delta.enableChangeDataFeed'='true','delta.enableDeletionVectors'='false')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,1),(3,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T REPLACE WHERE p=1 VALUES (9,1)",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.enableChangeDataFeed\":\"true\",\"delta.enableDeletionVectors\":\"false\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "delta.enableChangeDataFeed": "true",
+         "delta.enableDeletionVectors": "false"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "changeDataFeed",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "3",
+         "numOutputBytes": "1384"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-ae9765bd-2b5a-432c-8ce3-a5feb6f03eb9.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-10db951e-9192-4612-9044-75d84ac9dd88.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]",
+         "predicate": "(p = 1)"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "711",
+         "numCopiedRows": "0",
+         "numAddedChangeFiles": "0",
+         "numDeletedRows": "2",
+         "numOutputRows": "1",
+         "numOutputBytes": "673"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-7d7daeb7-d7a8-479a-aa96-b392b6d386d4.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":9},\"maxValues\":{\"id\":9},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-ae9765bd-2b5a-432c-8ce3-a5feb6f03eb9.c000.snappy.parquet",
+        "deletionTimestamp": 1797989633059,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711,
+        "stats": "{\"numRecords\":2}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 2,
+   "feed": [
+    [
+     1,
+     1,
+     "delete"
+    ],
+    [
+     2,
+     1,
+     "delete"
+    ],
+    [
+     9,
+     1,
+     "insert"
+    ]
+   ]
+  },
+  {
+   "name": "replace_where_data",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p) TBLPROPERTIES ('delta.enableChangeDataFeed'='true','delta.enableDeletionVectors'='false')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,1),(3,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T REPLACE WHERE id=1 VALUES (1,5)",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.enableChangeDataFeed\":\"true\",\"delta.enableDeletionVectors\":\"false\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "delta.enableChangeDataFeed": "true",
+         "delta.enableDeletionVectors": "false"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "changeDataFeed",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "3",
+         "numOutputBytes": "1384"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-fcee2536-7f69-47a8-82a5-fcaa69503f9f.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-b4658fa2-ed59-435a-aa1b-ab3fda8e69c0.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]",
+         "predicate": "(id = 1)"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "711",
+         "numCopiedRows": "1",
+         "numAddedChangeFiles": "2",
+         "numDeletedRows": "1",
+         "numOutputRows": "2",
+         "numOutputBytes": "2224"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=5/part-00000-50418516-dda1-48bd-9eb4-605388e462ea.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "5"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "cdc": {
+        "path": "_change_data/p=5/cdc-00000-71f4491d-1deb-4532-a59d-4282007214ed.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "5"
+        },
+        "size": 1166,
+        "dataChange": false
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-fcee2536-7f69-47a8-82a5-fcaa69503f9f.c000.snappy.parquet",
+        "deletionTimestamp": 1797989652484,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-8d20f211-fdbb-4e84-a1cf-7f8a6b00ef38.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "cdc": {
+        "path": "_change_data/p=1/cdc-00000-929a88b4-921c-4729-91c5-c2bc4c170eb7.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 1166,
+        "dataChange": false
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 3,
+   "feed": [
+    [
+     1,
+     1,
+     "delete"
+    ],
+    [
+     1,
+     5,
+     "insert"
+    ]
+   ]
+  },
+  {
+   "name": "delete_part",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p) TBLPROPERTIES ('delta.enableChangeDataFeed'='true','delta.enableDeletionVectors'='false')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,1),(3,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "DELETE FROM $T WHERE p=1",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.enableChangeDataFeed\":\"true\",\"delta.enableDeletionVectors\":\"false\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "delta.enableChangeDataFeed": "true",
+         "delta.enableDeletionVectors": "false"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "changeDataFeed",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "3",
+         "numOutputBytes": "1384"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-63d50d05-c968-4b45-b281-f63906e22e36.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-3f0edc62-e1b2-4a39-bba8-f42a3dc544f7.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "DELETE",
+        "operationParameters": {
+         "predicate": "[\"(p#19226 = 1)\"]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "711",
+         "numCopiedRows": "0",
+         "numDeletionVectorsAdded": "0",
+         "executionTimeMs": "7980",
+         "numDeletionVectorsUpdated": "0",
+         "numAddedFiles": "0",
+         "numDeletionVectorsRemoved": "0",
+         "numAddedChangeFiles": "0",
+         "numDeletedRows": "2",
+         "scanTimeMs": "7980",
+         "numAddedBytes": "0",
+         "rewriteTimeMs": "0"
+        }
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-63d50d05-c968-4b45-b281-f63906e22e36.c000.snappy.parquet",
+        "deletionTimestamp": 1797989666455,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711,
+        "stats": "{\"numRecords\":2}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1,
+   "feed": [
+    [
+     1,
+     1,
+     "delete"
+    ],
+    [
+     2,
+     1,
+     "delete"
+    ]
+   ]
+  },
+  {
+   "name": "delete_row",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p) TBLPROPERTIES ('delta.enableChangeDataFeed'='true','delta.enableDeletionVectors'='false')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,1),(3,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "DELETE FROM $T WHERE id=1",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.enableChangeDataFeed\":\"true\",\"delta.enableDeletionVectors\":\"false\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "delta.enableChangeDataFeed": "true",
+         "delta.enableDeletionVectors": "false"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "changeDataFeed",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "3",
+         "numOutputBytes": "1384"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-9fc0cfa6-df0c-4c95-bdc7-3a7a5f12de57.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-7123a02f-ed04-46bb-8b1c-659cdff68630.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "DELETE",
+        "operationParameters": {
+         "predicate": "[\"(id#20637 = 1)\"]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "711",
+         "numCopiedRows": "1",
+         "numDeletionVectorsAdded": "0",
+         "executionTimeMs": "39923",
+         "numDeletionVectorsUpdated": "0",
+         "numAddedFiles": "1",
+         "numDeletionVectorsRemoved": "0",
+         "numAddedChangeFiles": "1",
+         "numDeletedRows": "1",
+         "scanTimeMs": "39364",
+         "numAddedBytes": "1112",
+         "rewriteTimeMs": "559"
+        }
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-9fc0cfa6-df0c-4c95-bdc7-3a7a5f12de57.c000.snappy.parquet",
+        "deletionTimestamp": 1797989714813,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-bdd5f6ce-42d9-4496-aa28-899b5da9df85.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "cdc": {
+        "path": "_change_data/p=1/cdc-00000-56d71d6c-45bf-4b10-8aa2-8c18c7635bca.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 1166,
+        "dataChange": false
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 2,
+   "feed": [
+    [
+     1,
+     1,
+     "delete"
+    ]
+   ]
+  },
+  {
+   "name": "update",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p) TBLPROPERTIES ('delta.enableChangeDataFeed'='true','delta.enableDeletionVectors'='false')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,1),(3,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "UPDATE $T SET id=50 WHERE id=1",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.enableChangeDataFeed\":\"true\",\"delta.enableDeletionVectors\":\"false\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "delta.enableChangeDataFeed": "true",
+         "delta.enableDeletionVectors": "false"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "changeDataFeed",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "3",
+         "numOutputBytes": "1384"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-4b930568-64c4-498e-9d50-50c4c36b56a5.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-449f23a1-1742-4a2b-a0fc-8a060724e444.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "UPDATE",
+        "operationParameters": {
+         "predicate": "[\"(id#22251 = 1)\"]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "1958",
+         "numCopiedRows": "1",
+         "numDeletionVectorsAdded": "0",
+         "executionTimeMs": "11801",
+         "numDeletionVectorsUpdated": "0",
+         "scanTimeMs": "11371",
+         "numAddedFiles": "1",
+         "numUpdatedRows": "1",
+         "numDeletionVectorsRemoved": "0",
+         "numAddedChangeFiles": "1",
+         "numAddedBytes": "1149",
+         "rewriteTimeMs": "429"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-3e5b7779-efe1-4d47-9da7-34d4ede22a69.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":50},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "cdc": {
+        "path": "_change_data/p=1/cdc-00000-6c0e5024-4b45-4f7d-abcf-27b11e56c9e8.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 1247,
+        "dataChange": false
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-4b930568-64c4-498e-9d50-50c4c36b56a5.c000.snappy.parquet",
+        "deletionTimestamp": 1797989769316,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 3,
+   "feed": [
+    [
+     1,
+     1,
+     "update_preimage"
+    ],
+    [
+     50,
+     1,
+     "update_postimage"
+    ]
+   ]
+  },
+  {
+   "name": "truncate",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p) TBLPROPERTIES ('delta.enableChangeDataFeed'='true','delta.enableDeletionVectors'='false')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,1),(3,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "DELETE FROM $T",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.enableChangeDataFeed\":\"true\",\"delta.enableDeletionVectors\":\"false\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "delta.enableChangeDataFeed": "true",
+         "delta.enableDeletionVectors": "false"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "changeDataFeed",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "3",
+         "numOutputBytes": "1384"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-e58c03b2-3504-40de-88d8-3cb195f74cae.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-13700d3e-0b44-40f8-b7f1-3854b8a6299b.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "DELETE",
+        "operationParameters": {
+         "predicate": "[\"true\"]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numRemovedFiles": "2",
+         "numRemovedBytes": "1384",
+         "numCopiedRows": "0",
+         "numDeletionVectorsAdded": "0",
+         "executionTimeMs": "8224",
+         "numDeletionVectorsUpdated": "0",
+         "numAddedFiles": "0",
+         "numDeletionVectorsRemoved": "0",
+         "numAddedChangeFiles": "0",
+         "numDeletedRows": "3",
+         "scanTimeMs": "8224",
+         "numAddedBytes": "0",
+         "rewriteTimeMs": "0"
+        }
+       }
+      },
+      {
+       "remove": {
+        "path": "p=2/part-00000-13700d3e-0b44-40f8-b7f1-3854b8a6299b.c000.snappy.parquet",
+        "deletionTimestamp": 1797989785767,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "2"
+        },
+        "size": 673,
+        "stats": "{\"numRecords\":1}"
+       }
+      },
+      {
+       "remove": {
+        "path": "p=1/part-00000-e58c03b2-3504-40de-88d8-3cb195f74cae.c000.snappy.parquet",
+        "deletionTimestamp": 1797989785767,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {
+         "p": "1"
+        },
+        "size": 711,
+        "stats": "{\"numRecords\":2}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 0,
+   "feed": [
+    [
+     1,
+     1,
+     "delete"
+    ],
+    [
+     2,
+     1,
+     "delete"
+    ],
+    [
+     3,
+     2,
+     "delete"
+    ]
+   ]
+  },
+  {
+   "name": "merge_insert",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, p INT) USING delta PARTITIONED BY (p) TBLPROPERTIES ('delta.enableChangeDataFeed'='true','delta.enableDeletionVectors'='false')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,1),(2,1),(3,2)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "MERGE INTO $T t USING (SELECT 100 id, 1 p) s ON t.id=s.id WHEN NOT MATCHED THEN INSERT *",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[\"p\"]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.enableChangeDataFeed\":\"true\",\"delta.enableDeletionVectors\":\"false\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [
+         "p"
+        ],
+        "configuration": {
+         "delta.enableChangeDataFeed": "true",
+         "delta.enableDeletionVectors": "false"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "changeDataFeed",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "2",
+         "numOutputRows": "3",
+         "numOutputBytes": "1384"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-9fbb960f-e43f-464c-8619-0dff45774a0c.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0}}"
+       }
+      },
+      {
+       "add": {
+        "path": "p=2/part-00000-1fdf93af-e8c5-457a-bc16-5b20a7e88dd7.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "2"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "MERGE",
+        "operationParameters": {
+         "predicate": "[\"(id#25293 = id#25291)\"]",
+         "matchedPredicates": "[]",
+         "notMatchedPredicates": "[{\"actionType\":\"insert\"}]",
+         "notMatchedBySourcePredicates": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numTargetRowsCopied": "0",
+         "numTargetRowsDeleted": "0",
+         "numTargetBytesRemoved": "0",
+         "numTargetDeletionVectorsAdded": "0",
+         "numTargetRowsMatchedUpdated": "0",
+         "numTargetRowsMatchedDeleted": "0",
+         "numTargetRowsUpdated": "0",
+         "numTargetChangeFilesAdded": "0",
+         "numTargetRowsNotMatchedBySourceDeleted": "0",
+         "rewriteTimeMs": "7841",
+         "numTargetFilesAdded": "1",
+         "numTargetBytesAdded": "673",
+         "executionTimeMs": "7847",
+         "materializeSourceTimeMs": "1",
+         "numTargetRowsInserted": "1",
+         "numTargetDeletionVectorsUpdated": "0",
+         "scanTimeMs": "0",
+         "numOutputRows": "1",
+         "numTargetDeletionVectorsRemoved": "0",
+         "numTargetRowsNotMatchedBySourceUpdated": "0",
+         "numSourceRows": "1",
+         "numTargetFilesRemoved": "0"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "p=1/part-00000-2824fabe-ba99-493e-aa93-7c7b338cbaf4.c000.snappy.parquet",
+        "partitionValues": {
+         "p": "1"
+        },
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":100},\"maxValues\":{\"id\":100},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 4,
+   "feed": [
+    [
+     100,
+     1,
+     "insert"
+    ]
+   ]
+  }
+ ]
+}

@@ -9,7 +9,9 @@ use std::time::Duration;
 use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_common::error::ErrorClass;
-use krishiv_exec::mv_table::{MvCommit, MvSink, SinkCommit, commit_append};
+use krishiv_exec::mv_table::{
+    MvCommit, MvSink, SinkCommit, SinkLineage, SinkWriter, StoredWriter, commit_append,
+};
 
 use super::*;
 use crate::commit::RetryLimits;
@@ -47,6 +49,7 @@ impl Env {
             timeout: Duration::from_secs(30),
             backoff_min: Duration::from_millis(1),
             backoff_max: Duration::from_millis(2),
+            own_commit: false,
         };
         self.mv
             .clone()
@@ -288,4 +291,36 @@ fn a_checks_only_table_and_a_wrong_version_kind_are_internal_errors() {
         .block_on(sink.append(&group(1), TABLE_ID, iceberg, vec![batch(&[1])]))
         .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError);
+}
+
+#[test]
+fn the_newest_own_commit_names_its_writer_and_another_run_is_refused() {
+    let env = Env::new();
+    let sink = env.sink();
+    let writer = SinkWriter::new(None, 7, 1).unwrap();
+    let append = |epoch, writer: &SinkWriter| {
+        let group = group(epoch).with_writer(SinkLineage::new(writer.clone()));
+        let rows = vec![batch(&[1])];
+        env.rt
+            .block_on(commit_append(&sink, &group, v(env.head()), TABLE_ID, rows))
+    };
+    let made = committed(&append(1, &writer).unwrap());
+    let own = env.rt.block_on(sink.newest_own_commit(&own())).unwrap();
+    assert_eq!(
+        own.and_then(|o| o.writer),
+        Some(StoredWriter::DeltaStamp(writer.delta_stamp()))
+    );
+    let files = env.data_files();
+    let other = SinkWriter::new(None, 8, 1).unwrap();
+    // A replay's epoch and the next one.
+    for epoch in [1, 2] {
+        let err = append(epoch, &other).unwrap_err();
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::KrishivSinkWriterConflict,
+            "{err}"
+        );
+    }
+    assert!(!env.has_commit(made + 1), "nothing was committed");
+    assert_eq!(env.data_files(), files, "nothing was written");
 }

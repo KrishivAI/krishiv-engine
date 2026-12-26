@@ -27,7 +27,7 @@ use krishiv_store::{PolicyConnector, Redirects};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::table::{RestCatalog, is_metadata_table};
-use super::unity_scan::UnityScan;
+use super::unity_scan::{ManagedRead, UnityScan};
 use super::unity_vended::UnityRefetch;
 use super::vended::{Instance, VendedCache, VendedOp, VendedRead, cache_identity};
 use super::{
@@ -35,7 +35,7 @@ use super::{
 };
 use crate::location::{LocationPolicy, RemoteLocationPolicy};
 use crate::unity::catalog::UnityRouted;
-use crate::unity::{UnityCatalog, UnityConfig, UnityTable};
+use crate::unity::{UnityCatalog, UnityConfig, UnityFormat, UnityTable};
 
 /// Builds `unity` catalogs over Krishiv's Unity Catalog client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -400,6 +400,18 @@ impl CallerCatalog for UnityDeclared {
                 } else {
                     None
                 };
+                let managed = (table.format == UnityFormat::Delta
+                    && table
+                        .table_type
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("MANAGED")))
+                .then(|| ManagedRead {
+                    client: Arc::clone(self.catalog.client()),
+                    caller: rest_caller(caller),
+                    catalog: quoted(&self.name),
+                    schema: schema.clone(),
+                    name: table.meta.ident.name.clone(),
+                });
                 LoadedDeclared::new(
                     meta,
                     Some(Arc::new(UnityScan {
@@ -407,6 +419,7 @@ impl CallerCatalog for UnityDeclared {
                         table,
                         vended,
                         vended_write,
+                        managed,
                         writes: self.writes,
                         held: std::sync::Mutex::default(),
                     })),

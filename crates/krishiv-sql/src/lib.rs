@@ -60,6 +60,7 @@ pub use lower::{
     parse_and_lower_named_expression,
 };
 pub use params::{ParameterMarker, parameter_markers};
+pub use parser::delta::{DELTA_EXTENSION, delta_grammar_on};
 pub use reads::{is_bare_default, shared_from_query, statement_reads};
 pub use redact::redact_sql;
 pub use summary::{mask_literals, query_summary, sanitize_query_text};
@@ -84,6 +85,10 @@ pub struct ParserOptions {
     /// `spark.sql.ansi.enabled` and `spark.sql.ansi.doubleQuotedIdentifiers`:
     /// `"x"` is an identifier, not a string.
     pub double_quoted_identifiers: bool,
+    /// `spark.sql.ansi.enabled` and `spark.sql.ansi.relationPrecedence`: a join binds tighter than
+    /// a comma in `FROM`, so `a, b JOIN c` is `a, (b JOIN c)`. Off (Spark's default), it is
+    /// `(a, b) JOIN c`.
+    pub ansi_relation_precedence: bool,
     /// `spark.sql.legacy.setopsPrecedence.enabled`: all set operators have
     /// one precedence.
     pub legacy_setops_precedence: bool,
@@ -184,6 +189,11 @@ pub struct ParserOptions {
     /// [`Function::builtin`](ast::Function) (a generator so named lowers as one). Not a Spark config: the session sets it from its
     /// profile.
     pub qualified_temp_functions: bool,
+    /// delta-spark's grammar (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`) is tried before
+    /// Spark's on every statement, as `DeltaSparkSessionExtension` does: a statement it does not
+    /// match to the end is parsed as usual (design `0.4-delta-D1.md` §2). Not a Spark config: the
+    /// session sets it with [`delta_grammar_on`].
+    pub delta_grammar: bool,
 }
 
 impl Default for ParserOptions {
@@ -205,6 +215,7 @@ impl ParserOptions {
         Self {
             enforce_reserved_keywords: ansi && on("spark.sql.ansi.enforceReservedKeywords", false),
             double_quoted_identifiers: ansi && on("spark.sql.ansi.doubleQuotedIdentifiers", false),
+            ansi_relation_precedence: ansi && on("spark.sql.ansi.relationPrecedence", false),
             legacy_setops_precedence: on("spark.sql.legacy.setopsPrecedence.enabled", false),
             escaped_string_literals: on("spark.sql.parser.escapedStringLiterals", false),
             legacy_bang_equals_not: on("spark.sql.legacy.bangEqualsNot", false),
@@ -242,6 +253,7 @@ impl ParserOptions {
             cross_join: on("spark.sql.crossJoin.enabled", true),
             spark_4_3_grammar: false,
             qualified_temp_functions: true,
+            delta_grammar: false,
         }
     }
 }

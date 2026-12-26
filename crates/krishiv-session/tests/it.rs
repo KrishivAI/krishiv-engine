@@ -132,6 +132,8 @@ mod collation_edge_cases;
 mod collation_keys;
 #[path = "collect_union_forms.rs"]
 mod collect_union_forms;
+#[path = "comma_join_grouping.rs"]
+mod comma_join_grouping;
 #[path = "commit_log.rs"]
 mod commit_log;
 #[path = "compressed_text_suffixes.rs"]
@@ -604,6 +606,8 @@ mod spark43_syntax;
 mod spark_catalog;
 #[path = "spark_catalog_ops.rs"]
 mod spark_catalog_ops;
+#[path = "spark_sink_log.rs"]
+mod spark_sink_log;
 #[path = "special_datetime_literals.rs"]
 mod special_datetime_literals;
 #[path = "spill.rs"]

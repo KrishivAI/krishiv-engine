@@ -62,6 +62,8 @@ use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
+#[cfg(feature = "delta")]
+mod command_query;
 mod connectors;
 mod context;
 mod lifecycle;
@@ -678,6 +680,12 @@ impl Session {
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
             Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
             Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
+            #[cfg(feature = "delta")]
+            Statement::DeltaCommand(krishiv_sql::ast::DeltaCommand::Vacuum(v)) => {
+                Box::pin(self.exec_delta_vacuum(&v, &env)).await
+            }
+            // PR-D1.2 runs the rest (`DESCRIBE HISTORY` / `DETAIL`).
+            Statement::DeltaCommand(c) => Err(unsupported_statement(c.name())),
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -988,52 +996,6 @@ impl Session {
     /// ```
     pub fn uncache_table(&self, name: &str) {
         self.forget_cached_relation(name);
-    }
-
-    /// Drops the cached relations reading the table `name` (Spark's
-    /// `REFRESH TABLE`): the next action reads the table again. Unlike
-    /// `CLEAR CACHE`, other tables' entries survive.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.refresh_table("t");
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn refresh_table(&self, name: &str) {
-        self.state.cache.invalidate_table(name);
-        // The key facts are keyed by file version, not by table: every one
-        // is counted again (a file rewritten in place within the store's
-        // modification-time resolution keeps its version).
-        self.state.io.key_facts().clear();
-    }
-
-    /// Drops the cached relations reading files by path (Spark's
-    /// `REFRESH path`): the next action lists the files again. The engine
-    /// also calls this after its own file writes (`df.write ...`), whose
-    /// target may be a cached path; an external change to a cached path is
-    /// deliberately invisible and drops nothing.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.refresh_files();
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn refresh_files(&self) {
-        self.state.cache.invalidate_files();
-    }
-
-    /// Bytes the relation cache holds now (the `relation_cache` pool's
-    /// reservation): what `unpersist` and the invalidation calls above
-    /// return to baseline.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// assert_eq!(session.cache_reserved(), 0);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn cache_reserved(&self) -> usize {
-        self.state.cache.reserved()
     }
 
     /// A DataFrame of the logical plan `plan` (the Python facade, Spark

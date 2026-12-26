@@ -559,6 +559,12 @@ jobs:
         run: |
           mkdir -p "$OUT"
           tests/scripts/delta_roundtrip.sh
+      - name: Krishiv writes classic checkpoints itself, Spark reads the tables from them
+        env:
+          OUT: ${{ runner.temp }}/delta-roundtrip/checkpoint
+        run: |
+          mkdir -p "$OUT"
+          tests/scripts/delta_checkpoint_readback.sh
       - name: Keep the tables and the JSON records of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

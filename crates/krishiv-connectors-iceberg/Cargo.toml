@@ -37,6 +37,7 @@ krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 # The optimizer's statistics (`TableStats`, `Literal` bounds) from manifests.
 krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0" }
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 # Deletion vectors (the portable roaring64 layout); already built for iceberg.

@@ -13,6 +13,10 @@
 //! gives one row for itself and one for each of its parent directories; rows are grouped by
 //! path, the valid set is removed, and the paths with exactly one row are deleted. So a
 //! directory goes only when no old file lies below it and nothing valid lies below it.
+//!
+//! An inventory's files give no rows for their parents ([`Origin::Inventory`]): delta-spark's
+//! `getAllSubDirectories` drops as many leading names as the table root has, and an inventory's
+//! paths are relative to the root already.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -22,9 +26,11 @@ use object_store::path::Path;
 mod commits;
 mod compare;
 mod delete;
+mod inventory;
 pub(crate) mod last_info;
 mod listing;
-mod lite;
+pub(crate) mod lite;
+mod own_spelling;
 pub mod retention;
 mod run;
 mod valid;
@@ -34,11 +40,13 @@ pub use compare::Sorter;
 #[cfg(unix)]
 pub use delete::remove_local;
 pub use delete::{remove_object, run_deletes, under};
+pub use inventory::{Inventory, InventoryRows};
 pub use last_info::{LAST_VACUUM_INFO, read as read_last_info, write as write_last_info};
 #[cfg(unix)]
 pub use listing::{LocalListing, anchor_local, from_tree, list_local};
 pub use listing::{below, from_objects, list_objects};
-pub use lite::{LiteScan, lite_range, lite_scan};
+pub(crate) use lite::commit_version;
+pub use lite::{LiteScan, lite_range, lite_scan, newest_before};
 pub use run::{VacuumOutcome, VacuumRequest, vacuum};
 pub use valid::{ValidSet, relative_path, valid_set};
 
@@ -49,11 +57,20 @@ mod compare_tests;
 #[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
+#[cfg(unix)]
+mod inventory_oracle_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod inventory_tests;
+#[cfg(test)]
 mod last_info_tests;
 #[cfg(test)]
 mod listing_tests;
 #[cfg(test)]
 mod lite_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod own_spelling_tests;
 #[cfg(test)]
 mod retention_tests;
 #[cfg(test)]
@@ -143,11 +160,22 @@ pub struct Doomed {
     pub size: u64,
 }
 
+/// Where the candidates of a delete set come from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Origin {
+    /// A listing of the table root, or the log: an old file keeps its parent directories.
+    #[default]
+    Listing,
+    /// The caller's rows (`USING INVENTORY`): a file says nothing of its parents, directories are
+    /// tried before files (so one that this run empties stays), and a row's `isDir` may be wrong.
+    Inventory,
+}
+
 /// What a listing leaves to delete, with the figures delta-spark reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeleteSet {
     /// Files first, then directories deepest first (§3.2 "Order where it matters"); paths in
-    /// order within each.
+    /// order within each. [`run_deletes`] takes an inventory's directories first.
     pub entries: Vec<Doomed>,
     /// `sizeOfDataToDelete`: the sum of the entries' lengths.
     pub size: u64,
@@ -155,6 +183,8 @@ pub struct DeleteSet {
     pub directories: u64,
     /// Candidates listed, after the hidden filter and with duplicates merged.
     pub listed: u64,
+    /// Where the candidates came from.
+    pub origin: Origin,
 }
 
 /// The delete set of `listing` (in any order) against `valid`, keeping files modified at or after
@@ -163,6 +193,17 @@ pub struct DeleteSet {
 /// Hidden entries are dropped; a path listed twice keeps its newest entry (§3.1 item 7).
 #[must_use]
 pub fn delete_set(
+    listing: impl IntoIterator<Item = ListedEntry>,
+    hidden: &HiddenNames,
+    cut_ms: i64,
+    valid: &ValidSet,
+) -> DeleteSet {
+    delete_set_of(Origin::Listing, listing, hidden, cut_ms, valid)
+}
+
+/// [`delete_set`] for candidates of `origin`.
+pub(crate) fn delete_set_of(
+    origin: Origin,
     listing: impl IntoIterator<Item = ListedEntry>,
     hidden: &HiddenNames,
     cut_ms: i64,
@@ -192,8 +233,10 @@ pub fn delete_set(
             directories += 1;
             bump(&mut rows, entry.path.clone(), 0, true);
         } else if entry.modified_ms < cut_ms {
-            for parent in parents(&entry.path) {
-                bump(&mut rows, parent, 0, true);
+            if origin == Origin::Listing {
+                for parent in parents(&entry.path) {
+                    bump(&mut rows, parent, 0, true);
+                }
             }
             bump(&mut rows, entry.path.clone(), entry.size, false);
         }
@@ -210,11 +253,17 @@ pub fn delete_set(
         .collect();
     order_entries(&mut entries);
     DeleteSet {
-        size: entries.iter().map(|e| e.size).sum(),
+        size: total_size(&entries),
         entries,
         directories,
         listed: newest.len() as u64,
+        origin,
     }
+}
+
+/// The bytes a set removes. An inventory's lengths are the user's, so the sum saturates.
+pub(crate) fn total_size(entries: &[Doomed]) -> u64 {
+    entries.iter().fold(0, |sum, e| sum.saturating_add(e.size))
 }
 
 /// The delete order: files first, then directories deepest first; paths in order within each.
@@ -247,7 +296,8 @@ fn bump(rows: &mut HashMap<Path, Row>, path: Path, size: u64, is_dir: bool) {
         is_dir,
     });
     row.count += 1;
-    row.size += size;
+    // An inventory's lengths are the user's.
+    row.size = row.size.saturating_add(size);
 }
 
 /// The order that picks one of two listings of the same path: the newest, then (for a tie, so

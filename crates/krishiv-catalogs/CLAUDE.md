@@ -20,13 +20,14 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/http/` and `src/auth/` the layer the REST catalogs share
 - `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read
 - `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns
-- `src/unity/` the Unity Catalog client for the OSS UC REST API; a drop renames to a private name first, never deletes by the table's own
+- `src/unity/` the Unity Catalog client for the OSS UC REST API; a drop renames to a private name first, never deletes by the table's own; managed-table Delta API calls in `client/managed.rs` (an unknown commit answer may have landed)
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool
 - `src/declared/glue_commit.rs` `GluePointerStore`, the connector's `PointerStore` over `GlueCatalog`'s client
+- `src/declared/unity_commit.rs` `ManagedCommitter`, the Delta connector's `CatalogCommitter` over Unity's Delta API
 - `src/declared/hive.rs` / `glue.rs` `HiveFactory` and `GlueFactory`
 - `src/declared/unity_iceberg.rs` the `ICEBERG` tables of a declared `unity` catalog
 - `declared/unity.rs` DDL: with `option.write = true` the built catalog has a write half

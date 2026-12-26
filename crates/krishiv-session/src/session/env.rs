@@ -4,10 +4,11 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 23] = [
+pub(super) const PARSER_KEYS: [&str; 24] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
+    "spark.sql.ansi.relationPrecedence",
     "spark.sql.legacy.setopsPrecedence.enabled",
     "spark.sql.parser.escapedStringLiterals",
     "spark.sql.legacy.bangEqualsNot",
@@ -84,6 +85,10 @@ pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOp
         spark_4_3_grammar: spark_4_3,
         spark_3_5_grammar: profile < SparkProfile::V4_0,
         qualified_temp_functions: profile >= SparkProfile::V4_2,
+        delta_grammar: krishiv_sql::delta_grammar_on(
+            cfg!(feature = "delta"),
+            conf::get(config, "spark.sql.extensions").as_deref(),
+        ),
         ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
     }
 }
