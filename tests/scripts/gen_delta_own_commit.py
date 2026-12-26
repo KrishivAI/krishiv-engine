@@ -373,12 +373,18 @@ def invariants():
     return cases
 
 
+failed = []
 for part in parts:
     t0 = time.time()
     try:
         result = {"part": part, "cases": globals()[part]()}
     except Exception as e:
-        result = {"part": part, "failed": repr(e)[:2000]}
+        # The golden of an earlier good run stays.
+        failed.append(part)
+        print("PART", part, round(time.time() - t0), "s", repr(e)[:2000], flush=True)
+        continue
     with open(os.path.join(out, f"OWN-COMMIT-{part}.json"), "w") as f:
         json.dump(result, f, indent=1, default=str)
-    print("PART", part, round(time.time() - t0), "s", result.get("failed", "ok"), flush=True)
+    print("PART", part, round(time.time() - t0), "s ok", flush=True)
+if failed:
+    sys.exit(f"failed parts: {failed}")

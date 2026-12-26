@@ -1607,7 +1607,8 @@ anything else, the empty string included; off, every statement is plain Spark's.
 With it on, two statements change meaning against plain Spark with the key unset: `DESCRIBE history c` and
 `DESC detail c` are Delta's history and detail of the table `c`, where plain Spark describes the column `c` of a table
 named `history` / `detail`. `DESCRIBE history`, `DESCRIBE history.t` and `DESCRIBE history c d` are still Spark's.
-`VACUUM` and `DESCRIBE HISTORY t` parse here and fail to parse in plain Spark.
+`VACUUM` parses here and fails to parse in plain Spark; `DESCRIBE HISTORY t` is, in plain Spark, the column `t` of a
+table named `history`.
 
 A number delta-spark's visitor cannot convert (`VACUUM t RETAIN 10L HOURS`, `DESCRIBE HISTORY t LIMIT 99999999999`) is
 `PARSE_SYNTAX_ERROR` at the number here until a Spark run shows what delta-spark surfaces (a Java
