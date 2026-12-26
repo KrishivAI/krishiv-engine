@@ -160,6 +160,8 @@ const DEPENDS: &[&str] = &[
     "regexp_substr",
     "str_to_map",
     "split",
+    // Krishiv's own: it finds its separators by bytes.
+    "chunk_text",
 ];
 
 /// Case mapping uses the collator's locale under ICU (unit 6).

@@ -164,6 +164,12 @@ const UNSUPPORTED_CHAR_VARCHAR_SWITCHES: &[(&str, &str)] = &[
     ("spark.sql.legacy.noCharPaddingInPredicate", "true"),
 ];
 
+/// Whether only a server's own configuration may set `key`: a catalog declaration, or the address and
+/// credential of an AI provider.
+pub(crate) fn server_declares(key: &str) -> bool {
+    crate::catalog_decl::is_declaration_key(key) || krishiv_ai::is_server_only_key(key)
+}
+
 /// The builder's initial settings, checked as `SET` checks a runtime one: the
 /// refused switches, and a time zone resolved against the time zone database
 /// (the registry checks only its form), so an unknown or padded zone fails
@@ -171,6 +177,7 @@ const UNSUPPORTED_CHAR_VARCHAR_SWITCHES: &[(&str, &str)] = &[
 pub(crate) fn check_pairs(pairs: &[(String, String)]) -> Result<(), KrishivError> {
     pairs.iter().try_for_each(|(k, v)| {
         refuse_unsupported_switch(k, v)?;
+        krishiv_ai::check_setting(k, v)?;
         check_time_zone(k, v)
     })
 }
@@ -1019,6 +1026,7 @@ impl RuntimeConf {
         // Collation switches the engine does not honour yet (ADR 0043): turning one on would
         // change results silently, so it is refused.
         refuse_unsupported_switch(key, value)?;
+        krishiv_ai::check_setting(key, value)?;
         // A time zone setting is resolved against the time zone database,
         // which `krishiv-common` has not: the text as given, as Spark's
         // `ZoneId.of` takes it.
@@ -1088,11 +1096,12 @@ impl RuntimeConf {
     /// In a session of a server runtime the catalog declaration keys
     /// (`krishiv.catalog.<name>.*`, `spark.sql.catalog.*`) are startup only, for every role
     /// (design P3-T067 §2.2: a session-declared catalog is a client-chosen URL the server
-    /// fetches); an embedded session is unchanged.
+    /// fetches); an embedded session is unchanged. The address and credential of an AI provider
+    /// (`krishiv.ai.provider.<id>.*`) are startup only there for the same reason.
     #[must_use]
     pub fn is_modifiable(&self, key: &str) -> bool {
         is_modifiable(key, self.store.profile)
-            && !(self.store.static_catalogs && crate::catalog_decl::is_declaration_key(key))
+            && !(self.store.static_catalogs && server_declares(key))
     }
 }
 

@@ -24,6 +24,7 @@ arrow-select.workspace = true
 foldhash.workspace = true
 hashbrown.workspace = true
 futures = { workspace = true, features = ["alloc", "executor"] }
+krishiv-ai-sdk = { path = "../krishiv-ai-sdk", version = "=0.3.0" }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
@@ -49,6 +50,7 @@ console-subscriber = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 
 [dev-dependencies]
+async-trait = { workspace = true }
 insta.workspace = true
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 krishiv-sql = { path = "../krishiv-sql" }

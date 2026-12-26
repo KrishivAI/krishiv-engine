@@ -34,6 +34,17 @@ __all__ = [
     "add_months",
     "aes_decrypt",
     "aes_encrypt",
+    "ai_classify",
+    "ai_complete",
+    "ai_count_tokens",
+    "ai_embed",
+    "ai_extract",
+    "ai_filter",
+    "ai_redact",
+    "ai_sentiment",
+    "ai_similarity",
+    "ai_summarize",
+    "ai_translate",
     "any_value",
     "approxCountDistinct",
     "approx_count_distinct",
@@ -94,6 +105,7 @@ __all__ = [
     "char_length",
     "character_length",
     "chr",
+    "chunk_text",
     "coalesce",
     "collate",
     "collation",
@@ -418,6 +430,14 @@ __all__ = [
     "trunc",
     "try_add",
     "try_aes_decrypt",
+    "try_ai_classify",
+    "try_ai_complete",
+    "try_ai_extract",
+    "try_ai_filter",
+    "try_ai_redact",
+    "try_ai_sentiment",
+    "try_ai_summarize",
+    "try_ai_translate",
     "try_avg",
     "try_divide",
     "try_element_at",
@@ -589,6 +609,128 @@ def aes_encrypt(
     _iv = (_lit("", "iv"),) if iv is None and (aad is not None) else _opt(_named, iv, "iv")
     return _call(
         "aes_encrypt", _named(input, "input"), _named(key, "key"), *_mode, *_padding, *_iv, *_opt(_named, aad, "aad")
+    )
+
+
+def ai_classify(
+    input: ColumnOrName, labels: Column, model: str | Column | None = None, options: Column | None = None
+) -> Column:
+    """Calls the registry function ``ai_classify``."""
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call(
+        "ai_classify", _named(input, "input"), _named(labels, "labels"), *_model, *_opt(_named, options, "options")
+    )
+
+
+def ai_complete(
+    input: ColumnOrName,
+    model: str | Column | None = None,
+    response_format: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``ai_complete``."""
+    _model = (
+        (_lit("", "model"),)
+        if model is None and (response_format is not None or options is not None)
+        else _opt(_lit, model, "model")
+    )
+    _response_format = (
+        (_lit("", "response_format"),)
+        if response_format is None and (options is not None)
+        else _opt(_lit, response_format, "response_format")
+    )
+    return _call("ai_complete", _named(input, "input"), *_model, *_response_format, *_opt(_named, options, "options"))
+
+
+def ai_count_tokens(input: ColumnOrName, model: str | Column | None = None) -> Column:
+    """Calls the registry function ``ai_count_tokens``."""
+    return _call("ai_count_tokens", _named(input, "input"), *_opt(_lit, model, "model"))
+
+
+def ai_embed(input: ColumnOrName, model: str | Column | None = None) -> Column:
+    """Calls the registry function ``ai_embed``."""
+    return _call("ai_embed", _named(input, "input"), *_opt(_lit, model, "model"))
+
+
+def ai_extract(
+    input: ColumnOrName, fields: str | Column, model: str | Column | None = None, options: Column | None = None
+) -> Column:
+    """Calls the registry function ``ai_extract``."""
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call(
+        "ai_extract", _named(input, "input"), _lit(fields, "fields"), *_model, *_opt(_named, options, "options")
+    )
+
+
+def ai_filter(predicate_prompt: str | Column, input: ColumnOrName) -> Column:
+    """Calls the registry function ``ai_filter``."""
+    return _call("ai_filter", _lit(predicate_prompt, "predicate_prompt"), _named(input, "input"))
+
+
+def ai_redact(
+    input: ColumnOrName,
+    categories: Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``ai_redact``."""
+    _categories = (
+        (_lit("", "categories"),)
+        if categories is None and (model is not None or options is not None)
+        else _opt(_named, categories, "categories")
+    )
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call("ai_redact", _named(input, "input"), *_categories, *_model, *_opt(_named, options, "options"))
+
+
+def ai_sentiment(input: ColumnOrName, model: str | Column | None = None, options: Column | None = None) -> Column:
+    """Calls the registry function ``ai_sentiment``."""
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call("ai_sentiment", _named(input, "input"), *_model, *_opt(_named, options, "options"))
+
+
+def ai_similarity(a: ColumnOrName, b: ColumnOrName, model: str | Column | None = None) -> Column:
+    """Calls the registry function ``ai_similarity``."""
+    return _call("ai_similarity", _named(a, "a"), _named(b, "b"), *_opt(_lit, model, "model"))
+
+
+def ai_summarize(
+    input: ColumnOrName,
+    max_words: int | Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``ai_summarize``."""
+    _max_words = (
+        (_lit("", "max_words"),)
+        if max_words is None and (model is not None or options is not None)
+        else _opt(_lit, max_words, "max_words")
+    )
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call("ai_summarize", _named(input, "input"), *_max_words, *_model, *_opt(_named, options, "options"))
+
+
+def ai_translate(
+    input: ColumnOrName,
+    to_lang: str | Column,
+    from_lang: str | Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``ai_translate``."""
+    _from_lang = (
+        (_lit("", "from_lang"),)
+        if from_lang is None and (model is not None or options is not None)
+        else _opt(_lit, from_lang, "from_lang")
+    )
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call(
+        "ai_translate",
+        _named(input, "input"),
+        _lit(to_lang, "to_lang"),
+        *_from_lang,
+        *_model,
+        *_opt(_named, options, "options"),
     )
 
 
@@ -897,6 +1039,19 @@ def character_length(str: ColumnOrName) -> Column:
 def chr(n: ColumnOrName) -> Column:
     """Calls the registry function ``chr``."""
     return _call("chr", _named(n, "n"))
+
+
+def chunk_text(
+    text: ColumnOrName, max_chars: int | Column, overlap: int | Column = 0, separators: Column | None = None
+) -> Column:
+    """Calls the registry function ``chunk_text``."""
+    return _call(
+        "chunk_text",
+        _named(text, "text"),
+        _lit(max_chars, "max_chars"),
+        _lit(overlap, "overlap"),
+        *_opt(_named, separators, "separators"),
+    )
 
 
 def coalesce(*cols: ColumnOrName) -> Column:
@@ -2641,6 +2796,115 @@ def try_aes_decrypt(
     )
     return _call(
         "try_aes_decrypt", _named(input, "input"), _named(key, "key"), *_mode, *_padding, *_opt(_named, aad, "aad")
+    )
+
+
+def try_ai_classify(
+    input: ColumnOrName, labels: Column, model: str | Column | None = None, options: Column | None = None
+) -> Column:
+    """Calls the registry function ``try_ai_classify``."""
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call(
+        "try_ai_classify", _named(input, "input"), _named(labels, "labels"), *_model, *_opt(_named, options, "options")
+    )
+
+
+def try_ai_complete(
+    input: ColumnOrName,
+    model: str | Column | None = None,
+    response_format: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``try_ai_complete``."""
+    _model = (
+        (_lit("", "model"),)
+        if model is None and (response_format is not None or options is not None)
+        else _opt(_lit, model, "model")
+    )
+    _response_format = (
+        (_lit("", "response_format"),)
+        if response_format is None and (options is not None)
+        else _opt(_lit, response_format, "response_format")
+    )
+    return _call(
+        "try_ai_complete", _named(input, "input"), *_model, *_response_format, *_opt(_named, options, "options")
+    )
+
+
+def try_ai_extract(
+    input: ColumnOrName, fields: str | Column, model: str | Column | None = None, options: Column | None = None
+) -> Column:
+    """Calls the registry function ``try_ai_extract``."""
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call(
+        "try_ai_extract", _named(input, "input"), _lit(fields, "fields"), *_model, *_opt(_named, options, "options")
+    )
+
+
+def try_ai_filter(predicate_prompt: str | Column, input: ColumnOrName) -> Column:
+    """Calls the registry function ``try_ai_filter``."""
+    return _call("try_ai_filter", _lit(predicate_prompt, "predicate_prompt"), _named(input, "input"))
+
+
+def try_ai_redact(
+    input: ColumnOrName,
+    categories: Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``try_ai_redact``."""
+    _categories = (
+        (_lit("", "categories"),)
+        if categories is None and (model is not None or options is not None)
+        else _opt(_named, categories, "categories")
+    )
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call("try_ai_redact", _named(input, "input"), *_categories, *_model, *_opt(_named, options, "options"))
+
+
+def try_ai_sentiment(input: ColumnOrName, model: str | Column | None = None, options: Column | None = None) -> Column:
+    """Calls the registry function ``try_ai_sentiment``."""
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call("try_ai_sentiment", _named(input, "input"), *_model, *_opt(_named, options, "options"))
+
+
+def try_ai_summarize(
+    input: ColumnOrName,
+    max_words: int | Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``try_ai_summarize``."""
+    _max_words = (
+        (_lit("", "max_words"),)
+        if max_words is None and (model is not None or options is not None)
+        else _opt(_lit, max_words, "max_words")
+    )
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call("try_ai_summarize", _named(input, "input"), *_max_words, *_model, *_opt(_named, options, "options"))
+
+
+def try_ai_translate(
+    input: ColumnOrName,
+    to_lang: str | Column,
+    from_lang: str | Column | None = None,
+    model: str | Column | None = None,
+    options: Column | None = None,
+) -> Column:
+    """Calls the registry function ``try_ai_translate``."""
+    _from_lang = (
+        (_lit("", "from_lang"),)
+        if from_lang is None and (model is not None or options is not None)
+        else _opt(_lit, from_lang, "from_lang")
+    )
+    _model = (_lit("", "model"),) if model is None and (options is not None) else _opt(_lit, model, "model")
+    return _call(
+        "try_ai_translate",
+        _named(input, "input"),
+        _lit(to_lang, "to_lang"),
+        *_from_lang,
+        *_model,
+        *_opt(_named, options, "options"),
     )
 
 

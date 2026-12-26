@@ -80,6 +80,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/system.rs` the reserved `system` catalog
 - `src/config_defaults.rs` `EngineRuntime::set_config_defaults` / `config_defaults` and `config_listing`
 - `src/system_groups.rs` the `system.resource_groups` table
+- `src/system_ai_calls.rs` the `system.ai.calls` table and its ring of rows
 - `src/python_udfs.rs` the session's Python UDF registrations and the encoded name of an unregistered UDF's call
 - `src/python_sources.rs` the table of a Python data source's load
 - `src/telemetry.rs` the `krishiv.query` span each action of a `Session::sql` frame runs

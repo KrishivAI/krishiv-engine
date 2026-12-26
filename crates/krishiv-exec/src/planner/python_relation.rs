@@ -232,7 +232,7 @@ impl Planner<'_> {
         check_kind(udf, PythonUdfKind::GroupedMap, "GroupMap")?;
         let cols = columns_of(input)?;
         let planned = self.plan(input)?;
-        let (planned, computed) = self.extract_python(planned, keys)?;
+        let (planned, computed) = self.extract_calls(planned, keys)?;
         let (planned, key_columns) = self.with_columns(planned, &computed)?;
         let (planned, compared) = self.compared(planned, &computed, &key_columns)?;
         let columns = cols
@@ -280,11 +280,11 @@ impl Planner<'_> {
         }
         let (left_cols, right_cols) = (columns_of(left)?, columns_of(right)?);
         let l = self.plan(left)?;
-        let (l, left_computed) = self.extract_python(l, left_keys)?;
+        let (l, left_computed) = self.extract_calls(l, left_keys)?;
         let (l, lk) = self.with_columns(l, &left_computed)?;
         let (l, lc) = self.compared(l, &left_computed, &lk)?;
         let r = self.plan(right)?;
-        let (r, right_computed) = self.extract_python(r, right_keys)?;
+        let (r, right_computed) = self.extract_calls(r, right_keys)?;
         let (r, rk) = self.with_columns(r, &right_computed)?;
         let (r, rc) = self.compared(r, &right_computed, &rk)?;
         let k = lk.len();
@@ -477,7 +477,7 @@ impl Planner<'_> {
             wanted.extend(function_of(call)?.args.iter().cloned());
         }
         let planned = self.plan(input)?;
-        let (planned, wanted) = self.extract_python(planned, &wanted)?;
+        let (planned, wanted) = self.extract_calls(planned, &wanted)?;
         let (key_exprs, mut arg_exprs) = wanted
             .split_at_checked(keys.len())
             .ok_or_else(|| internal("Python aggregate key arity"))?;
@@ -585,7 +585,7 @@ impl Planner<'_> {
             .collect::<Result<Vec<_>>>()?;
         // Scalar Python calls over the results run above (Spark's
         // `ExtractPythonUDFFromAggregate` at v4.2.0).
-        let (node, exprs) = self.extract_python(
+        let (node, exprs) = self.extract_calls(
             Planned {
                 placement: Placement::Unknown,
                 ordering: Vec::new(),
@@ -652,7 +652,7 @@ impl Planner<'_> {
         for (c, _) in &calls {
             wanted.extend(c.f.args.iter().cloned());
         }
-        let (planned, wanted) = self.extract_python(input, &wanted)?;
+        let (planned, wanted) = self.extract_calls(input, &wanted)?;
         let (planned, columns) = self.with_columns(planned, &wanted[..np + no])?;
         // A collated partitioning key is compared by its collation, as the
         // window operator compares it.

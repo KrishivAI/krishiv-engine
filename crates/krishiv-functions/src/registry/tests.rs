@@ -6,7 +6,9 @@ use std::sync::Arc;
 use krishiv_common::error::{ErrorClass, InvalidOptionsNonMapFunction, KrishivError};
 use krishiv_types::{ArrayType, DataType, DecimalType};
 
-use super::{Aggregate, Execution, FunctionDef, Lookup, builtins, is_grammar_only};
+use super::{
+    Aggregate, Execution, FunctionDef, Lookup, builtins, is_grammar_only, is_krishiv_only,
+};
 use crate::scalar::scalar_names;
 use crate::signature::{
     ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs, Operator, SparkProfile,

@@ -187,12 +187,17 @@ pub(super) fn constant(
             | ArrowType::BinaryView
             | ArrowType::LargeBinary
             | ArrowType::Map(..)
+            | ArrowType::List(..)
     ) {
         return None;
     }
     if matches!(array.data_type(), ArrowType::Map(..)) {
         // Only a map of strings (or the empty `map()`) is a constant.
         return string_map(&array).map(Constant::StringMap);
+    }
+    if matches!(array.data_type(), ArrowType::List(..)) {
+        // Only an array of strings is a constant.
+        return string_array(&array).map(Constant::StringArray);
     }
     Some(match value(&array, conf.ansi) {
         Ok(c) => c,
@@ -225,26 +230,36 @@ fn string_map(a: &ArrayRef) -> Option<Vec<(String, Option<String>)>> {
         return Some(Vec::new());
     }
     let entries = map.entries();
-    let text = |c: &ArrayRef, i: usize| -> Option<Option<String>> {
-        match c.data_type() {
-            ArrowType::Utf8 => {
-                let s = c.as_string::<i32>();
-                Some(s.is_valid(i).then(|| s.value(i).to_owned()))
-            }
-            ArrowType::Utf8View => {
-                let s = c.as_string_view();
-                Some(s.is_valid(i).then(|| s.value(i).to_owned()))
-            }
-            ArrowType::LargeUtf8 => {
-                let s = c.as_string::<i64>();
-                Some(s.is_valid(i).then(|| s.value(i).to_owned()))
-            }
-            _ => None,
-        }
-    };
     (start..end)
         .map(|i| Some((text(entries.column(0), i)??, text(entries.column(1), i)?)))
         .collect()
+}
+
+/// The elements of a one-row array of strings, `None` for any other array. The empty array (of whatever type) has
+/// no elements.
+fn string_array(a: &ArrayRef) -> Option<Vec<Option<String>>> {
+    let list = a.as_list_opt::<i32>()?;
+    let elements = list.is_valid(0).then(|| list.value(0))?;
+    (0..elements.len()).map(|i| text(&elements, i)).collect()
+}
+
+/// Element `i` of a string column in any carrier, `Some(None)` for NULL; `None` for a column of another type.
+fn text(c: &ArrayRef, i: usize) -> Option<Option<String>> {
+    match c.data_type() {
+        ArrowType::Utf8 => {
+            let s = c.as_string::<i32>();
+            Some(s.is_valid(i).then(|| s.value(i).to_owned()))
+        }
+        ArrowType::Utf8View => {
+            let s = c.as_string_view();
+            Some(s.is_valid(i).then(|| s.value(i).to_owned()))
+        }
+        ArrowType::LargeUtf8 => {
+            let s = c.as_string::<i64>();
+            Some(s.is_valid(i).then(|| s.value(i).to_owned()))
+        }
+        _ => None,
+    }
 }
 
 /// A folded array as a constant. A fractional value is what the implicit
@@ -681,7 +696,8 @@ fn call(
         }
         FunctionId::Udf { name, version } => udf(name, *version, f, conf, memo, functions),
         // Python code never runs at analysis, as in Spark (design P2-T059 §2.2).
-        FunctionId::PythonUdf { .. } => None,
+        // Nor does analysis send a request to a model.
+        FunctionId::PythonUdf { .. } | FunctionId::Ai(_) => None,
     }
 }
 
@@ -883,7 +899,9 @@ fn registry(
         }
         _ => {}
     }
-    if !is_argument_pure(name) && !is_foldable_datetime(name) {
+    // `array(...)` of constants is a constant too: the AI tasks take their labels and fields as one.
+    let array = name.eq_ignore_ascii_case("array");
+    if !array && !is_argument_pure(name) && !is_foldable_datetime(name) {
         return None;
     }
     let args = match values(kids) {

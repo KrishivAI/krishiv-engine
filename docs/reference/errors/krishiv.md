@@ -49,6 +49,30 @@ SQLSTATE `08004`. Only operators see its details: a server sends a client the me
 The admin API cannot answer now: <reason>.
 ~~~
 
+## KRISHIV_AI_BUDGET_EXCEEDED
+
+SQLSTATE `53400`.
+
+~~~text
+The query reached its limit for AI functions: <config> allows <limit>, and the next request would exceed it. No further request was sent. Raise "<config>" or reduce the rows that call <functionName>.
+~~~
+
+## KRISHIV_AI_FUNCTION_CALL_FAILED
+
+SQLSTATE `38000`.
+
+~~~text
+<functionName> failed with the model <model>: <reason>.
+~~~
+
+## KRISHIV_AI_PROVIDER_UNAVAILABLE
+
+SQLSTATE `08001`.
+
+~~~text
+<functionName> got no answer from the provider of the model <model> after <attempts> attempts: <reason>.
+~~~
+
 ## KRISHIV_ARTIFACT_LIMIT
 
 SQLSTATE `53400`.
@@ -466,6 +490,14 @@ SQLSTATE `22018`.
 
 ~~~text
 The input is not valid base64: <reason>. Spark raises a Java `IllegalArgumentException` here without an error class.
+~~~
+
+## KRISHIV_INVALID_CHUNK_SIZE
+
+SQLSTATE `22023`.
+
+~~~text
+The chunk sizes of <functionName> are not valid: max_chars is <maxChars> and overlap is <overlap>. max_chars must be at least 1, and overlap at least 0 and less than max_chars.
 ~~~
 
 ## KRISHIV_INVALID_CONFIG_VALUE

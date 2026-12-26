@@ -116,6 +116,7 @@ plan_data!(enum PhysNode {
     ReplicateRows { input, layout, count, subqueries },
     Sample { input, lower, upper, seed },
     PythonEval { input, layout, calls },
+    AiEval { input, layout, calls },
     PythonMap { input, udf },
     PythonGroupMap { input, keys, udf },
     PythonCoGroupMap { input, keys, side, udf },
@@ -148,6 +149,7 @@ plan_data!(enum PhysNode {
     UnionLoop { id, anchor, recursive, layout, nullable, limits },
     LoopRef { id, layout },
 });
+plan_data!(struct AiCallPlan { call, ansi, guard, output });
 plan_data!(struct PythonCallPlan { call, output });
 plan_data!(struct PythonRelationPlan { udf, sides, output });
 plan_data!(struct PythonFrameSide { columns, names, types });

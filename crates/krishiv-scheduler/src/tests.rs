@@ -288,6 +288,32 @@ fn shared_plans_go_whole_with_each_stage_that_reads_them() {
 }
 
 #[test]
+fn a_model_call_is_refused_wherever_it_is() {
+    let call = |input| PhysNode::AiEval {
+        input: Box::new(input),
+        layout: vec![AttrId(1)],
+        calls: Vec::new(),
+    };
+    let mut in_shared = shared(4, true);
+    in_shared.plan = exchange(5, call(range()), hash());
+    let plans = [
+        plan(call(range())),
+        plan(call(exchange(1, range(), hash()))),
+        plan(exchange(1, call(range()), hash())),
+        plan(read(4)).with_shared(vec![in_shared]).unwrap(),
+    ];
+    for p in plans {
+        let e = fragment(&p, &schemas(&[1, 5])).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{e}"
+        );
+        assert!(e.to_string().contains("AI functions"), "{e}");
+    }
+}
+
+#[test]
 fn fragments_round_trip_through_the_plan_codec() {
     let root = PhysNode::Union {
         inputs: vec![

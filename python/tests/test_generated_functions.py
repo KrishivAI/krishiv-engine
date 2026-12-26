@@ -50,6 +50,31 @@ ALWAYS_SENT = {("lag", "default"), ("lead", "default")}
 RANDOM_SEEDED = {"count_min_sketch"}
 #: Spark's `trim(chars, str)`: PySpark's `(col, trim)` is sent reversed.
 REVERSED = {"ltrim", "rtrim", "trim"}
+# Functions of Krishiv's own, which PySpark does not have.
+KRISHIV_SIGNATURES = {
+    "ai_classify": "input, labels, model=None, options=None",
+    "ai_complete": "input, model=None, response_format=None, options=None",
+    "ai_count_tokens": "input, model=None",
+    "ai_embed": "input, model=None",
+    "ai_extract": "input, fields, model=None, options=None",
+    "ai_filter": "predicate_prompt, input",
+    "ai_redact": "input, categories=None, model=None, options=None",
+    "ai_sentiment": "input, model=None, options=None",
+    "ai_similarity": "a, b, model=None",
+    "ai_summarize": "input, max_words=None, model=None, options=None",
+    "ai_translate": "input, to_lang, from_lang=None, model=None, options=None",
+    "chunk_text": "text, max_chars, overlap=0, separators=None",
+    "try_ai_classify": "input, labels, model=None, options=None",
+    "try_ai_complete": "input, model=None, response_format=None, options=None",
+    "try_ai_extract": "input, fields, model=None, options=None",
+    "try_ai_filter": "predicate_prompt, input",
+    "try_ai_redact": "input, categories=None, model=None, options=None",
+    "try_ai_sentiment": "input, model=None, options=None",
+    "try_ai_summarize": "input, max_words=None, model=None, options=None",
+    "try_ai_translate": "input, to_lang, from_lang=None, model=None, options=None",
+}
+SIGNATURES = PYSPARK_SIGNATURES | KRISHIV_SIGNATURES
+
 HAND_WRITTEN = set(F._HAND_WRITTEN)
 #: Parameters that only take some values.
 CHECKED_VALUES = {("sha2", "numBits"): 256}
@@ -95,15 +120,15 @@ def test_the_export_list_has_one_source() -> None:
     for name in G.__all__:
         assert getattr(F, name) is getattr(G, name), name
     # PySpark's side: a name Krishiv exports and PySpark lacks, or the reverse, is a failure.
-    assert set(PYSPARK_SIGNATURES) | {"column"} == set(F.__all__)
+    assert set(PYSPARK_SIGNATURES) | set(KRISHIV_SIGNATURES) | {"column"} == set(F.__all__)
 
 
 def test_names_and_parameters_are_pysparks() -> None:
     exported = set(F.__all__)
-    assert exported == set(PYSPARK_SIGNATURES) | {"column"}
+    assert exported == set(PYSPARK_SIGNATURES) | set(KRISHIV_SIGNATURES) | {"column"}
     assert set(G.__all__) <= exported
     assert exported - set(G.__all__) == HAND_WRITTEN
-    for name, expected in PYSPARK_SIGNATURES.items():
+    for name, expected in SIGNATURES.items():
         assert _params(getattr(F, name)) == expected, name
     assert len(G.__all__) > 150
 
@@ -129,7 +154,7 @@ def test_stub_declares_what_the_module_defines() -> None:
         ]
         if args.vararg:
             rendered.append(f"*{args.vararg.arg}")
-        assert ", ".join(rendered) == PYSPARK_SIGNATURES[name], name
+        assert ", ".join(rendered) == SIGNATURES[name], name
         assert node.returns is not None
         assert ast.unparse(node.returns) == "Column"
 

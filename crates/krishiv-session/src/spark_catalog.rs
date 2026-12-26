@@ -1029,14 +1029,15 @@ impl Catalog<'_> {
         let mut out: Vec<Function> = krishiv_functions::registry::builtins()
             .functions()
             .into_iter()
-            // Only the names Spark itself lists: the engine's internal helpers (`__subscript`, ...) and the
-            // grammar-owned `timestampadd` are no catalog functions.
+            // Only the names Spark itself lists and Krishiv's own functions: the engine's internal helpers
+            // (`__subscript`, ...) and the grammar-owned `timestampadd` are no catalog functions.
             .filter(|d| {
                 keep(d.name)
                     && profile >= d.since
-                    && krishiv_functions::registry::builtins()
+                    && (krishiv_functions::registry::builtins()
                         .spark_function(d.name)
                         .is_some()
+                        || krishiv_functions::registry::is_krishiv_only(d.name))
             })
             .map(|d| Function {
                 name: d.name.to_owned(),

@@ -166,6 +166,8 @@ pub(crate) struct SessionState {
     /// The runtime that evaluates them in this process (set by the Python
     /// facade); without one a plan calling a Python UDF fails to run.
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
+    /// The model providers, in-flight limit and call log of the session's AI functions.
+    pub(crate) ai: crate::ai::SessionAi,
     /// Where persisted Python UDFs are kept (a Connect server's catalog); none for a session alone.
     pub(crate) persisted_functions: Mutex<Option<Arc<dyn crate::python_udfs::PersistedFunctions>>>,
     /// The connectors written against `krishiv-connector-sdk` this session knows (IE-11d, experimental).
@@ -1864,6 +1866,7 @@ impl Session {
                     crate::query_fold::AdvisorJob::of(physical, &env.config)
                 },
                 withhold_operators: withheld,
+                ai_usage: worker.ai_usage(),
             }),
             None,
         );

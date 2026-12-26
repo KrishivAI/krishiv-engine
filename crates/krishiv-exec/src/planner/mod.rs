@@ -27,6 +27,8 @@
 
 mod aggregate;
 pub(crate) use aggregate::finalize_expr;
+mod ai_call;
+mod ai_guard;
 mod barrier;
 mod build;
 mod build_project;
@@ -68,6 +70,7 @@ use krishiv_common::config::Config;
 use krishiv_plan::Plan;
 use krishiv_udf_sdk::UdfLibrary;
 
+pub(crate) use ai_call::in_mode;
 pub use build::DefaultPlanner;
 pub(crate) use build::concat_schemas;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};

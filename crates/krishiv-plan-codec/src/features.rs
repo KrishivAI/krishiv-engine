@@ -123,6 +123,8 @@ macro_rules! registry {
 // (id, variant, legacy level, kind, meaning)
 registry! {
     (aggregate_filter, AggregateFilter, POST_MIGRATION_READER_VERSION, Semantic, "An aggregate's `FILTER (WHERE ...)` mask column."),
+    (ai_functions, AiFunctions, POST_MIGRATION_READER_VERSION, Semantic, "Model calls: the `AiEval` node and the identity of the AI function each call asks for."),
+    (ai_tasks, AiTasks, POST_MIGRATION_READER_VERSION, Semantic, "Model calls of the task functions (`ai_classify`, `ai_extract`, `ai_filter`, ...): the reader turns the model's answer into the task's result (a label of the call, a boolean, the fields)."),
     (any_value_by_aggregates, AnyValueByAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `any_value`, `max_by` and `min_by` aggregates."),
     (approx_top_k_aggregates, ApproxTopKAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `approx_top_k` aggregates (`approx_top_k` with its folded k and maxItemsTracked; `approx_top_k_accumulate` and `approx_top_k_combine` with their folded maxItemsTracked, -1 for a combine without one): a frequent-items sketch per group."),
     (as_of_join, AsOfJoin, POST_MIGRATION_READER_VERSION, Semantic, "A sort-merge join's as-of match (`SortMergeJoinPlan.as_of`, Spark 4.3's `ASOF JOIN`): each left row with the nearest right row of its keys by the as-of columns; without it the join would return every matching pair."),
@@ -606,6 +608,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::SortMergeJoin(_) => Some(Feature::SortMergeJoin),
             PhysNode::WindowGroupLimit { .. } => Some(Feature::WindowGroupLimit),
             PhysNode::PythonEval { .. } => Some(Feature::PythonUdf),
+            PhysNode::AiEval { .. } => Some(Feature::AiFunctions),
             PhysNode::Sample { .. } => Some(Feature::Sample),
             PhysNode::Tail { .. } => Some(Feature::Tail),
             PhysNode::StreamDeltaScan(_)
@@ -877,6 +880,8 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::Function(id) => match id {
             FunctionId::Udf { .. } => Some(Feature::RustUdf),
             FunctionId::PythonUdf { .. } => Some(Feature::PythonUdf),
+            FunctionId::Ai(call) if call.function.is_task() => Some(Feature::AiTasks),
+            FunctionId::Ai(_) => Some(Feature::AiFunctions),
             FunctionId::Builtin(b) if b.is_analyzer_internal() => Some(Feature::IntervalTypes),
             FunctionId::Builtin(_) => None,
             // A future identity is baseline until it is classified
@@ -1030,6 +1035,7 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         | PhysNode::TopN { .. }
         | PhysNode::WindowGroupLimit { .. }
         | PhysNode::PythonEval { .. }
+        | PhysNode::AiEval { .. }
         | PhysNode::CollectMetrics { .. }
         | PhysNode::PythonAggregate { .. }
         | PhysNode::Union { .. }
@@ -1262,6 +1268,13 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         PhysNode::Generate { arg, .. } => roots.push(arg),
         PhysNode::PythonEval { calls, .. } | PhysNode::PythonAggregate { calls, .. } => {
             roots.extend(calls.iter().map(|c| &c.call));
+        }
+        PhysNode::AiEval { calls, .. } => {
+            roots.extend(
+                calls
+                    .iter()
+                    .flat_map(|c| std::iter::once(&c.call).chain(&c.guard)),
+            );
         }
         PhysNode::HashJoin(j) => {
             roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts));

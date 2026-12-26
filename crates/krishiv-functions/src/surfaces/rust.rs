@@ -107,7 +107,7 @@ pub(super) fn module_of(groups: &BTreeMap<&str, &str>, name: &str) -> &'static s
         .map_or("misc", |(m, _, _)| m)
 }
 
-/// `name` -> Spark doc group, from `spark-function-docs.jsonl`.
+/// `name` -> documentation group: Spark's from `spark-function-docs.jsonl`, and Krishiv's own.
 pub(super) fn doc_groups() -> BTreeMap<&'static str, &'static str> {
     fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         let tag = format!("\"{key}\": \"");
@@ -117,6 +117,11 @@ pub(super) fn doc_groups() -> BTreeMap<&'static str, &'static str> {
     }
     DOCS.lines()
         .filter_map(|l| Some((field(l, "name")?, field(l, "group")?)))
+        .chain(
+            crate::registry::krishiv_function_docs()
+                .iter()
+                .map(|d| (d.name, d.group)),
+        )
         .collect()
 }
 

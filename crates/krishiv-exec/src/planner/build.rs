@@ -35,10 +35,10 @@ use krishiv_plan::{
 };
 
 use super::PlanningContext;
+use super::ai_guard::holds_call;
 use super::eval::{self, EvalEnv, PhysExpr};
 use super::explain::ExplainNode;
 use super::properties::{Distribution, Placement, range_keys};
-use super::python_udf::has_python_udf;
 use super::runtime_filter::{Settings, Site, column_type, kept, key_source, renamed};
 pub(crate) use super::subquery::has_subquery;
 use super::subquery::{ByPlan, SubqueryValue, subqueries, with_subquery_columns};
@@ -364,7 +364,7 @@ impl<'a> Planner<'a> {
         let demand = self.demand.take();
         match &p.node {
             PlanNode::Scan(scan) => self.scan(p, scan, None, demand.as_ref()),
-            PlanNode::Filter { input, predicate } if has_python_udf(predicate) => {
+            PlanNode::Filter { input, predicate } if holds_call(predicate) => {
                 self.python_filter(input, predicate)
             }
             PlanNode::Filter { input, predicate } => {
@@ -1707,7 +1707,7 @@ impl<'a> Planner<'a> {
     ) -> Result<(Planned, Vec<SortKey>)> {
         let exprs: Vec<Arc<Expr>> = order.iter().map(|o| Arc::clone(&o.expr)).collect();
         // Keys calling Python UDFs read the calls' columns of a `PythonEval` below (R1-E-6).
-        let (input, exprs) = self.extract_python(input, &exprs)?;
+        let (input, exprs) = self.extract_calls(input, &exprs)?;
         let input = self.with_columns(input, &exprs)?;
         let keys = order
             .iter()

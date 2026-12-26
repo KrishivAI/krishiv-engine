@@ -99,13 +99,14 @@ type Result<T> = std::result::Result<T, KrishivError>;
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a hash exchange without a routing
 /// function (a plan written before it was named, design P2-T171 I4), or a
 /// nondeterministic shared plan read by several stages (each would compute
-/// it again); `INTERNAL_ERROR` for an exchange without a schema, or a plan
+/// it again), or a model call (`refuse_model_calls`); `INTERNAL_ERROR` for an exchange without a schema, or a plan
 /// that already reads an exchange source (a fragment).
 pub fn fragment(
     plan: &PhysicalPlan,
     schemas: &BTreeMap<ExchangeId, SchemaRef>,
 ) -> Result<Vec<Stage>> {
     let run = || {
+        refuse_model_calls(plan)?;
         let mut root = plan.root().clone();
         let crossing = cross_stage_filters(&mut root);
         let mut cx = Cutter {
@@ -135,6 +136,22 @@ pub fn fragment(
             message: "cannot start a fragmenter thread".to_owned(),
         })
     })?
+}
+
+/// Refuses a plan that calls a model, in its tree or in a shared plan. The
+/// request limits, the retry budget and the session's answers belong to one
+/// process: tasks on several workers would each apply the whole limit, and a
+/// task run again would ask and pay again.
+fn refuse_model_calls(plan: &PhysicalPlan) -> Result<()> {
+    let mut stack = vec![plan.root()];
+    stack.extend(plan.shared().iter().map(|s| &s.plan));
+    while let Some(n) = stack.pop() {
+        if let PhysNode::AiEval { .. } = n {
+            return Err(unsupported("AI functions in a query run as stages"));
+        }
+        stack.extend(n.children());
+    }
+    Ok(())
 }
 
 struct Cutter<'a> {

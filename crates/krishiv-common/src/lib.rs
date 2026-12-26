@@ -16,6 +16,8 @@ pub mod origin;
 pub mod principal;
 pub mod redact;
 pub mod secret;
+pub mod secret_ref;
 pub mod sketch;
 pub mod sql_path;
 pub mod stack;
+pub mod token_price;

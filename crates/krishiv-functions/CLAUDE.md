@@ -53,6 +53,7 @@ Paths are relative to this crate.
 - `src/registry/mod.rs` `builtins()` and `Registry::lookup`; its `Execution` includes `Window` (run by the window operator, never called without `OVER`)
 - `src/registry/defs.rs` string, datetime and aggregate signatures; `src/registry/math.rs` math and `try_*` signatures
 - `src/registry/conditional.rs` conditional evaluators; `src/registry/hashing.rs` hash signatures
+- `src/registry/ai.rs` signatures of the AI functions; `src/ai_tasks.rs` the prompt templates of the task functions (pinned by `ai_tasks/templates.golden.txt`: a changed template needs a higher `template_version`) and how a label or boolean answer is read
 - `src/registry/catalog.rs` catalog rows loaded from `vendored/spark-functions.tsv`
 - `src/registry/groups.rs` `spark_function_groups()`: Spark's math/string/datetime/misc doc groups from
   `vendored/spark-function-groups.tsv` (derived from `vendored/spark-function-docs.jsonl`; a test keeps them equal), for

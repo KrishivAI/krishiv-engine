@@ -78,6 +78,7 @@ use crate::values::{
     BroadcastBuild, LocalValues, Partial, Producer, Publication, Value, ValueService,
 };
 
+mod ai_eval;
 mod detached;
 mod distributed;
 mod expand;
@@ -133,6 +134,8 @@ pub struct WorkerContext {
     udfs: Option<Arc<UdfLibrary>>,
     /// Resolves the Python UDFs a plan names (design P2-T059).
     python: Option<Arc<dyn crate::python_eval::UdfRuntime>>,
+    /// Resolves the models the AI functions of a plan name.
+    ai: Option<Arc<dyn crate::ai_eval::AiRuntime>>,
     relations: Option<Arc<krishiv_memory::RelationStore>>,
     spill: Option<SpillScope>,
     scopes: Option<Arc<dyn SpillScopes>>,
@@ -230,6 +233,7 @@ impl WorkerContext {
             tables,
             udfs: None,
             python: None,
+            ai: None,
             relations: None,
             spill: None,
             scopes: None,
@@ -1028,6 +1032,7 @@ impl Instantiation<'_> {
                 "an incremental (stream) plan node reached batch instantiation".to_owned(),
             )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
+            PhysNode::AiEval { .. } => self.ai_eval(n),
             PhysNode::PythonMap { .. }
             | PhysNode::PythonGroupMap { .. }
             | PhysNode::PythonCoGroupMap { .. }

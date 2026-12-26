@@ -33,6 +33,120 @@ export function aesEncrypt(input: ColumnOrName, key: ColumnOrName, mode?: Column
   return s.call("aes_encrypt", callArgs);
 }
 
+/** Spark's `ai_classify`. */
+export function aiClassify(input: ColumnOrName, labels: Column, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  callArgs.push(s.column(labels));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("ai_classify", callArgs);
+}
+
+/** Spark's `ai_complete`. */
+export function aiComplete(input: ColumnOrName, model?: Column | string, response_format?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (response_format !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (response_format !== undefined) callArgs.push(s.lit(response_format));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("ai_complete", callArgs);
+}
+
+/** Spark's `ai_count_tokens`. */
+export function aiCountTokens(input: ColumnOrName, model?: Column | string): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  return s.call("ai_count_tokens", callArgs);
+}
+
+/** Spark's `ai_embed`. */
+export function aiEmbed(input: ColumnOrName, model?: Column | string): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  return s.call("ai_embed", callArgs);
+}
+
+/** Spark's `ai_extract`. */
+export function aiExtract(input: ColumnOrName, fields: Column | string, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  callArgs.push(s.lit(fields));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("ai_extract", callArgs);
+}
+
+/** Spark's `ai_filter`. */
+export function aiFilter(predicate_prompt: Column | string, input: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.lit(predicate_prompt));
+  callArgs.push(s.name(input));
+  return s.call("ai_filter", callArgs);
+}
+
+/** Spark's `ai_redact`. */
+export function aiRedact(input: ColumnOrName, categories?: Column, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (categories !== undefined) callArgs.push(s.column(categories));
+  else if (model !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("ai_redact", callArgs);
+}
+
+/** Spark's `ai_sentiment`. */
+export function aiSentiment(input: ColumnOrName, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("ai_sentiment", callArgs);
+}
+
+/** Spark's `ai_similarity`. */
+export function aiSimilarity(a: ColumnOrName, b: ColumnOrName, model?: Column | string): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(a));
+  callArgs.push(s.name(b));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  return s.call("ai_similarity", callArgs);
+}
+
+/** Spark's `ai_summarize`. */
+export function aiSummarize(input: ColumnOrName, max_words?: Column | number | bigint, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (max_words !== undefined) callArgs.push(s.int(max_words));
+  else if (model !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("ai_summarize", callArgs);
+}
+
+/** Spark's `ai_translate`. */
+export function aiTranslate(input: ColumnOrName, to_lang: Column | string, from_lang?: Column | string, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  callArgs.push(s.lit(to_lang));
+  if (from_lang !== undefined) callArgs.push(s.lit(from_lang));
+  else if (model !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("ai_translate", callArgs);
+}
+
 /** Spark's `assert_true`. */
 export function assertTrue(col: ColumnOrName, errMsg?: Column | string): Column {
   const callArgs: Column[] = [];
@@ -424,6 +538,95 @@ export function tryAesDecrypt(input: ColumnOrName, key: ColumnOrName, mode?: Col
   else if (aad !== undefined) callArgs.push(s.lit("DEFAULT"));
   if (aad !== undefined) callArgs.push(s.name(aad));
   return s.call("try_aes_decrypt", callArgs);
+}
+
+/** Spark's `try_ai_classify`. */
+export function tryAiClassify(input: ColumnOrName, labels: Column, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  callArgs.push(s.column(labels));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("try_ai_classify", callArgs);
+}
+
+/** Spark's `try_ai_complete`. */
+export function tryAiComplete(input: ColumnOrName, model?: Column | string, response_format?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (response_format !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (response_format !== undefined) callArgs.push(s.lit(response_format));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("try_ai_complete", callArgs);
+}
+
+/** Spark's `try_ai_extract`. */
+export function tryAiExtract(input: ColumnOrName, fields: Column | string, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  callArgs.push(s.lit(fields));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("try_ai_extract", callArgs);
+}
+
+/** Spark's `try_ai_filter`. */
+export function tryAiFilter(predicate_prompt: Column | string, input: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.lit(predicate_prompt));
+  callArgs.push(s.name(input));
+  return s.call("try_ai_filter", callArgs);
+}
+
+/** Spark's `try_ai_redact`. */
+export function tryAiRedact(input: ColumnOrName, categories?: Column, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (categories !== undefined) callArgs.push(s.column(categories));
+  else if (model !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("try_ai_redact", callArgs);
+}
+
+/** Spark's `try_ai_sentiment`. */
+export function tryAiSentiment(input: ColumnOrName, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("try_ai_sentiment", callArgs);
+}
+
+/** Spark's `try_ai_summarize`. */
+export function tryAiSummarize(input: ColumnOrName, max_words?: Column | number | bigint, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  if (max_words !== undefined) callArgs.push(s.int(max_words));
+  else if (model !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("try_ai_summarize", callArgs);
+}
+
+/** Spark's `try_ai_translate`. */
+export function tryAiTranslate(input: ColumnOrName, to_lang: Column | string, from_lang?: Column | string, model?: Column | string, options?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(input));
+  callArgs.push(s.lit(to_lang));
+  if (from_lang !== undefined) callArgs.push(s.lit(from_lang));
+  else if (model !== undefined || options !== undefined) callArgs.push(s.lit(""));
+  if (model !== undefined) callArgs.push(s.lit(model));
+  else if (options !== undefined) callArgs.push(s.lit(""));
+  if (options !== undefined) callArgs.push(s.column(options));
+  return s.call("try_ai_translate", callArgs);
 }
 
 /** Spark's `try_variant_array_append`. */

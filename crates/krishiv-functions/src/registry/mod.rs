@@ -13,6 +13,7 @@
 //! [`Lookup::KnownUnsupported`] in profiles that have it, and
 //! [`Lookup::NotFound`] in older ones (as for an unknown name).
 
+mod ai;
 pub mod approx_top_k;
 mod array_edit;
 mod array_scan;
@@ -22,6 +23,7 @@ mod avro;
 mod bitmap;
 mod bitwise;
 mod catalog;
+mod chunk;
 mod collection;
 mod conditional;
 mod crypto;
@@ -37,6 +39,7 @@ mod hll;
 mod hof;
 mod json;
 mod kll;
+mod krishiv_only;
 mod leakproof;
 mod map;
 mod math;
@@ -65,6 +68,7 @@ pub use defs::{approx_percentile_result, exact_percentile_result};
 pub use describe::spark_function_description;
 pub use groups::{FunctionGroup, spark_function_groups};
 pub(crate) use json::parse_json_schema_in;
+pub use krishiv_only::{KrishivFunctionDoc, krishiv_function_docs};
 pub use time_window::is_window_column_name;
 pub use variant::variant_castable;
 
@@ -101,6 +105,9 @@ pub enum Execution {
     /// their `_outer` forms); the plan never holds the call, so this is
     /// never bound.
     Generator,
+    /// By the executor's `AiEval` operator, which calls a model provider for a batch of rows
+    /// (`ai_complete`, `ai_embed`): never bound as a kernel.
+    Ai,
 }
 
 /// The aggregates the executor implements.
@@ -358,6 +365,32 @@ pub fn is_grammar_only(name: &str) -> bool {
     grammar_row(name).is_some()
 }
 
+/// Whether `name` (lower case) is a function of Krishiv's own that Spark does not have
+/// (`chunk_text`, `ai_complete`): it is called as any other function, under every Spark profile, and has no row in
+/// Spark's catalog. Spark's rows win, so a name Spark adds later is no longer Krishiv's.
+#[must_use]
+pub fn is_krishiv_only(name: &str) -> bool {
+    krishiv_row(name).is_some() && builtins().spark_function(name).is_none()
+}
+
+/// The catalog row of a function of Krishiv's own.
+fn krishiv_row(name: &str) -> Option<SparkFunction> {
+    let name = krishiv_function_docs()
+        .iter()
+        .map(|d| d.name)
+        .find(|n| *n == name)?;
+    let arity = ai::arity(name)
+        .unwrap_or_else(|| Arity::new([false, false, true, true, true, false, false], "[2, 3, 4]"));
+    Some(SparkFunction {
+        name,
+        registry: "function",
+        since: SparkProfile::V3_5,
+        deterministic: Some(!ai::NAMES.contains(&name)),
+        kind: Some(FunctionKind::Scalar),
+        arity,
+    })
+}
+
 /// The catalog row of a name Spark's grammar owns: `TIMESTAMPADD` and
 /// `TIMESTAMPDIFF` (and the unit forms of `DATEADD`/`DATEDIFF` the lowering
 /// renames to them) are parsed into expressions, not registered in Spark.
@@ -453,7 +486,7 @@ impl Registry {
         let mut defs = HashMap::new();
         let mut unlisted = Vec::new();
         for (id, spec) in (0_u32..).zip(defs::specs().into_iter().chain(variant::specs())) {
-            let grammar = grammar_row(spec.name);
+            let grammar = grammar_row(spec.name).or_else(|| krishiv_row(spec.name));
             let Some(row) = spark.get(spec.name).or(grammar.as_ref()) else {
                 unlisted.push(spec.name);
                 continue;

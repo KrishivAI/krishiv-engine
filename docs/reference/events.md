@@ -32,7 +32,7 @@ Consumers ignore unknown members and unknown kinds: minor versions only add (min
 `session_id`, `query_id` and `worker_id`, keep the one with the highest `seq` (`seq` is per emitting runtime, so it
 compares only within one `worker_id`). Then combine those records (in 0.3 one, with `worker_id` null) member by member:
 sum the counters `cpu_ns`, `bytes_scanned`, `rows_read`, `files_read`, `bytes_written`, `rows_written`, `files_written`,
-`spill_bytes` and `spill_files`; take the maximum of `peak_memory_bytes`, `wall_ns` and `queued_ns` (a peak and two
+`spill_bytes`, `spill_files`, `ai_calls`, `ai_tokens_in`, `ai_tokens_out`, `ai_cost` and `ai_cache_hits`; take the maximum of `peak_memory_bytes`, `wall_ns` and `queued_ns` (a peak and two
 times of the whole query, which workers' records overlap); take the minimum of `window_start_ms` and the maximum of
 `window_end_ms`; `record_id` is per record (the query's key is `session_id` and `query_id`), and every other member
 is the same in all of a query's records. A null member counts as absent. The end figures are the usage of the
@@ -40,7 +40,8 @@ is the same in all of a query's records. A null member counts as absent. The end
 settled; do not treat `record_id` as a billing-grade key yet. Members: `kind` (`final`), `fidelity` (`exact`), `principal`, `delegated_by`, `actor`, `session_id`,
 `compute_id`, `workload_class`, `resource_group`, `statement_class`, `window_start_ms`, `window_end_ms`,
 `wall_ns` (queue time excluded for a query that started; a query cancelled before it started reports the time since its submission), `queued_ns`, `planning_ns` (the parse, analysis, optimization and physical planning before the run, outside `wall_ns` and the queue; null for a query that never ran or was answered from the result cache; for a write, the analysis and planning of the query it runs; minor 1), `cpu_ns`, `bytes_scanned`, `rows_read`, `files_read`, `bytes_written`,
-`rows_written`, `files_written`, `spill_bytes`, `spill_files`, `peak_memory_bytes`, `result_cache_hit`.
+`rows_written`, `files_written`, `spill_bytes`, `spill_files`, `ai_calls` (requests sent to AI models, retries included), `ai_tokens_in`, `ai_tokens_out`,
+`ai_cost` (at the prices the models are declared with), `ai_cache_hits` (the five `ai_` members are null for a query that made no AI call), `peak_memory_bytes`, `result_cache_hit`.
 The figures are the `system.queries` row's.
 
 ## Delivery

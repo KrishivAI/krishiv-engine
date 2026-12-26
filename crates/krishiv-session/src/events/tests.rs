@@ -53,6 +53,11 @@ fn usage(seq: u64) -> UsageRecord {
         files_written: None,
         spill_bytes: None,
         spill_files: None,
+        ai_calls: None,
+        ai_tokens_in: None,
+        ai_tokens_out: None,
+        ai_cost: None,
+        ai_cache_hits: None,
         peak_memory_bytes: None,
         result_cache_hit: false,
     }

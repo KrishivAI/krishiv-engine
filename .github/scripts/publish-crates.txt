@@ -5,6 +5,7 @@ krishiv-kernels
 krishiv-udf-sdk
 krishiv-connector-sdk
 krishiv-udf-sandbox
+krishiv-ai-sdk
 krishiv-memory
 krishiv-store
 krishiv-io
@@ -17,6 +18,7 @@ krishiv-connectors-delta
 krishiv-plan-codec
 krishiv-udf-pool
 krishiv-sql
+krishiv-ai
 krishiv-session
 krishiv-catalogs
 krishiv-connect

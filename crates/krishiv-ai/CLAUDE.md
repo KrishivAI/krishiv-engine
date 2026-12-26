@@ -1,0 +1,27 @@
+# krishiv-ai
+
+**Layer:** L4 (may depend only on crates in L4 or lower; `cargo xtask layering`).
+
+## Purpose
+What the engine's AI functions need to reach a model: the `krishiv.ai.*` declarations of models and providers, and
+the registry that finds the provider of a model. The provider trait is in `krishiv-ai-sdk` (L1).
+
+## Layout
+`config.rs` (declarations: one pure parser for the server's startup and the embedded session), `registry.rs`
+(`Providers`, `Resolved`), `testing.rs` (feature `testing`: `FakeModelServer`, an OpenAI-compatible server on a
+loopback port that counts requests and can answer late, wrong, too much or not at all).
+
+## Invariants
+- `AiDeclarations::parse` never connects, never reads a credential and never puts a value in an error unless that
+  value cannot be a secret.
+- A credential is a reference until the call: it is resolved on the machine that sends the request and is never in
+  a plan, an error or a `Debug` text.
+- On a runtime that serves other callers a session cannot set a provider's address or credential
+  (`is_server_only_key`).
+- `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic`.
+
+## ADRs (in `../krishiv-internal/adr/`)
+0026, 0029, 0038
+
+## Test
+`cargo nextest run -p krishiv-ai` · `cargo clippy -p krishiv-ai --all-targets -- -D warnings`

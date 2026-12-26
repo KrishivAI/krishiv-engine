@@ -2852,6 +2852,87 @@ fn a_python_udf_needs_its_feature() {
     );
 }
 
+/// A plan calling a model lists `ai_functions`, and a reader without it refuses the plan naming the feature.
+#[test]
+fn a_model_call_needs_its_feature() {
+    assert_eq!(message("ai_functions").features, ["ai_functions"]);
+    assert_eq!(Feature::AiFunctions.kind(), FeatureKind::Semantic);
+    let bytes = message("ai_functions").encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::AiFunctions),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["ai_functions".to_owned()]
+        }
+    );
+}
+
+/// A plan with a task function lists `ai_tasks` too, and a reader that knows only the plain calls refuses it by name.
+#[test]
+fn a_task_function_needs_its_feature() {
+    assert_eq!(message("ai_tasks").features, ["ai_functions", "ai_tasks"]);
+    assert_eq!(Feature::AiTasks.kind(), FeatureKind::Semantic);
+    let bytes = message("ai_tasks").encode_to_vec();
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::AiTasks),
+    );
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["ai_tasks".to_owned()]
+        }
+    );
+}
+
+/// The first model call of `m`, for a test to change.
+fn first_model_call(m: &mut pb::PhysicalPlan) -> &mut pb::AiFunctionCall {
+    m.exprs
+        .iter_mut()
+        .find_map(|e| match e.kind.as_mut()? {
+            pb::expr::Kind::Function(f) => match f.id.as_mut()? {
+                pb::function::Id::Ai(c) => Some(c),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A decoder refuses a model call written by hand that the encoder never writes.
+#[test]
+fn a_malformed_model_call_is_corrupt() {
+    for unknown in [0, 99] {
+        let mut m = message("ai_functions");
+        first_model_call(&mut m).function = unknown;
+        corrupt(&m, "an unknown AI function");
+    }
+    let mut m = message("ai_functions");
+    let call = first_model_call(&mut m);
+    call.options.push(call.options[0].clone());
+    corrupt(&m, "an option of an AI call given twice");
+
+    let mut m = message("ai_functions");
+    let node = m
+        .nodes
+        .iter_mut()
+        .find_map(|n| match n.kind.as_mut()? {
+            pb::node::Kind::AiEval(a) => Some(a),
+            _ => None,
+        })
+        .unwrap();
+    // The guard is a column.
+    node.calls[0].call = node.calls[0].guard.unwrap();
+    corrupt(&m, "an AiEval call that is not a model call");
+}
+
 /// A plan observing metrics lists `observe`; a reader without it refuses
 /// the plan naming the feature.
 #[test]

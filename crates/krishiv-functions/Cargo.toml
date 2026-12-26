@@ -36,6 +36,8 @@ krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
 quick-xml.workspace = true
+# The answer format of the AI task functions.
+serde_json = { workspace = true, features = ["std"] }
 aes.workspace = true
 cbc = { workspace = true, features = ["alloc", "block-padding"] }
 aes-gcm.workspace = true
@@ -44,7 +46,6 @@ datasketches = { workspace = true, features = ["hll", "theta", "tuple", "kll"] }
 
 [dev-dependencies]
 arrow-buffer.workspace = true
-serde_json = { workspace = true, features = ["std"] }
 sha2.workspace = true
 
 [lints]
