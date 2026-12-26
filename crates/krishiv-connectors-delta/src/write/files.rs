@@ -35,7 +35,7 @@ use krishiv_memory::Reservation;
 use object_store::path::Path;
 use url::Url;
 
-use super::stats::StatsAccumulator;
+use super::stats::{StatsAccumulator, VoidColumns};
 use crate::engine::eval::create_many;
 use crate::engine::relabel::relabel_batch;
 use crate::engine::schema::scalar_at;
@@ -70,8 +70,10 @@ impl Default for FileLimits {
 
 /// What the files of one write are written against, made once per write.
 pub(crate) struct Plan {
-    /// The kernel's write state of the transaction.
-    pub(crate) state: Arc<WriteState>,
+    /// The kernel's write state of the transaction, or the error of the first file of a table
+    /// that no file can hold (`empty_schema`): the kernel gives no write state for one, and a
+    /// write without rows opens no file.
+    pub(crate) state: Result<Arc<WriteState>, KrishivError>,
     /// The kernel's stats schema of the transaction.
     pub(crate) stats_schema: Arc<StructType>,
     /// The table's logical columns in the kernel's Arrow form.
@@ -403,7 +405,7 @@ impl DriverWriter {
 
     /// Binds a partition's values to the write state (a kernel call: on the log pool).
     async fn bind(&mut self, plan: &Plan, values: Vec<Scalar>) -> Result<Partition, KrishivError> {
-        let state = Arc::clone(&plan.state);
+        let state = plan.state.clone()?;
         let columns = plan.partition_columns.clone();
         let table = plan.table.clone();
         let engine = self.engine.clone();
@@ -634,7 +636,10 @@ async fn open(
         path,
         schema,
         rows: 0,
-        stats: StatsAccumulator::default(),
+        stats: StatsAccumulator::new(VoidColumns::of(
+            ctx.logical_data_schema(),
+            ctx.column_mapping_mode(),
+        )),
     })
 }
 
