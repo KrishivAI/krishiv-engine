@@ -383,10 +383,11 @@ jobs:
         with:
           package-manager-cache: false
           node-version: "22"
-      # `list` on a pull request (no registry call); `dry` otherwise: also asks the registry which versions it has.
+      # `list` on a pull request and in the merge queue (no registry call); `dry` otherwise: also asks the registry
+      # which versions it has.
       - name: The five tarballs, in order
         env:
-          MODE: ${{ github.event_name == 'pull_request' && 'list' || 'dry' }}
+          MODE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'list' || 'dry' }}
         run: bash .github/scripts/npm-release.sh npm-in "$MODE"
 
   # Sends the tarballs of `plan` to npm. Not on a pull request, not on a dry run, and only when this file is the

@@ -600,6 +600,11 @@ fn ci_policy_wiring() {
             "{name} runs in the merge queue"
         );
     }
+    // GitHub refuses to start a run whose called workflow asks for more than the caller job grants.
+    assert!(
+        job(&ci, "js-packages").contains("      id-token: write\n"),
+        "js-packages grants what the npm release job asks for"
+    );
     let wheels_if = job(&ci, "wheels")
         .lines()
         .find(|l| l.starts_with("    if: "))
@@ -1395,6 +1400,8 @@ const PUBLISH_MARKERS: [&str; 11] = [
 /// publishing (no token), crates.io with the `crates-io` environment's token. Nothing publishes on
 /// push, merge, tag or schedule; release-plz stays a dry run; exactly the crates listed in
 /// `.github/scripts/publish-crates.txt` are publishable.
+/// npm (owner 2026-12-07, RR-12) is the one path a `v*` tag may start: `npm-release.sh`, sent only by the npm
+/// workflow's `release` job, which waits for the owner's approval in the `npm` environment (trusted publishing).
 /// Local ruff, ty and Python runs leave these beside the scripts; they are untracked and hold no code.
 fn is_tool_cache(path: &std::path::Path) -> bool {
     path.components().any(|c| {
@@ -1467,13 +1474,38 @@ fn release_publishing_is_manual_and_gated() {
     assert_eq!(
         publishers,
         [
+            "npm-release.sh",
             "publish-crates.yml",
             "publish-docker.yml",
             "publish-pypi.yml",
             "publish-release-assets.yml",
             "publish-testpypi.yml"
         ],
-        "only the five gated publishing workflows may publish"
+        "only the five gated publishing workflows and the npm release script may publish"
+    );
+
+    let npm = read(".github/workflows/publish-js.yml");
+    let release = job(&npm, "release");
+    assert_eq!(
+        npm.matches("npm-release.sh npm-in send").count(),
+        1,
+        "one step sends to npm"
+    );
+    for needed in [
+        "npm-release.sh npm-in send",
+        "    environment: npm\n",
+        "github.event_name != 'pull_request' && !inputs.dry_run",
+        "contains(github.workflow_ref, '.github/workflows/publish-js.yml@')",
+        "    needs: [plan, smoke-linux-x64-gnu, smoke-linux-x64-musl, smoke-linux-arm64-gnu, smoke-darwin-arm64]\n",
+    ] {
+        assert!(
+            release.contains(needed),
+            "the npm release job has `{needed}`"
+        );
+    }
+    assert!(
+        !npm.contains("secrets."),
+        "npm: trusted publishing, no token"
     );
 
     for (file, env) in [

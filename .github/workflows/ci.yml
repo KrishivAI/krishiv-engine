@@ -761,6 +761,11 @@ jobs:
 
   js-packages:
     if: github.event_name == 'merge_group'
+    # The called workflow's `release` job asks for `id-token: write`, and GitHub refuses to start the run unless the
+    # caller grants it, although that job is skipped here (it runs only when its own file is the started workflow).
+    permissions:
+      contents: read
+      id-token: write
     uses: $/.github/workflows/publish-js.yml
 
   deny:
