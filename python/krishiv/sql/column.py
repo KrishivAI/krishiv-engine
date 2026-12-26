@@ -587,7 +587,7 @@ class Column:
             # Several names are for a generator (``explode(m).alias("k", "v")``).
             return Column(self._c.alias_all(list(alias)))
         text = None if self._text is None else f"{self._text} AS {alias[0]}"
-        if metadata:
+        if metadata is not None:
             return Column(self._c.alias_with_metadata(alias[0], json.dumps(metadata)), text)
         return Column(self._c.alias(alias[0]), text)
 

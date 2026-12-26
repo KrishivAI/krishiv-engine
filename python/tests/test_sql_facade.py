@@ -148,7 +148,7 @@ def test_withcolumn_argument_errors(df: DataFrame) -> None:
     with pytest.raises(errors.PySparkValueError):
         F.col("a").alias()
     with pytest.raises(errors.PySparkValueError):
-        F.col("a").alias("a", metadata={})
+        F.col("a").alias("a", "b", metadata={})
     with pytest.raises(errors.PySparkTypeError):
         F.col("a").alias(1)  # ty: ignore[invalid-argument-type]
     with pytest.raises(errors.PySparkTypeError):

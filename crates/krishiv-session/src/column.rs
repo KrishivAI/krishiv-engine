@@ -56,9 +56,20 @@ impl Column {
                 name: parts,
                 plan_id,
                 by_identifier: false,
+                metadata: false,
             })
         };
         Self::new(Expr::new(node))
+    }
+
+    /// The metadata column named `name`, taken whole, of the DataFrame `plan_id`.
+    pub(crate) fn metadata(name: &str, plan_id: Option<PlanId>) -> Self {
+        Self::new(Expr::new(ExprNode::Column(ColumnRef {
+            name: vec![name.to_owned()],
+            plan_id,
+            by_identifier: false,
+            metadata: true,
+        })))
     }
 
     /// The name a plain column reference is written as in SQL text (Spark's `quoteIfNeeded`

@@ -146,6 +146,7 @@ pub mod function;
 pub mod ivm;
 mod literal;
 mod local;
+mod nearest_by;
 mod origin;
 mod partial;
 mod pivot_build;
@@ -217,6 +218,7 @@ pub use function::{
 };
 pub use literal::{DayTimeField, Literal, YearMonthField};
 pub use local::LocalRelation;
+pub use nearest_by::{NearestBy, nearest_by_join, nearest_by_out_of_range};
 pub use origin::{Origin, PlanId, SourceId, Span};
 pub use partial::{contains_finalize_state, partial_state_columns};
 pub use pivot_build::grouped_pivot;

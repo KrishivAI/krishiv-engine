@@ -6,8 +6,7 @@
 use krishiv_common::error::{
     AsofJoinMatchConditionInvalidOperator,
     InvalidSqlSyntaxInvalidTableFunctionIdentifierArgumentMissingParentheses, LegacyErrorTemp0064,
-    NearestByJoinCrossJoinNotEnabled, NearestByJoinNumResultsOutOfRange,
-    NearestByJoinUnsupportedJoinType, UnsupportedFeatureAsofJoin,
+    NearestByJoinCrossJoinNotEnabled, NearestByJoinUnsupportedJoinType, UnsupportedFeatureAsofJoin,
     UnsupportedFeatureLateralJoinNearestBy,
 };
 
@@ -16,9 +15,6 @@ use crate::ast::{
     AsOfCriteria, AsOfFilter, BinaryOp, DdlName, Expr, ExprKind, Join, JoinKind, NearestBy, Span,
     TableArgument, TableArgumentPartitioning, TableArgumentSource,
 };
-
-/// `NearestByJoin.MaxNumResults`.
-const MAX_NUM_RESULTS: i64 = 100_000;
 
 impl Checker<'_> {
     /// A `NEAREST BY` join: no `LATERAL`, an inner or left outer join, a
@@ -48,16 +44,8 @@ impl Checker<'_> {
             return Err(at(NearestByJoinCrossJoinNotEnabled {}, j.span));
         }
         if let Some(text) = &n.num_results {
-            let value = text.parse::<i64>().ok();
-            if !value.is_some_and(|v| (1..=MAX_NUM_RESULTS).contains(&v)) {
-                return Err(at(
-                    NearestByJoinNumResultsOutOfRange {
-                        num_results: value.map_or_else(|| text.clone(), |v| v.to_string()),
-                        min: "1".to_owned(),
-                        max: MAX_NUM_RESULTS.to_string(),
-                    },
-                    j.span,
-                ));
+            if let Some(e) = krishiv_plan::nearest_by_out_of_range(text.parse::<i64>().ok(), text) {
+                return Err(at(e, j.span));
             }
         }
         self.expr(&n.ranking)

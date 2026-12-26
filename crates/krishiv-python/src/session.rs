@@ -370,6 +370,24 @@ impl PySession {
         PyDataFrame::new(reader.table(name))
     }
 
+    /// The changes of the table `name` (`spark.read.changes`), with `options` as for [`Self::table`].
+    #[pyo3(signature = (name, options = Vec::new()))]
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts an owned Vec")]
+    fn changes(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        options: Vec<(String, String)>,
+    ) -> PyResult<PyDataFrame> {
+        let reader = options
+            .iter()
+            .fold(self.inner.read(), |r, (k, v)| r.option(k, v));
+        reader
+            .changes(name)
+            .map(PyDataFrame::new)
+            .map_err(|e| to_py(py, &e))
+    }
+
     /// The rows of the table-valued function `name` called with `args` (`spark.tvf`).
     fn table_function(&self, name: &str, args: Vec<PyColumn>) -> PyDataFrame {
         let args = args.into_iter().map(|c| c.inner);

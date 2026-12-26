@@ -342,6 +342,7 @@ impl Resolver<'_> {
                         out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
                         star_only: o.star_only,
                         ambiguous: o.ambiguous,
+                        metadata: o.metadata.iter().map(sh).collect(),
                     })
                     .collect();
                 (*id, outs)
@@ -1062,12 +1063,12 @@ impl Resolver<'_> {
         // Spark's `Project` keeps its child's hidden output: the columns a
         // `USING` join merged away stay reachable by a qualified name
         // through any projection (`|> extend`, `|> select`), up to an
-        // alias, an aggregate or a set operation. A file table's
-        // `_metadata` is not carried (it is widened from the scan).
+        // alias, an aggregate or a set operation. So does a file table's
+        // `_metadata`, which is widened from the scan when it is read.
         let hidden: Vec<Attr> = input
             .hidden
             .iter()
-            .filter(|a| !is_generated_metadata(a) && !r.out.iter().any(|o| o.col.id == a.col.id))
+            .filter(|a| !r.out.iter().any(|o| o.col.id == a.col.id))
             .cloned()
             .collect();
         if !hidden.is_empty() {
@@ -1666,6 +1667,22 @@ pub(super) fn is_generated_metadata(a: &Attr) -> bool {
             && s.fields().iter().all(|f| {
                 f.metadata().as_map().contains_key(crate::plan::GENERATED_METADATA_KEY)
             }))
+}
+
+/// Gives the carrier of the DataFrame `p` came from the metadata columns of its finished relation `r`:
+/// the hidden columns are set only after the relation, and its carriers with it, was built.
+#[inline(never)]
+pub(super) fn refresh_carried_metadata(p: &LogicalPlan, r: &mut Rel) {
+    let Some(id) = p.origin.plan_id else { return };
+    let metadata = super::resolve::Carrier::of(r).metadata;
+    if metadata.is_empty() {
+        return;
+    }
+    if let Some(own) = Arc::make_mut(&mut r.carriers).get_mut(&id) {
+        for c in own {
+            c.metadata = Arc::clone(&metadata);
+        }
+    }
 }
 
 /// The `_metadata` struct: Spark's field names, types and order; `row_index`

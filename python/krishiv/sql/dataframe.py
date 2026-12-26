@@ -29,6 +29,7 @@ from krishiv.errors import (
     not_implemented,
     not_implemented_attribute,
     unsupported_attribute,
+    unsupported_feature,
 )
 from krishiv.sql import _convert, _stats, _transpose
 from krishiv.sql.column import Column, _literal, _named
@@ -57,6 +58,7 @@ from krishiv.storagelevel import StorageLevel
 
 if TYPE_CHECKING:
     from krishiv.sql.merge import MergeIntoWriter
+    from krishiv.sql.plot import PySparkPlotAccessor
     from krishiv.sql.readwriter import DataFrameWriter, DataFrameWriterV2
     from krishiv.sql.session import SparkSession
 
@@ -562,13 +564,15 @@ class DataFrame:
         )
 
     def _map_in_python(self, udf: Any, barrier: bool, profile: Any) -> DataFrame:
-        from krishiv.errors import unsupported_feature
-
         if barrier:
             raise unsupported_feature("barrier execution mode of mapInPandas and mapInArrow")
         if profile is not None:
             raise unsupported_feature("stage-level scheduling resource profiles")
         return DataFrame(self._df.map_in_python(udf._unwrapped._handle, False), self._session)
+
+    def asTable(self) -> Any:
+        """This DataFrame as a table argument of a Python table function; refused, as the package has none yet."""
+        raise unsupported_feature("DataFrame.asTable (Python table functions)")
 
     groupby = groupBy
 
@@ -652,6 +656,50 @@ class DataFrame:
             )
         condition = None if on is None else on._c
         return self._new(self._df.lateral_join(other._df, condition, outer=kind.startswith("left")))
+
+    def nearestByJoin(
+        self,
+        other: DataFrame,
+        rankingExpression: Column,
+        numResults: int,
+        mode: str,
+        direction: str,
+        *,
+        joinType: str = "inner",
+    ) -> DataFrame:
+        """Joins each row with the ``numResults`` rows of ``other`` (1 to 100,000) nearest to it by
+        ``rankingExpression``. ``direction`` is ``similarity`` (the largest value is the nearest) or ``distance`` (the
+        smallest is); ``mode`` is ``exact`` or ``approx``, and both give the exact result; ``joinType`` is ``inner`` or
+        ``leftouter``, which keeps the rows without a match.
+
+        Examples
+        --------
+        >>> from krishiv.sql import functions as F
+        >>> sizes = spark.createDataFrame([("S", 1), ("M", 4), ("L", 9)], ["size", "fits"])
+        >>> near = df.nearestByJoin(sizes, F.abs(df.age - sizes.fits), 1, "exact", "distance")
+        >>> near.select("name", "size").orderBy("name").collect()
+        [Row(name='Alice', size='S'), Row(name='Bob', size='M')]
+        """
+        if not isinstance(other, DataFrame):
+            raise not_expected_type("other", "DataFrame", other)
+        if not isinstance(rankingExpression, Column):
+            raise not_expected_type("rankingExpression", "Column", rankingExpression)
+        return self._new(
+            self._df.nearest_by_join(other._df, rankingExpression._c, int(numResults), mode, direction, joinType)
+        )
+
+    def zip(self, other: DataFrame) -> DataFrame:
+        """The columns of this DataFrame beside those of ``other``, row by row (PySpark 4.3). Both must select from the
+        same DataFrame.
+
+        Examples
+        --------
+        >>> df.select("name").zip(df.select("age")).orderBy("name").collect()
+        [Row(name='Alice', age=2), Row(name='Bob', age=5)]
+        """
+        if not isinstance(other, DataFrame):
+            raise not_expected_type("other", "DataFrame", other)
+        return self._new(self._df.zip(other._df))
 
     def scalar(self) -> Column:
         """This DataFrame of one column as a value: ``NULL`` without a row, an error with more than one. It may
@@ -1407,6 +1455,16 @@ class DataFrame:
     def stat(self) -> DataFrameStatFunctions:
         """Functionality for statistic functions (:class:`DataFrameStatFunctions`)."""
         return DataFrameStatFunctions(self)
+
+    @property
+    def plot(self) -> PySparkPlotAccessor:
+        """Plotting (:class:`PySparkPlotAccessor`): ``df.plot(kind="line", ...)`` or ``df.plot.line(...)``.
+
+        Returns plotly figures; needs ``plotly`` and ``pandas`` (``krishiv[plotly]``).
+        """
+        from krishiv.sql.plot import PySparkPlotAccessor
+
+        return PySparkPlotAccessor(self)
 
     def dropna(
         self,
@@ -2436,6 +2494,22 @@ class DataFrame:
         if not isinstance(metadata, dict):
             raise not_expected_type("metadata", "dict", metadata)
         return DataFrame(self._df.with_metadata(columnName, json.dumps(metadata)), self._session)
+
+    def metadataColumn(self, colName: str) -> Column:
+        """The metadata column ``colName`` of this DataFrame, such as the ``_metadata`` struct of a DataFrame read from
+        files: never a data column, and found after a ``select`` that left it out. A name that is not a metadata column
+        is an analysis error when the DataFrame is used. Unlike in Spark, files with a data column ``_metadata`` have
+        no metadata column.
+
+        Examples
+        --------
+        >>> df.write.mode("overwrite").parquet("/tmp/krishiv-doc-metadata")  # doctest: +SKIP
+        >>> files = spark.read.parquet("/tmp/krishiv-doc-metadata")  # doctest: +SKIP
+        >>> files.select("name", files.metadataColumn("_metadata").file_name)  # doctest: +SKIP
+        """
+        if not isinstance(colName, str):
+            raise not_expected_type("colName", "str", colName)
+        return Column(self._df.metadata_column(colName), colName)
 
     def colRegex(self, colName: str) -> Column:
         """The columns whose names match the regular expression ``colName`` (in backquotes,

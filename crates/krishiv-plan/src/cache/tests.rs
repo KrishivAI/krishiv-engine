@@ -317,6 +317,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
                 name: vec!["t".into(), "a".into()],
                 plan_id: Some(PlanId(3)),
                 by_identifier: false,
+                metadata: false,
             })),
         ),
         (

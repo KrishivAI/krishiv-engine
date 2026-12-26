@@ -210,13 +210,14 @@ impl Gen<'_> {
 
     fn expr(&mut self, depth: u8) -> Expr {
         let origin = self.origin();
-        let kinds = if depth == 0 { 5 } else { 23 };
+        let kinds = if depth == 0 { 5 } else { 24 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => ExprNode::Column(ColumnRef {
                 name: self.many(1, 2, Gen::name),
                 plan_id: self.plan_ref(),
                 by_identifier: self.flag(),
+                metadata: self.flag(),
             }),
             1 => ExprNode::Literal(self.literal()),
             2 => ExprNode::Star(Star {
@@ -382,7 +383,7 @@ impl Gen<'_> {
                 expr: Arc::new(self.expr(d)),
                 comment: self.flag().then(|| self.name()),
             },
-            20 => ExprNode::WithMetadata {
+            22 => ExprNode::WithMetadata {
                 expr: Arc::new(self.expr(d)),
                 metadata: krishiv_types::Metadata::with_comment(self.name()),
             },

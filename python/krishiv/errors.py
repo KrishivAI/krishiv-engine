@@ -150,6 +150,17 @@ _TEMPLATES = {
     "UNSUPPORTED_PACKAGE_VERSION": (
         "<package_name> >= <minimum_version> must be installed; however, your version is <current_version>."
     ),
+    "PLOT_INVALID_TYPE_COLUMN": ("Column <col_name> must be one of <valid_types> for plotting, got <col_type>."),
+    "UNSUPPORTED_PIE_PLOT_PARAM": "Pie plot requires either a `y` column or `subplots=True`.",
+    "UNSUPPORTED_PLOT_BACKEND": (
+        "`<backend>` is not supported, it should be one of the values from <supported_backends>"
+    ),
+    "UNSUPPORTED_PLOT_BACKEND_PARAM": (
+        "`<backend>` does not support `<param>` set to <value>, it should be one of the values from <supported_values>"
+    ),
+    "UNSUPPORTED_PLOT_KIND": (
+        "`<plot_type>` is not supported, it should be one of the values from <supported_plot_types>"
+    ),
     "ARROW_LEGACY_IPC_FORMAT": (
         "Arrow legacy IPC format is not supported in PySpark, please unset ARROW_PRE_0_15_IPC_FORMAT."
     ),
@@ -649,6 +660,8 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     # `QueryCompilationErrors`; the longer prefix comes first.
     ("UNSUPPORTED_FEATURE.TIME_TRAVEL_AT_SYNTAX", ParseException),
     ("UNSUPPORTED_FEATURE.TIME_TRAVEL", AnalysisException),
+    # From `QueryCompilationErrors` too, with `CHANGE_DATA_CAPTURE_ON_RELATION`.
+    ("UNSUPPORTED_FEATURE.CHANGE_DATA_CAPTURE", AnalysisException),
     # Spark raises it from `QueryCompilationErrors` for every `action`/`type` pair.
     ("PYTHON_DATA_SOURCE_ERROR", AnalysisException),
     # `CANNOT_MODIFY_CONFIG` and `CANNOT_MODIFY_STATIC_CONFIG` (46110) come from `QueryCompilationErrors`.

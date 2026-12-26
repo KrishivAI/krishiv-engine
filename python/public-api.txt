@@ -86,6 +86,8 @@ DataFrame.def limit(self, n: int) -> DataFrame
 DataFrame.def local_checkpoint(self, eager: bool=..., level: tuple[bool, bool, bool, bool, int] | None=...) -> DataFrame
 DataFrame.def map_in_python(self, udf: AnonymousPythonUdf, barrier: bool) -> DataFrame
 DataFrame.def merge_into(self, table: str, condition: Column, clauses: list[tuple[str, Column | None, str, list[tuple[str, Column]]]], schema_evolution: bool) -> None
+DataFrame.def metadata_column(self, name: str) -> Column
+DataFrame.def nearest_by_join(self, other: DataFrame, ranking: Column, num_results: int, mode: str, direction: str, join_type: str) -> DataFrame
 DataFrame.def observe(self, observation: Observation, metrics: list[Column]) -> DataFrame
 DataFrame.def offset(self, n: int) -> DataFrame
 DataFrame.def order_by(self, cols: list[Column]) -> DataFrame
@@ -109,6 +111,7 @@ DataFrame.def with_metadata(self, name: str, metadata_json: str) -> DataFrame
 DataFrame.def write(self, format: str, mode: str, path: str, options: list[tuple[str, str]] | None=..., partition_by: list[str] | None=..., bucket_by: tuple[int, list[str]] | None=..., sort_by: list[str] | None=...) -> None
 DataFrame.def write_table(self, insert_into: bool, table: str, format: str | None, mode: str, options: list[tuple[str, str]] | None=..., partition_by: list[str] | None=..., bucket_by: tuple[int, list[str]] | None=..., sort_by: list[str] | None=...) -> None
 DataFrame.def write_to_table(self, table: str, mode: str, provider: str | None=..., options: list[tuple[str, str]] | None=..., properties: list[tuple[str, str]] | None=..., partitioned_by: list[str] | None=..., cluster_by: list[str] | None=..., condition: str | None=...) -> None
+DataFrame.def zip(self, other: DataFrame) -> DataFrame
 GroupedData.def agg(self, cols: list[Column]) -> DataFrame
 GroupedData.def apply_in_python(self, udf: AnonymousPythonUdf) -> DataFrame
 GroupedData.def pivot(self, col: Column, values: list[Column]) -> GroupedData
@@ -1435,6 +1438,8 @@ DataFrame.def mapInArrow(self, func: Any, schema: Any, barrier: bool=False, prof
 DataFrame.def mapInPandas(self, func: Any, schema: Any, barrier: bool=False, profile: Any=None) -> DataFrame
 DataFrame.def melt(self, ids: ColumnOrName | list[ColumnOrName] | tuple[ColumnOrName, ...], values: ColumnOrName | list[ColumnOrName] | tuple[ColumnOrName, ...] | None, variableColumnName: str, valueColumnName: str) -> DataFrame
 DataFrame.def mergeInto(self, table: str, condition: Column) -> MergeIntoWriter
+DataFrame.def metadataColumn(self, colName: str) -> Column
+DataFrame.def nearestByJoin(self, other: DataFrame, rankingExpression: Column, numResults: int, mode: str, direction: str, *, joinType: str='inner') -> DataFrame
 DataFrame.def observe(self, observation: Observation | str, *exprs: Column) -> DataFrame
 DataFrame.def offset(self, num: int) -> DataFrame
 DataFrame.def orderBy(self, *cols: ColumnsOrNames, ascending: bool | list[bool]=True) -> DataFrame
@@ -1481,6 +1486,7 @@ DataFrame.def withColumnsRenamed(self, colsMap: dict[str, str]) -> DataFrame
 DataFrame.def withMetadata(self, columnName: str, metadata: dict[str, Any]) -> DataFrame
 DataFrame.def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame
 DataFrame.def writeTo(self, table: str) -> DataFrameWriterV2
+DataFrame.def zip(self, other: DataFrame) -> DataFrame
 DataFrame.def zipWithIndex(self, indexColName: str='index') -> DataFrame
 DataFrame.drop_duplicates
 DataFrame.groupby

@@ -39,9 +39,11 @@ mod python_relations;
 pub use observe::ObservedSink;
 pub(crate) use observe::{Observers, PendingObservations, deliver};
 mod boxed;
+mod changes;
 mod count;
 mod metadata;
 mod methods;
+mod pairs;
 mod pivot;
 pub(crate) mod show;
 mod stat;
@@ -377,6 +379,21 @@ impl DataFrame {
     #[must_use]
     pub fn col(&self, name: &str) -> Column {
         Column::named(name, self.id())
+    }
+
+    /// The metadata column `name` of this DataFrame (PySpark's `metadataColumn`), such as the
+    /// `_metadata` struct of a file source: never a data column, and found after a `select` that
+    /// left it out. Unlike in Spark, a file with a data column `_metadata` has no metadata column.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.table("t");
+    /// let paths = df.select([df.metadata_column("_metadata").get_field("file_path")]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn metadata_column(&self, name: &str) -> Column {
+        Column::metadata(name, self.id())
     }
 
     /// `SELECT cols` (PySpark's `select`).
