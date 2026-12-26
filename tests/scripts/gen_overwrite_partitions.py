@@ -22,7 +22,7 @@ def run(delta):
 
 spark = run(True)
 spark.sparkContext.setLogLevel("ERROR")
-out = {}
+out: dict[str, object] = {}
 
 
 def rows(t):
