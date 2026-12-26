@@ -55,6 +55,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `future_rows.rs` the guard against event times too far in the future; `tally.rs` the counts it shares with late rows
 - `delivery.rs` the delivery mode
 - `join_bounds.rs` a stream-stream join's state bounds
+- `join_key_first.rs` the state of a join side whose probes have no finite time range
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

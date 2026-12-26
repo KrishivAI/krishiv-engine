@@ -21,6 +21,7 @@ pub mod delivery;
 pub mod future_rows;
 pub mod generation;
 pub mod join_bounds;
+pub mod join_key_first;
 pub mod key_load;
 pub mod late;
 pub mod late_rows;
