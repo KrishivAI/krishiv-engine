@@ -38,7 +38,9 @@ def _linspace(start: float, stop: float, num: int) -> List[float]:
     """``NumpyHelper.linspace``: ``num`` evenly spaced points from ``start`` to ``stop``."""
     if num == 1:
         return [float(start)]
-    step = (float(stop) - float(start)) / (num - 1)
+    # A decimal column's bounds are ``Decimal``s, which do not add to a float.
+    start = float(start)
+    step = (float(stop) - start) / (num - 1)
     # The last point is ``stop`` itself, as NumPy's is: the sum can round below it, and the
     # maximum value would then fall outside the last histogram bin.
     return [start + step * i for i in range(num - 1)] + [float(stop)]
@@ -612,7 +614,7 @@ class PySparkHistogramPlotBase:
         boundaries = sdf.select(min_col, max_col).first()
 
         if boundaries[0] == boundaries[1]:  # type: ignore
-            boundaries = (boundaries[0] - 0.5, boundaries[1] + 0.5)  # type: ignore
+            boundaries = (float(boundaries[0]) - 0.5, float(boundaries[1]) + 0.5)  # type: ignore
 
         return _linspace(boundaries[0], boundaries[1], bins + 1)  # type: ignore
 

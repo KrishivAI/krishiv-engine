@@ -559,6 +559,15 @@ class DataFramePlotTests(ReusedSQLTestCase):
 
 
 class DataFramePlotEdgeTests(ReusedSQLTestCase):
+    def test_histogram_bins_of_a_decimal_column(self):
+        for low, high in (("1.00", "3.00"), ("2.00", "2.00")):
+            sdf = self.spark.sql(
+                f"SELECT * FROM VALUES ({low}BD), ({high}BD) AS t(x)"
+            )
+            bins = PySparkHistogramPlotBase.get_bins(sdf, 2)
+            expected = [1.0, 2.0, 3.0] if low != high else [1.5, 2.0, 2.5]
+            self.assertEqual(bins, expected)
+
     def test_a_value_on_an_edge_and_a_null_in_a_histogram(self):
         # Bins are closed on the left, the last on both sides; a null is in none of them.
         sdf = self.spark.createDataFrame([(0.0,), (1.0,), (1.5,), (2.0,), (4.0,), (None,)], "v double")
