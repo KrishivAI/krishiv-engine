@@ -124,7 +124,8 @@ plan, and a deterministic one (the optimizer's `ShareCte`) only in a second pass
 `planner/aggregate.rs` also lowers `PlanNode::PartialAggregate` (P2-T167) onto a partial hash aggregate, and a call over
 `ResolvedExpr::StateInput` onto one merging its states; it refuses states the optimizer typed differently.
 `exchange/stream/route.rs` (0.4 S1) `route`/`stream_targets`: a stream hash exchange's rows to the owner of their key group; with no key columns every row to the owner of `EMPTY_KEY_GROUP` (S0 §1.3), never task 0.
-`exchange/stream/reader.rs` (0.4 S1) `StreamExchangeReader`: one task's merged input of a stream exchange (barrier alignment by block/unblock, `EpochStart` dedup, watermark merge, one `End`; S0 §1.1, §1.2, §2.3).
+`exchange/stream/align.rs` (0.4 S2 R4, R5) `EpochAligner`: the one alignment state machine (barrier alignment by block/release requests its owner applies, `EpochStart` dedup, refusals of frames outside an epoch, while blocked or of mixed barrier kinds, watermark merge, one `End`; S0 §1.1, §1.2, §2.3); pure, owned per edge by the reader and across edges by krishiv-stream's task aligner.
+`exchange/stream/reader.rs` (0.4 S1) `StreamExchangeReader`: one task's merged input of a stream exchange, an `EpochAligner` over the edge's inputs applied to its `StreamReceiver`.
 `exchange/stream/writer.rs` (0.4 S1) `StreamExchangeWriter`: one task's side of a `PhysNode::StreamExchange` (`StreamExchangePlan`: edge, keys, schema), a sender per next-stage task over any `StreamChannel`; rows by `route`, control frames to every task in task order. `PhysNode::StreamExchange`/`StreamExchangeSource` are stream-only: batch `instantiate` refuses them with `INTERNAL_ERROR` (S0 §1.4).
 `exchange/` (P2-T176 unit 1) the spec 13 §6 traits `Exchange`/`ExchangeWriter`/`ExchangeReader` (blocking mode,
 commit before read, first committed attempt wins), `route` (hash by the plan's `HashScheme`, round-robin by the routing
