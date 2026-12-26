@@ -118,7 +118,7 @@ pub(crate) fn traced(
 
 /// The tags of the `krishiv-operation-tags` headers, comma-separated (spaces around a tag are not
 /// part of it), checked as Spark Connect checks `ExecutePlanRequest.tags`.
-fn operation_tags(metadata: &MetadataMap) -> Result<Arc<[Arc<str>]>, Status> {
+pub(crate) fn operation_tags(metadata: &MetadataMap) -> Result<Arc<[Arc<str>]>, Status> {
     let tags: Vec<String> = metadata
         .get_all("krishiv-operation-tags")
         .iter()

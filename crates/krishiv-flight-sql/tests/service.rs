@@ -2251,6 +2251,13 @@ async fn a_requests_operation_tags_reach_its_query_history_row() {
     let column = batches[0].column(0).as_any().downcast_ref::<StringArray>();
     assert_eq!(column.expect("strings").value(0), "2,,");
 
+    // Refused at GetFlightInfo already, and again on the DoGet that runs the query.
+    let mut ask = authed(descriptor.clone(), OPS, Some(&cookie));
+    ask.metadata_mut()
+        .insert(TAGS, "a,,b".parse().expect("header"));
+    let refused = h.client.get_flight_info(ask).await.expect_err("empty tag");
+    assert_eq!(refused.code(), Code::InvalidArgument, "{refused:?}");
+
     let response = h
         .client
         .get_flight_info(authed(descriptor, OPS, Some(&cookie)))

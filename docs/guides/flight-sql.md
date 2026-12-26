@@ -45,7 +45,8 @@ To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-t
 
 A request's `traceparent` header is recorded as `client_trace_id` and `client_span_id` on the queries and updates
 it runs. Its `krishiv-operation-tags` header (comma-separated) sets their tags: each tag is a key of `tags` in
-`system.queries`, with an empty value. An empty tag is refused with `InvalidArgument`.
+`system.queries`, with an empty value. An empty tag is refused with `InvalidArgument`. A query runs at `DoGet` and
+takes both headers from that request, so send them on `DoGet` too.
 
 ## What is supported
 
