@@ -392,6 +392,8 @@ struct Bodies {
     reads: Mutex<Vec<BodyReads>>,
     /// The views the bodies inlined, for the query's view side table (`AnalyzedPlan::views`).
     views_read: Mutex<Vec<krishiv_plan::analyzer::views::ViewExpansion>>,
+    /// The metric views they inlined.
+    metrics_read: Mutex<Vec<krishiv_plan::analyzer::views::MetricSource>>,
     /// What the temporary views the bodies expanded so far kept
     /// ([`crate::catalog::TempTable::View`]'s keeps: an observed frame's observations).
     keeps_read: Mutex<Vec<crate::catalog::Keep>>,
@@ -789,6 +791,15 @@ impl QueryFunctions {
             .clone()
     }
 
+    /// The metric views the bodies expanded so far inlined.
+    pub(crate) fn body_metrics(&self) -> Vec<krishiv_plan::analyzer::views::MetricSource> {
+        self.bodies
+            .metrics_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// What the temporary views the bodies expanded so far kept, so a query whose only read of
     /// an observed view is inside a function body completes its observations.
     pub(crate) fn body_keeps(&self) -> Vec<crate::catalog::Keep> {
@@ -917,6 +928,11 @@ impl QueryFunctions {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .extend(expansion.views);
+                self.bodies
+                    .metrics_read
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(expansion.metrics);
                 self.bodies
                     .keeps_read
                     .lock()

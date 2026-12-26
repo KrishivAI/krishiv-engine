@@ -1136,7 +1136,7 @@ fn form(parts: &[String], case_sensitive: bool, temporary_only: bool) -> NameFor
 /// The name a table is authorized under. A catalog names a temporary table that shadows a stored
 /// one in the [`crate::SHADOWING_TEMPORARY_NAMESPACE`] to tell their scans apart; rules are
 /// written for the name a user knows, in the session catalog's `default` namespace.
-fn securable_ident(ident: &TableIdent) -> TableIdent {
+pub(super) fn securable_ident(ident: &TableIdent) -> TableIdent {
     let mut ident = ident.clone();
     if ident.catalog == "spark_catalog" && ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE]
     {

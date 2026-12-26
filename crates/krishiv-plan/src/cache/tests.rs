@@ -867,6 +867,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         warnings: Vec::new(),
         single_partition: false,
         views: Vec::new(),
+        view_reads: Vec::new(),
     };
     let base = CacheKey::of(&analyzed("a", 7));
     assert_ne!(CacheKey::of(&analyzed("b", 7)), base, "principals");

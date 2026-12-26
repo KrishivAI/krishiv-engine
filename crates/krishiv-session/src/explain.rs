@@ -14,7 +14,6 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{ExplainNode, PhysicalPlan, ProviderStatistics, TableProviderResolver};
 use krishiv_optimizer::PlanStats;
-use krishiv_plan::analyzer::AnalyzedPlan;
 use krishiv_plan::{LogicalPlan, Plan};
 use krishiv_sql::ast::{Explain, SetKind, Statement, TimeZone};
 
@@ -859,10 +858,7 @@ impl DataFrame {
         mode: ExplainMode,
     ) -> Option<ExplainNode> {
         let plan = Plan::try_new(Arc::clone(&cached.node)).ok()?;
-        let own = AnalyzedPlan {
-            plan,
-            ..(*analysis.analyzed).clone()
-        };
+        let own = (*analysis.analyzed).clone().with_plan(plan);
         let (substituted, lease) = self.cache_substituted_below(analysis, &own).ok()?;
         let shown = substituted.as_ref().unwrap_or(&own);
         let (_, physical) = self

@@ -1711,6 +1711,8 @@ pub(crate) struct Expansion {
     pub(crate) stored_reads: Vec<crate::view_schema::StoredRead>,
     /// The views inlined, for the lineage side table (`AnalyzedPlan::views`, located once analyzed).
     pub(crate) views: Vec<krishiv_plan::analyzer::views::ViewExpansion>,
+    /// The metric views inlined, which have no entry in [`Self::views`] (for `AnalyzedPlan::view_reads`).
+    pub(crate) metrics: Vec<krishiv_plan::analyzer::views::MetricSource>,
     /// The `SQL SECURITY DEFINER` views inlined, outer views first.
     pub(crate) definers: Vec<DefinerRead>,
     /// What the temporary views inlined kept ([`TempTable::View::keeps`]), from the entries expanded.
