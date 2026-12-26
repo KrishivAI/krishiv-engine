@@ -294,6 +294,7 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 1,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: dedupe(7),
+                ttl: None,
             },
         ),
         (
@@ -302,6 +303,7 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 0,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: agg(8),
+                ttl: None,
             },
         ),
     ]);

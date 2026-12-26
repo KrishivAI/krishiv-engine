@@ -4111,6 +4111,7 @@ dependencies = [
  "krishiv-store",
  "krishiv-types",
  "object_store",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
