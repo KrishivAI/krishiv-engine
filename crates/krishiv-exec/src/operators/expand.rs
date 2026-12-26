@@ -95,11 +95,7 @@ impl Operator for Expand {
             .projects
             .get(state.next)
             .ok_or_else(|| internal("an expansion past its last projection".to_owned()))?;
-        let mut partition: LocalState = Box::new(state.partition);
-        let OperatorOutput::NeedMoreInput(Some(out)) = project.execute(input, &mut partition)?
-        else {
-            return Err(internal("a projection did not output a batch".to_owned()));
-        };
+        let out = project.project(input, state.partition.index(input.split()))?;
         state.next += 1;
         if state.next < self.projects.len() {
             return Ok(OperatorOutput::HaveMoreOutput(out));

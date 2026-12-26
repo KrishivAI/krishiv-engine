@@ -412,7 +412,15 @@ async fn snapshots_that_do_not_fit_together_are_refused() {
             let Err(e) = be.open(&ns(), 1, groups.clone(), &from).await else {
                 panic!("{name}: {groups:?} opened, want: {why}");
             };
-            assert!(e.to_string().contains(why), "{name}: {why}: {e}");
+            // A backend may give the reason as the error's cause.
+            let chain: Vec<_> =
+                std::iter::successors(Some(&e as &dyn std::error::Error), |e| e.source())
+                    .map(ToString::to_string)
+                    .collect();
+            assert!(
+                chain.iter().any(|text| text.contains(why)),
+                "{name}: {why}: {chain:?}"
+            );
         }
     }
 }

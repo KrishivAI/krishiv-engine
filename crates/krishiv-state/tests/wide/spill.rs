@@ -2,6 +2,7 @@
 //! The overlay's spill runs (S8 part 2): one epoch larger than its memory budget, merges of many
 //! runs, and spills that fail.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use krishiv_memory::{
@@ -25,7 +26,11 @@ pub(super) struct Disk {
 impl Disk {
     /// A pool of `limit` bytes and `max_bytes` of spill files.
     pub(super) fn new(limit: Option<usize>, max_bytes: u64) -> Self {
-        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        // Private, as the spill manager requires, whatever the umask.
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap_or_else(|e| panic!("{e}"));
         let manager = SpillManager::open(&SpillConfig {
             dir: dir.path().to_owned(),
             max_bytes,
@@ -126,7 +131,11 @@ async fn one_epoch_wide_key_in_bounded_memory() -> Result<()> {
     } else {
         (2 << 20, 16 << 20)
     };
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    // Private, as the spill manager requires, whatever the umask.
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap_or_else(|e| panic!("{e}"));
     let be: Arc<dyn StateBackend> = if mb.is_some() {
         let options = SlateDbOptions {
             block_cache_bytes: 32 << 20,
@@ -136,10 +145,13 @@ async fn one_epoch_wide_key_in_bounded_memory() -> Result<()> {
         Arc::new(MemoryBackend::new())
     };
     let disk = Disk::new(Some(pool), u64::MAX);
+    // Until its flush a write counts twice, in the overlay and in the handle's
+    // buffer, so the overlay holds less than half the budget when the budget
+    // is passed: a run size of half the budget would never spill.
     let mut s = WideKeyState::with_spill(
         open(&*be, "epoch", None).await,
         WideKeyLimits::default(),
-        Some(disk.overlay(budget / 2)),
+        Some(disk.overlay(budget / 4)),
     );
     let k: &[u8] = b"hot";
     let value = Bytes::from(vec![5u8; 200]);

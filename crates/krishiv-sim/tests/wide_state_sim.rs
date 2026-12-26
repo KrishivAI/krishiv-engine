@@ -12,6 +12,7 @@
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path as FsPath;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -458,7 +459,11 @@ struct Disk {
 
 impl Disk {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // Private, as the spill manager requires, whatever the umask.
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let manager = SpillManager::open(&SpillConfig {
             dir: dir.path().to_owned(),
             ..SpillConfig::default()
