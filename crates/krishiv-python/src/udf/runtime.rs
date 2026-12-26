@@ -486,7 +486,7 @@ pub(super) fn to_pyarrow<'py>(
 /// `traceback` parameter the Python traceback ending with the exception
 /// line, as Spark 4.2.0 gives it (`research/spark-notes/python-udf-errors.md`:
 /// `PythonRunner.scala:661-670`).
-pub(super) fn python_error(py: Python<'_>, err: &PyErr) -> KrishivError {
+pub(crate) fn python_error(py: Python<'_>, err: &PyErr) -> KrishivError {
     let traceback = err
         .traceback(py)
         .and_then(|t| t.format().ok())

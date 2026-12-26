@@ -1,0 +1,1568 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_stateful_python_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "tws-value-calls",
+   "what": "ValueState: every call, on a key without and with a value, and after a restart of the batch loop.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=-1",
+       "exists=False get=None",
+       "clear=None exists=False",
+       "update=None get=(1,) exists=True",
+       "update null=None get=(None,) exists=True",
+       "data ('b',) [2] wm=-1",
+       "exists=False get=None",
+       "clear=None exists=False",
+       "update=None get=(2,) exists=True",
+       "update null=None get=(None,) exists=True"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('a',) [3] wm=-1",
+       "exists=True get=(1,)",
+       "clear=None exists=False",
+       "update=None get=(3,) exists=True",
+       "update null=None get=(None,) exists=True"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-list-calls",
+   "what": "ListState: put, append, clear, empty lists.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=-1",
+       "exists=False get=[]",
+       "append=None get=[(1,)]",
+       "append list=None get=[(1,), (2,), (3,)]",
+       "put=None get=[(9,), (8,)]",
+       "clear=None get=[] exists=False"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('a',) [2] wm=-1",
+       "exists=True get=[(1,)]",
+       "append=None get=[(1,), (1,)]",
+       "append list=None get=[(1,), (1,), (2,), (3,)]",
+       "put=None get=[(9,), (8,)]",
+       "clear=None get=[] exists=False"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-list-empty",
+   "what": "An empty list given to `appendList` and to `put`. It ends Spark's state server: one query each.",
+   "observed": {
+    "appendList": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PySparkRuntimeError: Error updating value state: [ILLEGAL_STATE_STORE_VALUE.EMPTY_LIST_VALUE] Illegal value provided to the State Store Cannot write empty list values to State Store for StateName l. SQLSTATE: 42601",
+       "PythonException: An exception was thrown from the Python worker:"
+      ]
+     }
+    },
+    "put": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PySparkRuntimeError: Error updating value state: [ILLEGAL_STATE_STORE_VALUE.EMPTY_LIST_VALUE] Illegal value provided to the State Store Cannot write empty list values to State Store for StateName l. SQLSTATE: 42601",
+       "PythonException: An exception was thrown from the Python worker:"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "tws-map-calls",
+   "what": "MapState: every call, the order of its iterators, and a map emptied by removing its keys.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=-1",
+       "exists=False iterator=[]",
+       "get=None contains=False",
+       "remove absent=None",
+       "iterator=[(('',), (3,)), (('b',), (5,)), (('c',), (4,)), (('aaa',), (2,))]",
+       "keys=[('',), ('b',), ('c',), ('aaa',)] values=[(3,), (5,), (4,), (2,)]",
+       "get=(5,) contains=True",
+       "all removed: exists=False keys=[]",
+       "clear=None exists=False"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('a',) [2] wm=-1",
+       "exists=True iterator=[(('kept',), (1,))]",
+       "get=None contains=False",
+       "remove absent=None",
+       "iterator=[(('',), (3,)), (('b',), (5,)), (('c',), (4,)), (('aaa',), (2,)), (('kept',), (1,))]",
+       "keys=[('',), ('b',), ('c',), ('aaa',), ('kept',)] values=[(3,), (5,), (4,), (2,), (1,)]",
+       "get=(5,) contains=True",
+       "all removed: exists=True keys=[('kept',)]",
+       "clear=None exists=False"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-state-of-other-keys",
+   "what": "State belongs to its key; the null key is a key.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data (None,) [2] wm=-1",
+       "get=None",
+       "data ('a',) [1] wm=-1",
+       "get=None",
+       "data ('b',) [3] wm=-1",
+       "get=None"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data (None,) [5] wm=-1",
+       "get=(2,)",
+       "data ('a',) [6] wm=-1",
+       "get=(1,)",
+       "data ('b',) [4] wm=-1",
+       "get=(3,)"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-delete-if-exists",
+   "what": "deleteIfExists of a variable of the first run, by the init of a second run.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "log": [
+         "data ('a',) [1] wm=-1"
+        ]
+       },
+       {
+        "batchId": 1,
+        "log": []
+       }
+      ]
+     },
+     {
+      "calls": [
+       {
+        "batchId": 2,
+        "log": [
+         "data ('a',) [2] wm=-1",
+         "get=None"
+        ]
+       },
+       {
+        "batchId": 3,
+        "log": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-restart-keeps-state",
+   "what": "A second run reads the state and the timers of the first.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "log": [
+         "data ('a',) [1] wm=0",
+         "get=None timers=[]"
+        ]
+       },
+       {
+        "batchId": 1,
+        "log": []
+       }
+      ]
+     },
+     {
+      "calls": [
+       {
+        "batchId": 2,
+        "log": [
+         "data ('a',) [2] wm=1000",
+         "get=(1,) timers=[50001]"
+        ]
+       },
+       {
+        "batchId": 3,
+        "log": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-timer-calls",
+   "what": "registerTimer twice for one time, deleteTimer of a known and an unknown time, and the order of listTimers.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0",
+       "register 30000=None",
+       "register 20000=None",
+       "register 20000=None",
+       "register 100000=None",
+       "register 9000000=None",
+       "list=[20000, 30000, 9000000, 100000]",
+       "delete=None absent=None",
+       "list=[20000, 9000000, 100000]"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-timer-at-the-watermark",
+   "what": "Timers one ms before, at and one ms after the watermark, and the batch in which each fires.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('b',) [1] wm=1000"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('b',) [2] wm=10000",
+       "timer ('a',) 9999 wm=10000",
+       "timer ('a',) 10000 wm=10000"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": [
+       "data ('b',) [3] wm=10000"
+      ]
+     },
+     {
+      "batchId": 4,
+      "log": [
+       "timer ('a',) 10001 wm=10001"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-order-of-data-and-timers",
+   "what": "Keys with data, keys with due timers and a key with both: the order of the calls of one batch.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0",
+       "data ('b',) [1] wm=0",
+       "data ('c',) [1] wm=0",
+       "data ('d',) [1] wm=0"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('z',) [2] wm=1000"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('a',) [2] wm=20000",
+       "data ('c',) [2] wm=20000",
+       "data ('e',) [2] wm=20000",
+       "timer ('b',) 5000 wm=20000",
+       "timer ('d',) 5000 wm=20000",
+       "timer ('c',) 6000 wm=20000",
+       "timer ('a',) 7000 wm=20000"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-timer-in-the-past",
+   "what": "A data call registers a timer already due: whether it fires in the same batch.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0",
+       "list=[5]"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('a',) [2] wm=10000",
+       "list=[5]",
+       "timer ('a',) 5 wm=10000"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-timer-registered-while-firing",
+   "what": "A handler registers a timer that is already due, later or earlier than its own, and one not due.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('b',) [1] wm=1000"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('b',) [2] wm=10000",
+       "timer ('a',) 2000 wm=10000",
+       "list=[90000, 3000, 2000, 1000]"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": [
+       "timer ('a',) 1000 wm=10000",
+       "list=[90000, 3000, 1000]",
+       "timer ('a',) 3000 wm=10000",
+       "list=[90000, 3000]"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-timer-registered-again-while-firing",
+   "what": "A handler registers the very time it fires for.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('b',) [1] wm=1000"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('b',) [2] wm=10000",
+       "timer ('a',) 2000 wm=10000",
+       "list before=[2000]",
+       "list after=[2000]"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-timer-deleted-while-firing",
+   "what": "The handler of a key's first due timer deletes the key's second due timer.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('b',) [1] wm=1000"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('b',) [2] wm=10000",
+       "timer ('a',) 2000 wm=10000",
+       "list=[2000]",
+       "timer ('a',) 3000 wm=10000",
+       "list=[]"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-timer-deleted-by-data",
+   "what": "A data call deletes a timer that is due in the same batch.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0",
+       "list=[2000]"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('a',) [2] wm=10000",
+       "list=[]"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-processing-time-timers",
+   "what": "Timers at the batch's processing time and one ms and one day after it. The log names them by distance.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0",
+       "timer ('a',) base+0 due=True same batch=True"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('b',) [1] wm=0",
+       "timer ('a',) base+1 due=True same batch=False"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": []
+     },
+     {
+      "batchId": 3,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-late-rows",
+   "what": "Rows before, at and after the watermark, and a row with a null event time.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('a',) [2, 3, 4, 5] wm=10000",
+       "data ('late',) [6] wm=10000"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('a',) [7, 10, 11] wm=10001"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-late-rows-without-time-mode",
+   "what": "The same rows with time mode None: whether the watermark drops anything.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=-1"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('a',) [2, 3, 4, 5] wm=-1",
+       "data ('late',) [6] wm=-1"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('a',) [7, 8, 9, 10, 11] wm=-1",
+       "data ('late',) [12] wm=-1"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-initial-state",
+   "what": "Initial state for a key with data and a key without: its calls, then the later batches and a restart.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "log": [
+         "data ('both',) [1] wm=0",
+         "get=(10,) seen=[(\"initial ('both',) [['both', 10]] wm=0\",)]",
+         "data ('data',) [2] wm=0",
+         "get=None seen=[]"
+        ]
+       },
+       {
+        "batchId": 1,
+        "log": [
+         "data ('both',) [3] wm=1000",
+         "get=(10,) seen=[(\"initial ('both',) [['both', 10]] wm=0\",)]"
+        ]
+       },
+       {
+        "batchId": 2,
+        "log": [
+         "data ('data',) [4] wm=10000",
+         "get=None seen=[]",
+         "timer ('both',) 5000 wm=10000",
+         "get=(10,) seen=[(\"initial ('both',) [['both', 10]] wm=0\",)]",
+         "timer ('state',) 5000 wm=10000",
+         "get=(20,) seen=[(\"initial ('state',) [['state', 20]] wm=0\",)]"
+        ]
+       }
+      ]
+     },
+     {
+      "calls": [
+       {
+        "batchId": 3,
+        "log": [
+         "data ('both',) [5] wm=10000",
+         "get=(10,) seen=[(\"initial ('both',) [['both', 10]] wm=0\",)]"
+        ]
+       },
+       {
+        "batchId": 4,
+        "log": []
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-initial-state-twice-for-a-key",
+   "what": "Two initial rows of one key.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0",
+       "get=(10,) seen=[(\"initial ('a',) [['a', 10], ['a', 20]] wm=0\",)]"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-output-modes",
+   "what": "The operator accepts each output mode; what the batches give.",
+   "observed": {
+    "Append": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "data ('a',) [1] wm=-1"
+       ]
+      },
+      {
+       "batchId": 1,
+       "log": [
+        "data ('a',) [2] wm=-1",
+        "data ('b',) [3] wm=-1"
+       ]
+      },
+      {
+       "batchId": 2,
+       "log": []
+      }
+     ]
+    },
+    "Update": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "data ('a',) [1] wm=-1"
+       ]
+      },
+      {
+       "batchId": 1,
+       "log": [
+        "data ('a',) [2] wm=-1",
+        "data ('b',) [3] wm=-1"
+       ]
+      },
+      {
+       "batchId": 2,
+       "log": []
+      }
+     ]
+    },
+    "Complete": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "AnalysisException",
+      "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+      "sqlstate": "42KDE",
+      "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE",
+      "raised": []
+     }
+    }
+   }
+  },
+  {
+   "id": "tws-input-not-read",
+   "what": "A handler that yields nothing and reads no rows, but writes state.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": []
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "get=(1,)"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-state-written-after-the-last-output",
+   "what": "State written after the last yield is kept.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "get=None"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "get=(7,)"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-batch-query",
+   "what": "A batch query: data, then every timer it registered.",
+   "observed": {
+    "None": [
+     "data ('a',) [1, 3] wm=-1",
+     "exists=False",
+     "data ('b',) [2] wm=-1",
+     "exists=False"
+    ],
+    "ProcessingTime": [
+     "data ('a',) [1, 3] wm=-1",
+     "exists=False",
+     "register=None",
+     "register=None",
+     "data ('b',) [2] wm=-1",
+     "exists=False",
+     "register=None",
+     "register=None",
+     "timer ('a',) 1 wm=-1",
+     "timer ('b',) 1 wm=-1",
+     "timer ('a',) 5000 wm=-1",
+     "timer ('b',) 5000 wm=-1"
+    ]
+   }
+  },
+  {
+   "id": "tws-errors-in-calls",
+   "what": "Wrong calls, each in its own query and not caught: an error can end Spark's state server, and the next call of a handler that caught it then waits for an answer that never comes.",
+   "observed": {
+    "same name": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: TransformWithStateInPySpark driver worker exited unexpectedly (crashed) SQLSTATE: XXKST",
+      "raised": []
+     }
+    },
+    "timer in init": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: TransformWithStateInPySpark driver worker exited unexpectedly (crashed) SQLSTATE: XXKST",
+      "raised": []
+     }
+    },
+    "ttl": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PySparkRuntimeError: Error initializing value state: [STATEFUL_PROCESSOR_INCORRECT_TIME_MODE_TO_ASSIGN_TTL] Cannot use TTL for state=ttl in timeMode=NoTime, use TimeMode.ProcessingTime() instead. SQLSTATE: 42802",
+       "PythonException: An exception was thrown from the Python worker:"
+      ]
+     }
+    },
+    "register": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PySparkRuntimeError: Error register timer: [STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_TIME_MODE] Failed to perform stateful processor operation=register_timer with invalid timeMode=NoTime SQLSTATE: 42802",
+       "PythonException: An exception was thrown from the Python worker:"
+      ]
+     }
+    },
+    "delete": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PySparkRuntimeError: Error deleting timer: [STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_TIME_MODE] Failed to perform stateful processor operation=delete_timer with invalid timeMode=NoTime SQLSTATE: 42802",
+       "PythonException: An exception was thrown from the Python worker:"
+      ]
+     }
+    },
+    "list": {
+     "calls": [],
+     "hangs": true
+    },
+    "text for a long": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "data ('a',) [1] wm=-1",
+        "init",
+        "data=None"
+       ]
+      },
+      {
+       "batchId": 1,
+       "log": []
+      }
+     ]
+    },
+    "too wide": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PySparkRuntimeError: Error updating value state: [STRUCT_ARRAY_LENGTH_MISMATCH] Input row doesn't have expected number of values required by the schema. 1 fields are required while 2 values are provided. SQLSTATE: 2201E",
+       "PythonException: An exception was thrown from the Python worker:"
+      ]
+     }
+    },
+    "variable outside init": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PySparkRuntimeError: Error initializing value state: [STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_HANDLE_STATE] Failed to perform stateful processor operation=get_value_state with invalid handle state=INITIALIZED. SQLSTATE: 42802",
+       "PythonException: An exception was thrown from the Python worker:"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "tws-user-code-raises",
+   "what": "An exception of the handler, of init and of a timer.",
+   "observed": {
+    "data": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PythonException: An exception was thrown from the Python worker:",
+       "ValueError: boom in data"
+      ]
+     }
+    },
+    "init": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: TransformWithStateInPySpark driver worker exited unexpectedly (crashed) SQLSTATE: XXKST",
+      "raised": []
+     }
+    },
+    "timer": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "data ('a',) [1] wm=0"
+       ]
+      }
+     ],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PythonException: An exception was thrown from the Python worker:",
+       "ValueError: boom in timer"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "tws-event-time-without-watermark",
+   "what": "Time mode EventTime over a source without a watermark.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] wm=0"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "tws-bad-arguments",
+   "what": "An unknown time mode and an unknown output mode.",
+   "observed": {
+    "time mode": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": "STATEFUL_PROCESSOR_UNKNOWN_TIME_MODE",
+     "sqlstate": "42802",
+     "message": "[STATEFUL_PROCESSOR_UNKNOWN_TIME_MODE] Unknown time mode Sometimes. Accepted timeMode modes are 'none', 'processingTime', 'eventTime' SQLSTATE: 42802",
+     "raised": []
+    },
+    "output mode": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": "STREAMING_OUTPUT_MODE.INVALID",
+     "sqlstate": "42KDE",
+     "message": "[STREAMING_OUTPUT_MODE.INVALID] Invalid streaming output mode: Sometimes. Accepted output modes are 'Append', 'Complete', 'Update'. SQLSTATE: 42KDE",
+     "raised": []
+    }
+   }
+  },
+  {
+   "id": "group-state-calls",
+   "what": "update, remove and get of the state object, and what the next batch sees.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data (None,) [3] exists=False option=None timed out=False get=PySparkValueError(STATE_NOT_EXISTS)",
+       "update=None exists=True option=(3,) timed out=False",
+       "data ('a',) [1] exists=False option=None timed out=False get=PySparkValueError(STATE_NOT_EXISTS)",
+       "update=None exists=True option=(1,) timed out=False",
+       "data ('removed',) [2] exists=False option=None timed out=False get=PySparkValueError(STATE_NOT_EXISTS)",
+       "update=None exists=True option=(2,) timed out=False",
+       "remove=None exists=False option=None timed out=False get=PySparkValueError(STATE_NOT_EXISTS)"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data (None,) [6] exists=True option=(3,) timed out=False get=(3,)",
+       "update=None exists=True option=(6,) timed out=False",
+       "data ('a',) [4] exists=True option=(1,) timed out=False get=(1,)",
+       "update=None exists=True option=(4,) timed out=False",
+       "data ('removed',) [5] exists=False option=None timed out=False get=PySparkValueError(STATE_NOT_EXISTS)",
+       "update=None exists=True option=(5,) timed out=False",
+       "remove=None exists=False option=None timed out=False get=PySparkValueError(STATE_NOT_EXISTS)"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "group-state-timeout-at-the-watermark",
+   "what": "Timeouts one ms before, at and one ms after the watermark, and the batch in which each group times out.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('after',) [1] exists=False option=None timed out=False wm=0",
+       "data ('at',) [1] exists=False option=None timed out=False wm=0",
+       "data ('before',) [1] exists=False option=None timed out=False wm=0"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('clock',) [1] exists=False option=None timed out=False wm=1000"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('clock',) [2] exists=True option=(1,) timed out=False wm=10000",
+       "timeout ('before',) exists=True option=(1,) timed out=True wm=10000"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": [
+       "data ('clock',) [3] exists=True option=(1,) timed out=False wm=10001",
+       "timeout ('at',) exists=True option=(1,) timed out=True wm=10001"
+      ]
+     },
+     {
+      "batchId": 4,
+      "log": [
+       "timeout ('after',) exists=True option=(1,) timed out=True wm=10002"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "group-state-order-of-data-and-timeouts",
+   "what": "Groups with data and groups that time out in one batch; a due group whose data call changes nothing does too.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] exists=False option=None timed out=False",
+       "data ('b',) [1] exists=False option=None timed out=False",
+       "data ('c',) [1] exists=False option=None timed out=False",
+       "data ('d',) [1] exists=False option=None timed out=False"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('c',) [2] exists=True option=(1,) timed out=False",
+       "data ('z',) [2] exists=False option=None timed out=False"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('c',) [3] exists=True option=(1,) timed out=False",
+       "data ('e',) [3] exists=False option=None timed out=False",
+       "timeout ('a',) [] exists=True option=(1,) timed out=True",
+       "timeout ('b',) [] exists=True option=(1,) timed out=True",
+       "timeout ('c',) [] exists=True option=(1,) timed out=True",
+       "timeout ('d',) [] exists=True option=(1,) timed out=True",
+       "timeout ('z',) [] exists=True option=(1,) timed out=True"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "group-state-timeout-is-dropped-by-a-call",
+   "what": "A data call that sets no timeout: whether the old timeout stays.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('a',) [1] exists=False option=None timed out=False old=-1"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('a',) [2] exists=True option=(1,) timed out=False old=-1"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('clock',) [3] exists=False option=None timed out=False old=-1"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": [
+       "data ('clock',) [4] exists=True option=(1,) timed out=False old=-1",
+       "timeout ('a',) [] exists=True option=(1,) timed out=True old=-1"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "group-state-remove-with-a-timeout",
+   "what": "State removed, or never set, with a timeout set in the same call; and a timed-out call that keeps its state.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('kept',) [1] exists=False option=None timed out=False",
+       "set timeout=None",
+       "data ('never set',) [1] exists=False option=None timed out=False",
+       "set timeout=None",
+       "data ('remove first',) [1] exists=False option=None timed out=False",
+       "set timeout=None",
+       "data ('remove last',) [1] exists=False option=None timed out=False",
+       "set timeout=None"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('clock',) [2] exists=False option=None timed out=False"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('clock',) [3] exists=False option=None timed out=False",
+       "timeout ('kept',) [] exists=True option=(1,) timed out=True",
+       "timeout ('never set',) [] exists=False option=None timed out=True",
+       "timeout ('remove last',) [] exists=False option=None timed out=True",
+       "timeout ('remove first',) [] exists=False option=None timed out=True"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": [
+       "timeout ('kept',) [] exists=True option=(1,) timed out=True",
+       "timeout ('never set',) [] exists=False option=None timed out=True",
+       "timeout ('remove last',) [] exists=False option=None timed out=True",
+       "timeout ('remove first',) [] exists=False option=None timed out=True"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "group-state-processing-time-timeout",
+   "what": "A duration of 1 ms and of one day, with a later batch at least 5 ms after the first.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('long',) [1] exists=False option=None timed out=False",
+       "data ('short',) [1] exists=False option=None timed out=False"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('clock',) [2] exists=False option=None timed out=False",
+       "timeout ('short',) [] exists=True option=(1,) timed out=True"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "timeout ('short',) [] exists=True option=(1,) timed out=True"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": [
+       "timeout ('short',) [] exists=True option=(1,) timed out=True"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "group-state-late-rows",
+   "what": "Rows before, at and after the watermark, with and without an event-time timeout.",
+   "observed": {
+    "NoTimeout": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "data ('a',) [1]"
+       ]
+      },
+      {
+       "batchId": 1,
+       "log": [
+        "data ('a',) [2, 3, 4, 5]",
+        "data ('late',) [6]"
+       ]
+      },
+      {
+       "batchId": 2,
+       "log": [
+        "data ('a',) [7, 8, 9, 10, 11]",
+        "data ('late',) [12]"
+       ]
+      }
+     ]
+    },
+    "EventTimeTimeout": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "data ('a',) [1]"
+       ]
+      },
+      {
+       "batchId": 1,
+       "log": [
+        "data ('a',) [2, 3, 4, 5]",
+        "data ('late',) [6]"
+       ]
+      },
+      {
+       "batchId": 2,
+       "log": [
+        "data ('a',) [7, 10, 11]"
+       ]
+      },
+      {
+       "batchId": 3,
+       "log": []
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "group-state-input-not-read",
+   "what": "A function that reads no input and yields nothing, but updates the state; and one that writes after a yield.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "exists=False option=None timed out=False"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "exists=True option=(1,) timed out=False",
+       "exists=True option=(7,) timed out=False"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "group-state-errors-in-calls",
+   "what": "Errors the function can catch, under each timeout setting.",
+   "observed": {
+    "NoTimeout": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "get=PySparkValueError(STATE_NOT_EXISTS)",
+        "update None=PySparkTypeError(CANNOT_BE_NONE)",
+        "update list=None",
+        "duration=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration 0=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration text=PySparkTypeError(NOT_EXPECTED_TYPE)",
+        "timestamp=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp 0=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp at the watermark=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp before the watermark=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "watermark=0"
+       ]
+      },
+      {
+       "batchId": 1,
+       "log": [
+        "get=PySparkValueError(STATE_NOT_EXISTS)",
+        "update None=PySparkTypeError(CANNOT_BE_NONE)",
+        "update list=None",
+        "duration=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration 0=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration text=PySparkTypeError(NOT_EXPECTED_TYPE)",
+        "timestamp=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp 0=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp at the watermark=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp before the watermark=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "watermark=10000"
+       ]
+      }
+     ]
+    },
+    "ProcessingTimeTimeout": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "get=PySparkValueError(STATE_NOT_EXISTS)",
+        "update None=PySparkTypeError(CANNOT_BE_NONE)",
+        "update list=None",
+        "duration=None",
+        "duration 0=PySparkValueError(VALUE_NOT_POSITIVE)",
+        "duration text=PySparkTypeError(NOT_EXPECTED_TYPE)",
+        "timestamp=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp 0=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp at the watermark=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp before the watermark=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "watermark=0"
+       ]
+      },
+      {
+       "batchId": 1,
+       "log": [
+        "get=PySparkValueError(STATE_NOT_EXISTS)",
+        "update None=PySparkTypeError(CANNOT_BE_NONE)",
+        "update list=None",
+        "duration=None",
+        "duration 0=PySparkValueError(VALUE_NOT_POSITIVE)",
+        "duration text=PySparkTypeError(NOT_EXPECTED_TYPE)",
+        "timestamp=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp 0=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp at the watermark=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "timestamp before the watermark=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "watermark=10000"
+       ]
+      }
+     ]
+    },
+    "EventTimeTimeout": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "get=PySparkValueError(STATE_NOT_EXISTS)",
+        "update None=PySparkTypeError(CANNOT_BE_NONE)",
+        "update list=None",
+        "duration=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration 0=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration text=PySparkTypeError(NOT_EXPECTED_TYPE)",
+        "timestamp=None",
+        "timestamp 0=PySparkValueError(VALUE_NOT_POSITIVE)",
+        "timestamp at the watermark=None",
+        "timestamp before the watermark=None",
+        "watermark=0"
+       ]
+      },
+      {
+       "batchId": 1,
+       "log": [
+        "get=PySparkValueError(STATE_NOT_EXISTS)",
+        "update None=PySparkTypeError(CANNOT_BE_NONE)",
+        "update list=None",
+        "duration=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration 0=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration text=PySparkTypeError(NOT_EXPECTED_TYPE)",
+        "timestamp=None",
+        "timestamp 0=PySparkValueError(VALUE_NOT_POSITIVE)",
+        "timestamp at the watermark=None",
+        "timestamp before the watermark=PySparkValueError(INVALID_TIMEOUT_TIMESTAMP)",
+        "watermark=10000"
+       ]
+      },
+      {
+       "batchId": 2,
+       "log": [
+        "get=PySparkValueError(STATE_NOT_EXISTS)",
+        "update None=PySparkTypeError(CANNOT_BE_NONE)",
+        "update list=None",
+        "duration=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration 0=PySparkRuntimeError(CANNOT_WITHOUT)",
+        "duration text=PySparkTypeError(NOT_EXPECTED_TYPE)",
+        "timestamp=None",
+        "timestamp 0=PySparkValueError(VALUE_NOT_POSITIVE)",
+        "timestamp at the watermark=PySparkValueError(INVALID_TIMEOUT_TIMESTAMP)",
+        "timestamp before the watermark=PySparkValueError(INVALID_TIMEOUT_TIMESTAMP)",
+        "watermark=11000"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "group-state-failures",
+   "what": "A raise, a state row of the wrong type and width, a wrong output, and arguments refused before the start.",
+   "observed": {
+    "raises": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PythonException: An exception was thrown from the Python worker:",
+       "ValueError: boom"
+      ]
+     }
+    },
+    "wrong_type": {
+     "calls": [
+      {
+       "batchId": 0,
+       "log": [
+        "x"
+       ]
+      }
+     ]
+    },
+    "wrong_width": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "IllegalArgumentException: [STRUCT_ARRAY_LENGTH_MISMATCH] Input row doesn't have expected number of values required by the schema. 1 fields are required while 2 values are provided. SQLSTATE: 2201E"
+      ]
+     }
+    },
+    "wrong_output": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PySparkTypeError: [UDF_RETURN_TYPE] Return type of the user-defined function should be iterator of pandas.DataFrame, but is iterator of str.",
+       "PythonException: An exception was thrown from the Python worker:"
+      ]
+     }
+    },
+    "wrong_columns": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):",
+      "raised": [
+       "PySparkRuntimeError: [RESULT_COLUMN_SCHEMA_MISMATCH] Number of columns of the returned data doesn't match specified schema. Expected: 1 Actual: 2",
+       "PythonException: An exception was thrown from the Python worker:"
+      ]
+     }
+    },
+    "unknown timeout": {
+     "kind": "error",
+     "python_type": "AssertionError",
+     "condition": null,
+     "sqlstate": null,
+     "message": "",
+     "raised": []
+    },
+    "complete mode": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": null,
+     "sqlstate": null,
+     "message": "The output mode of function should be append or update",
+     "raised": []
+    },
+    "event time without a watermark": {
+     "calls": [],
+     "error": {
+      "kind": "error",
+      "python_type": "AnalysisException",
+      "condition": "_LEGACY_ERROR_TEMP_3102",
+      "sqlstate": null,
+      "message": "Watermark must be specified in the query using '[Dataset/DataFrame].withWatermark()' for using event-time timeout in a applyInPandasWithState. Event-time timeout not supported without watermark.;",
+      "raised": []
+     }
+    }
+   }
+  },
+  {
+   "id": "group-state-batch-query",
+   "what": "A batch query over applyInPandasWithState.",
+   "observed": {
+    "kind": "error",
+    "python_type": "UnsupportedOperationException",
+    "condition": "_LEGACY_ERROR_TEMP_3176",
+    "sqlstate": null,
+    "parameters": {},
+    "message": "applyInPandasWithState is unsupported in batch query. Use applyInPandas instead."
+   }
+  },
+  {
+   "id": "eval-types",
+   "what": "PySpark's numbers for the eval types of both APIs (they are on the Connect wire).",
+   "observed": {
+    "SQL_GROUPED_MAP_PANDAS_UDF_WITH_STATE": 208,
+    "SQL_TRANSFORM_WITH_STATE_PANDAS_INIT_STATE_UDF": 212,
+    "SQL_TRANSFORM_WITH_STATE_PANDAS_UDF": 211,
+    "SQL_TRANSFORM_WITH_STATE_PYTHON_ROW_INIT_STATE_UDF": 214,
+    "SQL_TRANSFORM_WITH_STATE_PYTHON_ROW_UDF": 213
+   }
+  }
+ ]
+}

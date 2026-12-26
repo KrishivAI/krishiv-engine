@@ -5,7 +5,8 @@ Behaviour (parameters, tolerances, error classes, diff formats) follows PySpark
 4.2's ``pyspark.testing.utils``; the implementation is written for this package:
 it compares :class:`~krishiv.sql.DataFrame` results (via ``collect``), lists of
 :class:`~krishiv.sql.Row`, and pandas frames when pandas is installed. There is
-no pandas-on-Spark or streaming DataFrame here, so those PySpark paths are absent.
+no pandas-on-Spark here, and streaming frames are not compared, so those PySpark
+paths are absent.
 """
 
 from __future__ import annotations

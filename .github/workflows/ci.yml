@@ -181,7 +181,7 @@ jobs:
         run: |
           # The whole matrix, not a list of names: an `include` entry that matches no listed leg would add it back.
           abi3='{"name": "abi3-cp311", "python": "3.11", "maturin_args": "", "wheel_tag": "cp311-abi3", "coverage": true}'
-          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp", "wheel_tag": "cp314t", "coverage": false}'
+          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming", "wheel_tag": "cp314t", "coverage": false}'
           if [ "$EVENT" = "pull_request" ]; then
             legs="{\"include\": [$abi3]}"
           else
@@ -227,7 +227,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; then
             files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             grep -qE '^(ui/|crates/krishiv-ui-assets/|\.github/actions/setup-uv/|\.github/workflows/ci\.yml$)' <<< "$files" || ui=false
-            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
+            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|crates/krishiv-udf-pool/src/stateful/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
             # fuzz/ and the crates it links (every krishiv-* name in fuzz/Cargo.lock, which also covers the session auth files two targets include by #[path]; state, stream and connector-sdk are listed too and only cost an extra run), plus the FFI file capsule_import includes. ci_policy_wiring checks this list against fuzz/Cargo.lock.
             grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
             # The generated Rust API pages (`cargo xtask docs-rust`): public items and their docs, the page text, the generator.
@@ -915,9 +915,13 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          workspaces: tools/plan-protogen
+          workspaces: |
+            tools/plan-protogen
+            tools/state-protogen
       - run: cargo run --locked --manifest-path tools/plan-protogen/Cargo.toml -- --check
       - run: cargo test --locked --manifest-path tools/plan-protogen/Cargo.toml
+      # PySpark's state server messages (P4-T033): krishiv-udf-pool compiles them.
+      - run: cargo run --locked --manifest-path tools/state-protogen/Cargo.toml -- --check
 
   # `krishiv.admin.v1` (design P3-T066 section 6.3): the generated code is current, the snapshots are
   # what the sources generate, and against the PR's base the surface only grew (a removed or

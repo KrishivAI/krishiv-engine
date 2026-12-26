@@ -28,8 +28,8 @@ doctest = false
 [features]
 # Default wheel: one abi3 wheel for CPython >= 3.11. The free-threaded (cp314t)
 # build cannot use abi3, so it builds with
-# `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp`.
-default = ["abi3-py311", "mimalloc", "cloud", "ui", "delta", "catalog-iceberg-rest", "catalog-unity", "mcp"]
+# `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming`.
+default = ["abi3-py311", "mimalloc", "cloud", "ui", "delta", "catalog-iceberg-rest", "catalog-unity", "mcp", "streaming"]
 abi3-py311 = ["pyo3/abi3-py311"]
 # mimalloc is the global allocator of the extension module (P2-T012).
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
@@ -50,6 +50,8 @@ catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # Delta tables (`USING delta`, `format("delta")`, DML, MERGE, the idempotency key) in every wheel: without it
 # every Delta statement fails with DATA_SOURCE_NOT_FOUND. A wheel smoke test pins it.
 delta = ["krishiv-session/delta"]
+# Structured streaming (`readStream`, `writeStream`, `krishiv.sql.streaming`). In every wheel.
+streaming = ["krishiv-session/streaming"]
 
 [dependencies]
 arrow-array = { workspace = true, features = ["ffi"] }

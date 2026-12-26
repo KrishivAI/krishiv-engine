@@ -11,6 +11,7 @@ layout-disjoint, which user code never observes).
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from typing import final
 
 __version__: str
@@ -29,6 +30,8 @@ __all__ = [
     "LocalConnectServer",
     "Observation",
     "Session",
+    "StreamingQuery",
+    "StreamingQueryManager",
     "WindowSpec",
     "__allocator__",
     "__allocator_policy__",
@@ -40,6 +43,12 @@ __all__ = [
     "_pressure_epoch",
     "_spatial_crs",
     "_spatial_srid",
+    "_stream_interval_ms",
+    "_stream_is_streaming",
+    "_stream_read",
+    "_stream_read_table",
+    "_stream_start",
+    "_streams",
     "_udf_pool_shutdown",
     "_udf_runner_conf",
     "call_function",
@@ -313,6 +322,34 @@ class ArrowStream:
     @property
     def consumed(self) -> bool: ...
 
+_StreamProgress = tuple[str, str, str | None, int, int, int]
+
+@final
+class StreamingQuery:
+    @property
+    def id(self) -> str: ...
+    @property
+    def run_id(self) -> str: ...
+    @property
+    def name(self) -> str | None: ...
+    @property
+    def is_active(self) -> bool: ...
+    def exception(self) -> BaseException | None: ...
+    def stop(self) -> None: ...
+    def await_termination(self, timeout_ms: int | None = None) -> bool: ...
+    def process_all_available(self) -> None: ...
+    def status(self) -> tuple[str, bool, bool]: ...
+    def recent_progress(self) -> list[_StreamProgress]: ...
+    def last_progress(self) -> _StreamProgress | None: ...
+    def explain(self) -> str: ...
+
+@final
+class StreamingQueryManager:
+    def active(self) -> list[StreamingQuery]: ...
+    def get(self, id: str) -> StreamingQuery | None: ...
+    def await_any_termination(self, timeout_ms: int | None = None) -> bool: ...
+    def reset_terminated(self) -> None: ...
+
 @final
 class AnonymousPythonUdf:
     def __new__(
@@ -332,6 +369,37 @@ def _mcp_main(data: str, allow_root: bool) -> int: ...
 def _pressure_epoch() -> int: ...
 def _spatial_crs(srid: int, geographic: bool) -> str | None: ...
 def _spatial_srid(crs: str, geographic: bool) -> int | None: ...
+def _stream_interval_ms(text: str) -> int: ...
+def _stream_is_streaming(df: DataFrame) -> bool: ...
+def _stream_read(
+    session: Session,
+    format: str | None,
+    path: str | None,
+    options: list[tuple[str, str]],
+    schema_json: str | None = None,
+    schema_ddl: str | None = None,
+) -> DataFrame: ...
+def _stream_read_table(
+    session: Session,
+    name: str,
+    options: list[tuple[str, str]],
+    schema_json: str | None = None,
+    schema_ddl: str | None = None,
+) -> DataFrame: ...
+def _stream_start(
+    df: DataFrame,
+    options: list[tuple[str, str]],
+    format: str | None = None,
+    output_mode: str | None = None,
+    query_name: str | None = None,
+    partition_by: list[str] | None = None,
+    trigger: tuple[str, int] | None = None,
+    foreach: Callable[[], object] | None = None,
+    foreach_batch: Callable[[DataFrame, int], None] | None = None,
+    path: str | None = None,
+    table: str | None = None,
+) -> StreamingQuery: ...
+def _streams(session: Session) -> StreamingQueryManager: ...
 def _udf_pool_shutdown() -> int: ...
 def _udf_runner_conf() -> dict[str, str]: ...
 

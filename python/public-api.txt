@@ -159,13 +159,29 @@ Session.def table(self, name: str, options: list[tuple[str, str]]=...) -> DataFr
 Session.def tagged(self, tags: list[str]) -> Session
 Session.def temp_table_names(self) -> list[str]
 Session.def uncache_table(self, name: str) -> None
+StreamingQuery.@property def id(self) -> str
+StreamingQuery.@property def is_active(self) -> bool
+StreamingQuery.@property def name(self) -> str | None
+StreamingQuery.@property def run_id(self) -> str
+StreamingQuery.def await_termination(self, timeout_ms: int | None=None) -> bool
+StreamingQuery.def exception(self) -> BaseException | None
+StreamingQuery.def explain(self) -> str
+StreamingQuery.def last_progress(self) -> _StreamProgress | None
+StreamingQuery.def process_all_available(self) -> None
+StreamingQuery.def recent_progress(self) -> list[_StreamProgress]
+StreamingQuery.def status(self) -> tuple[str, bool, bool]
+StreamingQuery.def stop(self) -> None
+StreamingQueryManager.def active(self) -> list[StreamingQuery]
+StreamingQueryManager.def await_any_termination(self, timeout_ms: int | None=None) -> bool
+StreamingQueryManager.def get(self, id: str) -> StreamingQuery | None
+StreamingQueryManager.def reset_terminated(self) -> None
 WindowSpec.def __new__(cls) -> WindowSpec
 WindowSpec.def order_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def partition_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def range_between(self, start: int, end: int) -> WindowSpec
 WindowSpec.def rows_between(self, start: int, end: int) -> WindowSpec
 __all__
-__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
+__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'StreamingQuery', 'StreamingQueryManager', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_stream_interval_ms', '_stream_is_streaming', '_stream_read', '_stream_read_table', '_stream_start', '_streams', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
 class AnonymousPythonUdf()
 class ArrowStream()
 class Column()
@@ -175,6 +191,8 @@ class GroupedData()
 class LocalConnectServer()
 class Observation()
 class Session()
+class StreamingQuery()
+class StreamingQueryManager()
 class WindowSpec()
 def call_function(name: str, args: list[Column]) -> Column
 def col(name: str) -> Column
@@ -251,6 +269,7 @@ class SparkNoSuchElementException(PySparkException)
 class SparkRuntimeException(PySparkException)
 class SparkUpgradeException(PySparkException)
 class SqlQueryContext(QueryContext)
+class StreamingQueryException(PySparkException)
 class UnknownException(PySparkException)
 class UnsupportedFeatureAttributeError(UnsupportedOperationException, AttributeError)
 class UnsupportedFeatureImportError(UnsupportedOperationException, ImportError)
@@ -1361,7 +1380,7 @@ DataFrame.@property def sparkSession(self) -> SparkSession
 DataFrame.@property def stat(self) -> DataFrameStatFunctions
 DataFrame.@property def storageLevel(self) -> StorageLevel
 DataFrame.@property def write(self) -> DataFrameWriter
-DataFrame.@property def writeStream(self) -> Any
+DataFrame.@property def writeStream(self) -> DataStreamWriter
 DataFrame.def __arrow_c_stream__(self, requested_schema: object=None) -> object
 DataFrame.def __getattr__(self, name: str) -> Column
 DataFrame.def __getitem__(self, item: Any) -> Any
@@ -1787,9 +1806,9 @@ SparkSession.@property def conf(self) -> RuntimeConfig
 SparkSession.@property def dataSource(self) -> DataSourceRegistration
 SparkSession.@property def profile(self) -> Profile
 SparkSession.@property def read(self) -> DataFrameReader
-SparkSession.@property def readStream(self) -> Any
+SparkSession.@property def readStream(self) -> DataStreamReader
 SparkSession.@property def sparkContext(self) -> Any
-SparkSession.@property def streams(self) -> Any
+SparkSession.@property def streams(self) -> StreamingQueryManager
 SparkSession.@property def tvf(self) -> Any
 SparkSession.@property def udf(self) -> UDFRegistration
 SparkSession.@property def udtf(self) -> Any
@@ -1835,6 +1854,79 @@ DataFrameStatFunctions.def sampleBy(self, col: Column | str, fractions: dict[Any
 PIVOT_MAX_VALUES_DEFAULT
 PIVOT_MAX_VALUES_KEY
 class DataFrameStatFunctions()
+## sql/streaming/__init__.py
+__all__
+__all__ = ['DataStreamReader', 'DataStreamWriter', 'StreamingQuery', 'StreamingQueryException', 'StreamingQueryListener', 'StreamingQueryManager']
+## sql/streaming/listener.py
+StreamingQueryListener.@abstractmethod def onQueryProgress(self, event: Any) -> None
+StreamingQueryListener.@abstractmethod def onQueryStarted(self, event: Any) -> None
+StreamingQueryListener.@abstractmethod def onQueryTerminated(self, event: Any) -> None
+StreamingQueryListener.def onQueryIdle(self, event: Any) -> None
+StreamingQueryProgress.@property def batchDuration(self) -> int
+StreamingQueryProgress.@property def batchId(self) -> int
+StreamingQueryProgress.@property def id(self) -> uuid.UUID
+StreamingQueryProgress.@property def json(self) -> str
+StreamingQueryProgress.@property def name(self) -> str | None
+StreamingQueryProgress.@property def prettyJson(self) -> str
+StreamingQueryProgress.@property def runId(self) -> uuid.UUID
+StreamingQueryProgress.@property def timestamp(self) -> str
+StreamingQueryProgress.def __str__(self) -> str
+class StreamingQueryListener(ABC)
+class StreamingQueryProgress(dict[str, Any])
+## sql/streaming/query.py
+StreamingQuery.@property def id(self) -> str
+StreamingQuery.@property def isActive(self) -> bool
+StreamingQuery.@property def lastProgress(self) -> StreamingQueryProgress | None
+StreamingQuery.@property def name(self) -> str | None
+StreamingQuery.@property def recentProgress(self) -> list[StreamingQueryProgress]
+StreamingQuery.@property def runId(self) -> str
+StreamingQuery.@property def status(self) -> dict[str, Any]
+StreamingQuery.def __init__(self, native: _native.StreamingQuery) -> None
+StreamingQuery.def awaitTermination(self, timeout: float | None=None) -> bool | None
+StreamingQuery.def exception(self) -> StreamingQueryException | None
+StreamingQuery.def explain(self, extended: bool=False) -> None
+StreamingQuery.def processAllAvailable(self) -> None
+StreamingQuery.def stop(self) -> None
+StreamingQueryManager.@property def active(self) -> list[StreamingQuery]
+StreamingQueryManager.def __init__(self, native: _native.StreamingQueryManager) -> None
+StreamingQueryManager.def addListener(self, listener: StreamingQueryListener) -> None
+StreamingQueryManager.def awaitAnyTermination(self, timeout: float | None=None) -> bool | None
+StreamingQueryManager.def get(self, id: str) -> StreamingQuery | None
+StreamingQueryManager.def removeListener(self, listener: StreamingQueryListener) -> None
+StreamingQueryManager.def resetTerminated(self) -> None
+class StreamingQuery()
+class StreamingQueryManager()
+## sql/streaming/readwriter.py
+DataStreamReader.def __init__(self, session: SparkSession) -> None
+DataStreamReader.def changes(self, tableName: str) -> DataFrame
+DataStreamReader.def csv(self, path: str, schema: StructType | str | None=None, sep: str | None=None, encoding: str | None=None, quote: str | None=None, escape: str | None=None, comment: str | None=None, header: bool | str | None=None, inferSchema: bool | str | None=None, ignoreLeadingWhiteSpace: bool | str | None=None, ignoreTrailingWhiteSpace: bool | str | None=None, nullValue: str | None=None, nanValue: str | None=None, positiveInf: str | None=None, negativeInf: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, maxColumns: int | str | None=None, maxCharsPerColumn: int | str | None=None, maxMalformedLogPerPartition: int | str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | str | None=None, charToEscapeQuoteEscaping: bool | str | None=None, enforceSchema: bool | str | None=None, emptyValue: str | None=None, locale: str | None=None, lineSep: str | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None, unescapedQuoteHandling: str | None=None) -> DataFrame
+DataStreamReader.def format(self, source: str) -> DataStreamReader
+DataStreamReader.def json(self, path: str, schema: StructType | str | None=None, primitivesAsString: bool | str | None=None, prefersDecimal: bool | str | None=None, allowComments: bool | str | None=None, allowUnquotedFieldNames: bool | str | None=None, allowSingleQuotes: bool | str | None=None, allowNumericLeadingZero: bool | str | None=None, allowBackslashEscapingAnyCharacter: bool | str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, multiLine: bool | str | None=None, allowUnquotedControlChars: bool | str | None=None, lineSep: str | None=None, locale: str | None=None, dropFieldIfAllNull: bool | str | None=None, encoding: str | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None, allowNonNumericNumbers: bool | str | None=None, useUnsafeRow: bool | str | None=None) -> DataFrame
+DataStreamReader.def load(self, path: str | None=None, format: str | None=None, schema: StructType | str | None=None, **options: object) -> DataFrame
+DataStreamReader.def name(self, source_name: str) -> DataStreamReader
+DataStreamReader.def option(self, key: str, value: object) -> DataStreamReader
+DataStreamReader.def options(self, **options: object) -> DataStreamReader
+DataStreamReader.def orc(self, path: str, mergeSchema: bool | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None) -> DataFrame
+DataStreamReader.def parquet(self, path: str, mergeSchema: bool | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None, datetimeRebaseMode: bool | str | None=None, int96RebaseMode: bool | str | None=None) -> DataFrame
+DataStreamReader.def schema(self, schema: StructType | str) -> DataStreamReader
+DataStreamReader.def table(self, tableName: str) -> DataFrame
+DataStreamReader.def text(self, path: str, wholetext: bool=False, lineSep: str | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None) -> DataFrame
+DataStreamReader.def xml(self, path: str, rowTag: str | None=None, schema: StructType | str | None=None, excludeAttribute: bool | str | None=None, attributePrefix: str | None=None, valueTag: str | None=None, ignoreSurroundingSpaces: bool | str | None=None, rowValidationXSDPath: str | None=None, ignoreNamespace: bool | str | None=None, wildcardColName: str | None=None, encoding: str | None=None, inferSchema: bool | str | None=None, nullValue: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | str | None=None, samplingRatio: float | str | None=None, locale: str | None=None) -> DataFrame
+DataStreamWriter.def __init__(self, df: DataFrame) -> None
+DataStreamWriter.def clusterBy(self, *cols: str | list[str] | tuple[str, ...]) -> DataStreamWriter
+DataStreamWriter.def foreach(self, f: Callable[[Row], None] | Any) -> DataStreamWriter
+DataStreamWriter.def foreachBatch(self, func: Callable[[DataFrame, int], None]) -> DataStreamWriter
+DataStreamWriter.def format(self, source: str) -> DataStreamWriter
+DataStreamWriter.def option(self, key: str, value: object) -> DataStreamWriter
+DataStreamWriter.def options(self, **options: object) -> DataStreamWriter
+DataStreamWriter.def outputMode(self, outputMode: str) -> DataStreamWriter
+DataStreamWriter.def partitionBy(self, *cols: str | list[str] | tuple[str, ...]) -> DataStreamWriter
+DataStreamWriter.def queryName(self, queryName: str) -> DataStreamWriter
+DataStreamWriter.def start(self, path: str | None=None, format: str | None=None, outputMode: str | None=None, partitionBy: str | list[str] | None=None, queryName: str | None=None, **options: Any) -> StreamingQuery
+DataStreamWriter.def toTable(self, tableName: str, format: str | None=None, outputMode: str | None=None, partitionBy: str | list[str] | None=None, queryName: str | None=None, **options: Any) -> StreamingQuery
+DataStreamWriter.def trigger(self, *, processingTime: str | None=None, once: bool | None=None, continuous: str | None=None, availableNow: bool | None=None, realTime: str | None=None) -> DataStreamWriter
+class DataStreamReader()
+class DataStreamWriter()
 ## sql/types.py
 ArrayType.@classmethod def fromJson(cls, json: dict[str, Any]) -> ArrayType
 ArrayType.def __init__(self, elementType: DataType, containsNull: bool=True) -> None

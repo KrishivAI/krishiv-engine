@@ -190,6 +190,27 @@ pub(crate) fn block_on<T: Send>(
     wait_for_signals(py, work)?.map_err(|e| to_py(py, &e))
 }
 
+/// Waits for `work`, a future that only waits (a streaming query's end, its next idle moment), with the
+/// GIL released. Unlike [`block_on`], a signal's error is raised at once and `work` is dropped: nothing
+/// is lost with it, the sessions' other actions go on, and an endless query would never let it end.
+#[cfg(feature = "streaming")]
+pub(crate) fn wait_on<T: Send>(
+    py: Python<'_>,
+    work: impl std::future::Future<Output = Result<T, KrishivError>> + Send,
+) -> PyResult<T> {
+    crate::udf::runtime::refuse_inside_udf(py)?;
+    let mut waiter = crate::stream::Waiter::new();
+    let mut work = std::pin::pin!(work);
+    loop {
+        if let Some(out) =
+            py.detach(|| waiter.step(work.as_mut(), Some(crate::stream::SIGNAL_POLL)))
+        {
+            return out.map_err(|e| to_py(py, &e));
+        }
+        py.check_signals()?;
+    }
+}
+
 /// [`block_on`] for the query `sql`, whose errors are converted by
 /// [`to_py_for_sql`].
 pub(crate) fn block_on_sql<T: Send>(

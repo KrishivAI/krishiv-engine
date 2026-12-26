@@ -12,6 +12,8 @@ mod errors;
 mod local;
 mod session;
 mod stream;
+#[cfg(feature = "streaming")]
+mod streaming;
 mod udf;
 mod window;
 
@@ -148,5 +150,16 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(column::count_all, m)?)?;
     m.add_function(wrap_pyfunction!(column::count_distinct_of, m)?)?;
     m.add_function(wrap_pyfunction!(column::expression, m)?)?;
+    #[cfg(feature = "streaming")]
+    {
+        m.add_class::<streaming::PyStreamingQuery>()?;
+        m.add_class::<streaming::PyStreamingQueryManager>()?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_read, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_read_table, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_is_streaming, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_interval_ms, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_start, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_streams, m)?)?;
+    }
     Ok(())
 }

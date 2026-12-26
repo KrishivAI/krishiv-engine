@@ -20,12 +20,15 @@ use krishiv_common::error::{
 use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
 use krishiv_exec::python_relation::{PreparedRelationUdf, RelationCallSpec};
 use krishiv_plan::function::PythonEvalType;
+use krishiv_stream::stateful::SharedCallerFactory;
 use std::os::fd::OwnedFd;
 
 use crate::artifacts::{ArtifactSet, PythonArchive};
 use crate::pool::{CallWatch, Owner, Pool};
 use crate::relation::PoolSlots;
 use crate::sources::{SourceClass, SourcePayload};
+use crate::stateful::StatefulCallSpec;
+use crate::stateful::caller::CallerFactory;
 use crate::worker::{PythonPayload, Worker, kill_via};
 
 /// Ids of loaded payloads, unique in the process: a worker keeps what it has loaded by id.
@@ -179,6 +182,40 @@ impl SessionUdfs {
             Some(source) => Arc::new(source()),
             None => Arc::clone(&self.conf.read().unwrap_or_else(PoisonError::into_inner)),
         }
+    }
+
+    /// The callers that run a stateful streaming operator's Python code (`transformWithState`,
+    /// `applyInPandasWithState`). Each holds one worker for as long as its streaming task runs; a task that finds
+    /// none free fails at once.
+    ///
+    /// # Errors
+    ///
+    /// The function is not registered, has another eval type, or `spec` does not fit its eval type.
+    pub fn stateful_callers(
+        &self,
+        mut spec: StatefulCallSpec,
+    ) -> Result<SharedCallerFactory, KrishivError> {
+        let registered = self.registered(&spec.name, spec.version)?;
+        check_eval_type(
+            &spec.name,
+            spec.version,
+            &registered,
+            spec.eval_type,
+            "a stateful operator",
+            |registered, called| registered == called,
+        )?;
+        let mut settings = self.runner_conf().as_ref().clone();
+        settings.append(&mut spec.conf.settings);
+        spec.conf.settings = settings;
+        let factory = CallerFactory {
+            pool: self.pool.clone(),
+            owner: self.owner.clone(),
+            registered,
+            artifacts: self.artifacts(),
+            spec,
+        };
+        factory.check()?;
+        Ok(Arc::new(factory))
     }
 }
 

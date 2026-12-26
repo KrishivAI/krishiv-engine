@@ -53,7 +53,7 @@ env:
   KRISHIV_GIT_SHA: ${{ github.sha }}
   # maturin build flags per flavour; `dist` is the LTO + stripped profile of the workspace Cargo.toml.
   ABI3_ARGS: --profile dist --locked
-  FT_ARGS: --profile dist --locked --no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp
+  FT_ARGS: --profile dist --locked --no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming
   # The shipped CPU levels (see README.md, "Supported CPUs").
   # The branch-alignment flag is what krishiv-bench-runner is benchmarked with (0.928x on six scan-bound queries).
   X86_RUSTFLAGS: -C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries

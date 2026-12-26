@@ -38,6 +38,8 @@ mod runtime;
 #[cfg(target_os = "linux")]
 mod sources;
 #[cfg(target_os = "linux")]
+mod stateful;
+#[cfg(target_os = "linux")]
 mod udtf;
 #[cfg(target_os = "linux")]
 pub mod wire;
@@ -57,6 +59,8 @@ pub use pool::{
 pub use runtime::{ConfSource, SessionUdfs};
 #[cfg(target_os = "linux")]
 pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
+#[cfg(target_os = "linux")]
+pub use stateful::{SchemaParser, StatefulCallSpec};
 #[cfg(target_os = "linux")]
 pub use worker::{PythonPayload, decode_batch, decode_batches, decode_result};
 

@@ -9,8 +9,12 @@ use std::time::Duration;
 
 use krishiv_common::error::{
     InvalidStreamingRealTimeModeTriggerInterval, KrishivError, KrishivStreamRealTimeBatchDuration,
+    LegacyErrorTemp3262,
 };
 use krishiv_types::stream::ProfileKind;
+
+/// Microseconds in a day: Spark counts a trigger's days as 24 hours.
+const MICROS_PER_DAY: i64 = 86_400_000_000;
 
 /// A streaming query's trigger, as the user gave it (Spark 4.2.0 `Trigger`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +64,27 @@ impl StreamTrigger {
             }),
             _ => Err(KrishivStreamRealTimeBatchDuration {}.into()),
         }
+    }
+
+    /// A trigger's interval text in milliseconds, as Spark's `Triggers.convert`: calendar-interval
+    /// text without months, days of 24 hours, microseconds truncated. The sign is the caller's to
+    /// check.
+    ///
+    /// # Errors
+    /// `INVALID_INTERVAL_FORMAT.*` for text that is no interval, `_LEGACY_ERROR_TEMP_3262` for one
+    /// with months or years.
+    pub fn parse_interval_ms(text: &str) -> Result<i64, KrishivError> {
+        let (interval, _) = krishiv_types::interval_parse::parse_string(text)?;
+        if interval.months != 0 {
+            return Err(LegacyErrorTemp3262 {
+                interval: text.to_owned(),
+            }
+            .into());
+        }
+        // In 128 bits the sum cannot overflow, and in milliseconds it always fits 64.
+        let micros =
+            i128::from(interval.days) * i128::from(MICROS_PER_DAY) + i128::from(interval.micros);
+        Ok(i64::try_from(micros / 1000).unwrap_or(i64::MAX))
     }
 }
 

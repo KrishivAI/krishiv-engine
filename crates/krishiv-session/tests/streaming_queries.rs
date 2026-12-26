@@ -454,7 +454,9 @@ impl ForeachWriter for Rows {
         self.0.send(row as u64).map_err(|e| e.to_string())
     }
 
-    fn close(&mut self, _error: Option<&str>) {}
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[test]

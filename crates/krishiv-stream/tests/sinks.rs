@@ -234,6 +234,7 @@ struct Recorder {
     events: Events,
     open_returns: bool,
     fail_at: Option<i64>,
+    fail_close: bool,
 }
 
 impl ForeachWriter for Recorder {
@@ -254,8 +255,13 @@ impl ForeachWriter for Recorder {
             Ok(())
         }
     }
-    fn close(&mut self, error: Option<&str>) {
+    fn close(&mut self, error: Option<&str>) -> Result<(), String> {
         self.push(format!("close {}", error.map_or("none", |_| "error")));
+        if self.fail_close {
+            Err("cannot flush".to_owned())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -276,6 +282,7 @@ fn foreach(events: &Events, open_returns: bool, fail_at: Option<i64>) -> Foreach
                 events: Arc::clone(&events),
                 open_returns,
                 fail_at,
+                fail_close: false,
             })
         }),
     )
@@ -336,6 +343,36 @@ fn foreach_closes_with_the_error_and_the_epoch_fails() -> TestResult {
         *events.lock().map_err(|_| "lock")?,
         golden_events("foreach-process-raises")?
     );
+    Ok(())
+}
+
+#[test]
+fn an_error_of_foreach_close_fails_the_epoch() -> TestResult {
+    for (fail_at, wants) in [
+        (None, &["cannot flush"][..]),
+        (Some(2), &["boom", "cannot flush"][..]),
+    ] {
+        let sink = ForeachSink::new(
+            SinkId::default_single(),
+            Arc::new(move || {
+                Box::new(Recorder {
+                    events: Events::default(),
+                    open_returns: true,
+                    fail_at,
+                    fail_close: true,
+                })
+            }),
+        );
+        let mut writer = sink.task_writer(0);
+        now(writer.write(&ints(vec![1, 2])?))?;
+        let err = now(writer.prepare(EpochId(0)))
+            .err()
+            .ok_or("epoch passed")?;
+        assert_eq!(err.error_class(), ErrorClass::ForeachUserFunctionError);
+        for want in wants {
+            assert!(err.to_string().contains(want), "{err}");
+        }
+    }
     Ok(())
 }
 

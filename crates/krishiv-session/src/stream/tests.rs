@@ -36,11 +36,7 @@ fn query(id: &str, name: Option<&str>) -> NewQuery {
 }
 
 /// A body that starts and runs until it is asked to stop.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the registry calls a body with its `Launch` by value"
-)]
-fn until_stopped(q: Launch) -> Ended {
+fn until_stopped(q: &Launch) -> Ended {
     let (tx, rx) = mpsc::channel();
     q.on_stop(move || {
         let _ = tx.send(());
@@ -63,7 +59,7 @@ fn some_error() -> KrishivError {
 }
 
 fn start(s: &Session, new: NewQuery) -> Result<StreamingQuery, KrishivError> {
-    block_on(launch(&s.state, new, until_stopped))
+    block_on(launch(&s.state, new, |q| until_stopped(&q)))
 }
 
 fn start_told(s: &Session, name: Option<&str>) -> (StreamingQuery, mpsc::Sender<Ended>) {
@@ -341,7 +337,7 @@ fn a_hook_added_after_the_stop_request_runs_at_once() {
         block_on(launch(&state, query(&unique(), None), move |q: Launch| {
             at_body.send(()).unwrap();
             let _ = wait.recv();
-            until_stopped(q)
+            until_stopped(&q)
         }))
     });
     in_body.recv().unwrap();
@@ -406,7 +402,7 @@ fn a_callback_thread_that_entered_the_query_counts_as_its_own() {
         query(&unique(), None),
         move |l: Launch| {
             send.send(l.clone()).unwrap();
-            until_stopped(l)
+            until_stopped(&l)
         },
     ))
     .unwrap();
@@ -429,7 +425,7 @@ fn process_all_available_waits_for_an_idle_tick_that_began_after_it() {
         query(&unique(), None),
         move |l: Launch| {
             send.send(l.clone()).unwrap();
-            until_stopped(l)
+            until_stopped(&l)
         },
     ))
     .unwrap();
@@ -484,7 +480,7 @@ fn the_newest_progress_reports_are_kept() {
             for batch in 0..3 {
                 l.progress(batch, 1_000, Some(7));
             }
-            until_stopped(l)
+            until_stopped(&l)
         },
     ))
     .unwrap();
@@ -555,7 +551,7 @@ fn stop_hooks_run_once() {
         query(&unique(), None),
         move |l: Launch| {
             l.on_stop(move || *seen.lock().unwrap() += 1);
-            until_stopped(l)
+            until_stopped(&l)
         },
     ))
     .unwrap();
