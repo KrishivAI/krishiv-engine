@@ -33,6 +33,8 @@ postgres-cdc = [
   "dep:thiserror",
   "dep:tokio",
 ]
+# The position history of a Delta target.
+delta = ["postgres-cdc", "dep:krishiv-connectors-delta"]
 # The position history of an Iceberg target.
 iceberg = ["postgres-cdc", "dep:krishiv-connectors-iceberg"]
 
@@ -44,6 +46,7 @@ arrow-schema = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 futures = { workspace = true, features = ["alloc"], optional = true }
 krishiv-common = { path = "../krishiv-common", optional = true }
+krishiv-connectors-delta = { path = "../krishiv-connectors-delta", optional = true }
 krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", optional = true }
 krishiv-memory = { path = "../krishiv-memory", optional = true }
 # The source contract, and the checksummed create-once files the slot record is kept in.

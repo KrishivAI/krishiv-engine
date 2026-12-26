@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "delta")]
+pub mod delta_history;
 #[cfg(feature = "iceberg")]
 pub mod iceberg_history;
 #[cfg(feature = "postgres-cdc")]

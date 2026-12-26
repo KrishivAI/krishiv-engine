@@ -3497,6 +3497,7 @@ dependencies = [
  "bytes",
  "futures",
  "krishiv-common",
+ "krishiv-connectors-delta",
  "krishiv-connectors-iceberg",
  "krishiv-memory",
  "krishiv-stream",
