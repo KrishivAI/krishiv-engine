@@ -533,3 +533,71 @@ async fn cancel_by_tag_decides_ownership_on_the_whole_principal_not_the_name() {
     s.interrupt_all();
     let _ = task.await;
 }
+
+/// Waits until the alice-or-bob statements of `tag` are reported ended. The bound only turns a
+/// statement that never ends into a failure with a message.
+async fn until_ended(rt: &EngineRuntime, tag: &str, who: &Principal) {
+    let ended = async {
+        while !rt.running_by_tag(tag, who, false).ended {
+            tokio::task::yield_now().await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(120), ended).await;
+    assert!(ended.is_ok(), "{:?}", rt.running_by_tag(tag, who, false));
+}
+
+#[tokio::test]
+async fn running_by_tag_reports_a_queued_statement_until_it_returns() {
+    let rt = EngineRuntime::builder()
+        .build()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let gate = Arc::new(Never::default());
+    let alice = session_of(&rt, &gate, "alice");
+    let owner = Principal::new("alice", PrincipalKind::User);
+    let other = Principal::new("bob", PrincipalKind::User);
+    let job = start(
+        &alice,
+        QueryOptions::new().operation_id(id(1)).tags(["etl"]),
+    );
+    gate.queued(1).await;
+
+    let now = rt.running_by_tag("etl", &owner, false);
+    assert!(!now.ended);
+    let ids: Vec<&str> = now.query_ids.iter().map(|i| i.as_str()).collect();
+    assert_eq!(ids, [id(1)]);
+    // Without `all_principals` another principal learns nothing about it.
+    let bobs = rt.running_by_tag("etl", &other, false);
+    assert!(bobs.ended && bobs.query_ids.is_empty(), "{bobs:?}");
+    assert!(!rt.running_by_tag("etl", &other, true).ended);
+    assert!(rt.running_by_tag("none", &owner, false).ended);
+
+    rt.cancel_by_tag("etl", &owner, false);
+    assert_eq!(class(job.await), ErrorClass::OperationCanceled.name());
+    until_ended(&rt, "etl", &owner).await;
+}
+
+#[tokio::test]
+async fn running_by_tag_reports_an_open_stream_as_not_ended() {
+    let rt = EngineRuntime::builder()
+        .build()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let s = Session::builder()
+        .runtime(Arc::clone(&rt))
+        .build()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let stream = s
+        .sql_with(
+            "select count(*) from range(0, 1000000000)",
+            QueryOptions::new().operation_id(id(1)).tags(["t"]),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+        .execute_stream()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let me = Principal::local_user();
+    assert!(!rt.running_by_tag("t", &me, false).ended);
+    s.interrupt_tag("t");
+    drop(stream);
+    until_ended(&rt, "t", &me).await;
+}

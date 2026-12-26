@@ -240,6 +240,28 @@ impl Actions {
         })
     }
 
+    /// The actions `pick` selects whose work has not returned, each with its
+    /// statement's row id where it has one. Like [`Self::cancel_tagged`], it
+    /// never holds the registry's lock while it takes an action's.
+    pub(crate) fn unfinished(&self, pick: impl Fn(u64, &Tagging) -> bool) -> Vec<Option<Arc<str>>> {
+        let picked: Vec<Arc<Action>> = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|a| pick(a.session, &a.tagging))
+            .map(Arc::clone)
+            .collect();
+        picked
+            .iter()
+            .filter_map(|action| {
+                let state = action.lock();
+                (!state.finished)
+                    .then(|| action.operation.clone().or_else(|| state.noted_row.clone()))
+            })
+            .collect()
+    }
+
     /// As [`Self::cancel_where`], picking by the action's session number and tagging.
     pub(crate) fn cancel_tagged(
         &self,
