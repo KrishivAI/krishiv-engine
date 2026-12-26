@@ -15,6 +15,7 @@ use krishiv_common::error::{
 use krishiv_common::names::quote_parts;
 use serde_json::{Map, Value};
 
+use super::declared::edit_nested;
 use super::tree::{Failure, Fld, Hop, Ty, find, locate, same, sql_fields, struct_at};
 use super::{AlterRequest, Plan, finish, history_name, unresolved};
 use crate::commit::actions::COLUMN_MAPPING_ADVICE;
@@ -80,6 +81,7 @@ pub(super) fn rename(
     }
     let old = siblings[at].name.clone();
     siblings[at].name = to.to_owned();
+    edit_nested(fields, &located.hops, Some(to));
     let partitions = (parent_hops.is_empty()).then(|| {
         partition_columns
             .iter()
@@ -159,6 +161,7 @@ pub(super) fn drop_columns(
             .into());
         }
         siblings.remove(at);
+        edit_nested(fields, &located.hops, None);
         dropped.push(history_name(&located.names));
     }
     let mut parameters = Map::new();

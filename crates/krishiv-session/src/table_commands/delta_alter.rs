@@ -306,6 +306,12 @@ impl Session {
                     .delta
                     .column_defaults(&source, label.clone())
                     .await?;
+                // A nested rename or drop rewrites the declared type the log holds.
+                let declared = fresh
+                    .catalog
+                    .delta
+                    .column_metadata(&source, label.clone(), "__CHAR_VARCHAR_TYPE_STRING")
+                    .await?;
                 let logged = fresh.catalog.delta.columns(&source, label).await?;
                 // A renamed top-level column keeps what the entry holds of it (its comment, its
                 // `char`/`varchar` type) and its place in the partitioning.
@@ -359,9 +365,19 @@ impl Session {
                             .iter()
                             .find(|(n, _)| *n == l.name)
                             .and_then(|(_, d)| d.clone());
+                        if column.char_varchar.is_some() {
+                            column.char_varchar = declared
+                                .iter()
+                                .find(|(n, _)| *n == l.name)
+                                .and_then(|(_, d)| d.clone());
+                        }
                         column
                     })
                     .collect();
+                // `SHOW TBLPROPERTIES` reads the entry.
+                if let Ask::Properties(props) = &ask {
+                    changed.properties.extend(props.iter().cloned());
+                }
                 if let Ask::Column {
                     path,
                     change: ColumnChange::Comment(text),
