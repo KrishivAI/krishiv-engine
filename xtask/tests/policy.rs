@@ -588,6 +588,18 @@ fn ci_policy_wiring() {
             "{name} must run in the merge queue"
         );
     }
+    // The image and npm builds run on every queue entry, and `test`, a required check, waits for both.
+    assert!(
+        job(&ci, "test")
+            .contains("    needs: [changes, test-shard, test-extra, docker, js-packages]\n"),
+        "test waits for docker and js-packages"
+    );
+    for name in ["docker", "js-packages"] {
+        assert!(
+            job(&ci, name).contains("    if: github.event_name == 'merge_group'\n"),
+            "{name} runs in the merge queue"
+        );
+    }
     let wheels_if = job(&ci, "wheels")
         .lines()
         .find(|l| l.starts_with("    if: "))

@@ -741,14 +741,15 @@ jobs:
           echo "$RESULTS"
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done
       # The image and npm packaging checks run here, not in budgets' `needs` chain, so they add no wait to it.
-      - name: Packaging passed in the merge queue
+      # A queue entry's ref is gh-readonly-queue/...: only outside the queue may the two jobs be skipped.
+      - name: Packaging passed in the queue
         env:
-          EVENT: ${{ github.event_name }}
+          QUEUED: ${{ startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
           RESULTS: ${{ needs.docker.result }} ${{ needs.js-packages.result }}
         run: |
-          echo "$EVENT: $RESULTS"
+          echo "queued=$QUEUED: $RESULTS"
           for r in $RESULTS; do
-            [ "$r" = success ] || { [ "$r" = skipped ] && [ "$EVENT" != merge_group ]; } || exit 1
+            [ "$r" = success ] || { [ "$r" = skipped ] && [ "$QUEUED" = false ]; } || exit 1
           done
 
   # The image (docker.yml) and the npm packages (publish-js.yml) run on a pull request only when their own paths
