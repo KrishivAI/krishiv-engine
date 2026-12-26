@@ -28,7 +28,6 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
 - `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `committer.rs` `DeltaCommitter`, the driver's side of prepare/commit/abort; `checkpoint.rs` `.crc` and checkpoints after a commit
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
-- `src/write/empty_schema.rs` the refusal of a write whose table or struct has only VOID columns
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
 - `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`; `inventory.rs` `Inventory`, `USING INVENTORY`: the caller's rows in place of the listing
