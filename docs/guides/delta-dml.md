@@ -72,11 +72,13 @@ correctly, but a change rewrites the whole file.
 Writers commit with optimistic concurrency and retry after losing a race; `krishiv.write.commitRetryTimeout` bounds
 all the attempts of one commit.
 
+`UPDATE`, `DELETE` and `MERGE` honour `krishiv.write.idempotencyKey`: a statement repeated with the same key changes
+nothing and reports zero rows. See [make a retried write safe](lakehouse-tables.md#make-a-retried-write-safe).
+
 ## What is refused
 
 | You write | What happens |
 |---|---|
-| `UPDATE`, `DELETE` or `MERGE` while `krishiv.write.idempotencyKey` is set | `KRISHIV_UNSUPPORTED_FEATURE`; unset the key for the statement. See [make a retried write safe](lakehouse-tables.md#make-a-retried-write-safe) |
 | `UPDATE`, or a `DELETE` that rewrites rows, on a table with the change data feed on | refused |
 | A whole-file `DELETE` (no condition, or partition columns only) on such a table | commits |
 
