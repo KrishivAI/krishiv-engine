@@ -1,0 +1,781 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `Pipelines::run`: one run of a deployed pipeline, start to end (design M4 §6).
+//!
+//! A run is queued in the catalog, waits for the pipeline's run lock, fixes the version it
+//! runs, checks the owner's access to the pipeline's storage and its marker, then refreshes the
+//! members in dependency order as the pipeline's owner. It stops at the first member that fails,
+//! or before the next member once `stop` recorded a cancel. Members already refreshed keep their
+//! data; only a run whose members all succeeded records an epoch.
+//!
+//! One [`EngineRuntime`](crate::EngineRuntime) holds one [`RunLocks`], shared by its sessions: a pipeline has at most one run at work and one waiting, and
+//! a request that finds a waiting run joins it. A run ends with its last caller: dropping the
+//! future of the caller that drives it, or of the last one waiting for it, cancels it.
+//!
+//! The refresh itself is behind [`Refresher`]. The engine's refresher is not in this build, so a
+//! run is recorded as failed with `KRISHIV_UNSUPPORTED_FEATURE` at its first member. Removing the
+//! pipeline's tag from tables that left it (`untag_pending`) belongs to the refresher's commit.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use futures::future::{BoxFuture, Either, select};
+use krishiv_common::config::PIPELINE_HISTORY_RETENTION;
+use krishiv_common::error::KrishivError;
+use krishiv_common::error::{
+    KrishivPipelineDefinitionChanged, KrishivPipelineStorageAccessDenied,
+    KrishivPipelineStorageNotEmpty,
+};
+use krishiv_common::secret::OptionValue;
+use krishiv_exec::files::PathLocator as _;
+use krishiv_io::PutIfAbsent;
+use krishiv_plan::analyzer::{Privilege, Securable};
+use tokio::sync::mpsc;
+
+use super::analysis::{self, Graph, folded};
+use super::diff::{OnChange, quoted};
+use super::record::{DefFp, Member, PipelineDeployment, StoredDecision, StoredKind, StoredSurface};
+use super::run_record::{MemberOutcome, RunError, RunRecord, Selections};
+use super::store::PipelineCatalog;
+use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
+use super::{
+    DatasetName, DeployRequest, FlowSpec, MemberKind, MemberSpec, PipelineGraph, PipelineKey,
+    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle,
+};
+use crate::Session;
+
+/// The run locks of one engine process, and who waits for which run.
+#[derive(Debug)]
+pub(crate) struct RunLocks {
+    /// Names this process in the run records it writes.
+    instance: String,
+    locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Callers per open run. Taken inside the catalog's lock, never around it.
+    waiters: Mutex<BTreeMap<String, usize>>,
+}
+
+impl RunLocks {
+    pub(crate) fn new() -> Self {
+        Self {
+            instance: crate::session::job_uuid(),
+            locks: Mutex::default(),
+            waiters: Mutex::default(),
+        }
+    }
+
+    fn of(&self, pipeline: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(locks.entry(pipeline.to_owned()).or_default())
+    }
+
+    fn waiters(&self) -> MutexGuard<'_, BTreeMap<String, usize>> {
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// How a member's data is brought up to its definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RefreshKind {
+    /// The member has no data yet.
+    Initial,
+    /// Its data is kept and brought forward.
+    Incremental,
+    /// Its data is computed again from nothing.
+    Full,
+}
+
+/// One member's refresh.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read by the materialized view refresher")
+)]
+pub(super) struct RefreshJob<'a> {
+    /// A session of the pipeline's owner.
+    pub(super) session: &'a Session,
+    /// The run the refresh belongs to.
+    pub(super) run: &'a RunRecord,
+    /// The member, as deployed in the run's version.
+    pub(super) member: &'a Member,
+    pub(super) kind: RefreshKind,
+}
+
+/// What refreshes a member and commits the result. Returns the refresh id.
+pub(super) trait Refresher: Send + Sync {
+    fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>>;
+}
+
+/// The refresher of a build without one.
+struct NoRefresher;
+
+impl Refresher for NoRefresher {
+    fn refresh<'a>(&'a self, _job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
+        Box::pin(async { Err(super::unsupported("refreshing a pipeline's datasets")) })
+    }
+}
+
+pub(super) async fn run(
+    session: &Session,
+    request: RunRequest,
+    events: &mut (dyn FnMut(RunEvent) + Send),
+) -> Result<PipelineRun, KrishivError> {
+    run_with(session, request, events, Arc::new(NoRefresher)).await
+}
+
+/// Runs on the session's executor and hands the events to the caller as they come.
+pub(super) async fn run_with(
+    session: &Session,
+    request: RunRequest,
+    events: &mut (dyn FnMut(RunEvent) + Send),
+    refresher: Arc<dyn Refresher>,
+) -> Result<PipelineRun, KrishivError> {
+    let (send, mut receive) = mpsc::channel(EVENT_QUEUE);
+    let this = session.clone();
+    let mut work = pin!(session.on_executor(async move {
+        execute(&this, request, &Events(send), refresher.as_ref()).await
+    }));
+    let result = loop {
+        let next = pin!(receive.recv());
+        match select(next, work.as_mut()).await {
+            Either::Left((Some(event), _)) => events(event),
+            Either::Left((None, work)) => break work.await,
+            Either::Right((result, _)) => break result,
+        }
+    };
+    while let Ok(event) = receive.try_recv() {
+        events(event);
+    }
+    result
+}
+
+/// Events that may wait for a slow caller; a run then waits for it too.
+const EVENT_QUEUE: usize = 256;
+
+struct Events(mpsc::Sender<RunEvent>);
+
+impl Events {
+    async fn send(&self, member: Option<&DatasetName>, message: String) {
+        // The caller may be gone; its run is then being cancelled.
+        let _ = self
+            .0
+            .send(RunEvent {
+                member: member.cloned(),
+                message,
+            })
+            .await;
+    }
+}
+
+/// One caller's hold on a run. Dropped before the run ended, it cancels the run when this caller
+/// drives it or nobody else waits for it.
+struct Waiter {
+    session: Session,
+    pipeline: String,
+    run: String,
+    driving: bool,
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        let runtime = &self.session.state.runtime;
+        runtime.catalog_store.change_pipelines(|catalog| {
+            let mut waiters = runtime.pipeline_runs.waiters();
+            let left = waiters.get(&self.run).map_or(0, |n| n.saturating_sub(1));
+            if left == 0 {
+                waiters.remove(&self.run);
+            } else {
+                waiters.insert(self.run.clone(), left);
+            }
+            let open = catalog
+                .run(&self.pipeline, &self.run)
+                .is_some_and(RunRecord::is_open);
+            if open && (self.driving || left == 0) {
+                catalog.finish_run(&self.pipeline, &self.run, ended(RunStatus::Cancelled));
+            }
+        });
+    }
+}
+
+fn ended(status: RunStatus) -> RunEnd {
+    RunEnd {
+        status,
+        error: None,
+        epoch: None,
+        at: crate::table_commands::now_ms(),
+    }
+}
+
+async fn execute(
+    session: &Session,
+    request: RunRequest,
+    events: &Events,
+    refresher: &dyn Refresher,
+) -> Result<PipelineRun, KrishivError> {
+    lifecycle::writable(session)?;
+    let target = lifecycle::resolve(session, &request.key).await?;
+    let store = &session.state.runtime.catalog_store;
+    let locks = &session.state.runtime.pipeline_runs;
+    let refused = |why| lifecycle::refusal(why, &target.shown);
+
+    let (deployment, awaited) = store
+        .pipelines(|catalog| {
+            let row = catalog.row(&target.id)?;
+            let deployment = catalog.deployment(&target.id, row.current_version)?;
+            let awaited = row.awaiting_owner.is_some() && row.owner == target.caller;
+            Some((Arc::clone(deployment), awaited))
+        })
+        .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
+    let selections = selections(session, &request, &deployment)?;
+    if awaited {
+        // The new owner's first run accepts the transfer.
+        lifecycle::change(session, &request.key, StateChange::Resume).await?;
+    }
+
+    let record = RunRecord {
+        run_id: crate::session::job_uuid(),
+        pipeline_id: target.id.clone(),
+        version: deployment.version,
+        trigger: request.trigger,
+        triggered_by: target.caller.clone(),
+        run_as: target.caller.clone(),
+        selections,
+        started_at: crate::table_commands::now_ms(),
+        ended_at: None,
+        status: RunStatus::Queued,
+        error: None,
+        epoch: None,
+        members: Vec::new(),
+        instance: locks.instance.clone(),
+    };
+    let keep = history_retention(session, &deployment);
+    let run_id = store
+        .change_pipelines(|catalog| {
+            let mut waiters = locks.waiters();
+            let id = catalog.queue_run(record, keep, |id| waiters.contains_key(id))?;
+            *waiters.entry(id.clone()).or_default() += 1;
+            Ok(id)
+        })
+        .map_err(refused)?;
+    let queued = Waiter {
+        session: session.clone(),
+        pipeline: target.id.clone(),
+        run: run_id.clone(),
+        driving: false,
+    };
+    let _held = locks.of(&target.id).lock_owned().await;
+    // Declared after the lock, so an abandoned run is closed before the next one starts.
+    let mut waiter = queued;
+
+    let begun = store
+        .change_pipelines(|catalog| {
+            let now = crate::table_commands::now_ms();
+            match catalog.start_run(&target.id, &run_id, now)? {
+                None => Ok(None),
+                Some(run) => Snapshot::take(catalog, run)
+                    .map(Some)
+                    .ok_or(LifecycleRefused::NotFound),
+            }
+        })
+        .map_err(refused)?;
+    let Some(snapshot) = begun else {
+        // Another caller of the same run drove it, or a stop cancelled it while it waited.
+        return outcome(session, &target.id, run_id)
+            .ok_or_else(|| refused(LifecycleRefused::NotFound));
+    };
+    waiter.driving = true;
+
+    let driven = drive(session, &snapshot, events, refresher).await;
+    store.change_pipelines(|catalog| {
+        let mut end = match &driven {
+            Ok(Driven::Finished) => ended(RunStatus::Succeeded),
+            Ok(Driven::Stopped) => ended(RunStatus::Cancelled),
+            Err(_) => ended(RunStatus::Failed),
+        };
+        end.error = driven.as_ref().err().map(run_error);
+        if matches!(driven, Ok(Driven::Finished)) {
+            end.epoch = Some(
+                catalog
+                    .last_epoch(&target.id)
+                    .map_or(1, |last| last.saturating_add(1)),
+            );
+        }
+        catalog.finish_run(&target.id, &run_id, end);
+    });
+    driven?;
+    outcome(session, &target.id, run_id).ok_or_else(|| refused(LifecycleRefused::NotFound))
+}
+
+/// The run as its record tells it: a stop can win against the last member's end.
+fn outcome(session: &Session, pipeline: &str, run_id: String) -> Option<PipelineRun> {
+    let store = &session.state.runtime.catalog_store;
+    let status = store.pipelines(|catalog| Some(catalog.run(pipeline, &run_id)?.status))?;
+    Some(PipelineRun { run_id, status })
+}
+
+fn run_error(error: &KrishivError) -> RunError {
+    let class = error.error_class();
+    RunError {
+        class: class.name().to_owned(),
+        sqlstate: class.sql_state().map(str::to_owned),
+    }
+}
+
+fn history_retention(session: &Session, deployment: &PipelineDeployment) -> usize {
+    let key = PIPELINE_HISTORY_RETENTION.key;
+    let stored = deployment.analysis.conf.get(key);
+    let stored = stored.and_then(|value| value.parse::<usize>().ok());
+    stored
+        .or_else(|| {
+            let value = session.conf().get(key)?;
+            value.parse().ok()
+        })
+        .unwrap_or(1_000)
+}
+
+fn case_sensitive(session: &Session, deployment: &PipelineDeployment) -> bool {
+    match analysis::case_sensitivity(&deployment.analysis.conf) {
+        Some(value) => value,
+        None => {
+            deploy::clean_session(session)
+                .query_env()
+                .analysis
+                .conf
+                .case_sensitive
+        }
+    }
+}
+
+fn fold_name(name: &DatasetName, case_sensitive: bool) -> DatasetName {
+    name.iter()
+        .map(|part| folded(part, case_sensitive))
+        .collect()
+}
+
+/// The request's selections as the members' own names. A name matches a member by its full name or
+/// by its last part when only one member has it.
+fn selections(
+    session: &Session,
+    request: &RunRequest,
+    deployment: &PipelineDeployment,
+) -> Result<Selections, KrishivError> {
+    let sensitive = case_sensitive(session, deployment);
+    let find = |name: &DatasetName| -> Result<DatasetName, KrishivError> {
+        let wanted = fold_name(name, sensitive);
+        let mut found = deployment.members.iter().filter(|member| {
+            !wanted.is_empty() && fold_name(&member.ident, sensitive).ends_with(&wanted)
+        });
+        match (found.next(), found.next()) {
+            (Some(member), None) => Ok(member.ident.clone()),
+            (None, _) => Err(analysis::graph_invalid(format!(
+                "the pipeline has no dataset {}",
+                quoted(name)
+            ))),
+            (Some(_), Some(_)) => Err(analysis::graph_invalid(format!(
+                "more than one dataset of the pipeline is called {}",
+                quoted(name)
+            ))),
+        }
+    };
+    let all = |names: &[DatasetName]| names.iter().map(find).collect::<Result<BTreeSet<_>, _>>();
+    Ok(Selections {
+        refresh: all(&request.refresh_selection)?,
+        full_refresh: all(&request.full_refresh_selection)?,
+        full_refresh_all: request.full_refresh_all,
+    })
+}
+
+/// What a run reads of the catalog, taken in the write that starts it.
+struct Snapshot {
+    run: RunRecord,
+    deployment: Arc<PipelineDeployment>,
+    /// The version each member's data was last refreshed with.
+    refreshed: BTreeMap<DatasetName, u64>,
+    /// Each refreshed member's fingerprint in that version, when the version is still kept.
+    before: BTreeMap<DatasetName, DefFp>,
+    /// What deployments since then decided about each member's data.
+    decided: BTreeMap<DatasetName, StoredDecision>,
+    storage: Option<String>,
+    adopted_marker: Option<String>,
+    /// Members refreshed after the last epoch: those that read them have not caught up.
+    out_of_step: BTreeSet<DatasetName>,
+}
+
+impl Snapshot {
+    fn take(catalog: &PipelineCatalog, run: RunRecord) -> Option<Self> {
+        let id = run.pipeline_id.as_str();
+        let row = catalog.row(id)?;
+        let deployment = Arc::clone(catalog.deployment(id, run.version)?);
+        let refreshed = catalog.refreshed_versions(id);
+        let member_in = |version: u64, name: &DatasetName| {
+            let members = &catalog.deployment(id, version)?.members;
+            members.iter().find(|member| member.ident == *name)
+        };
+        let mut before = BTreeMap::new();
+        let mut decided = BTreeMap::new();
+        for (name, &version) in &refreshed {
+            if let Some(member) = member_in(version, name) {
+                let def = catalog.refreshed_def(id, name).unwrap_or(member.def_fp);
+                before.insert(name.clone(), def);
+            }
+            let carried = row.carried_decisions.get(name);
+            let carried = carried
+                .filter(|carried| carried.version > version)
+                .map(|carried| carried.decision);
+            let since = (version.saturating_add(1)..=run.version)
+                .filter_map(|version| member_in(version, name)?.decision);
+            // A full refresh asked for by any version since is owed, whatever came after it.
+            let decision = carried.into_iter().chain(since).reduce(|a, b| match a {
+                StoredDecision::FullRefresh => a,
+                StoredDecision::Keep => b,
+            });
+            if let Some(decision) = decision {
+                decided.insert(name.clone(), decision);
+            }
+        }
+        let storage = row.storage.clone();
+        let adopted_marker = storage
+            .as_deref()
+            .and_then(|uri| catalog.storage_mapping(uri)?.adopted_marker.clone());
+        Some(Self {
+            out_of_step: catalog.out_of_step(id),
+            deployment,
+            refreshed,
+            before,
+            decided,
+            storage,
+            adopted_marker,
+            run,
+        })
+    }
+}
+
+enum Driven {
+    Finished,
+    /// A `stop` recorded a cancel before the next member.
+    Stopped,
+}
+
+async fn drive(
+    session: &Session,
+    snapshot: &Snapshot,
+    events: &Events,
+    refresher: &dyn Refresher,
+) -> Result<Driven, KrishivError> {
+    let state = &session.state;
+    let run = &snapshot.run;
+    let owner = session.deploy_session(
+        Arc::clone(&state.runtime.catalog_store),
+        deploy::owner_principal(&run.run_as),
+        Arc::clone(&state.policy),
+    );
+    claim_storage(&owner, snapshot).await?;
+    let steps = plan(&owner, snapshot, events).await?;
+    for (index, kind, def) in steps {
+        let Some(member) = snapshot.deployment.members.get(index) else {
+            continue;
+        };
+        let store = &state.runtime.catalog_store;
+        if !store.pipelines(|catalog| catalog.run_may_continue(run)) {
+            return Ok(Driven::Stopped);
+        }
+        let name = quoted(&member.ident);
+        let how = match kind {
+            RefreshKind::Initial => "first refresh",
+            RefreshKind::Incremental => "refresh",
+            RefreshKind::Full => "full refresh",
+        };
+        events
+            .send(Some(&member.ident), format!("{how} of {name} started"))
+            .await;
+        let refreshed = refresher
+            .refresh(RefreshJob {
+                session: &owner,
+                run,
+                member,
+                kind,
+            })
+            .await;
+        let done = MemberOutcome {
+            member: member.ident.clone(),
+            status: if refreshed.is_ok() {
+                RunStatus::Succeeded
+            } else {
+                RunStatus::Failed
+            },
+            refresh_id: refreshed.as_ref().ok().cloned(),
+            error: refreshed.as_ref().err().map(run_error),
+        };
+        store.change_pipelines(|catalog| {
+            catalog.record_member(&run.pipeline_id, &run.run_id, done);
+            if refreshed.is_ok() {
+                catalog.mark_refreshed(&run.pipeline_id, &member.ident, run.version, def);
+            }
+        });
+        let ending = if refreshed.is_ok() {
+            "finished"
+        } else {
+            "failed"
+        };
+        events
+            .send(Some(&member.ident), format!("{how} of {name} {ending}"))
+            .await;
+        refreshed?;
+    }
+    Ok(Driven::Finished)
+}
+
+/// Checks that the owner may write the pipeline's storage and that the storage is the pipeline's:
+/// no pipeline marked a directory above it, and its marker names this pipeline or is written now.
+async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), KrishivError> {
+    let Some(uri) = snapshot.storage.as_deref() else {
+        return Ok(());
+    };
+    let path = Securable::Path(OptionValue::from_user("path", uri));
+    if !deploy::holds(owner, &path, Privilege::Modify).await {
+        return Err(KrishivPipelineStorageAccessDenied {}.into());
+    }
+    let env = owner.query_env();
+    let at = deploy::object_paths(owner, &env.config).locate(uri)?;
+    // Another catalog's pipeline may have claimed a directory above since the deploy looked.
+    if deploy::marker_above(&env.io, &at).await {
+        return Err(KrishivPipelineStorageNotEmpty {}.into());
+    }
+    let marker = at.path.clone().join(deploy::MARKER);
+    let id = snapshot.run.pipeline_id.as_bytes();
+    let write = || id.to_vec().into();
+    match env.io.get_object(&at.store, &marker).await? {
+        Some(found) if found.as_ref() == id => return Ok(()),
+        Some(found) => {
+            let adopted = snapshot.adopted_marker.as_deref();
+            if adopted.is_none_or(|adopted| found.as_ref() != adopted.as_bytes()) {
+                return Err(KrishivPipelineStorageNotEmpty {}.into());
+            }
+            env.io.put_object(&at.store, &marker, write()).await?;
+        }
+        None => match env.io.put_if_absent(&at.store, &marker, write()).await? {
+            PutIfAbsent::Created => return Ok(()),
+            PutIfAbsent::Exists => {}
+            PutIfAbsent::Unsupported => env.io.put_object(&at.store, &marker, write()).await?,
+        },
+    }
+    // Another pipeline may have written its own in between.
+    match env.io.get_object(&at.store, &marker).await? {
+        Some(found) if found.as_ref() == id => Ok(()),
+        _ => Err(KrishivPipelineStorageNotEmpty {}.into()),
+    }
+}
+
+/// The members this run refreshes, in dependency order, each with how.
+async fn plan(
+    owner: &Session,
+    snapshot: &Snapshot,
+    events: &Events,
+) -> Result<Vec<(usize, RefreshKind, DefFp)>, KrishivError> {
+    let deployment = &snapshot.deployment;
+    let sensitive = case_sensitive(owner, deployment);
+    let request = stored_request(deployment)?;
+    let graph = analysis::lower_graph(owner, &request, sensitive).await?;
+    let added = deployment
+        .members
+        .iter()
+        .filter(|member| is_dataset(member.kind) && !snapshot.refreshed.contains_key(&member.ident))
+        .map(|member| fold_name(&member.ident, sensitive))
+        .collect();
+    let principal = deploy::owner_principal(&snapshot.run.run_as);
+    let found = analysis::analyse_graph(owner, &request, &graph, &principal, &added, sensitive)
+        .await
+        .map_err(|failed| failed.error)?;
+    let on_change = deploy::on_change(owner, &request)?;
+    let chosen = run_set(snapshot, &graph, sensitive);
+
+    let mut steps = Vec::new();
+    let mut undecided = Vec::new();
+    for index in member_order(&graph, deployment.members.len()) {
+        let (Some(member), Some(spec)) = (
+            deployment.members.get(index),
+            request.graph.members.get(index),
+        ) else {
+            continue;
+        };
+        if !is_dataset(member.kind) {
+            continue;
+        }
+        let (now, _) = deploy::fingerprints(spec, index, &graph, &found);
+        let kind = decide(snapshot, member, now, on_change);
+        if chosen.contains(&index) {
+            match kind {
+                Some(kind) => steps.push((index, kind, now)),
+                None => undecided.push(undecided_name(snapshot, &member.ident)),
+            }
+        } else if snapshot.before.get(&member.ident) != Some(&now) {
+            events.send(
+                Some(&member.ident),
+                format!(
+                    "{} has a definition its data was not refreshed with, and is not part of this run",
+                    quoted(&member.ident)
+                ),
+            ).await;
+        }
+    }
+    if undecided.is_empty() {
+        return Ok(steps);
+    }
+    Err(KrishivPipelineDefinitionChanged {
+        members: undecided.join(", "),
+        how_to: "Run with a full refresh of them, or deploy again with a decision for each."
+            .to_owned(),
+    }
+    .into())
+}
+
+/// A member the run has no decision for, with the reason when it is not a changed definition: the
+/// version it was last refreshed with is gone, so nothing says whether it changed.
+fn undecided_name(snapshot: &Snapshot, member: &DatasetName) -> String {
+    let name = quoted(member);
+    if snapshot.refreshed.contains_key(member) && !snapshot.before.contains_key(member) {
+        return format!("{name} (history_expired)");
+    }
+    name
+}
+
+fn is_dataset(kind: StoredKind) -> bool {
+    kind != StoredKind::TemporaryView
+}
+
+/// The members in the order of their definitions, each once and after what it reads.
+fn member_order(graph: &Graph, members: usize) -> Vec<usize> {
+    let mut last = vec![0; members];
+    for (position, &definition) in graph.order.iter().enumerate() {
+        let member = graph.definitions.get(definition).map(|d| d.member);
+        if let Some(slot) = member.and_then(|member| last.get_mut(member)) {
+            *slot = position;
+        }
+    }
+    let mut order: Vec<usize> = (0..members).collect();
+    order.sort_by_key(|&member| last.get(member).copied());
+    order
+}
+
+/// The members the run's selections name: all without one; otherwise the named members, those left
+/// out of step by an earlier run, and everything that reads any of them.
+fn run_set(snapshot: &Snapshot, graph: &Graph, case_sensitive: bool) -> BTreeSet<usize> {
+    let members = &snapshot.deployment.members;
+    let selections = &snapshot.run.selections;
+    let named = !selections.refresh.is_empty() || !selections.full_refresh.is_empty();
+    if selections.full_refresh_all || !named {
+        return (0..members.len()).collect();
+    }
+    let mut chosen = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for index in member_order(graph, members.len()) {
+        let Some(member) = members.get(index) else {
+            continue;
+        };
+        let reads_chosen = graph
+            .definitions
+            .iter()
+            .filter(|definition| definition.member == index)
+            .any(|definition| !definition.reads.is_disjoint(&names));
+        if reads_chosen
+            || selections.refresh.contains(&member.ident)
+            || selections.full_refresh.contains(&member.ident)
+            || snapshot.out_of_step.contains(&member.ident)
+        {
+            chosen.insert(index);
+            names.insert(fold_name(&member.ident, case_sensitive));
+        }
+    }
+    chosen
+}
+
+/// How a member is refreshed. `None`: its definition changed and nobody decided about its data.
+fn decide(
+    snapshot: &Snapshot,
+    member: &Member,
+    now: DefFp,
+    on_change: OnChange,
+) -> Option<RefreshKind> {
+    let selections = &snapshot.run.selections;
+    if !snapshot.refreshed.contains_key(&member.ident) {
+        return Some(RefreshKind::Initial);
+    }
+    if selections.full_refresh_all || selections.full_refresh.contains(&member.ident) {
+        return Some(RefreshKind::Full);
+    }
+    let decided = snapshot.decided.get(&member.ident);
+    if decided == Some(&StoredDecision::FullRefresh) {
+        return Some(RefreshKind::Full);
+    }
+    if snapshot.before.get(&member.ident) == Some(&now) || decided.is_some() {
+        return Some(RefreshKind::Incremental);
+    }
+    match on_change {
+        OnChange::Error => None,
+        OnChange::Spark if matches!(member.kind, StoredKind::StreamingTable | StoredKind::Sink) => {
+            Some(RefreshKind::Incremental)
+        }
+        OnChange::Spark | OnChange::Replace => Some(RefreshKind::Full),
+    }
+}
+
+/// The deployment as the request it came from, for the same analysis deploy made.
+fn stored_request(deployment: &PipelineDeployment) -> Result<DeployRequest, KrishivError> {
+    let members = deployment
+        .members
+        .iter()
+        .map(member_spec)
+        .collect::<Result<_, _>>()?;
+    let surface = match deployment.surface {
+        StoredSurface::Sdp => Surface::Sdp,
+        StoredSurface::Api => Surface::Api,
+        StoredSurface::Sql => Surface::Sql,
+    };
+    let mut request = DeployRequest::new(
+        PipelineKey::Id(deployment.pipeline_id.clone()),
+        surface,
+        PipelineGraph { members },
+    );
+    request.analysis = deployment.analysis.clone().into();
+    Ok(request)
+}
+
+/// The parts of a member its analysis and fingerprint read.
+fn member_spec(member: &Member) -> Result<MemberSpec, KrishivError> {
+    let kind = match member.kind {
+        StoredKind::MaterializedView => MemberKind::MaterializedView,
+        StoredKind::StreamingTable => MemberKind::StreamingTable,
+        StoredKind::TemporaryView => MemberKind::TemporaryView,
+        StoredKind::Sink => MemberKind::Sink,
+    };
+    let mut spec = MemberSpec::new(member.ident.clone(), kind);
+    spec.source = member.source.clone().map(Into::into);
+    spec.analysis = member.analysis.clone().map(Into::into);
+    spec.flows = member
+        .flows
+        .iter()
+        .map(|flow| {
+            let mut spec = FlowSpec::new(flow.name.clone(), flow.source.clone().into());
+            spec.once = flow.once;
+            spec.analysis = flow.analysis.clone().map(Into::into);
+            spec
+        })
+        .collect();
+    spec.primary_key.clone_from(&member.primary_key);
+    spec.partition_columns.clone_from(&member.partition_columns);
+    spec.clustering_columns
+        .clone_from(&member.clustering_columns);
+    if let Some(json) = &member.schema {
+        let krishiv_types::DataType::Struct(schema) = krishiv_types::DataType::from_json(json)?
+        else {
+            return Err(analysis::graph_invalid(format!(
+                "the stored schema of {} is not a struct",
+                quoted(&member.ident)
+            )));
+        };
+        spec.schema = Some(schema);
+    }
+    Ok(spec)
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

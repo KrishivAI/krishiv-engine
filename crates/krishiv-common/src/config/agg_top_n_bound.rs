@@ -2,7 +2,7 @@
 //! The `krishiv.exec.agg.topNBound` entry (kept out of `registry.rs`, which is at its size
 //! cap).
 
-use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// A top-N ordered first by a grouped aggregate's value hands the
 /// aggregate its bound, tested before the aggregate decodes its groups'
@@ -19,6 +19,7 @@ pub static EXEC_AGG_TOP_N_BOUND: ConfigEntry = ConfigEntry {
           are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Declarative pipelines: the deploy and run entry points every surface shares.
 //!
-//! The types and signatures are fixed here so that the surfaces can be built on
-//! them; [`Pipelines::deploy`] and [`Pipelines::run`] do not work yet and return
-//! `KRISHIV_UNSUPPORTED_FEATURE`, writing nothing.
+//! [`Pipelines::deploy`] records a graph as the next version of a pipeline;
+//! [`Pipelines::run`] refreshes its members.
 //!
 //! Every type is `#[non_exhaustive]`, because parts of the design are still to come: flow
 //! `AUTO CDC` details, the `incremental` option of a member, the cause of a change and whether
@@ -11,8 +10,8 @@
 //! a `storage` of its own for a named pipeline. Build a request with its `new` or `default` and
 //! set the fields.
 //!
-//! The `caller` of a request must be the session's own principal: `deploy` and `run` will refuse
-//! any other, so that building a request never names somebody else.
+//! The caller of a deploy or a run is always the session's own principal, so a request never names
+//! somebody else.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,7 +19,25 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::{Principal, Session};
+use crate::Session;
+
+use store::runs::StateChange;
+
+pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
+
+mod analysis;
+mod assemble;
+mod conf;
+mod deploy;
+mod diff;
+mod lifecycle;
+mod plans;
+mod policy;
+mod record;
+pub(crate) mod run;
+mod run_record;
+mod storage;
+pub(crate) mod store;
 
 /// The parts of a dataset's name, catalog first.
 pub type DatasetName = Vec<String>;
@@ -33,6 +50,8 @@ pub enum PipelineKey {
     Storage(String),
     /// An explicit name, unique in its catalog namespace.
     Name(String),
+    /// The id of a pipeline that exists, as its status shows it. A deploy takes one of the others.
+    Id(String),
 }
 
 /// The surface a deploy came from. It selects the default for a changed member.
@@ -315,19 +334,12 @@ pub struct DeployRequest {
     pub force: bool,
     /// Adopt a storage location that already holds Krishiv content.
     pub adopt: bool,
-    /// Who asks.
-    pub caller: Principal,
 }
 
 impl DeployRequest {
     /// A deploy of `graph`: not a dry run, with no decisions, `force` or `adopt`.
     #[must_use]
-    pub fn new(
-        key: PipelineKey,
-        surface: Surface,
-        graph: PipelineGraph,
-        caller: Principal,
-    ) -> Self {
+    pub fn new(key: PipelineKey, surface: Surface, graph: PipelineGraph) -> Self {
         Self {
             key,
             display_name: None,
@@ -338,7 +350,6 @@ impl DeployRequest {
             dry_run: false,
             force: false,
             adopt: false,
-            caller,
         }
     }
 }
@@ -409,33 +420,48 @@ pub struct DeployPlan {
     pub members: Vec<MemberPlan>,
 }
 
+/// What started a run. It is recorded only: a run always executes as the pipeline's owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunTrigger {
+    /// The pipeline's schedule.
+    Schedule,
+    /// A person or a program asked for it.
+    Manual,
+    /// A Spark Declarative Pipelines client.
+    Sdp,
+    /// An administrator who is not the pipeline's owner asked for it.
+    Admin,
+}
+
 /// A request to run a deployed pipeline.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RunRequest {
     /// Which pipeline.
     pub key: PipelineKey,
-    /// Members to refresh; empty with no other selection means all. A
-    /// selection runs exactly the datasets it names, as in Spark.
+    /// Members to refresh; empty with no other selection means all. A run
+    /// also refreshes the members downstream of a selected one, so that readers see one state;
+    /// Spark runs only the named datasets.
     pub refresh_selection: Vec<DatasetName>,
     /// Members to fully refresh.
     pub full_refresh_selection: Vec<DatasetName>,
     /// Fully refresh every member.
     pub full_refresh_all: bool,
-    /// Who asks. The run itself executes as the pipeline's owner.
-    pub caller: Principal,
+    /// What started the run. Recorded with it; the run itself executes as the pipeline's owner.
+    pub trigger: RunTrigger,
 }
 
 impl RunRequest {
     /// A run of every member.
     #[must_use]
-    pub fn new(key: PipelineKey, caller: Principal) -> Self {
+    pub fn new(key: PipelineKey, trigger: RunTrigger) -> Self {
         Self {
             key,
             refresh_selection: Vec::new(),
             full_refresh_selection: Vec::new(),
             full_refresh_all: false,
-            caller,
+            trigger,
         }
     }
 }
@@ -479,7 +505,6 @@ pub struct PipelineRun {
 /// The pipelines of a session. Build it with [`Session::pipelines`].
 #[derive(Debug)]
 pub struct Pipelines<'s> {
-    #[expect(dead_code, reason = "read once deploy and run are implemented")]
     session: &'s Session,
 }
 
@@ -495,26 +520,82 @@ impl Pipelines<'_> {
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`: not implemented yet.
-    #[expect(
-        clippy::unused_async,
-        reason = "the deploy reads and writes the catalog"
-    )]
-    pub async fn deploy(&self, _request: DeployRequest) -> Result<DeployPlan, KrishivError> {
-        Err(unsupported("deploying a declarative pipeline"))
+    /// `KRISHIV_PIPELINE_*` for a graph, a location or a change that is refused, the errors of the analysis
+    /// of its definitions, `INSUFFICIENT_PERMISSIONS`, and `KRISHIV_UNSUPPORTED_FEATURE` for definitions
+    /// given as Spark Connect relations or with client code. A dry run fails as the deploy would.
+    pub async fn deploy(&self, request: DeployRequest) -> Result<DeployPlan, KrishivError> {
+        deploy::deploy(self.session, request).await
     }
 
-    /// Runs a deployed pipeline to its end, reporting progress to `events`.
+    /// Runs a deployed pipeline to its end as its owner, reporting progress to `events`.
+    ///
+    /// A pipeline has one run at a time. A call made while another waits for its turn joins that run and
+    /// returns its recorded end, a failure included. Dropping the future of the call that drives a run cancels it.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`: not implemented yet.
-    #[expect(clippy::unused_async, reason = "the run awaits its members' refreshes")]
+    /// `KRISHIV_PIPELINE_NOT_FOUND`, `KRISHIV_PIPELINE_PAUSED`, `KRISHIV_PIPELINE_AWAITING_OWNER`,
+    /// `KRISHIV_PIPELINE_DEFINITION_CHANGED` for a changed member without a decision,
+    /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. The refresh is not in this
+    /// build: a member that needs one fails with `KRISHIV_UNSUPPORTED_FEATURE`.
     pub async fn run(
         &self,
-        _request: RunRequest,
-        _events: &mut (dyn FnMut(RunEvent) + Send),
+        request: RunRequest,
+        events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<PipelineRun, KrishivError> {
-        Err(unsupported("running a declarative pipeline"))
+        run::run(self.session, request, events).await
+    }
+
+    /// Stops a pipeline: no run starts, and one at work ends before its next member.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_NOT_FOUND`, also for a pipeline the caller neither owns nor manages.
+    pub async fn stop(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::change(self.session, key, StateChange::Stop).await
+    }
+
+    /// Pauses a pipeline: no run starts, and one at work goes on to its end.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn pause(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::change(self.session, key, StateChange::Pause).await
+    }
+
+    /// Lets a paused or stopped pipeline run again. After a transfer only the new owner can.
+    ///
+    /// # Errors
+    /// As [`Self::stop`]; `KRISHIV_PIPELINE_AWAITING_OWNER` for anyone but the new owner, and
+    /// `KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER` while a member runs code the new owner did not deploy.
+    pub async fn resume(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::change(self.session, key, StateChange::Resume).await
+    }
+
+    /// The state of one pipeline.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn status(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::status(self.session, key).await
+    }
+
+    /// The pipelines the caller owns or manages.
+    ///
+    /// # Errors
+    /// A failure of the access policy.
+    pub async fn list(&self) -> Result<Vec<PipelineStatus>, KrishivError> {
+        lifecycle::list(self.session).await
+    }
+
+    /// The last `limit` runs of a pipeline, newest first.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn runs(
+        &self,
+        key: &PipelineKey,
+        limit: usize,
+    ) -> Result<Vec<RunRecord>, KrishivError> {
+        lifecycle::runs(self.session, key, limit).await
     }
 }
 
@@ -527,8 +608,6 @@ fn unsupported(feature: &str) -> KrishivError {
 
 #[cfg(test)]
 mod tests {
-    use krishiv_common::principal::PrincipalKind;
-
     use super::*;
 
     #[test]
@@ -558,7 +637,6 @@ mod tests {
             PipelineGraph {
                 members: vec![member],
             },
-            Principal::new("ann", PrincipalKind::User),
         );
         request.analysis = analysis;
         let text = format!("{request:?}");

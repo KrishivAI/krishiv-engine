@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Whether the process-wide result cache serves and stores query results.
 pub static RESULT_CACHE_ENABLED: ConfigEntry = ConfigEntry {
@@ -19,6 +19,7 @@ pub static RESULT_CACHE_ENABLED: ConfigEntry = ConfigEntry {
           default.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -33,6 +34,7 @@ pub static RESULT_CACHE_TTL: ConfigEntry = ConfigEntry {
           expires. Needs `krishiv.resultCache.enabled`.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -49,6 +51,7 @@ pub static RESULT_CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
           entries go first, and entries past their ttl go whenever a result is stored. Needs `krishiv.resultCache.enabled`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };

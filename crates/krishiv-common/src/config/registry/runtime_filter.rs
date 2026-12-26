@@ -2,7 +2,7 @@
 //! The config entries of runtime filters: on/off, IN-list and exact-set sizes,
 //! the Bloom filter caps and the adaptive pass-rate switch.
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -17,6 +17,7 @@ pub static RUNTIME_FILTER_ENABLED: ConfigEntry = ConfigEntry {
           Results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -31,6 +32,7 @@ pub static RUNTIME_FILTER_BLOOM_ENABLED: ConfigEntry = ConfigEntry {
           and application size thresholds are not used.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.optimizer.runtime.bloomFilter.enabled"),
 };
@@ -44,6 +46,7 @@ pub static RUNTIME_FILTER_IN_LIST_MAX_VALUES: ConfigEntry = ConfigEntry {
           filter (when planned) or only the min/max range is published.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -58,6 +61,7 @@ pub static RUNTIME_FILTER_EXACT_SET_MAX_VALUES: ConfigEntry = ConfigEntry {
           used on rows.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -74,6 +78,7 @@ pub static RUNTIME_FILTER_BLOOM_MAX_ITEMS: ConfigEntry = ConfigEntry {
           the memory tier holds (`krishiv.runtimeFilter.bloom.memoryTier`).",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -90,6 +95,7 @@ pub static RUNTIME_FILTER_BLOOM_MAX_BYTES: ConfigEntry = ConfigEntry {
           to 1/64 of the query memory limit (`krishiv.runtimeFilter.bloom.memoryTier`).",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -103,6 +109,7 @@ pub static RUNTIME_FILTER_BLOOM_MIN_APPLICATION_ROWS: ConfigEntry = ConfigEntry 
           (and at least four times the build).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -116,6 +123,7 @@ pub static RUNTIME_FILTER_ADAPTIVE_MAX_PASS_PERCENT: ConfigEntry = ConfigEntry {
           percentage of a measurement window (pruning splits and row groups with it continues).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -128,6 +136,7 @@ pub static RUNTIME_FILTER_ADAPTIVE_MIN_ROWS: ConfigEntry = ConfigEntry {
     doc: "Rows per window over which a scan driver measures a runtime filter's pass rate.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };

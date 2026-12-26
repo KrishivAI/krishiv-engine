@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The pipelines of a catalog: their rows, deployments, storage claims and member ownership
+//! (design `0.4-M4-pipeline-deploy.md` §2 and §3.1).
+//!
+//! [`PipelineCatalog`] is plain data that a catalog store holds beside its tables, under the same
+//! lock. A deploy is one [`PipelineCatalog::deploy`]: it checks every condition first and changes
+//! nothing when one fails, so a refused deploy leaves no trace and a crash cannot leave half of
+//! one.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use super::DatasetName;
+use super::diff::Progress;
+use super::record::{DefFp, OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
+use super::run_record::RunRecord;
+
+pub(crate) mod runs;
+
+/// How many versions stay only because a member was last refreshed with them or before them: the
+/// one it was refreshed with holds the fingerprint the next run compares with. Past it the
+/// decisions of the dropped versions are carried in the row, and a run cannot tell whether the
+/// member changed (`history_expired`).
+const MAX_UNREFRESHED_VERSIONS: usize = 1_000;
+
+/// Whether runs of a pipeline start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PipelineState {
+    #[default]
+    Active,
+    /// No run starts; one that runs finishes.
+    Paused,
+    /// No run starts, and one that runs is cancelled.
+    Stopped,
+}
+
+/// A decision whose version aged out before the member was refreshed under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CarriedDecision {
+    pub(crate) decision: StoredDecision,
+    /// The newest version whose decision this includes.
+    pub(crate) version: u64,
+}
+
+/// What the catalog keeps of a pipeline beside its deployments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PipelineRow {
+    pub(crate) current_version: u64,
+    pub(crate) owner: OwnerIdentity,
+    pub(crate) state: PipelineState,
+    /// Set by a transfer until the new owner starts or resumes the pipeline.
+    pub(crate) awaiting_owner: Option<OwnerIdentity>,
+    /// The canonical storage location, for a pipeline that has one of its own.
+    pub(crate) storage: Option<String>,
+    pub(crate) carried_decisions: BTreeMap<DatasetName, CarriedDecision>,
+    /// Removed members whose tables still carry this pipeline's tags.
+    pub(crate) untag_pending: BTreeSet<DatasetName>,
+}
+
+/// Which pipeline a storage location belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StorageMapping {
+    pub(crate) pipeline_id: String,
+    /// The id in the marker of an adopted location, which the first run may replace.
+    pub(crate) adopted_marker: Option<String>,
+}
+
+/// A storage location a deploy takes for its pipeline.
+#[derive(Debug, Clone)]
+pub(crate) struct StorageClaim {
+    /// In canonical form.
+    pub(crate) uri: String,
+    pub(crate) adopted_marker: Option<String>,
+    /// [`PipelineCatalog::storage_version`] when the deploy checked the location.
+    pub(crate) read_at: u64,
+}
+
+/// What decides which old versions a deploy drops.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Retention {
+    /// The newest versions that always stay (`krishiv.pipeline.deploymentRetention`).
+    pub(crate) keep: usize,
+    /// Versions a retained epoch or a running run names.
+    pub(crate) held: BTreeSet<u64>,
+    /// The version each member was last refreshed under. A member that never was is absent: its
+    /// first refresh is a full one whatever was decided.
+    pub(crate) refreshed: BTreeMap<DatasetName, u64>,
+}
+
+/// The one write of a deploy.
+#[derive(Debug, Clone)]
+pub(crate) struct DeployWrite {
+    /// The version the deploy was prepared against; `None` for the first one.
+    pub(crate) expected: Option<u64>,
+    pub(crate) deployment: Arc<PipelineDeployment>,
+    /// The explicit name, for a first deploy of a pipeline keyed by one.
+    pub(crate) name: Option<String>,
+    /// Set by the first deploy only: a location never changes.
+    pub(crate) storage: Option<StorageClaim>,
+    pub(crate) retention: Retention,
+}
+
+/// Why a [`DeployWrite`] changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DeployRefused {
+    /// Another deploy or a transfer came first; the pipeline is at `version` now.
+    Moved { version: Option<u64> },
+    /// Another pipeline took a location since `read_at`: check again, once.
+    StorageVersionMoved,
+    /// The location is, contains or lies under the one of `pipeline_id`.
+    StorageConflict { pipeline_id: String },
+    /// `member` belongs to `pipeline_id`.
+    DatasetOwned {
+        member: DatasetName,
+        pipeline_id: String,
+    },
+}
+
+/// The pipelines of one catalog.
+#[derive(Debug, Default)]
+pub(crate) struct PipelineCatalog {
+    rows: BTreeMap<String, PipelineRow>,
+    deployments: BTreeMap<String, BTreeMap<u64, Arc<PipelineDeployment>>>,
+    names: BTreeMap<String, String>,
+    storage: BTreeMap<String, StorageMapping>,
+    storage_version: u64,
+    owners: BTreeMap<DatasetName, String>,
+    /// The runs of each pipeline, oldest first.
+    runs: BTreeMap<String, Vec<RunRecord>>,
+    /// The version each member was last refreshed under, by pipeline.
+    refreshed: BTreeMap<String, BTreeMap<DatasetName, u64>>,
+    /// The definition each member was last refreshed with. A view outside the pipeline can change it
+    /// without a new version.
+    refreshed_defs: BTreeMap<String, BTreeMap<DatasetName, DefFp>>,
+    /// The last epoch each pipeline committed. Kept apart from `runs`, whose old entries are dropped.
+    epochs: BTreeMap<String, u64>,
+    /// The members of each pipeline refreshed since its last epoch, also by runs no longer in `runs`.
+    out_of_step: BTreeMap<String, BTreeSet<DatasetName>>,
+    /// The running runs a stop asked to end. A later resume does not take the stop back.
+    stopping: BTreeSet<String>,
+}
+
+impl PipelineCatalog {
+    /// The row of a pipeline.
+    pub(crate) fn row(&self, pipeline_id: &str) -> Option<&PipelineRow> {
+        self.rows.get(pipeline_id)
+    }
+
+    /// One retained version of a pipeline.
+    pub(crate) fn deployment(
+        &self,
+        pipeline_id: &str,
+        version: u64,
+    ) -> Option<&Arc<PipelineDeployment>> {
+        self.deployments.get(pipeline_id)?.get(&version)
+    }
+
+    /// Every pipeline with its id.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (&str, &PipelineRow)> {
+        self.rows.iter().map(|(id, row)| (id.as_str(), row))
+    }
+
+    /// The recorded runs of a pipeline, oldest first.
+    pub(crate) fn runs_of(&self, pipeline_id: &str) -> &[RunRecord] {
+        self.runs.get(pipeline_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// What an owner transfer writes.
+    #[cfg(test)]
+    pub(crate) fn transfer_for_test(&mut self, pipeline_id: &str, to: &str) {
+        let row = self.rows.get_mut(pipeline_id).unwrap();
+        row.owner.name = to.into();
+        row.awaiting_owner = Some(row.owner.clone());
+        row.state = PipelineState::Stopped;
+    }
+
+    /// Drops one version, as the cap on kept versions does.
+    #[cfg(test)]
+    pub(crate) fn forget_version_for_test(&mut self, pipeline_id: &str, version: u64) {
+        let versions = self.deployments.get_mut(pipeline_id).unwrap();
+        versions.remove(&version).unwrap();
+    }
+
+    /// The explicit name of a pipeline keyed by one.
+    pub(crate) fn name_of(&self, pipeline_id: &str) -> Option<&str> {
+        self.names
+            .iter()
+            .find(|(_, id)| *id == pipeline_id)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// The retained versions of a pipeline, oldest first.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read once a durable catalog keeps the record")
+    )]
+    pub(crate) fn versions(&self, pipeline_id: &str) -> impl Iterator<Item = u64> + '_ {
+        self.deployments
+            .get(pipeline_id)
+            .into_iter()
+            .flat_map(|versions| versions.keys().copied())
+    }
+
+    /// The pipeline of an explicit name.
+    pub(crate) fn id_of_name(&self, name: &str) -> Option<&str> {
+        self.names.get(name).map(String::as_str)
+    }
+
+    /// The pipeline at a canonical location.
+    pub(crate) fn storage_mapping(&self, uri: &str) -> Option<&StorageMapping> {
+        self.storage.get(uri)
+    }
+
+    /// Counts the locations taken so far; a deploy that takes one compares it.
+    pub(crate) fn storage_version(&self) -> u64 {
+        self.storage_version
+    }
+
+    /// The pipeline a dataset is a member of.
+    pub(crate) fn owner_of(&self, dataset: &DatasetName) -> Option<&str> {
+        self.owners.get(dataset).map(String::as_str)
+    }
+
+    /// The pipeline whose location is, contains or lies under `uri`.
+    pub(crate) fn storage_conflict(&self, uri: &str) -> Option<&str> {
+        self.storage
+            .iter()
+            .find(|(taken, _)| contains(taken, uri) || contains(uri, taken))
+            .map(|(_, mapping)| mapping.pipeline_id.as_str())
+    }
+
+    /// How far the runs of a pipeline got, given the version each member was last refreshed under.
+    /// A full refresh stays pending until a refresh under its version or a later one.
+    pub(crate) fn progress(
+        &self,
+        pipeline_id: &str,
+        refreshed: &BTreeMap<DatasetName, u64>,
+    ) -> Progress {
+        let mut progress = Progress {
+            refreshed: refreshed.keys().cloned().collect(),
+            pending_full: BTreeSet::new(),
+        };
+        let since = |member: &DatasetName, version: u64| {
+            refreshed.get(member).is_some_and(|last| *last < version)
+        };
+        if let Some(row) = self.rows.get(pipeline_id) {
+            for (member, carried) in &row.carried_decisions {
+                if carried.decision == StoredDecision::FullRefresh && since(member, carried.version)
+                {
+                    progress.pending_full.insert(member.clone());
+                }
+            }
+        }
+        for (version, deployment) in self.deployments.get(pipeline_id).into_iter().flatten() {
+            for member in &deployment.members {
+                if member.decision == Some(StoredDecision::FullRefresh)
+                    && since(&member.ident, *version)
+                {
+                    progress.pending_full.insert(member.ident.clone());
+                }
+            }
+        }
+        progress
+    }
+
+    /// Records a deployment and moves the pipeline to it, with the storage claim, the member
+    /// ownership and the retention that go with it: all of it, or nothing.
+    pub(crate) fn deploy(&mut self, write: DeployWrite) -> Result<(), DeployRefused> {
+        self.check(&write)?;
+        let DeployWrite {
+            expected: _,
+            deployment,
+            name,
+            storage,
+            mut retention,
+        } = write;
+        let id = deployment.pipeline_id.clone();
+        // Read here, under the lock of the write: a run may have started since the deploy was prepared.
+        retention.held.extend(self.versions_in_use(&id));
+        let version = deployment.version;
+
+        let row = self.rows.entry(id.clone()).or_insert_with(|| PipelineRow {
+            current_version: version,
+            owner: deployment.owner.clone(),
+            state: PipelineState::default(),
+            awaiting_owner: None,
+            storage: storage.as_ref().map(|claim| claim.uri.clone()),
+            carried_decisions: BTreeMap::new(),
+            untag_pending: BTreeSet::new(),
+        });
+        row.current_version = version;
+        if let Some(name) = name {
+            self.names.insert(name, id.clone());
+        }
+        if let Some(claim) = storage {
+            self.storage.insert(
+                claim.uri,
+                StorageMapping {
+                    pipeline_id: id.clone(),
+                    adopted_marker: claim.adopted_marker,
+                },
+            );
+            self.storage_version += 1;
+        }
+
+        let members: BTreeSet<&DatasetName> = datasets(&deployment).collect();
+        self.owners.retain(|dataset, owner| {
+            let stays = *owner != id || members.contains(dataset);
+            if !stays {
+                row.untag_pending.insert(dataset.clone());
+            }
+            stays
+        });
+        for member in &members {
+            row.untag_pending.remove(*member);
+            self.owners.insert((*member).clone(), id.clone());
+        }
+
+        let versions = self.deployments.entry(id).or_default();
+        versions.insert(version, Arc::clone(&deployment));
+        let dropped = age_out(versions, &members, &retention);
+        carry(row, &dropped, &members, &retention.refreshed);
+        Ok(())
+    }
+
+    /// Every condition of a deploy, before anything changes.
+    fn check(&self, write: &DeployWrite) -> Result<(), DeployRefused> {
+        let deployment = &write.deployment;
+        let id = &deployment.pipeline_id;
+        let row = self.rows.get(id);
+        let current = row.map(|row| row.current_version);
+        // A transfer since the deploy was prepared makes its analysis one of the wrong owner.
+        if current != write.expected || row.is_some_and(|row| row.owner != deployment.owner) {
+            return Err(DeployRefused::Moved { version: current });
+        }
+        if let Some(other) = write.name.as_ref().and_then(|name| self.names.get(name))
+            && other != id
+        {
+            return Err(DeployRefused::Moved {
+                version: self.rows.get(other).map(|row| row.current_version),
+            });
+        }
+        if let Some(claim) = &write.storage {
+            if claim.read_at != self.storage_version {
+                return Err(DeployRefused::StorageVersionMoved);
+            }
+            if let Some(other) = self.storage_conflict(&claim.uri) {
+                return Err(DeployRefused::StorageConflict {
+                    pipeline_id: other.to_owned(),
+                });
+            }
+        }
+        for member in datasets(deployment) {
+            if let Some(owner) = self.owners.get(member)
+                && owner != id
+            {
+                return Err(DeployRefused::DatasetOwned {
+                    member: member.clone(),
+                    pipeline_id: owner.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The members that are tables of the catalog. A temporary view and a sink are names inside
+/// their pipeline.
+fn datasets(deployment: &PipelineDeployment) -> impl Iterator<Item = &DatasetName> {
+    deployment
+        .members
+        .iter()
+        .filter(|member| {
+            matches!(
+                member.kind,
+                StoredKind::MaterializedView | StoredKind::StreamingTable
+            )
+        })
+        .map(|member| &member.ident)
+}
+
+/// Whether `inner` is `outer` or lies under it, by whole segments: `s3://b/p` contains
+/// `s3://b/p/x` and not `s3://b/p2`.
+fn contains(outer: &str, inner: &str) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Takes the versions nothing keeps any more out of `versions`.
+fn age_out(
+    versions: &mut BTreeMap<u64, Arc<PipelineDeployment>>,
+    members: &BTreeSet<&DatasetName>,
+    retention: &Retention,
+) -> Vec<Arc<PipelineDeployment>> {
+    // The newest version is the one the pipeline is at.
+    let keep = retention.keep.max(1);
+    let oldest_refresh = retention
+        .refreshed
+        .iter()
+        .filter(|(member, _)| members.contains(member))
+        .map(|(_, version)| *version)
+        .min();
+    let dropped: Vec<u64> = versions
+        .keys()
+        .rev()
+        .enumerate()
+        .filter(|(age, version)| {
+            let unrefreshed = *age < MAX_UNREFRESHED_VERSIONS
+                && oldest_refresh.is_some_and(|oldest| **version >= oldest);
+            *age >= keep && !retention.held.contains(version) && !unrefreshed
+        })
+        .map(|(_, version)| *version)
+        .collect();
+    dropped
+        .iter()
+        .filter_map(|version| versions.remove(version))
+        .collect()
+}
+
+/// Keeps in `row` what the dropped versions decided for members not refreshed since: a full
+/// refresh that was asked for still happens after its version is gone.
+fn carry(
+    row: &mut PipelineRow,
+    dropped: &[Arc<PipelineDeployment>],
+    members: &BTreeSet<&DatasetName>,
+    refreshed: &BTreeMap<DatasetName, u64>,
+) {
+    let carried = &mut row.carried_decisions;
+    // Before the merge: a refresh that covered an entry must not make the next one stronger.
+    carried.retain(|member, entry| {
+        members.contains(member)
+            && refreshed
+                .get(member)
+                .is_none_or(|version| *version < entry.version)
+    });
+    for deployment in dropped {
+        for member in &deployment.members {
+            let Some(decision) = member.decision else {
+                continue;
+            };
+            let pending = refreshed
+                .get(&member.ident)
+                .is_some_and(|version| *version < deployment.version);
+            if !pending || !members.contains(&member.ident) {
+                continue;
+            }
+            let entry = carried
+                .entry(member.ident.clone())
+                .or_insert(CarriedDecision {
+                    decision,
+                    version: deployment.version,
+                });
+            entry.decision = entry.decision.max(decision);
+            entry.version = entry.version.max(deployment.version);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

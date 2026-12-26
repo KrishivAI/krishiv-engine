@@ -2,7 +2,7 @@
 //! The `krishiv.exec.agg.distinctCountAtMerge` entry (kept out of `registry.rs`, which is at its
 //! size cap).
 
-use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// `count(DISTINCT v)` inside a `GROUP BY` counts each distinct pair where the
 /// pairs' merge finds it, instead of a second hash aggregation over the pairs
@@ -19,6 +19,7 @@ pub static EXEC_AGG_DISTINCT_COUNT_AT_MERGE: ConfigEntry = ConfigEntry {
           series.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };

@@ -551,6 +551,133 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_PIPELINE_AWAITING_OWNER" : {
+    "message" : [
+      "The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_CONCURRENT_DEPLOY" : {
+    "message" : [
+      "The pipeline <pipeline> was deployed by someone else while this deploy was being prepared: it is now at version <version>. Nothing was changed. Deploy again."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_PIPELINE_CONF_NOT_SETTABLE" : {
+    "message" : [
+      "A pipeline cannot set the configuration <key>. A pipeline may set only runtime configurations that any user can change with SET and that do not affect credentials, catalog connections, network access, the sandbox or security. Remove it from the pipeline and set it on the server or session."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_PIPELINE_DATASET_OWNED" : {
+    "message" : [
+      "The dataset <member> belongs to another pipeline. Nothing was changed. Remove it from that pipeline first, or give the dataset another name."
+    ],
+    "sqlState" : "42710"
+  },
+  "KRISHIV_PIPELINE_DEFINITION_CHANGED" : {
+    "message" : [
+      "The deploy changes the definition of datasets that already exist, and names no decision for them: <members>. Nothing was changed. To go on, <howTo>."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_FORMAT_CHANGED" : {
+    "message" : [
+      "The deploy changes the table format of <member> from <from> to <to>, which a refresh cannot do. Nothing was changed. Remove the dataset from the pipeline and deploy, DROP its table, then add it again."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_PIPELINE_GRAPH_INVALID" : {
+    "message" : [
+      "The pipeline cannot be deployed: <reason>. Nothing was changed."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_PIPELINE_IDENTITY_CONFLICT" : {
+    "message" : [
+      "The pipeline cannot use this storage location or name: <reason>. Nothing was changed."
+    ],
+    "sqlState" : "42710"
+  },
+  "KRISHIV_PIPELINE_KEEP_STATE_INCOMPATIBLE" : {
+    "message" : [
+      "The dataset <member> cannot keep its state under its new definition: <reason>. Nothing was changed. To recompute it from its sources, <retry>."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_NOT_FOUND" : {
+    "message" : [
+      "The pipeline <pipeline> does not exist, or you are not allowed to manage it. Deploy it first, or check its name."
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_PIPELINE_PAUSED" : {
+    "message" : [
+      "The pipeline <pipeline> is <state>, so no run starts. Resume it first."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_RECORD_UNREADABLE" : {
+    "message" : [
+      "A stored pipeline deployment cannot be read: <reason>."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
+  "KRISHIV_PIPELINE_RUN_ABANDONED" : {
+    "message" : [
+      "The run <runId> of the pipeline <pipeline> did not finish, because the server that ran it stopped. Run the pipeline again; the datasets the run had already refreshed are kept."
+    ],
+    "sqlState" : "57000"
+  },
+  "KRISHIV_PIPELINE_SECRET_LITERAL" : {
+    "message" : [
+      "The definition of the dataset <member> holds a credential in <position>. A pipeline stores its definitions, so a credential must be a reference: use secret('scope', 'key'), or a path without a password or signature."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE" : {
+    "message" : [
+      "The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that."
+    ],
+    "sqlState" : "42K0F"
+  },
+  "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED" : {
+    "message" : [
+      "The pipeline's storage location cannot be used: it does not allow this user to write there, or it belongs to a pipeline that this user cannot manage. Nothing was changed."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_PIPELINE_STORAGE_INVALID" : {
+    "message" : [
+      "The storage location of the pipeline is not valid: <reason>."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY" : {
+    "message" : [
+      "The pipeline's storage location already holds pipeline data that this catalog does not know. Nothing was changed. Use an empty location, or set \"krishiv.pipeline.adoptStorage\" to true to start a new pipeline there; every dataset is then refreshed from the start."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_STORAGE_REQUIRED" : {
+    "message" : [
+      "The pipeline needs a storage location: <member> is not a temporary view. Set \"storage\" in the pipeline specification."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_PIPELINE_TARGET_EXISTS" : {
+    "message" : [
+      "The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name."
+    ],
+    "sqlState" : "42P07"
+  },
+  "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER" : {
+    "message" : [
+      "The dataset <member> runs client code (<item>) that the owner of the pipeline did not deploy. Client code runs as the owner, so only the owner can deploy a change to it. Nothing was changed."
+    ],
+    "sqlState" : "42501"
+  },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
       "The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smaller or a well-formed artifact (zip, jar, tar, tar.gz or tgz archives), or raise the server's artifact limit."

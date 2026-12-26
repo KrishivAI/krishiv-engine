@@ -1,0 +1,855 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `Session::pipelines().deploy` end to end: a session with a temporary warehouse, real tables and a storage folder.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::{
+    AccessDecision, AccessPolicy, AllowAll, DenyAll, PolicyVersion, Principal, PrincipalKind,
+    Privilege, Securable,
+};
+
+use crate::Session;
+use crate::catalog::CATALOG;
+use crate::pipelines::{
+    DatasetName, Decision, Definition, DeployPlan, DeployRequest, Effect, FlowSpec, MemberClass,
+    MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
+};
+
+/// A session over its own warehouse, and the folder the pipelines of the test live in.
+pub(in crate::pipelines) struct Fixture {
+    pub(in crate::pipelines) dir: tempfile::TempDir,
+    pub(in crate::pipelines) session: Session,
+}
+
+impl Fixture {
+    pub(in crate::pipelines) async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let warehouse = dir.path().join("warehouse");
+        std::fs::create_dir_all(&warehouse).unwrap();
+        let session = Session::builder()
+            .config("spark.sql.warehouse.dir", warehouse.to_str().unwrap())
+            .principal(Principal::new("owner", PrincipalKind::User))
+            .build()
+            .unwrap();
+        let fixture = Self { dir, session };
+        fixture
+            .sql("CREATE TABLE src (k INT, v STRING) USING parquet")
+            .await;
+        fixture
+            .sql("INSERT INTO src VALUES (1, 'a'), (2, 'b')")
+            .await;
+        fixture
+    }
+
+    pub(in crate::pipelines) async fn sql(&self, text: &str) {
+        self.session
+            .sql(text)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+    }
+
+    pub(in crate::pipelines) fn storage(&self, name: &str) -> String {
+        format!("file://{}", self.dir.path().join(name).display())
+    }
+
+    pub(in crate::pipelines) fn request(
+        &self,
+        name: &str,
+        members: Vec<MemberSpec>,
+    ) -> DeployRequest {
+        request(
+            PipelineKey::Storage(self.storage(name)),
+            Surface::Sdp,
+            members,
+        )
+    }
+
+    /// Every file below the test's folder with its bytes.
+    pub(in crate::pipelines) fn files(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        walk(self.dir.path(), &mut out);
+        out
+    }
+
+    /// Another user's session over the same tables and catalog.
+    pub(in crate::pipelines) fn as_user(
+        &self,
+        name: &str,
+        denied: &[(&'static str, Privilege)],
+    ) -> Session {
+        self.session.new_session_as(
+            Principal::new(name, PrincipalKind::User),
+            Arc::new(Denied(denied.to_vec())),
+        )
+    }
+}
+
+fn walk(dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.insert(format!("{}/", path.display()), Vec::new());
+            walk(&path, out);
+        } else {
+            out.insert(path.display().to_string(), std::fs::read(&path).unwrap());
+        }
+    }
+}
+
+/// Allows everything but the listed privileges on securables whose text contains the listed words.
+struct Denied(Vec<(&'static str, Privilege)>);
+
+impl AccessPolicy for Denied {
+    fn version(&self) -> PolicyVersion {
+        AllowAll.version()
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> futures::future::BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let text = format!("{securable:?}");
+        if self
+            .0
+            .iter()
+            .any(|(word, denied)| *denied == privilege && text.contains(word))
+        {
+            DenyAll.check(principal, securable, privilege)
+        } else {
+            AllowAll.check(principal, securable, privilege)
+        }
+    }
+}
+
+/// Allows everything, but reads of securables whose text contains the word only to members of the group.
+struct ReadThroughGroup(&'static str, &'static str);
+
+impl AccessPolicy for ReadThroughGroup {
+    fn version(&self) -> PolicyVersion {
+        AllowAll.version()
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> futures::future::BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let Self(word, group) = *self;
+        let guarded = privilege == Privilege::Select && format!("{securable:?}").contains(word);
+        if guarded && !principal.groups.iter().any(|g| g == group) {
+            DenyAll.check(principal, securable, privilege)
+        } else {
+            AllowAll.check(principal, securable, privilege)
+        }
+    }
+}
+
+fn in_groups(name: &str, groups: &[&str]) -> Principal {
+    let mut principal = Principal::new(name, PrincipalKind::User);
+    principal.groups = groups.iter().map(|g| (*g).to_owned()).collect();
+    principal
+}
+
+pub(in crate::pipelines) fn dataset(name: &str) -> DatasetName {
+    vec![CATALOG.to_owned(), "default".to_owned(), name.to_owned()]
+}
+
+pub(in crate::pipelines) fn mv(name: &str, sql: &str) -> MemberSpec {
+    let mut member = MemberSpec::new(dataset(name), MemberKind::MaterializedView);
+    member.source = Some(Definition::Sql(sql.to_owned()));
+    member
+}
+
+pub(in crate::pipelines) fn view(name: &str, sql: &str) -> MemberSpec {
+    let mut member = MemberSpec::new(vec![name.to_owned()], MemberKind::TemporaryView);
+    member.source = Some(Definition::Sql(sql.to_owned()));
+    member
+}
+
+fn table(name: &str, sql: &str) -> MemberSpec {
+    let mut member = MemberSpec::new(dataset(name), MemberKind::StreamingTable);
+    member.flows = vec![FlowSpec::new(
+        dataset(name),
+        Definition::Sql(sql.to_owned()),
+    )];
+    member
+}
+
+fn request(key: PipelineKey, surface: Surface, members: Vec<MemberSpec>) -> DeployRequest {
+    DeployRequest::new(key, surface, PipelineGraph { members })
+}
+
+pub(in crate::pipelines) async fn deploy(session: &Session, request: DeployRequest) -> DeployPlan {
+    session.pipelines().deploy(request).await.unwrap()
+}
+
+/// The deploy fails with `class`.
+async fn refused(session: &Session, request: DeployRequest, class: &str) -> String {
+    let error = session.pipelines().deploy(request).await.unwrap_err();
+    assert_eq!(error.error_class().name(), class, "{error}");
+    error.to_string()
+}
+
+fn member<'a>(plan: &'a DeployPlan, name: &str) -> &'a crate::pipelines::MemberPlan {
+    plan.members
+        .iter()
+        .find(|m| m.name.last().unwrap() == name)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_first_deploy_records_every_member_and_the_same_graph_again_is_a_noop() {
+    let f = Fixture::new().await;
+    let graph = || {
+        vec![
+            mv("totals", "SELECT k, count(*) AS n FROM cleaned GROUP BY k"),
+            view("cleaned", "SELECT k, v FROM src WHERE k > 0"),
+            table("events", "SELECT * FROM src"),
+        ]
+    };
+    let first = deploy(&f.session, f.request("p", graph())).await;
+    assert_eq!(first.version, Some(1));
+    assert!(first.pipeline_id.is_some());
+    assert_eq!(first.members.len(), 3);
+    assert_eq!(member(&first, "totals").class, MemberClass::Added);
+    assert_eq!(member(&first, "totals").effect, Effect::Initial);
+    let schema = member(&first, "totals").schema.clone().unwrap();
+    assert_eq!(
+        schema
+            .fields()
+            .iter()
+            .map(krishiv_types::StructField::name)
+            .collect::<Vec<_>>(),
+        ["k", "n"]
+    );
+
+    let again = deploy(&f.session, f.request("p", graph())).await;
+    assert_eq!(again.pipeline_id, first.pipeline_id);
+    assert_eq!(again.version, Some(1));
+    assert!(
+        again
+            .members
+            .iter()
+            .all(|m| m.class == MemberClass::Unchanged)
+    );
+    // No run has filled the tables yet, so the next one still does their first refresh.
+    assert_eq!(member(&again, "totals").effect, Effect::Initial);
+    assert_eq!(member(&again, "events").effect, Effect::Initial);
+    assert_eq!(member(&again, "cleaned").effect, Effect::None);
+}
+
+#[tokio::test]
+async fn deploy_dry_run_no_state_change() {
+    let f = Fixture::new().await;
+    let before = f.files();
+    let mut dry = f.request("p", vec![mv("m", "SELECT k FROM src")]);
+    dry.dry_run = true;
+    let plan = deploy(&f.session, dry.clone()).await;
+    assert_eq!((plan.pipeline_id, plan.version), (None, None));
+    assert_eq!(f.files(), before);
+
+    // Nothing was recorded either: the real deploy is the first one, and writes no file.
+    assert_eq!(
+        deploy(
+            &f.session,
+            f.request("p", vec![mv("m", "SELECT k FROM src")])
+        )
+        .await
+        .version,
+        Some(1)
+    );
+    assert_eq!(f.files(), before);
+
+    // A dry run of a change reports it and leaves version 1 current.
+    let mut change = f.request("p", vec![mv("m", "SELECT k, v FROM src")]);
+    change.dry_run = true;
+    let plan = deploy(&f.session, change).await;
+    assert_eq!(member(&plan, "m").class, MemberClass::DefinitionChanged);
+    let same = deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    assert_eq!(
+        (same.version, member(&same, "m").class),
+        (Some(1), MemberClass::Unchanged)
+    );
+    assert_eq!(f.files(), before);
+}
+
+#[tokio::test]
+async fn deploy_dry_run_stores_no_evolved_view_schema() {
+    let f = Fixture::new().await;
+    f.sql("CREATE TABLE base (k INT) USING parquet").await;
+    f.sql("CREATE VIEW ev WITH SCHEMA EVOLUTION AS SELECT * FROM base")
+        .await;
+    f.sql("DROP TABLE base").await;
+    f.sql("CREATE TABLE base (k INT, added STRING) USING parquet")
+        .await;
+    let stored = || {
+        crate::store::CatalogStore::table(&*f.session.state.catalog.store, "default", "ev")
+            .unwrap()
+            .columns
+            .len()
+    };
+
+    // A principal with groups makes the deploy analyse as the caller and again as the owner.
+    let session = f
+        .session
+        .new_session_as(in_groups("owner", &["g"]), Arc::new(AllowAll));
+    let mut dry = f.request("p", vec![mv("m", "SELECT k FROM ev")]);
+    dry.dry_run = true;
+    deploy(&session, dry).await;
+    assert_eq!(stored(), 1);
+
+    // An ordinary query still stores the evolved schema.
+    f.sql("SELECT * FROM ev").await;
+    assert_eq!(stored(), 2);
+}
+
+#[tokio::test]
+async fn deploy_full_refresh_records_definition_changed() {
+    let f = Fixture::new().await;
+    let graph = |filter: &str| {
+        vec![
+            mv("up", &format!("SELECT k, v FROM src WHERE k > {filter}")),
+            mv("down", "SELECT k FROM up"),
+        ]
+    };
+    deploy(&f.session, f.request("p", graph("0"))).await;
+    let plan = deploy(&f.session, f.request("p", graph("1"))).await;
+    assert_eq!(plan.version, Some(2));
+    let up = member(&plan, "up");
+    assert_eq!(
+        (up.class, up.decision),
+        (MemberClass::DefinitionChanged, Some(Decision::FullRefresh))
+    );
+    assert!(!up.refresh_reasons.is_empty());
+    assert_eq!(member(&plan, "down").class, MemberClass::Unchanged);
+    assert_eq!(member(&plan, "down").effect, Effect::Initial);
+}
+
+#[tokio::test]
+async fn the_pipelines_own_configuration_decides_changes_before_the_sessions() {
+    const KEY: &str = "krishiv.pipeline.onDefinitionChange";
+    let f = Fixture::new().await;
+    let graph = |sql: &str, rule: Option<&str>| {
+        let mut request = f.request("p", vec![mv("m", sql)]);
+        if let Some(rule) = rule {
+            request
+                .analysis
+                .conf
+                .insert(KEY.to_owned(), rule.to_owned());
+        }
+        request
+    };
+    deploy(&f.session, graph("SELECT k FROM src", None)).await;
+    refused(
+        &f.session,
+        graph("SELECT v FROM src", Some("error")),
+        "KRISHIV_PIPELINE_DEFINITION_CHANGED",
+    )
+    .await;
+    let error = refused(
+        &f.session,
+        graph("SELECT v FROM src", Some("maybe")),
+        "KRISHIV_INVALID_CONFIG_VALUE",
+    )
+    .await;
+    assert!(error.contains(KEY), "{error}");
+
+    f.sql(&format!("SET {KEY}=error")).await;
+    refused(
+        &f.session,
+        graph("SELECT v FROM src", None),
+        "KRISHIV_PIPELINE_DEFINITION_CHANGED",
+    )
+    .await;
+    let plan = deploy(&f.session, graph("SELECT v FROM src", Some("spark"))).await;
+    assert_eq!(plan.version, Some(2));
+}
+
+#[tokio::test]
+async fn deploy_changed_mv_error_default_api() {
+    let f = Fixture::new().await;
+    let graph = |sql: &str| {
+        request(
+            PipelineKey::Name("daily".to_owned()),
+            Surface::Api,
+            vec![mv("m", sql)],
+        )
+    };
+    deploy(&f.session, graph("SELECT k FROM src")).await;
+    let error = refused(
+        &f.session,
+        graph("SELECT v FROM src"),
+        "KRISHIV_PIPELINE_DEFINITION_CHANGED",
+    )
+    .await;
+    assert!(error.contains('m'));
+    let mut decided = graph("SELECT v FROM src");
+    decided
+        .decisions
+        .insert(dataset("m"), Decision::FullRefresh);
+    assert_eq!(deploy(&f.session, decided).await.version, Some(2));
+}
+
+#[tokio::test]
+async fn deploy_concurrent_cas() {
+    let f = Fixture::new().await;
+    let (a, b) = (f.session.pipelines(), f.session.pipelines());
+    let (a, b) = tokio::join!(
+        a.deploy(f.request("p", vec![mv("m", "SELECT k FROM src")])),
+        b.deploy(f.request("p", vec![mv("m", "SELECT k FROM src")])),
+    );
+    // The loser either lost the race with its own class, or retried and found its own graph deployed.
+    let plans: Vec<_> = [a, b]
+        .into_iter()
+        .filter_map(|r| match r {
+            Ok(plan) => Some(plan),
+            Err(error) => {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("KRISHIV_PIPELINE_CONCURRENT_DEPLOY"),
+                    "{error}"
+                );
+                None
+            }
+        })
+        .collect();
+    assert!(!plans.is_empty());
+    assert!(
+        plans
+            .iter()
+            .all(|p| p.version == Some(1) && p.pipeline_id == plans[0].pipeline_id)
+    );
+}
+
+#[tokio::test]
+async fn first_deploy_requires_storage_write() {
+    let f = Fixture::new().await;
+    let user = f.as_user("ann", &[("Path", Privilege::Modify)]);
+    let mut dry = f.request("p", vec![mv("m", "SELECT no_such_column FROM src")]);
+    // Refused before the graph is looked at, in a dry run too.
+    refused(&user, dry.clone(), "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED").await;
+    dry.dry_run = true;
+    refused(&user, dry, "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED").await;
+}
+
+#[tokio::test]
+async fn a_non_owner_without_manage_sees_the_storage_error() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    let user = f.as_user("ann", &[("System", Privilege::Manage)]);
+    let request = f.request("p", vec![mv("m", "SELECT k FROM src")]);
+    refused(&user, request, "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED").await;
+}
+
+#[tokio::test]
+async fn deployer_cannot_read_through_owner() {
+    let f = Fixture::new().await;
+    f.sql("CREATE TABLE secret_rows (k INT) USING parquet")
+        .await;
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    let user = f.as_user("ann", &[("secret_rows", Privilege::Select)]);
+    let request = f.request("p", vec![mv("m", "SELECT k FROM secret_rows")]);
+    refused(&user, request, "KRISHIV_INSUFFICIENT_PERMISSIONS").await;
+    let same = deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    assert_eq!(same.version, Some(1));
+}
+
+#[tokio::test]
+async fn deployer_cannot_write_through_owner() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    let user = f.as_user(
+        "ann",
+        &[
+            ("Namespace", Privilege::Create),
+            ("Schema", Privilege::Create),
+        ],
+    );
+    let request = f.request(
+        "p",
+        vec![
+            mv("m", "SELECT k FROM src"),
+            mv("extra", "SELECT k FROM src"),
+        ],
+    );
+    refused(&user, request, "KRISHIV_INSUFFICIENT_PERMISSIONS").await;
+}
+
+#[tokio::test]
+async fn owner_group_change_keeps_ownership() {
+    let f = Fixture::new().await;
+    // Without MANAGE only the owner gets through, so the second deploy shows who the owner is.
+    let session = |groups: &[&str]| {
+        let policy = Arc::new(Denied(vec![("System", Privilege::Manage)]));
+        f.session.new_session_as(in_groups("ann", groups), policy)
+    };
+    let first = deploy(
+        &session(&["a"]),
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    for groups in [&["b", "c"][..], &[]] {
+        let same = deploy(
+            &session(groups),
+            f.request("p", vec![mv("m", "SELECT k FROM src")]),
+        )
+        .await;
+        assert_eq!(
+            (&same.pipeline_id, same.version),
+            (&first.pipeline_id, Some(1))
+        );
+    }
+    let changed = f.request("p", vec![mv("m", "SELECT v FROM src")]);
+    assert_eq!(deploy(&session(&["b"]), changed).await.version, Some(2));
+}
+
+#[tokio::test]
+async fn deploy_owner_analysis_matches_run_view() {
+    let f = Fixture::new().await;
+    f.sql("CREATE TABLE shared_rows (k INT) USING parquet")
+        .await;
+    let session = f.session.new_session_as(
+        in_groups("ann", &["readers"]),
+        Arc::new(ReadThroughGroup("shared_rows", "readers")),
+    );
+    // The caller reads the table through a group; the run has no groups, so the deploy is refused.
+    session
+        .sql("SELECT k FROM shared_rows")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let request = f.request("p", vec![mv("m", "SELECT k FROM shared_rows")]);
+    let error = refused(&session, request, "KRISHIV_PIPELINE_GRAPH_INVALID").await;
+    assert!(error.contains("only through a group"), "{error}");
+    deploy(&session, f.request("p", vec![mv("m", "SELECT k FROM src")])).await;
+}
+
+#[tokio::test]
+async fn storage_with_foreign_checkpoints_refused_unless_adopted() {
+    let f = Fixture::new().await;
+    std::fs::create_dir_all(f.dir.path().join("p/checkpoints/m")).unwrap();
+    std::fs::write(f.dir.path().join("p/checkpoints/m/metadata"), "{}").unwrap();
+    let mut request = f.request("p", vec![mv("m", "SELECT k FROM src")]);
+    refused(
+        &f.session,
+        request.clone(),
+        "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY",
+    )
+    .await;
+    request.adopt = true;
+    assert_eq!(deploy(&f.session, request).await.version, Some(1));
+}
+
+#[tokio::test]
+async fn a_marker_in_or_above_the_storage_is_refused_even_when_adopting() {
+    let f = Fixture::new().await;
+    std::fs::create_dir_all(f.dir.path().join("p")).unwrap();
+    std::fs::write(f.dir.path().join("p/_krishiv_pipeline"), "x").unwrap();
+    for name in ["p", "p/inner"] {
+        let mut request = f.request(name, vec![mv("m", "SELECT k FROM src")]);
+        request.adopt = true;
+        refused(&f.session, request, "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY").await;
+    }
+}
+
+#[tokio::test]
+async fn not_empty_check_finds_marker_below() {
+    let f = Fixture::new().await;
+    let below = f.dir.path().join("p/checkpoints/x");
+    std::fs::create_dir_all(&below).unwrap();
+    std::fs::write(below.join("_krishiv_pipeline"), "x").unwrap();
+    let mut request = f.request("p", vec![mv("m", "SELECT k FROM src")]);
+    request.adopt = true;
+    refused(&f.session, request, "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY").await;
+}
+
+#[tokio::test]
+async fn nested_and_parent_storage_refused() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("a/b", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    for name in ["a", "a/b/c"] {
+        refused(
+            &f.session,
+            f.request(name, vec![mv("n", "SELECT k FROM src")]),
+            "KRISHIV_PIPELINE_IDENTITY_CONFLICT",
+        )
+        .await;
+    }
+    deploy(
+        &f.session,
+        f.request("a/bc", vec![mv("n", "SELECT k FROM src")]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn dataset_owned_by_other_pipeline_refused() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("one", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    let request = f.request("two", vec![mv("m", "SELECT k FROM src")]);
+    refused(&f.session, request, "KRISHIV_PIPELINE_DATASET_OWNED").await;
+}
+
+#[tokio::test]
+async fn a_table_no_pipeline_made_is_not_taken_over() {
+    let f = Fixture::new().await;
+    let request = f.request("p", vec![mv("src", "SELECT 1 AS k")]);
+    refused(&f.session, request, "KRISHIV_PIPELINE_TARGET_EXISTS").await;
+}
+
+#[tokio::test]
+async fn format_change_refused() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    let mut changed = mv("m", "SELECT k FROM src");
+    changed.format = Some("iceberg".to_owned());
+    refused(
+        &f.session,
+        f.request("p", vec![changed]),
+        "KRISHIV_PIPELINE_FORMAT_CHANGED",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn deploy_refuses_session_scoped_reference() {
+    let f = Fixture::new().await;
+    f.sql("CREATE TEMPORARY VIEW mine AS SELECT 1 AS k").await;
+    let request = f.request("p", vec![mv("m", "SELECT k FROM mine")]);
+    refused(
+        &f.session,
+        request,
+        "KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn deploy_refuses_secret_literal() {
+    let f = Fixture::new().await;
+    let mut secret = mv("m", "SELECT k FROM src");
+    secret
+        .table_properties
+        .insert("password".to_owned(), "hunter2".to_owned());
+    let error = refused(
+        &f.session,
+        f.request("p", vec![secret]),
+        "KRISHIV_PIPELINE_SECRET_LITERAL",
+    )
+    .await;
+    assert!(!error.contains("hunter2"));
+}
+
+#[tokio::test]
+async fn persisted_output_without_storage_refused() {
+    let f = Fixture::new().await;
+    let request = request(
+        PipelineKey::Name("p".to_owned()),
+        Surface::Sdp,
+        vec![mv("m", "SELECT k FROM src")],
+    );
+    refused(&f.session, request, "KRISHIV_PIPELINE_STORAGE_REQUIRED").await;
+}
+
+#[tokio::test]
+async fn members_reading_each_other_in_a_circle_are_refused() {
+    let f = Fixture::new().await;
+    let graph = vec![mv("a", "SELECT k FROM b"), mv("b", "SELECT k FROM a")];
+    refused(
+        &f.session,
+        f.request("p", graph),
+        "KRISHIV_PIPELINE_GRAPH_INVALID",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_with_name_like_a_member_is_not_a_read_of_it() {
+    let f = Fixture::new().await;
+    let graph = vec![
+        // Each `WITH` name is the other member's, or the member's own.
+        mv("a", "WITH B AS (SELECT k FROM src) SELECT k FROM b"),
+        mv("b", "WITH b AS (SELECT k FROM a) SELECT k FROM b"),
+    ];
+    deploy(&f.session, f.request("p", graph)).await;
+}
+
+#[tokio::test]
+async fn client_code_is_refused_with_its_own_class_for_a_user_who_is_not_the_owner() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    // The name an unregistered Python function is called under.
+    let udf = crate::python_udfs::PythonUdfDef {
+        name: "mine".to_owned(),
+        eval_type: krishiv_plan::PythonEvalType::ArrowBatched,
+        return_type: krishiv_types::DataType::Integer,
+        deterministic: true,
+        thread_safe: false,
+    };
+    let version = crate::python_udfs::ANONYMOUS_VERSION_BIT | 1;
+    let call = crate::python_udfs::anonymous_call_name(&udf, version).unwrap();
+    let sql = format!("SELECT session.`{call}`(k) AS k FROM src");
+    let request = f.request("p", vec![mv("m", &sql)]);
+    let user = f.as_user("ann", &[]);
+    refused(
+        &user,
+        request.clone(),
+        "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER",
+    )
+    .await;
+    // No run can start client code yet, whoever deploys it.
+    refused(&f.session, request, "KRISHIV_UNSUPPORTED_FEATURE").await;
+}
+
+/// A Python runtime that counts the `analyze` calls it is asked for and runs nothing.
+#[derive(Debug, Default)]
+struct CountsAnalyze(std::sync::atomic::AtomicUsize);
+
+impl krishiv_exec::python_eval::UdfRuntime for CountsAnalyze {
+    fn prepare(
+        &self,
+        spec: &krishiv_exec::python_eval::UdfCallSpec,
+    ) -> krishiv_exec::Result<Arc<dyn krishiv_exec::python_eval::PreparedUdf>> {
+        Err(not_available(&spec.name, spec.version))
+    }
+
+    fn analyze_udtf(
+        &self,
+        spec: &krishiv_exec::python_udtf::UdtfAnalyzeSpec,
+    ) -> futures::future::BoxFuture<
+        'static,
+        krishiv_exec::Result<krishiv_exec::python_udtf::UdtfAnalysis>,
+    > {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let error = not_available(&spec.name, spec.version);
+        Box::pin(std::future::ready(Err(error)))
+    }
+}
+
+fn not_available(name: &str, version: u32) -> KrishivError {
+    krishiv_common::error::KrishivUdfNotAvailable {
+        name: name.to_owned(),
+        version: version.to_string(),
+    }
+    .into()
+}
+
+#[tokio::test]
+async fn non_owner_deploy_with_udtf_analyze_runs_no_code() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    // Without a return type the function's own `analyze` gives the schema.
+    let udtf = crate::python_udfs::PythonUdtfDef {
+        name: "mine".to_owned(),
+        eval_type: krishiv_plan::PythonEvalType::TableUdf,
+        return_type: None,
+        deterministic: true,
+    };
+    let version = crate::python_udfs::ANONYMOUS_VERSION_BIT | 1;
+    let call = crate::python_udfs::anonymous_udtf_name(&udtf, version).unwrap();
+    let sql = format!("SELECT * FROM session.`{call}`(1)");
+    let user = f.as_user("ann", &[]);
+    let runtime = Arc::new(CountsAnalyze::default());
+    let count = || runtime.0.load(std::sync::atomic::Ordering::SeqCst);
+    user.set_python_udf_runtime(Arc::<CountsAnalyze>::clone(&runtime));
+
+    refused(
+        &user,
+        f.request("p", vec![mv("m", &sql)]),
+        "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER",
+    )
+    .await;
+    assert_eq!(count(), 0, "the refused deploy ran `analyze`");
+
+    // The same text in a query of the same session does reach `analyze`.
+    let frame = user.sql(&sql).await;
+    if let Ok(frame) = frame {
+        frame.schema().await.unwrap_err();
+    }
+    assert_eq!(count(), 1, "the query did not run `analyze`");
+}
+
+#[tokio::test]
+async fn versions_past_the_deployment_retention_are_dropped() {
+    let f = Fixture::new().await;
+    let versions = |plan: &DeployPlan| -> Vec<u64> {
+        let id = plan.pipeline_id.as_deref().unwrap();
+        let store = &f.session.state.runtime.catalog_store;
+        store.pipelines(|catalog| catalog.versions(id).collect())
+    };
+    let graph = |filter: u32| {
+        f.request(
+            "p",
+            vec![mv("m", &format!("SELECT k FROM src WHERE k > {filter}"))],
+        )
+    };
+    deploy(&f.session, graph(0)).await;
+    deploy(&f.session, graph(1)).await;
+    let plan = deploy(&f.session, graph(2)).await;
+    assert_eq!(versions(&plan), [1, 2, 3], "100 versions are kept unset");
+
+    f.sql("SET krishiv.pipeline.deploymentRetention=2").await;
+    let plan = deploy(&f.session, graph(3)).await;
+    assert_eq!(versions(&plan), [3, 4]);
+
+    // The pipeline's own configuration wins over the session's.
+    let mut own = graph(4);
+    own.analysis.conf.insert(
+        "krishiv.pipeline.deploymentRetention".to_owned(),
+        "1".to_owned(),
+    );
+    let plan = deploy(&f.session, own).await;
+    assert_eq!(versions(&plan), [5]);
+}

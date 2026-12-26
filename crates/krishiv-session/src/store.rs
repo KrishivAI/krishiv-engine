@@ -28,6 +28,7 @@ use krishiv_common::error::{KrishivError, TableOrViewAlreadyExists};
 use krishiv_types::DataType;
 use std::sync::Arc;
 
+use crate::pipelines::store::{DeployRefused, DeployWrite, PipelineCatalog};
 use crate::sql_functions::Entry;
 
 /// The namespace that always exists and cannot be dropped.
@@ -618,6 +619,8 @@ struct StoreState {
     namespaces: BTreeMap<String, NamespaceMeta>,
     tables: BTreeMap<(String, String), Arc<CatalogTable>>,
     functions: Arc<StoredFunctions>,
+    /// Under the same lock as the tables: a deploy is one write of the catalog.
+    pipelines: PipelineCatalog,
 }
 
 impl Default for InMemoryCatalogStore {
@@ -640,10 +643,33 @@ impl InMemoryCatalogStore {
                 )]),
                 tables: BTreeMap::new(),
                 functions: Arc::new(StoredFunctions::default()),
+                pipelines: PipelineCatalog::default(),
             }),
             epoch: AtomicU64::new(0),
             partition_locks: Mutex::default(),
         }
+    }
+
+    /// A private copy of this store's namespaces, tables and functions with the entries of
+    /// `members` in place: what a deploy analyses its members against, so that a member reads another of the
+    /// same deploy with the columns that deploy gives it. Nothing written to the copy reaches this store. An
+    /// entry of `members` replaces the one of its name; the caller has checked that it may.
+    pub(crate) fn snapshot_with(&self, members: &[CatalogTable]) -> Self {
+        let copy = Self::default();
+        {
+            let from = self.lock();
+            let mut to = copy.lock();
+            to.namespaces = from.namespaces.clone();
+            to.tables = from.tables.clone();
+            to.functions = Arc::clone(&from.functions);
+            for table in members {
+                let key = (table.namespace.clone(), table.name.clone());
+                to.tables.insert(key, Arc::new(table.clone()));
+            }
+        }
+        copy.epoch
+            .store(self.epoch.load(Ordering::Acquire), Ordering::Release);
+        copy
     }
 
     /// The partition lock of the table at `location` (see the field).
@@ -683,6 +709,25 @@ impl InMemoryCatalogStore {
     /// analyses are stale though the metadata is the same.
     pub(crate) fn bump(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Records a pipeline deployment in one write (see [`PipelineCatalog::deploy`]). A refused one
+    /// changes nothing, the epoch included.
+    pub(crate) fn deploy_pipeline(&self, write: DeployWrite) -> Result<(), DeployRefused> {
+        self.lock().pipelines.deploy(write)?;
+        self.bump();
+        Ok(())
+    }
+
+    /// Reads the pipelines at one moment. `read` runs under the catalog's lock: it only copies out
+    /// what it needs.
+    pub(crate) fn pipelines<R>(&self, read: impl FnOnce(&PipelineCatalog) -> R) -> R {
+        read(&self.lock().pipelines)
+    }
+
+    /// Changes what the pipelines' runs and lifecycle record. No epoch: none of it changes a plan.
+    pub(crate) fn change_pipelines<R>(&self, write: impl FnOnce(&mut PipelineCatalog) -> R) -> R {
+        write(&mut self.lock().pipelines)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, StoreState> {

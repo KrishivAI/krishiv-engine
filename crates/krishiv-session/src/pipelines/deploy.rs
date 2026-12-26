@@ -1,0 +1,903 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `Pipelines::deploy`: checks a pipeline graph, compares it with the deployed one and records the
+//! new version in one catalog write. It creates no table and writes no object (M4 design §2–§5).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use krishiv_common::config::{
+    ConfigEntry, ConfigValue, PIPELINE_DEPLOYMENT_RETENTION, PIPELINE_ON_DEFINITION_CHANGE,
+};
+use krishiv_common::error::{
+    KrishivError, KrishivPipelineConcurrentDeploy, KrishivPipelineDatasetOwned,
+    KrishivPipelineDefinitionChanged, KrishivPipelineIdentityConflict,
+    KrishivPipelineSessionScopedReference, KrishivPipelineStorageAccessDenied,
+    KrishivPipelineStorageNotEmpty, KrishivPipelineStorageRequired, KrishivPipelineTargetExists,
+    KrishivPipelineUserCodeRequiresOwner,
+};
+use krishiv_common::principal::{Principal, PrincipalKind};
+use krishiv_common::secret::OptionValue;
+use krishiv_exec::files::{LocatedPath, ObjectPaths, PathLocator as _};
+use krishiv_io::StoreId;
+use krishiv_plan::FINGERPRINT_VERSION;
+use krishiv_plan::analyzer::{AccessDecision, Privilege, Securable, TableIdent};
+use krishiv_types::DataType;
+
+use super::analysis::{
+    Graph, GraphFound, MemberError, analyse_graph, case_sensitivity, folded, graph_invalid, hex,
+    lower_graph, schema_columns, text_fingerprint,
+};
+use super::assemble::{Analysed, Stamp, deployment, display_name, duplicate_member, plan};
+use super::conf::{check_conf, check_options};
+use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
+use super::record::{
+    DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
+};
+use super::storage::canonical_storage;
+use super::store::{DeployRefused, DeployWrite, PipelineRow, Retention, StorageClaim};
+use super::{
+    DatasetName, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey, Surface,
+};
+use crate::Session;
+use crate::access::GLOBAL_TEMP;
+use crate::store::CatalogStore as _;
+
+/// The object the first run writes under a pipeline's storage.
+pub(super) const MARKER: &str = "_krishiv_pipeline";
+/// The table property that names the pipeline a table belongs to.
+const TAG: &str = "krishiv.pipeline.id";
+
+pub(super) async fn deploy(
+    session: &Session,
+    request: DeployRequest,
+) -> Result<DeployPlan, KrishivError> {
+    let this = session.clone();
+    session
+        .on_executor(async move {
+            let prepared = prepare(&this, request).await?;
+            // Another pipeline may take a location between the check of ours and the write: the
+            // deploy starts again, once.
+            for _ in 0..2 {
+                if let Some(plan) = attempt(&this, &prepared).await? {
+                    return Ok(plan);
+                }
+            }
+            Err(concurrent(&prepared.request, None))
+        })
+        .await
+}
+
+/// A request that passed the checks that need no catalog.
+struct Prepared {
+    request: DeployRequest,
+    /// The location in canonical form, for a pipeline keyed by one.
+    storage: Option<String>,
+    caller: OwnerIdentity,
+    case_sensitive: bool,
+    formats: Vec<Option<StoredFormat>>,
+}
+
+impl Prepared {
+    /// Whether the pipeline has nowhere to keep state, and so is only checked.
+    fn storage_less(&self) -> bool {
+        self.request.surface == Surface::Sdp && self.storage.is_none()
+    }
+}
+
+fn persisted(member: &MemberSpec) -> bool {
+    matches!(
+        member.kind,
+        MemberKind::MaterializedView | MemberKind::StreamingTable
+    )
+}
+
+fn key_text(request: &DeployRequest) -> String {
+    display_name(request)
+}
+
+fn concurrent(request: &DeployRequest, version: Option<u64>) -> KrishivError {
+    KrishivPipelineConcurrentDeploy {
+        pipeline: key_text(request),
+        version: version.map_or_else(|| "unknown".to_owned(), |v| v.to_string()),
+    }
+    .into()
+}
+
+async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepared, KrishivError> {
+    if session.is_read_only() {
+        return Err(session.refuse_read_only(krishiv_sql::StatementClass::Session));
+    }
+    let caller = OwnerIdentity::of(&session.state.principal)
+        .ok_or_else(|| super::unsupported("deploying a pipeline inside a view of another user"))?;
+    let storage = match &request.key {
+        PipelineKey::Storage(uri) => Some(canonical_storage(uri)?),
+        PipelineKey::Name(name) if name.trim().is_empty() => {
+            return Err(graph_invalid("the pipeline has an empty name"));
+        }
+        PipelineKey::Name(_) => None,
+        PipelineKey::Id(_) => return Err(super::unsupported("deploying a pipeline by its id")),
+    };
+    if request.analysis.default_catalog.is_none() {
+        request.analysis.default_catalog = Some(session.catalog().current_catalog());
+    }
+    if request.analysis.default_database.is_none() {
+        request.analysis.default_database = Some(session.catalog().current_database());
+    }
+    let profile = session.state.profile;
+    check_conf(&request.analysis.conf, profile)?;
+    let case_sensitive = match case_sensitivity(&request.analysis.conf) {
+        Some(value) => value,
+        // The runtime's value, not this session's: it is what the members are analysed under.
+        None => {
+            clean_session(session)
+                .query_env()
+                .analysis
+                .conf
+                .case_sensitive
+        }
+    };
+    let mut formats = Vec::new();
+    for member in &mut request.graph.members {
+        for part in &mut member.name {
+            *part = folded(part, case_sensitive);
+        }
+        formats.push(check_member(member, profile)?);
+    }
+    if let Some(name) = duplicate_member(&request.graph.members) {
+        return Err(graph_invalid(format!("{} is defined twice", quoted(name))));
+    }
+    request.decisions = std::mem::take(&mut request.decisions)
+        .into_iter()
+        .map(|(name, decision)| {
+            let name = name.iter().map(|p| folded(p, case_sensitive)).collect();
+            (name, decision)
+        })
+        .collect();
+    for name in request.decisions.keys() {
+        if !request.graph.members.iter().any(|m| m.name == *name) {
+            return Err(graph_invalid(format!(
+                "there is a decision for {}, which the pipeline does not define",
+                quoted(name)
+            )));
+        }
+    }
+    let prepared = Prepared {
+        request,
+        storage,
+        caller,
+        case_sensitive,
+        formats,
+    };
+    if prepared.storage_less()
+        && let Some(member) = prepared.request.graph.members.iter().find(|m| persisted(m))
+    {
+        return Err(KrishivPipelineStorageRequired {
+            member: quoted(&member.name),
+        }
+        .into());
+    }
+    Ok(prepared)
+}
+
+/// Checks the shape of one member and gives the format of its table.
+fn check_member(
+    member: &MemberSpec,
+    profile: krishiv_plan::analyzer::SparkProfile,
+) -> Result<Option<StoredFormat>, KrishivError> {
+    let name = quoted(&member.name);
+    let invalid = |reason: &str| Err(graph_invalid(format!("{name} {reason}")));
+    if persisted(member) {
+        match member.name.as_slice() {
+            [catalog, _, _] if catalog == crate::catalog::CATALOG => {}
+            [_, _, _] => {
+                return Err(super::unsupported(
+                    "a pipeline dataset outside the session catalog",
+                ));
+            }
+            _ => return invalid("is not a full name of catalog, namespace and table"),
+        }
+    } else if member.name.len() != 1 {
+        return invalid("is a temporary view or a sink, whose name has one part");
+    }
+    let one_query = matches!(
+        member.kind,
+        MemberKind::MaterializedView | MemberKind::TemporaryView
+    );
+    if one_query && (member.source.is_none() || !member.flows.is_empty()) {
+        return invalid("needs one defining query and no flows");
+    }
+    if !one_query && (member.source.is_some() || member.flows.is_empty()) {
+        return invalid("needs at least one flow and no defining query of its own");
+    }
+    let mut flows = BTreeSet::new();
+    if let Some(flow) = member.flows.iter().find(|f| !flows.insert(&f.name)) {
+        return invalid(&format!("has two flows named {}", quoted(&flow.name)));
+    }
+    if !persisted(member)
+        && !(member.primary_key.is_empty()
+            && member.partition_columns.is_empty()
+            && member.clustering_columns.is_empty())
+    {
+        return invalid("is not a table and cannot have key, partition or clustering columns");
+    }
+    for inputs in member
+        .analysis
+        .iter()
+        .chain(member.flows.iter().filter_map(|f| f.analysis.as_ref()))
+    {
+        check_conf(&inputs.conf, profile)?;
+    }
+    check_options(&name, "sink option", &member.sink_options)?;
+    check_options(&name, "table property", &member.table_properties)?;
+    if !persisted(member) {
+        return Ok(None);
+    }
+    match member.format.as_deref() {
+        None => Ok(Some(StoredFormat::Delta)),
+        Some(f) if f.eq_ignore_ascii_case("delta") => Ok(Some(StoredFormat::Delta)),
+        Some(f) if f.eq_ignore_ascii_case("iceberg") => Ok(Some(StoredFormat::Iceberg)),
+        Some(_) => Err(super::unsupported(
+            "a pipeline table in a format other than delta or iceberg",
+        )),
+    }
+}
+
+/// A session of the caller with nothing of this one's settings.
+pub(super) fn clean_session(session: &Session) -> Session {
+    session.deploy_session(
+        Arc::clone(&session.state.runtime.catalog_store),
+        (*session.state.principal).clone(),
+        Arc::clone(&session.state.policy),
+    )
+}
+
+/// What the catalog knows of the pipeline of a request.
+struct Existing {
+    id: String,
+    row: PipelineRow,
+    current: Arc<PipelineDeployment>,
+}
+
+/// One pass over the deploy; `None` when another pipeline took a location meanwhile.
+async fn attempt(
+    session: &Session,
+    prepared: &Prepared,
+) -> Result<Option<DeployPlan>, KrishivError> {
+    let request = &prepared.request;
+    let store = &session.state.runtime.catalog_store;
+    let (existing, conflict, read_at) = store.pipelines(|catalog| {
+        let id = match (&prepared.storage, &request.key) {
+            (Some(uri), _) => catalog.storage_mapping(uri).map(|m| m.pipeline_id.clone()),
+            (None, PipelineKey::Name(name)) if !prepared.storage_less() => {
+                catalog.id_of_name(name).map(str::to_owned)
+            }
+            _ => None,
+        };
+        let existing = id.and_then(|id| {
+            let row = catalog.row(&id)?.clone();
+            let current = Arc::clone(catalog.deployment(&id, row.current_version)?);
+            Some(Existing { id, row, current })
+        });
+        let conflict = existing.is_none()
+            && prepared
+                .storage
+                .as_ref()
+                .is_some_and(|uri| catalog.storage_conflict(uri).is_some());
+        (existing, conflict, catalog.storage_version())
+    });
+    authorize_pipeline(session, prepared, existing.as_ref()).await?;
+    if conflict {
+        return Err(identity_conflict());
+    }
+    if existing.is_none()
+        && let Some(uri) = &prepared.storage
+    {
+        check_location(session, uri, request.adopt).await?;
+    }
+
+    let owner = existing
+        .as_ref()
+        .map_or_else(|| prepared.caller.clone(), |e| e.row.owner.clone());
+    let clean = clean_session(session);
+    let graph = lower_graph(&clean, request, prepared.case_sensitive).await?;
+    check_references(session, prepared, &graph, owner == prepared.caller)?;
+    let added = check_targets(session, prepared, existing.as_ref()).await?;
+    let found = analyse_for_both(session, prepared, &graph, &owner, &added).await?;
+
+    let mut request = request.clone();
+    let analysed = assemble(&mut request, prepared, &graph, &found)?;
+    let id = existing
+        .as_ref()
+        .map_or_else(crate::session::job_uuid, |e| e.id.clone());
+    let current = existing.as_ref().map(|e| &*e.current);
+    let mut new = deployment(
+        &request,
+        &analysed,
+        Stamp {
+            pipeline_id: id.clone(),
+            parent_version: existing.as_ref().map(|e| e.row.current_version),
+            owner,
+            deployed_by: prepared.caller.clone(),
+            deployed_at: crate::table_commands::now_ms().saturating_mul(1000),
+            graph_fingerprint: graph_fingerprint(&request, &graph, &analysed),
+        },
+    );
+    let (refreshed, progress) = store.pipelines(|catalog| {
+        let refreshed = catalog.refreshed_versions(&id);
+        let progress = catalog.progress(&id, &refreshed);
+        (refreshed, progress)
+    });
+    let decisions: BTreeMap<DatasetName, StoredDecision> = request
+        .decisions
+        .iter()
+        .map(|(name, decision)| (name.clone(), (*decision).into()))
+        .collect();
+    let changes = diff(
+        current,
+        &mut new,
+        &Rules {
+            surface: request.surface.into(),
+            on_change: on_change(session, &request)?,
+            decisions: &decisions,
+            progress: &progress,
+            state: &Unchecked {
+                progress: &progress,
+            },
+        },
+    )?;
+    check_force(&request, &changes, &progress)?;
+    let by_name: BTreeMap<&DatasetName, &Analysed> = request
+        .graph
+        .members
+        .iter()
+        .map(|m| &m.name)
+        .zip(&analysed)
+        .collect();
+    let existing_id = existing.as_ref().map(|e| e.id.clone());
+    if request.dry_run || prepared.storage_less() {
+        return Ok(Some(plan(&changes, &by_name, existing_id, None)));
+    }
+    if changes.no_op {
+        let version = existing.as_ref().map(|e| e.row.current_version);
+        return Ok(Some(plan(&changes, &by_name, existing_id, version)));
+    }
+    let version = new.version;
+    let write = DeployWrite {
+        expected: existing.as_ref().map(|e| e.row.current_version),
+        deployment: Arc::new(new),
+        name: match (&existing, &request.key) {
+            (None, PipelineKey::Name(name)) => Some(name.clone()),
+            _ => None,
+        },
+        storage: match (&existing, &prepared.storage) {
+            (None, Some(uri)) => Some(StorageClaim {
+                uri: uri.clone(),
+                adopted_marker: None,
+                read_at,
+            }),
+            _ => None,
+        },
+        retention: Retention {
+            keep: retention(session, &request)?,
+            held: BTreeSet::new(),
+            refreshed,
+        },
+    };
+    match store.deploy_pipeline(write) {
+        Ok(()) => Ok(Some(plan(&changes, &by_name, Some(id), Some(version)))),
+        Err(DeployRefused::StorageVersionMoved) => Ok(None),
+        Err(DeployRefused::Moved { version }) => Err(concurrent(&request, version)),
+        Err(DeployRefused::StorageConflict { .. }) => Err(identity_conflict()),
+        Err(DeployRefused::DatasetOwned { member, .. }) => Err(dataset_owned(&member)),
+    }
+}
+
+/// Names no pipeline: the caller may not be allowed to know of the other one.
+fn identity_conflict() -> KrishivError {
+    KrishivPipelineIdentityConflict {
+        reason: "the storage location is inside, or contains, the one of another pipeline"
+            .to_owned(),
+    }
+    .into()
+}
+
+fn dataset_owned(member: &DatasetName) -> KrishivError {
+    KrishivPipelineDatasetOwned {
+        member: quoted(member),
+    }
+    .into()
+}
+
+/// Whether the caller holds `privilege` on `securable` without conditions. An error of the policy
+/// is a refusal.
+pub(super) async fn holds(session: &Session, securable: &Securable, privilege: Privilege) -> bool {
+    let state = &session.state;
+    let decision = state
+        .policy
+        .check(&state.principal, securable, privilege)
+        .await;
+    let allowed = matches!(decision, Ok(AccessDecision::Allow));
+    if !allowed {
+        state.policy.denied(&state.principal, securable, privilege);
+    }
+    allowed
+}
+
+async fn require(
+    session: &Session,
+    securable: &Securable,
+    privilege: Privilege,
+) -> Result<(), KrishivError> {
+    if holds(session, securable, privilege).await {
+        return Ok(());
+    }
+    Err(krishiv_plan::analyzer::insufficient_permissions(
+        &session.state.principal,
+        securable,
+        privilege,
+    ))
+}
+
+/// Refuses a caller who may not write the location or manage the pipeline, before any plan is
+/// built. For a location both refusals read the same: they must not tell whether a pipeline is
+/// there.
+async fn authorize_pipeline(
+    session: &Session,
+    prepared: &Prepared,
+    existing: Option<&Existing>,
+) -> Result<(), KrishivError> {
+    let denied = || KrishivError::from(KrishivPipelineStorageAccessDenied {});
+    if let Some(uri) = &prepared.storage {
+        let path = Securable::Path(OptionValue::from_user("path", uri));
+        if !holds(session, &path, Privilege::Modify).await {
+            return Err(denied());
+        }
+    }
+    if existing.is_none_or(|e| e.row.owner == prepared.caller) {
+        return Ok(());
+    }
+    let cluster = Securable::System("cluster".to_owned());
+    match require(session, &cluster, Privilege::Manage).await {
+        Err(_) if prepared.storage.is_some() => Err(denied()),
+        other => other,
+    }
+}
+
+/// Refuses a location that holds what a pipeline wrote and that this catalog maps to none.
+///
+/// The catalog has no lasting id yet, so a marker cannot be told from another catalog's: it is
+/// refused with `adopt` too, which takes a `checkpoints/` tree only.
+async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(), KrishivError> {
+    let refused = || KrishivError::from(KrishivPipelineStorageNotEmpty {});
+    let env = session.query_env();
+    let at = object_paths(session, &env.config).locate(uri)?;
+    if marker_above(&env.io, &at).await {
+        return Err(refused());
+    }
+    let Some(objects) = env.io.list_directory(&at.store, &at.path).await? else {
+        return Ok(());
+    };
+    let checkpoints = at.path.clone().join("checkpoints");
+    for object in objects {
+        let marker = object.location.filename() == Some(MARKER);
+        if marker || (!adopt && object.location.prefix_matches(&checkpoints)) {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
+/// How a query of `session` places paths.
+pub(super) fn object_paths(
+    session: &Session,
+    config: &Arc<krishiv_common::config::Config>,
+) -> ObjectPaths {
+    ObjectPaths::new(
+        StoreId::new(crate::session::LOCAL_STORE),
+        session.state.cwd.clone(),
+        Arc::clone(&session.state.io),
+        session.scoped_stores(config),
+    )
+}
+
+/// Whether a directory above the location holds a pipeline's marker.
+///
+/// The credentials may not reach above the location, so only an answer counts.
+pub(super) async fn marker_above(io: &krishiv_io::IoContext, at: &LocatedPath) -> bool {
+    for ancestor in ancestors(&at.path) {
+        let marker = ancestor.join(MARKER);
+        if let Ok(Some(_)) = io.head(&at.store, &marker).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// The directories above `path`, without the root of the store when it is `path` itself.
+fn ancestors(path: &object_store::path::Path) -> Vec<object_store::path::Path> {
+    let parts: Vec<_> = path.parts().collect();
+    (0..parts.len())
+        .map(|n| parts.iter().take(n).cloned().collect())
+        .collect()
+}
+
+/// Refuses what a definition names that the pipeline cannot keep: temporary objects of the
+/// calling session and client code.
+fn check_references(
+    session: &Session,
+    prepared: &Prepared,
+    graph: &Graph,
+    is_owner: bool,
+) -> Result<(), KrishivError> {
+    let members = &prepared.request.graph.members;
+    let temporary: BTreeSet<String> = session
+        .temp_table_names()
+        .iter()
+        .map(|name| folded(name, prepared.case_sensitive))
+        .collect();
+    for definition in &graph.definitions {
+        let Some(member) = members.get(definition.member) else {
+            continue;
+        };
+        let object = definition.unqualified.iter().find(|name| {
+            temporary.contains(*name)
+                && !members
+                    .iter()
+                    .any(|m| m.name.last() == Some(*name) && definition.reads.contains(&m.name))
+        });
+        let object = object.map(|name| crate::partitions::quote_identifier(name));
+        // Global temporary views belong to the running application, not to the pipeline.
+        let object = object.or_else(|| {
+            definition
+                .reads
+                .iter()
+                .find_map(|read| match read.as_slice() {
+                    [.., database, view] if database.eq_ignore_ascii_case(GLOBAL_TEMP) => {
+                        Some(quoted(&vec![database.clone(), view.clone()]))
+                    }
+                    _ => None,
+                })
+        });
+        if let Some(object) = object {
+            return Err(KrishivPipelineSessionScopedReference {
+                member: quoted(&member.name),
+                object,
+            }
+            .into());
+        }
+        if let Some(item) = definition.code.first() {
+            if is_owner {
+                return Err(super::unsupported(
+                    "client code (Python or JVM functions) in a pipeline definition",
+                ));
+            }
+            return Err(KrishivPipelineUserCodeRequiresOwner {
+                member: quoted(&member.name),
+                item: item.clone(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Checks that the caller may write each table and that no one else holds it. Gives the members
+/// with no table yet.
+async fn check_targets(
+    session: &Session,
+    prepared: &Prepared,
+    existing: Option<&Existing>,
+) -> Result<BTreeSet<DatasetName>, KrishivError> {
+    let store = &session.state.runtime.catalog_store;
+    let id = existing.map(|e| e.id.as_str());
+    let mut added = BTreeSet::new();
+    for member in prepared
+        .request
+        .graph
+        .members
+        .iter()
+        .filter(|m| persisted(m))
+    {
+        let [catalog, namespace, name] = member.name.as_slice() else {
+            continue;
+        };
+        let table = store.table(namespace, name);
+        let (securable, privilege) = if table.is_some() {
+            let ident = TableIdent {
+                catalog: catalog.clone(),
+                namespace: vec![namespace.clone()],
+                name: name.clone(),
+            };
+            (Securable::Table(ident), Privilege::Modify)
+        } else {
+            let parts = vec![catalog.clone(), namespace.clone()];
+            (Securable::Namespace(parts), Privilege::Create)
+        };
+        require(session, &securable, privilege).await?;
+        if !store.has_namespace(namespace) {
+            return Err(graph_invalid(format!(
+                "the namespace of {} does not exist",
+                quoted(&member.name)
+            )));
+        }
+        let owner = store.pipelines(|c| c.owner_of(&member.name).map(str::to_owned));
+        if owner.is_some() && owner.as_deref() != id {
+            return Err(dataset_owned(&member.name));
+        }
+        match table {
+            None => {
+                added.insert(member.name.clone());
+            }
+            Some(table) => {
+                let tag = table.properties.get(TAG).map(String::as_str);
+                if tag.is_none() || tag != id {
+                    return Err(KrishivPipelineTargetExists {
+                        member: quoted(&member.name),
+                    }
+                    .into());
+                }
+            }
+        }
+    }
+    Ok(added)
+}
+
+/// Analyses the graph as the caller, whose errors are shown, and as the owner, who runs it. What
+/// the owner's analysis found is recorded.
+async fn analyse_for_both(
+    session: &Session,
+    prepared: &Prepared,
+    graph: &Graph,
+    owner: &OwnerIdentity,
+    added: &BTreeSet<DatasetName>,
+) -> Result<GraphFound, KrishivError> {
+    let request = &prepared.request;
+    let caller = &session.state.principal;
+    let case_sensitive = prepared.case_sensitive;
+    // A deploy that records nothing must not write the catalog through its analysis either.
+    let mut analysing = session.clone();
+    analysing.keep_stored_views = request.dry_run || prepared.storage_less();
+    let found = analyse_graph(&analysing, request, graph, caller, added, case_sensitive)
+        .await
+        .map_err(|e| e.error)?;
+    let is_owner = *owner == prepared.caller;
+    if is_owner && caller.groups.is_empty() && caller.delegated_by.is_none() {
+        return Ok(found);
+    }
+    if !is_owner {
+        // The table would show the caller rows the policy hides from them.
+        for read in found.definitions.iter().flat_map(|d| &d.securables) {
+            let decision = session
+                .state
+                .policy
+                .check(caller, &read.securable, read.privilege)
+                .await?;
+            if matches!(decision, AccessDecision::AllowWith(_)) {
+                return Err(super::unsupported(
+                    "deploying another user's pipeline over tables with row filters or column masks",
+                ));
+            }
+        }
+    }
+    let runs_as = owner_principal(owner);
+    analyse_graph(&analysing, request, graph, &runs_as, added, case_sensitive)
+        .await
+        .map_err(|MemberError { member, .. }| {
+            let member = request.graph.members.get(member);
+            // The owner's error can name what the caller may not see.
+            graph_invalid(format!(
+                "the owner of the pipeline cannot read what {} is defined over; access that the owner has only through a group does not count",
+                member.map_or_else(|| "a dataset".to_owned(), |m| quoted(&m.name))
+            ))
+        })
+}
+
+/// The principal a pipeline runs as: its owner, with no groups.
+pub(super) fn owner_principal(owner: &OwnerIdentity) -> Principal {
+    let kind = match owner.kind {
+        OwnerKind::Service => PrincipalKind::Service,
+        OwnerKind::User => PrincipalKind::User,
+    };
+    let mut principal = Principal::new(owner.name.clone(), kind);
+    principal.tenant.clone_from(&owner.tenant);
+    principal
+}
+
+/// What the record needs of each member, whose key and layout columns are respelled as its schema
+/// has them.
+fn assemble(
+    request: &mut DeployRequest,
+    prepared: &Prepared,
+    graph: &Graph,
+    found: &GraphFound,
+) -> Result<Vec<Analysed>, KrishivError> {
+    let mut all = Vec::new();
+    for (index, member) in request.graph.members.iter_mut().enumerate() {
+        let schema = found.schemas.get(index).cloned().flatten();
+        if let Some(schema) = &schema {
+            let columns = |what: &str, columns: &[String]| {
+                schema_columns(&member.name, what, columns, schema, prepared.case_sensitive)
+            };
+            let primary_key = columns("PRIMARY KEY", &member.primary_key)?;
+            let partition = columns("PARTITIONED BY", &member.partition_columns)?;
+            let clustering = columns("CLUSTER BY", &member.clustering_columns)?;
+            member.primary_key = primary_key;
+            member.partition_columns = partition;
+            member.clustering_columns = clustering;
+        }
+        let (def_fp, flow_fps) = fingerprints(member, index, graph, found);
+        all.push(Analysed {
+            def_fp,
+            flow_fps,
+            schema,
+            declared_schema: member
+                .schema
+                .as_ref()
+                .map(|s| DataType::Struct(s.clone()).json()),
+            state: Vec::new(),
+            format: prepared.formats.get(index).copied().flatten(),
+            client_code: Vec::new(),
+            artifacts: Vec::new(),
+            refresh_reasons: Vec::new(),
+            lints: Vec::new(),
+        });
+    }
+    Ok(all)
+}
+
+/// The fingerprint of the member at `index`, and one for each of its flows in the member's order.
+/// The order of the flows does not change the member's.
+pub(super) fn fingerprints(
+    member: &MemberSpec,
+    index: usize,
+    graph: &Graph,
+    found: &GraphFound,
+) -> (DefFp, Vec<DefFp>) {
+    let plans: Vec<_> = graph
+        .definitions
+        .iter()
+        .zip(&found.definitions)
+        .filter(|(d, _)| d.member == index)
+        .map(|(_, f)| f.plan_fp)
+        .collect();
+    let no_key = text_fingerprint(&[]);
+    let fp = |plan_fp, key_fp| DefFp {
+        version: FINGERPRINT_VERSION,
+        plan_fp,
+        key_fp,
+    };
+    let key_fp = text_fingerprint(&member.primary_key);
+    if member.flows.is_empty() {
+        let plan_fp = plans.first().copied().unwrap_or(no_key);
+        return (fp(plan_fp, key_fp), Vec::new());
+    }
+    let mut flows: Vec<_> = member.flows.iter().zip(&plans).collect();
+    flows.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
+    let parts: Vec<String> = flows
+        .iter()
+        .flat_map(|(f, plan)| [quoted(&f.name), f.once.to_string(), hex(**plan)])
+        .collect();
+    let flow_fps = plans.iter().map(|plan| fp(*plan, no_key)).collect();
+    (fp(text_fingerprint(&parts), key_fp), flow_fps)
+}
+
+/// The fingerprint of the whole graph: its members and who reads whom, in no particular order.
+fn graph_fingerprint(
+    request: &DeployRequest,
+    graph: &Graph,
+    analysed: &[Analysed],
+) -> super::record::Fp128 {
+    let members = &request.graph.members;
+    let mut parts: BTreeSet<String> = members
+        .iter()
+        .zip(analysed)
+        .map(|(member, found)| {
+            let DefFp {
+                plan_fp, key_fp, ..
+            } = found.def_fp;
+            format!("{} {} {}", quoted(&member.name), hex(plan_fp), hex(key_fp))
+        })
+        .collect();
+    for definition in &graph.definitions {
+        let Some(reader) = members.get(definition.member) else {
+            continue;
+        };
+        for read in members
+            .iter()
+            .filter(|m| definition.reads.contains(&m.name))
+        {
+            parts.insert(format!("{} < {}", quoted(&read.name), quoted(&reader.name)));
+        }
+    }
+    text_fingerprint(&parts.into_iter().collect::<Vec<_>>())
+}
+
+/// Saved state no one can read yet: only a member that never ran passes.
+struct Unchecked<'a> {
+    progress: &'a Progress,
+}
+
+impl SavedState for Unchecked<'_> {
+    fn check(&self, member: &Member) -> Result<(), String> {
+        if self.progress.refreshed.contains(&member.ident) {
+            return Err("its saved state cannot be checked against the new plan yet".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// A deploy setting: the value the pipeline's own configuration gives it, else the session's.
+fn setting(
+    session: &Session,
+    request: &DeployRequest,
+    entry: &'static ConfigEntry,
+) -> Result<Option<ConfigValue>, KrishivError> {
+    if let Some(raw) = request.analysis.conf.get(entry.key) {
+        return entry.parse(entry.key, raw).map(Some);
+    }
+    Ok(session.query_env().config.get(entry).cloned())
+}
+
+/// What an undecided change gets: `CREATE OR REPLACE` replaces, else the configured rule, else
+/// what the surface is used to.
+pub(super) fn on_change(
+    session: &Session,
+    request: &DeployRequest,
+) -> Result<OnChange, KrishivError> {
+    let configured = setting(session, request, &PIPELINE_ON_DEFINITION_CHANGE)?;
+    if request.surface == Surface::Sql {
+        return Ok(OnChange::Replace);
+    }
+    Ok(match configured.as_ref().and_then(ConfigValue::as_str) {
+        Some("spark") => OnChange::Spark,
+        None if request.surface == Surface::Sdp => OnChange::Spark,
+        Some(_) | None => OnChange::Error,
+    })
+}
+
+fn retention(session: &Session, request: &DeployRequest) -> Result<usize, KrishivError> {
+    Ok(setting(session, request, &PIPELINE_DEPLOYMENT_RETENTION)?
+        .and_then(|value| value.as_int())
+        .and_then(|keep| usize::try_from(keep).ok())
+        .unwrap_or(100))
+}
+
+/// A full refresh of a streaming table drops rows its source may not have any more: outside Spark
+/// Declarative Pipelines, which has its own flag for it, that takes `force`.
+fn check_force(
+    request: &DeployRequest,
+    changes: &super::diff::Diff,
+    progress: &Progress,
+) -> Result<(), KrishivError> {
+    if request.force || request.surface == Surface::Sdp {
+        return Ok(());
+    }
+    let members: Vec<String> = changes
+        .members
+        .iter()
+        .filter(|change| {
+            change.effect == Effect::Full
+                && progress.refreshed.contains(&change.name)
+                // One already waiting for a run was accepted by the deploy that asked for it.
+                && !progress.pending_full.contains(&change.name)
+                && request
+                    .graph
+                    .members
+                    .iter()
+                    .any(|m| m.name == change.name && m.kind == MemberKind::StreamingTable)
+        })
+        .map(|change| quoted(&change.name))
+        .collect();
+    if members.is_empty() {
+        return Ok(());
+    }
+    Err(KrishivPipelineDefinitionChanged {
+        members: members.join(", "),
+        how_to: "a full refresh of a streaming table loses the rows its source no longer has; deploy with force to accept that, or decide to keep its state".to_owned(),
+    }
+    .into())
+}
+
+#[cfg(test)]
+#[path = "deploy_tests.rs"]
+pub(super) mod tests;

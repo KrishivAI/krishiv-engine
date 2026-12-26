@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// `krishiv.sql.execution.arrow.maxRecordsPerBatch` (Spark's
 /// `spark.sql.execution.arrow.maxRecordsPerBatch`).
@@ -18,6 +18,7 @@ pub static ARROW_MAX_RECORDS_PER_BATCH: ConfigEntry = ConfigEntry {
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.execution.arrow.maxRecordsPerBatch"),
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// `krishiv.sql.execution.arrow.pyspark.validateSchema.enabled` (Spark's
@@ -36,6 +37,7 @@ pub static ARROW_PYSPARK_VALIDATE_SCHEMA: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: Some("spark.sql.execution.arrow.pyspark.validateSchema.enabled"),
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// `krishiv.sql.execution.pythonUDF.arrow.enabled` (Spark's
@@ -52,6 +54,7 @@ pub static PYTHON_UDF_ARROW_ENABLED: ConfigEntry = ConfigEntry {
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.execution.pythonUDF.arrow.enabled"),
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// `krishiv.sql.execution.pythonUDTF.arrow.enabled` (Spark's
@@ -70,6 +73,7 @@ pub static PYTHON_UDTF_ARROW_ENABLED: ConfigEntry = ConfigEntry {
     version_added: "0.2.1",
     spark_alias: Some("spark.sql.execution.pythonUDTF.arrow.enabled"),
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// `krishiv.python.udf.threads`.
@@ -88,6 +92,7 @@ pub static PYTHON_UDF_THREADS: ConfigEntry = ConfigEntry {
     version_added: "0.1.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
 };
 
 /// `krishiv.udf.sandbox` (P3-T014b; design `P3-T014-connect-udfs-sandbox.md` §4.4).
@@ -104,6 +109,7 @@ pub static UDF_SANDBOX: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.python.worker.executables` (P3-T014, design §3.5).
@@ -120,6 +126,7 @@ pub static PYTHON_WORKER_EXECUTABLES: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.python.worker.idleTimeout` (P3-T014, design §3.4).
@@ -133,6 +140,7 @@ pub static PYTHON_WORKER_IDLE_TIMEOUT: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.python.worker.maxPerSession` (P3-T014, design §3.4).
@@ -146,6 +154,7 @@ pub static PYTHON_WORKER_MAX_PER_SESSION: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.python.worker.maxTotal` (P3-T014, design §3.4).
@@ -159,6 +168,7 @@ pub static PYTHON_WORKER_MAX_TOTAL: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.python.worker.maxPerTenant` (P3-T072).
@@ -174,6 +184,7 @@ pub static PYTHON_WORKER_MAX_PER_TENANT: ConfigEntry = ConfigEntry {
     version_added: "0.3.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.python.worker.tenantMemoryLimit` (P3-T072).
@@ -187,6 +198,7 @@ pub static PYTHON_WORKER_TENANT_MEMORY_LIMIT: ConfigEntry = ConfigEntry {
     version_added: "0.3.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.python.worker.memoryLimit` (P3-T014, design §3.4).
@@ -200,6 +212,7 @@ pub static PYTHON_WORKER_MEMORY_LIMIT: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.python.worker.sandbox.allowFork` (P3-T014b, design §7 item 2).
@@ -214,6 +227,7 @@ pub static PYTHON_WORKER_ALLOW_FORK: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 #[cfg(test)]

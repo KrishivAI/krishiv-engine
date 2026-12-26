@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// The credit floor each input of a stream receiver keeps (S0 §1.3).
 pub static STREAM_MIN_INPUT_BYTES: ConfigEntry = ConfigEntry {
@@ -24,6 +24,7 @@ pub static STREAM_MIN_INPUT_BYTES: ConfigEntry = ConfigEntry {
           `krishiv.stream.maxFrameBytes`. Fixed for a run when it starts.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -40,6 +41,7 @@ pub static STREAM_RECEIVER_BYTES: ConfigEntry = ConfigEntry {
           per-input floors. Fixed for a run when it starts.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -55,6 +57,7 @@ pub static STREAM_MAX_FRAME_BYTES: ConfigEntry = ConfigEntry {
           it starts.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -67,6 +70,7 @@ pub static EXPERIMENTAL_UNALIGNED_CHECKPOINTS: ConfigEntry = ConfigEntry {
     doc: "Experimental: allow unaligned checkpoints under sustained backpressure.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -88,6 +92,7 @@ pub static STREAM_MAX_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
           (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -104,12 +109,14 @@ pub static EXPERIMENTAL_STREAM_ADAPT_EPOCHS: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4 S2).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
 
 const fn per_query(
     key: &'static str,
+    group: ConfigGroup,
     value_type: ValueType,
     default: Option<ConfigValue>,
     doc: &'static str,
@@ -117,6 +124,7 @@ const fn per_query(
 ) -> ConfigEntry {
     ConfigEntry {
         key,
+        group,
         value_type,
         default,
         doc,
@@ -130,6 +138,7 @@ const fn per_query(
 /// How many checkpoints a streaming query keeps (Spark's `minBatchesToRetain`).
 pub static STREAM_MIN_EPOCHS_TO_RETAIN: ConfigEntry = per_query(
     "krishiv.stream.minEpochsToRetain",
+    ConfigGroup::General,
     // Spark 4.2.0 accepts any int when it is set and refuses one below 1 when the query starts
     // ("minBatchesToRetain has to be positive"); so does the coordinator (S2 R16 (b)).
     ValueType::Int32 { min: i32::MIN },
@@ -144,6 +153,7 @@ pub static STREAM_MIN_EPOCHS_TO_RETAIN: ConfigEntry = per_query(
 /// What a start does when the newest checkpoint is damaged.
 pub static STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT: ConfigEntry = per_query(
     "krishiv.stream.recovery.onCorruptCheckpoint",
+    ConfigGroup::General,
     ValueType::Enum(&["previous", "fail"]),
     None,
     "What a streaming query does at start when its newest checkpoint is damaged (a bad checksum, \
@@ -158,6 +168,7 @@ pub static STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT: ConfigEntry = per_query(
 /// How much of the restored state a start verifies before the query runs.
 pub static STREAM_RECOVERY_VERIFY_STATE: ConfigEntry = per_query(
     "krishiv.stream.recovery.verifyState",
+    ConfigGroup::General,
     ValueType::Enum(&["structure", "full"]),
     Some(ConfigValue::String(Cow::Borrowed("structure"))),
     "How much of the restored state a streaming query checks before it runs: `structure` checks \
@@ -170,6 +181,7 @@ pub static STREAM_RECOVERY_VERIFY_STATE: ConfigEntry = per_query(
 /// Most failed starts in a row before a start refuses.
 pub static STREAM_RECOVERY_MAX_FAILED_STARTS: ConfigEntry = per_query(
     "krishiv.stream.recovery.maxFailedStarts",
+    ConfigGroup::General,
     ValueType::Int32 { min: 0 },
     None,
     "Most starts in a row that died without a checkpoint (a kill, out of memory) before the next \
@@ -183,6 +195,7 @@ pub static STREAM_RECOVERY_MAX_FAILED_STARTS: ConfigEntry = per_query(
 /// Most generations of restored state an instance may chain before a start refuses.
 pub static STREAM_RECOVERY_MAX_ANCESTORS: ConfigEntry = per_query(
     "krishiv.stream.recovery.maxAncestors",
+    ConfigGroup::General,
     ValueType::Int32 { min: 0 },
     None,
     "Most earlier state stores one state store of a streaming query may still read from after \
@@ -196,6 +209,7 @@ pub static STREAM_RECOVERY_MAX_ANCESTORS: ConfigEntry = per_query(
 /// How long a stopping query waits for each task to close its state.
 pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
     "krishiv.stream.recovery.closeTimeout",
+    ConfigGroup::General,
     ValueType::Duration,
     Some(ConfigValue::Duration(Duration::from_secs(10))),
     "How long a streaming query that fails before its first checkpoint waits for each task to \
@@ -218,6 +232,7 @@ pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -237,6 +252,7 @@ pub static STREAM_CHECKPOINT_INTERVAL: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -286,6 +302,7 @@ pub static STREAM_MAX_EPOCH_ATTEMPTS: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -301,6 +318,7 @@ pub static STREAM_CANCEL_GRACE_PERIOD: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };

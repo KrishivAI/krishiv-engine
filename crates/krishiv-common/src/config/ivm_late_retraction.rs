@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// `krishiv.ivm.lateRetraction`.
 pub static IVM_LATE_RETRACTION: ConfigEntry = ConfigEntry {
@@ -21,6 +21,7 @@ pub static IVM_LATE_RETRACTION: ConfigEntry = ConfigEntry {
           sources are lake tables, for which the default is `error`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };

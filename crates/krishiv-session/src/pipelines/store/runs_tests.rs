@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests of a pipeline's runs and lifecycle in the catalog.
+
+use std::sync::Arc;
+
+use super::super::super::record::Fp128;
+use super::super::super::record::tests::{ann, name, sample, view};
+use super::super::super::run_record::tests::finished;
+use super::super::{DeployWrite, Retention};
+use super::*;
+
+fn bob() -> OwnerIdentity {
+    OwnerIdentity {
+        name: "bob".to_owned(),
+        ..ann()
+    }
+}
+
+/// Deploys `version` of pipeline `p` with the members `c.s.a` and `c.s.b`, keeping one version.
+fn deploy(catalog: &mut PipelineCatalog, version: u64) {
+    let mut deployment = sample();
+    deployment.pipeline_id = "p".to_owned();
+    deployment.version = version;
+    deployment.parent_version = (version > 1).then(|| version - 1);
+    deployment.owner = catalog.row("p").map_or_else(ann, |row| row.owner.clone());
+    deployment.members = ["c.s.a", "c.s.b"]
+        .map(|ident| {
+            let mut member = view();
+            member.ident = name(ident);
+            member
+        })
+        .into();
+    catalog
+        .deploy(DeployWrite {
+            expected: deployment.parent_version,
+            deployment: Arc::new(deployment),
+            name: None,
+            storage: None,
+            retention: Retention {
+                keep: 1,
+                ..Retention::default()
+            },
+        })
+        .unwrap();
+}
+
+fn deployed() -> PipelineCatalog {
+    let mut catalog = PipelineCatalog::default();
+    deploy(&mut catalog, 1);
+    catalog
+}
+
+/// A request for a run of `p` that selects `refresh`; version, owner and status are the catalog's to fill in.
+fn request(id: &str, refresh: &[&str]) -> RunRecord {
+    RunRecord {
+        run_id: id.to_owned(),
+        pipeline_id: "p".to_owned(),
+        version: 0,
+        run_as: bob(),
+        selections: Selections {
+            refresh: refresh.iter().map(|ident| name(ident)).collect(),
+            ..Selections::default()
+        },
+        ended_at: None,
+        error: None,
+        members: Vec::new(),
+        ..finished()
+    }
+}
+
+fn end(status: RunStatus) -> RunEnd {
+    RunEnd {
+        status,
+        error: None,
+        epoch: Some(4),
+        at: 9,
+    }
+}
+
+fn abandoned() -> RunError {
+    RunError {
+        class: "KRISHIV_PIPELINE_RUN_ABANDONED".to_owned(),
+        sqlstate: None,
+    }
+}
+
+fn change(
+    catalog: &mut PipelineCatalog,
+    caller: &OwnerIdentity,
+    change: StateChange,
+) -> Result<(), LifecycleRefused> {
+    catalog.change_state("p", caller, change, |_, _| Vec::new(), 7)
+}
+
+fn status(catalog: &PipelineCatalog, id: &str) -> RunStatus {
+    catalog.run("p", id).unwrap().status
+}
+
+/// Queues and starts run `id`.
+fn running(catalog: &mut PipelineCatalog, id: &str) -> RunRecord {
+    catalog.queue_run(request(id, &[]), 100, |_| false).unwrap();
+    catalog.start_run("p", id, 5).unwrap().unwrap()
+}
+
+#[test]
+fn a_run_takes_the_version_and_owner_of_its_start() {
+    let mut catalog = deployed();
+    assert_eq!(
+        catalog
+            .queue_run(request("r1", &[]), 100, |_| false)
+            .unwrap(),
+        "r1"
+    );
+    let queued = catalog.run("p", "r1").unwrap();
+    assert_eq!(
+        (queued.status, queued.version, &queued.run_as),
+        (RunStatus::Queued, 1, &ann())
+    );
+    deploy(&mut catalog, 2);
+    let run = catalog.start_run("p", "r1", 5).unwrap().unwrap();
+    assert_eq!(
+        (run.status, run.version, run.started_at),
+        (RunStatus::Running, 2, 5)
+    );
+    // A run starts once.
+    assert_eq!(catalog.start_run("p", "r1", 6), Ok(None));
+}
+
+#[test]
+fn a_second_trigger_joins_the_waiting_run_and_not_the_running_one() {
+    let mut catalog = deployed();
+    running(&mut catalog, "r1");
+    assert_eq!(
+        catalog
+            .queue_run(request("r2", &["c.s.a"]), 100, |_| false)
+            .unwrap(),
+        "r2"
+    );
+    assert_eq!(
+        catalog
+            .queue_run(request("r3", &["c.s.b"]), 100, |_| false)
+            .unwrap(),
+        "r2"
+    );
+    assert!(catalog.run("p", "r3").is_none());
+    let waiting = &catalog.run("p", "r2").unwrap().selections;
+    assert_eq!(
+        waiting.refresh,
+        BTreeSet::from([name("c.s.a"), name("c.s.b")])
+    );
+}
+
+#[test]
+fn joined_selections_do_the_work_of_both() {
+    let members = BTreeSet::from([name("a"), name("b")]);
+    let some = |refresh: &[&str], full: &[&str]| Selections {
+        refresh: refresh.iter().map(|ident| name(ident)).collect(),
+        full_refresh: full.iter().map(|ident| name(ident)).collect(),
+        full_refresh_all: false,
+    };
+    let every = Selections::default();
+    let all_full = Selections {
+        full_refresh_all: true,
+        ..Selections::default()
+    };
+    for (one, other, expected) in [
+        (&every, &every, every.clone()),
+        (&every, &some(&["a"], &[]), some(&["a", "b"], &[])),
+        // A full refresh of a member covers its plain refresh.
+        (&every, &some(&[], &["a"]), some(&["b"], &["a"])),
+        (
+            &some(&["a"], &[]),
+            &some(&["b"], &["a"]),
+            some(&["b"], &["a"]),
+        ),
+        (&some(&["a"], &["b"]), &all_full, all_full.clone()),
+    ] {
+        assert_eq!(joined(one, other, &members), expected);
+        assert_eq!(joined(other, one, &members), expected);
+    }
+}
+
+#[test]
+fn a_run_ends_once() {
+    let mut catalog = deployed();
+    let run = running(&mut catalog, "r1");
+    assert!(catalog.run_may_continue(&run));
+    let outcome = finished().members[0].clone();
+    catalog.record_member("p", "r1", outcome.clone());
+    assert!(catalog.finish_run("p", "r1", end(RunStatus::Succeeded)));
+    assert!(!catalog.finish_run("p", "r1", end(RunStatus::Failed)));
+    // A late member outcome does not change an ended run.
+    catalog.record_member("p", "r1", outcome);
+    let ended = catalog.run("p", "r1").unwrap();
+    assert_eq!(
+        (
+            ended.status,
+            ended.epoch,
+            ended.ended_at,
+            ended.members.len()
+        ),
+        (RunStatus::Succeeded, Some(4), Some(9), 1)
+    );
+    assert!(!catalog.run_may_continue(&run));
+}
+
+#[test]
+fn history_drops_the_oldest_ended_runs_and_never_an_open_one() {
+    let mut catalog = deployed();
+    running(&mut catalog, "open");
+    for id in ["r1", "r2", "r3"] {
+        running(&mut catalog, id);
+        catalog.finish_run("p", id, end(RunStatus::Succeeded));
+    }
+    catalog.queue_run(request("r4", &[]), 2, |_| false).unwrap();
+    let kept: Vec<_> = catalog.runs["p"].iter().map(|run| &run.run_id).collect();
+    assert_eq!(kept, ["open", "r4"]);
+}
+
+#[test]
+fn only_the_open_runs_of_a_gone_instance_are_abandoned() {
+    let mut catalog = deployed();
+    running(&mut catalog, "ended");
+    catalog.finish_run("p", "ended", end(RunStatus::Succeeded));
+    running(&mut catalog, "left");
+    let elsewhere = RunRecord {
+        instance: "i-2".to_owned(),
+        ..request("live", &[])
+    };
+    catalog.queue_run(elsewhere, 100, |_| false).unwrap();
+    catalog.start_run("p", "live", 5).unwrap().unwrap();
+
+    assert_eq!(catalog.abandon_runs("i-1", |_| abandoned(), 8), 1);
+    let left = catalog.run("p", "left").unwrap();
+    assert_eq!(
+        (left.status, left.ended_at, &left.error),
+        (RunStatus::Failed, Some(8), &Some(abandoned()))
+    );
+    assert_eq!(status(&catalog, "ended"), RunStatus::Succeeded);
+    assert_eq!(status(&catalog, "live"), RunStatus::Running);
+}
+
+#[test]
+fn a_pause_refuses_new_runs_and_lets_the_running_one_finish() {
+    let mut catalog = deployed();
+    let run = running(&mut catalog, "r1");
+    catalog
+        .queue_run(request("r2", &[]), 100, |_| false)
+        .unwrap();
+    change(&mut catalog, &ann(), StateChange::Pause).unwrap();
+    let paused = LifecycleRefused::NotActive(PipelineState::Paused);
+    assert!(catalog.run_may_continue(&run));
+    assert_eq!(
+        catalog.queue_run(request("r3", &[]), 100, |_| false),
+        Err(paused.clone())
+    );
+    assert_eq!(catalog.start_run("p", "r2", 6), Err(paused));
+    assert_eq!(status(&catalog, "r2"), RunStatus::Cancelled);
+    change(&mut catalog, &ann(), StateChange::Resume).unwrap();
+    assert!(
+        catalog
+            .queue_run(request("r4", &[]), 100, |_| false)
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_stop_cancels_the_waiting_run_and_ends_the_running_one() {
+    let mut catalog = deployed();
+    let run = running(&mut catalog, "r1");
+    catalog
+        .queue_run(request("r2", &[]), 100, |_| false)
+        .unwrap();
+    change(&mut catalog, &ann(), StateChange::Stop).unwrap();
+    assert!(!catalog.run_may_continue(&run));
+    assert_eq!(status(&catalog, "r1"), RunStatus::Running);
+    assert_eq!(catalog.run("p", "r2").unwrap().ended_at, Some(7));
+    assert_eq!(status(&catalog, "r2"), RunStatus::Cancelled);
+    // A pause does not loosen a stop.
+    change(&mut catalog, &ann(), StateChange::Pause).unwrap();
+    assert_eq!(catalog.row("p").unwrap().state, PipelineState::Stopped);
+}
+
+#[test]
+fn after_a_transfer_only_the_new_owner_resumes() {
+    let mut catalog = deployed();
+    let run = running(&mut catalog, "r1");
+    let row = catalog.rows.get_mut("p").unwrap();
+    row.owner = bob();
+    row.awaiting_owner = Some(bob());
+    assert!(!catalog.run_may_continue(&run));
+    assert_eq!(
+        catalog.queue_run(request("r2", &[]), 100, |_| false),
+        Err(LifecycleRefused::AwaitingOwner)
+    );
+    assert_eq!(
+        change(&mut catalog, &ann(), StateChange::Resume),
+        Err(LifecycleRefused::AwaitingOwner)
+    );
+    let foreign = catalog.change_state(
+        "p",
+        &bob(),
+        StateChange::Resume,
+        |_, _| vec![name("c.s.a")],
+        7,
+    );
+    assert_eq!(
+        foreign,
+        Err(LifecycleRefused::ForeignCode(vec![name("c.s.a")]))
+    );
+    assert_eq!(catalog.row("p").unwrap().awaiting_owner, Some(bob()));
+    change(&mut catalog, &bob(), StateChange::Resume).unwrap();
+    assert_eq!(catalog.row("p").unwrap().awaiting_owner, None);
+    catalog
+        .queue_run(request("r2", &[]), 100, |_| false)
+        .unwrap();
+    assert_eq!(catalog.run("p", "r2").unwrap().run_as, bob());
+}
+
+#[test]
+fn a_deploy_keeps_the_version_a_run_reads() {
+    let mut catalog = deployed();
+    running(&mut catalog, "r1");
+    deploy(&mut catalog, 2);
+    assert_eq!(catalog.versions("p").collect::<Vec<_>>(), [1, 2]);
+    catalog.finish_run("p", "r1", end(RunStatus::Succeeded));
+    deploy(&mut catalog, 3);
+    assert_eq!(catalog.versions("p").collect::<Vec<_>>(), [3]);
+}
+
+#[test]
+fn a_member_keeps_the_version_of_its_last_refresh() {
+    let mut catalog = deployed();
+    let def = DefFp {
+        version: 1,
+        plan_fp: Fp128([0; 16]),
+        key_fp: Fp128([0; 16]),
+    };
+    assert!(catalog.refreshed_versions("p").is_empty());
+    catalog.mark_refreshed("p", &name("c.s.a"), 1, def);
+    catalog.mark_refreshed("p", &name("c.s.a"), 2, def);
+    assert_eq!(
+        catalog.refreshed_versions("p"),
+        BTreeMap::from([(name("c.s.a"), 2)])
+    );
+}
+
+#[test]
+fn an_unknown_pipeline_is_not_found() {
+    let mut catalog = PipelineCatalog::default();
+    assert_eq!(
+        catalog.queue_run(request("r1", &[]), 100, |_| false),
+        Err(LifecycleRefused::NotFound)
+    );
+    assert_eq!(
+        catalog.start_run("p", "r1", 5),
+        Err(LifecycleRefused::NotFound)
+    );
+    assert_eq!(
+        change(&mut catalog, &ann(), StateChange::Pause),
+        Err(LifecycleRefused::NotFound)
+    );
+}
