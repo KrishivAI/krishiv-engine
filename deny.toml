@@ -65,8 +65,10 @@ confidence-threshold = 0.9
 # webpki-root-certs (CDLA-Permissive-2.0, Mozilla's root store as data) is
 # reached through reqwest's rustls platform verifier, which object_store's
 # `aws`/`gcp`/`azure` features enable (P2-T084).
+# webpki-roots (the same data) is what mysql_async's rustls connector trusts.
 exceptions = [
     { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
     { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
 ]

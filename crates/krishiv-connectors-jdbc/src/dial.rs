@@ -32,15 +32,39 @@ pub async fn dial(
     port: u16,
     allowed: impl Fn(IpAddr) -> bool,
 ) -> Result<(TcpStream, SocketAddr), DialError> {
+    dial_addresses(resolve(host, port).await?, allowed).await
+}
+
+/// The addresses of `host` that `allowed` passes, for a driver that dials itself. Never empty.
+///
+/// # Errors
+/// [`DialError`], never `Connect`.
+pub async fn lookup(
+    host: &str,
+    port: u16,
+    allowed: impl Fn(IpAddr) -> bool,
+) -> Result<Vec<IpAddr>, DialError> {
+    let addresses: Vec<IpAddr> = resolve(host, port)
+        .await?
+        .map(|address| address.ip().to_canonical())
+        .filter(|address| allowed(*address))
+        .collect();
+    if addresses.is_empty() {
+        return Err(DialError::Refused);
+    }
+    Ok(addresses)
+}
+
+async fn resolve(host: &str, port: u16) -> Result<impl Iterator<Item = SocketAddr>, DialError> {
     // A URL writes an IPv6 address in brackets.
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    let addresses = tokio::net::lookup_host((host, port))
+        .unwrap_or(host)
+        .to_owned();
+    tokio::net::lookup_host((host, port))
         .await
-        .map_err(DialError::Lookup)?;
-    dial_addresses(addresses, allowed).await
+        .map_err(DialError::Lookup)
 }
 
 async fn dial_addresses(

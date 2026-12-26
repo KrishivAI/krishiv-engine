@@ -4,9 +4,19 @@
 
 use std::collections::BTreeMap;
 
+use crate::dialect::{self, Database, Dialect};
 use crate::{java, url};
 
-const DRIVER: &str = "org.postgresql.Driver";
+const DRIVERS: [(&str, Database); 5] = [
+    ("org.postgresql.Driver", Database::PostgreSql),
+    ("com.mysql.cj.jdbc.Driver", Database::MySql),
+    ("com.mysql.jdbc.Driver", Database::MySql),
+    (
+        "com.microsoft.sqlserver.jdbc.SQLServerDriver",
+        Database::SqlServer,
+    ),
+    ("oracle.jdbc.OracleDriver", Database::Oracle),
+];
 
 /// The Spark release whose behaviour the session follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -234,17 +244,26 @@ impl Options {
             }
             (None, Some(query)) => Source::Query(query.to_owned()),
         };
-        match get("driver") {
-            Some(DRIVER) => {}
-            Some(other) => return Err(OptionError::Driver(other.to_owned())),
+        let served = dialect::of(url).map(Dialect::database);
+        match (get("driver"), served) {
+            (Some(name), _) => {
+                let Some((_, database)) = DRIVERS.iter().find(|(class, _)| *class == name) else {
+                    return Err(OptionError::Driver(name.to_owned()));
+                };
+                // The named driver refuses another database's URL.
+                if served.is_some_and(|served| served != *database) {
+                    return Err(url::UrlError::NotAccepted.into());
+                }
+            }
             // Spark asks the registered drivers for one that takes the URL.
-            None => {
+            (None, Some(Database::PostgreSql) | None) => {
                 if let Err(e @ url::UrlError::NotAccepted) =
                     url::resolve(url, &url::Properties::default(), "")
                 {
                     return Err(e.into());
                 }
             }
+            (None, Some(_)) => {}
         }
         let num_partitions = get("numPartitions").map(int).transpose()?;
         let query_timeout = get("queryTimeout").map_or(Ok(0), int)?;

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::options::Release;
-use crate::write::scripted::{Answer, Script, client};
+use crate::write::scripted::{Answer, Script, session};
 
 const PROBE: &str = "SELECT 1 FROM t\nWHERE 1=0";
 const MISSING: Script = &[("SELECT 1 FROM t", Answer::Refuse("42P01"))];
@@ -15,7 +15,7 @@ async fn ready(
     column_type: Option<ColumnType>,
     more: &[(&str, &str)],
 ) -> (Result<Ready, TargetError>, Vec<String>) {
-    let (client, log) = client(script).await;
+    let (mut session, log) = session(script).await;
     let given = [("url", "jdbc:postgresql://h/d"), ("dbtable", "t")];
     let given = given.into_iter().chain(more.iter().copied());
     let options = WriteOptions::parse(given, Release::V4_2).unwrap();
@@ -32,11 +32,11 @@ async fn ready(
         },
         rules: TypeRules {
             release: Release::V4_2,
-            legacy_postgres_datetime: false,
+            legacy: false,
         },
     };
     let dialect = crate::dialect::of("jdbc:postgresql:").unwrap();
-    let result = prepare(&client, dialect, &options, mode, shape).await;
+    let result = prepare(&mut *session, dialect, &options, mode, shape).await;
     let log = log.lock().unwrap().clone();
     (result, log)
 }

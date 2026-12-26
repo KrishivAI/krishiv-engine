@@ -7,6 +7,8 @@
 
 use std::fmt::Write as _;
 
+use krishiv_kernels::datetime_pattern::legacy::rebase_julian_days;
+
 use super::{Clock, DAY, DAY_SECONDS, GAP, SECOND, YEAR_ONE, civil_from_days, skip_gap};
 
 /// A wall time as Java's old calendar shows it, and its offset from UTC in seconds.
@@ -66,6 +68,18 @@ impl Clock<'_> {
     #[must_use]
     pub fn timestamp_ntz_element(&self, wall: i64) -> String {
         self.wall_label(wall).bare()
+    }
+
+    /// A `TIMESTAMP_NTZ` as Spark's dialects other than PostgreSQL's hand it to the driver
+    /// (`toJavaTimestampNoRebase`): the wall time is taken as a moment of UTC, which the driver
+    /// prints in the session's zone by the old calendar. So the text is off by the zone's offset.
+    #[must_use]
+    pub fn timestamp_ntz_shifted(&self, wall: i64) -> String {
+        let offset = self.legacy_offset(wall);
+        let local = wall.saturating_add(i64::from(offset) * SECOND);
+        let day = rebase_julian_days(local.div_euclid(DAY));
+        let wall = day * DAY + local.rem_euclid(DAY);
+        Label { wall, offset }.bare()
     }
 
     /// A `TIMESTAMP_LTZ(p)` with `p` above 6 (nanoseconds since the epoch) as a parameter: Spark sends

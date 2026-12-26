@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `df.write.format("jdbc")`: a `DataFrame` into a table of a `PostgreSQL` server (feature `jdbc`).
+//! `df.write.format("jdbc")`: a `DataFrame` into a table of a `PostgreSQL`, `MySQL` or SQL Server
+//! database (feature `jdbc`).
 //!
 //! The order is what keeps a failed write from costing a table. Options, column types, access and egress
 //! are checked before anything is dialled, and the query is admitted before the table is touched. The table
@@ -16,7 +17,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::future::{Either, select};
 use krishiv_common::config::{ConfigValue, SESSION_TIME_ZONE};
 use krishiv_common::error::{
     FailedJdbcConnection, FailedJdbcUnclassified, KrishivError, KrishivInvalidFormatOptionValue,
@@ -24,14 +24,17 @@ use krishiv_common::error::{
 };
 use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connectors_jdbc::clock::SparkLine;
-use krishiv_connectors_jdbc::dialect::{self, ColumnType, Dialect, TypeRules};
+use krishiv_connectors_jdbc::dialect::{self, ColumnType, Database, Dialect, TypeRules};
+use krishiv_connectors_jdbc::mysql;
 use krishiv_connectors_jdbc::options::Release;
+use krishiv_connectors_jdbc::sqlserver;
 use krishiv_connectors_jdbc::url;
 use krishiv_connectors_jdbc::write::columns::{Field, Names};
 use krishiv_connectors_jdbc::write::connection::{place, root_file, target};
 use krishiv_connectors_jdbc::write::modes::SaveMode as TableMode;
 use krishiv_connectors_jdbc::write::options::WriteOptions;
-use krishiv_connectors_jdbc::write::sink::{Dial, JdbcSink, Job, Server};
+use krishiv_connectors_jdbc::write::postgres::server::Server;
+use krishiv_connectors_jdbc::write::sink::{Dial, JdbcSink, Job};
 use krishiv_connectors_jdbc::write::target::{Ready, Shape, TargetError, prepare};
 use krishiv_connectors_jdbc::write::transaction::Insert;
 use krishiv_exec::physical::TableWriteRequest;
@@ -64,11 +67,14 @@ pub(crate) fn handles(format: &str) -> bool {
     format.eq_ignore_ascii_case(JDBC)
 }
 
+/// What a URL of a database without a driver is refused with.
+const OTHER_URL: &str = "a JDBC URL other than jdbc:postgresql:, jdbc:mysql: and jdbc:sqlserver:";
+
 /// A write whose options were read and checked. Nothing was dialled.
 struct Checked {
     options: WriteOptions,
     dialect: &'static dyn Dialect,
-    server: Server,
+    server: Arc<dyn Dial>,
     place: String,
     given_types: Vec<(String, ColumnType)>,
 }
@@ -207,11 +213,11 @@ impl Session {
                 .ok()
                 .filter(|s| *s > 0)
                 .map(Duration::from_secs);
-            let dial: Arc<dyn Dial> = Arc::new(server);
+            let dial = server;
             let options = Arc::new(options);
             let rules = TypeRules {
                 release: release(self.state.profile),
-                legacy_postgres_datetime: false,
+                legacy: false,
             };
             let types = fields.iter().map(|f| f.column_type.clone()).collect();
             let ready = self
@@ -313,43 +319,87 @@ impl Session {
         let parsed = WriteOptions::parse(given.iter().copied(), release(self.state.profile))
             .map_err(|e| invalid("options", &e.to_string()))?;
         let address = &parsed.common.url;
-        let dialect = dialect::of(address)
-            .ok_or_else(|| unsupported("a JDBC URL that is not jdbc:postgresql:"))?;
+        let dialect = dialect::of(address).ok_or_else(|| unsupported(OTHER_URL))?;
         // Every option is a connection property too, as Spark hands them to the driver.
         let properties: url::Properties = given
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
-        let user = std::env::var("USER").unwrap_or_default();
-        // The URL may hold a password: messages name the option only.
-        let resolved = url::resolve(address, &properties, &user)
-            .map_err(|e| invalid("url", &e.to_string()))?;
-        // It would make the engine read a file of its own machine for the caller.
-        if root_file(&resolved).is_some() {
-            return Err(unsupported("the JDBC connection property sslrootcert"));
-        }
-        let place = place(&resolved).map_err(|e| unsupported(&e.to_string()))?;
-        let target = target(&resolved, Vec::new()).map_err(|e| unsupported(&e.to_string()))?;
         let given_types = match &parsed.create_table_column_types {
             Some(text) => self.given_types(text)?,
             None => Vec::new(),
         };
+        let (server, place) = self.server_of(dialect.database(), address, &properties)?;
+        Ok(Checked {
+            dialect,
+            server,
+            place,
+            given_types,
+            options: parsed,
+        })
+    }
+
+    /// The server `address` names, not dialled yet, and the text its access is granted on. The URL may
+    /// hold a password: messages name the option only.
+    fn server_of(
+        &self,
+        database: Database,
+        address: &str,
+        properties: &url::Properties,
+    ) -> Result<(Arc<dyn Dial>, String), KrishivError> {
         let scope = self
             .state
             .runtime
             .egress_policy()
             .scope(std::iter::empty::<&str>());
-        let host = target.host.clone();
-        Ok(Checked {
-            dialect,
-            server: Server {
-                target: Arc::new(target),
-                allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
-            },
-            place,
-            given_types,
-            options: parsed,
-        })
+        match database {
+            Database::PostgreSql => {
+                let user = std::env::var("USER").unwrap_or_default();
+                let resolved = url::resolve(address, properties, &user)
+                    .map_err(|e| invalid("url", &e.to_string()))?;
+                // It would make the engine read a file of its own machine for the caller.
+                if root_file(&resolved).is_some() {
+                    return Err(unsupported("the JDBC connection property sslrootcert"));
+                }
+                let place = place(&resolved).map_err(|e| unsupported(&e.to_string()))?;
+                let target =
+                    target(&resolved, Vec::new()).map_err(|e| unsupported(&e.to_string()))?;
+                let host = target.host.clone();
+                let server = Server {
+                    target: Arc::new(target),
+                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                };
+                Ok((Arc::new(server), place))
+            }
+            Database::MySql => {
+                let target = mysql::url::resolve(address, properties).map_err(|e| match e {
+                    mysql::url::UrlError::Unsupported(_) | mysql::url::UrlError::Hosts => {
+                        unsupported(&e.to_string())
+                    }
+                    _ => invalid("url", &e.to_string()),
+                })?;
+                let (host, place) = (target.host.clone(), target.place());
+                let server = mysql::server::Server {
+                    target: Arc::new(target),
+                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                };
+                Ok((Arc::new(server), place))
+            }
+            Database::SqlServer => {
+                let target = sqlserver::url::resolve(address, properties).map_err(|e| match e {
+                    sqlserver::url::UrlError::Unsupported(_)
+                    | sqlserver::url::UrlError::Instance => unsupported(&e.to_string()),
+                    _ => invalid("url", &e.to_string()),
+                })?;
+                let (host, place) = (target.host.clone(), target.place());
+                let server = sqlserver::server::Server {
+                    target: Arc::new(target),
+                    allowed: Arc::new(move |ip| scope.permits(Some(&host), ip)),
+                };
+                Ok((Arc::new(server), place))
+            }
+            Database::Oracle => Err(unsupported(OTHER_URL)),
+        }
     }
 
     /// `createTableColumnTypes`: a column list whose `CHAR` and `VARCHAR` lengths reach the server.
@@ -457,33 +507,17 @@ impl Session {
         crate::action::commit_point();
         let table = work.options.table.clone();
         let mut preparing = Task(io.spawn(async move {
-            let client = dialled.client;
-            let ready = {
-                let shape = Shape {
-                    fields: &work.fields,
-                    given_types: &work.given_types,
-                    names: work.names,
-                    rules: work.rules,
-                };
-                let statements = Box::pin(prepare(
-                    &client,
-                    work.dialect,
-                    &work.options,
-                    work.mode,
-                    shape,
-                ));
-                match select(statements, dialled.link).await {
-                    Either::Left((ready, link)) => (ready, Some(link)),
-                    // The connection is gone, so the statement in flight ends with its error.
-                    Either::Right((_, statements)) => (statements.await, None),
-                }
+            let mut session = dialled.session;
+            let shape = Shape {
+                fields: &work.fields,
+                given_types: &work.given_types,
+                names: work.names,
+                rules: work.rules,
             };
-            drop(client);
-            if let Some(link) = ready.1 {
-                // Its result says nothing about the statements, which have ended.
-                let _ = tokio::time::timeout(PATIENCE, link).await;
-            }
-            ready.0
+            let ready = prepare(&mut *session, work.dialect, &work.options, work.mode, shape).await;
+            // How it ends says nothing about the statements, which are over.
+            session.close().await;
+            ready
         }));
         (&mut preparing.0)
             .await

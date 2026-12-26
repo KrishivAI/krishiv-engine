@@ -108,7 +108,7 @@ oidc = ["dep:aws-lc-rs", "dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
 # `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
-jdbc = ["dep:krishiv-connectors-jdbc", "tokio/time"]
+jdbc = ["dep:krishiv-connectors-jdbc", "krishiv-connectors-jdbc/mysql", "krishiv-connectors-jdbc/sqlserver", "tokio/time"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []

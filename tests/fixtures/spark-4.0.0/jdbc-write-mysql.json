@@ -1,0 +1,1167 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_jdbc_write_mysql_goldens.py",
+ "spark": "4.0.0",
+ "server": "8.4.13",
+ "driver": "com.mysql:mysql-connector-j:9.4.0",
+ "zone": "Asia/Kolkata",
+ "types": [
+  {
+   "type": "boolean",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` BIT(1) )"
+   ],
+   "column": {
+    "t": "bit(1)",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "true",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (1)"
+     ],
+     "stored": "1"
+    },
+    {
+     "value": "false",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (0)"
+     ],
+     "stored": "0"
+    }
+   ]
+  },
+  {
+   "type": "tinyint",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` TINYINT )"
+   ],
+   "column": {
+    "t": "tinyint",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "-128Y",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (-128)"
+     ],
+     "stored": "-128"
+    },
+    {
+     "value": "127Y",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (127)"
+     ],
+     "stored": "127"
+    }
+   ]
+  },
+  {
+   "type": "smallint",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` SMALLINT )"
+   ],
+   "column": {
+    "t": "smallint",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "-32768S",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (-32768)"
+     ],
+     "stored": "-32768"
+    }
+   ]
+  },
+  {
+   "type": "int",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` INTEGER )"
+   ],
+   "column": {
+    "t": "int",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "-2147483648",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (-2147483648)"
+     ],
+     "stored": "-2147483648"
+    }
+   ]
+  },
+  {
+   "type": "bigint",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` BIGINT )"
+   ],
+   "column": {
+    "t": "bigint",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "-9223372036854775808L",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (-9223372036854775808)"
+     ],
+     "stored": "-9223372036854775808"
+    }
+   ]
+  },
+  {
+   "type": "float",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` FLOAT )"
+   ],
+   "column": {
+    "t": "float",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "float('1.5')",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (1.5)"
+     ],
+     "stored": "1.5"
+    },
+    {
+     "value": "float('0.1')",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (0.1)"
+     ],
+     "stored": "0.1"
+    },
+    {
+     "value": "float('3.4028235E38')",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Out of range value for column 'c' at row 1"
+     }
+    },
+    {
+     "value": "float('NaN')",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Unknown column 'NaN' in 'field list'"
+     }
+    },
+    {
+     "value": "float('Infinity')",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Unknown column 'Infinity' in 'field list'"
+     }
+    }
+   ]
+  },
+  {
+   "type": "double",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` DOUBLE PRECISION )"
+   ],
+   "column": {
+    "t": "double",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "0.1D",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (0.1)"
+     ],
+     "stored": "0.1"
+    },
+    {
+     "value": "1.7976931348623157E308D",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (1.7976931348623157E+308)"
+     ],
+     "stored": "1.7976931348623157e308"
+    },
+    {
+     "value": "4.9E-324D",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (4.9E-324)"
+     ],
+     "stored": "5e-324"
+    },
+    {
+     "value": "double('NaN')",
+     "error": {
+      "exception": "java.sql.SQLException",
+      "message": "'NaN' is not a valid numeric or approximate numeric value"
+     }
+    },
+    {
+     "value": "double('-Infinity')",
+     "error": {
+      "exception": "java.sql.SQLException",
+      "message": "'-\u221e' is not a valid numeric or approximate numeric value"
+     }
+    }
+   ]
+  },
+  {
+   "type": "decimal(10,2)",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` DECIMAL(10,2) )"
+   ],
+   "column": {
+    "t": "decimal(10,2)",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "-12345678.90",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (-12345678.90)"
+     ],
+     "stored": "-12345678.90"
+    }
+   ]
+  },
+  {
+   "type": "decimal(38,18)",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` DECIMAL(38,18) )"
+   ],
+   "column": {
+    "t": "decimal(38,18)",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "12345678901234567890.123456789012345678",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (12345678901234567890.123456789012345678)"
+     ],
+     "stored": "12345678901234567890.123456789012345678"
+    }
+   ]
+  },
+  {
+   "type": "string",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` LONGTEXT )"
+   ],
+   "column": {
+    "t": "longtext",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "''",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('')"
+     ],
+     "stored": ""
+    },
+    {
+     "value": "'a\\'\\\\ \\u00e9 \\U0001F600'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('a''\\\\ \u00e9 \ud83d\ude00')"
+     ],
+     "stored": "61275C20C3A920F09F9880"
+    },
+    {
+     "value": "'line\\nend\\0'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('line\\nend\\0')"
+     ],
+     "stored": "6C696E650A656E6400"
+    }
+   ]
+  },
+  {
+   "type": "char(3)",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` LONGTEXT )"
+   ],
+   "column": {
+    "t": "longtext",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "'ab'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('ab')"
+     ],
+     "stored": "ab"
+    }
+   ]
+  },
+  {
+   "type": "varchar(9)",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` LONGTEXT )"
+   ],
+   "column": {
+    "t": "longtext",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "'abc'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('abc')"
+     ],
+     "stored": "abc"
+    }
+   ]
+  },
+  {
+   "type": "binary",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` BLOB )"
+   ],
+   "column": {
+    "t": "blob",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "X''",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (x'')"
+     ],
+     "stored": ""
+    },
+    {
+     "value": "X'00FF275C'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (x'00ff275c')"
+     ],
+     "stored": "00FF275C"
+    }
+   ]
+  },
+  {
+   "type": "date",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` DATE )"
+   ],
+   "column": {
+    "t": "date",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "date'2024-02-29'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('2024-02-29')"
+     ],
+     "stored": "2024-02-29"
+    },
+    {
+     "value": "date'1582-10-04'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('1582-10-04')"
+     ],
+     "stored": "1582-10-04"
+    },
+    {
+     "value": "date'0001-01-01'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('0001-01-01')"
+     ],
+     "stored": "0001-01-01"
+    },
+    {
+     "value": "date'-0005-03-01'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('0006-03-01')"
+     ],
+     "stored": "0006-03-01"
+    },
+    {
+     "value": "date'9999-12-31'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('9999-12-31')"
+     ],
+     "stored": "9999-12-31"
+    }
+   ]
+  },
+  {
+   "type": "timestamp",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` TIMESTAMP )"
+   ],
+   "column": {
+    "t": "timestamp",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp'2024-02-29 12:34:56.789012'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('2024-02-29 12:34:56.789012')"
+     ],
+     "stored": "2024-02-29 12:34:57"
+    },
+    {
+     "value": "timestamp'2024-02-29 12:34:56.4'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('2024-02-29 12:34:56.4')"
+     ],
+     "stored": "2024-02-29 12:34:56"
+    },
+    {
+     "value": "timestamp'1970-01-01 00:00:00'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '1970-01-01 00:00:00' for column 'c' at row 1"
+     }
+    },
+    {
+     "value": "timestamp'1900-01-01 00:00:00'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '1900-01-01 00:00:00' for column 'c' at row 1"
+     }
+    },
+    {
+     "value": "timestamp'2038-01-20 00:00:00'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '2038-01-20 00:00:00' for column 'c' at row 1"
+     }
+    }
+   ]
+  },
+  {
+   "type": "timestamp_ntz",
+   "legacy": false,
+   "create": [
+    "CREATE TABLE one (`c` DATETIME )"
+   ],
+   "column": {
+    "t": "datetime",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('2024-02-29 18:04:56.789012')"
+     ],
+     "stored": "2024-02-29 18:04:57"
+    },
+    {
+     "value": "timestamp_ntz'1582-10-10 01:02:03'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('1582-09-30 06:32:03')"
+     ],
+     "stored": "1582-09-30 06:32:03"
+    },
+    {
+     "value": "timestamp_ntz'0001-01-01 00:00:00'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('0001-01-03 05:30:00')"
+     ],
+     "stored": "0001-01-03 05:30:00"
+    },
+    {
+     "value": "timestamp_ntz'9999-12-31 23:59:59'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '10000-01-01 05:29:59' for column 'c' at row 1"
+     }
+    }
+   ]
+  },
+  {
+   "type": "timestamp_ntz(7)",
+   "legacy": false,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "timestamp_ntz(9)",
+   "legacy": false,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "timestamp_ltz(9)",
+   "legacy": false,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "time(0)",
+   "legacy": false,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "time(6)",
+   "legacy": false,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "time(9)",
+   "legacy": false,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "array<int>",
+   "legacy": false,
+   "error": {
+    "class": "_LEGACY_ERROR_TEMP_2082",
+    "sqlstate": null
+   }
+  },
+  {
+   "type": "map<string,int>",
+   "legacy": false,
+   "error": {
+    "class": "_LEGACY_ERROR_TEMP_2082",
+    "sqlstate": null
+   }
+  },
+  {
+   "type": "struct<a:int>",
+   "legacy": false,
+   "error": {
+    "class": "_LEGACY_ERROR_TEMP_2082",
+    "sqlstate": null
+   }
+  },
+  {
+   "type": "interval year to month",
+   "legacy": false,
+   "error": {
+    "class": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "interval day to second",
+   "legacy": false,
+   "error": {
+    "class": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "variant",
+   "legacy": false,
+   "error": {
+    "class": "UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "void",
+   "legacy": false,
+   "error": {
+    "class": "_LEGACY_ERROR_TEMP_2082",
+    "sqlstate": null
+   }
+  },
+  {
+   "type": "timestamp",
+   "legacy": true,
+   "create": [
+    "CREATE TABLE one (`c` TIMESTAMP )"
+   ],
+   "column": {
+    "t": "timestamp",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp'2024-02-29 12:34:56.789012'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('2024-02-29 12:34:56.789012')"
+     ],
+     "stored": "2024-02-29 12:34:57"
+    },
+    {
+     "value": "timestamp'2024-02-29 12:34:56.4'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('2024-02-29 12:34:56.4')"
+     ],
+     "stored": "2024-02-29 12:34:56"
+    },
+    {
+     "value": "timestamp'1970-01-01 00:00:00'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '1970-01-01 00:00:00' for column 'c' at row 1"
+     }
+    },
+    {
+     "value": "timestamp'1900-01-01 00:00:00'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '1900-01-01 00:00:00' for column 'c' at row 1"
+     }
+    },
+    {
+     "value": "timestamp'2038-01-20 00:00:00'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '2038-01-20 00:00:00' for column 'c' at row 1"
+     }
+    }
+   ]
+  },
+  {
+   "type": "timestamp_ntz",
+   "legacy": true,
+   "create": [
+    "CREATE TABLE one (`c` TIMESTAMP )"
+   ],
+   "column": {
+    "t": "timestamp",
+    "n": "YES"
+   },
+   "values": [
+    {
+     "value": "null",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES (null)"
+     ],
+     "stored": null
+    },
+    {
+     "value": "timestamp_ntz'2024-02-29 12:34:56.789012'",
+     "insert": [
+      "INSERT INTO one (`c`) VALUES ('2024-02-29 18:04:56.789012')"
+     ],
+     "stored": "2024-02-29 18:04:57"
+    },
+    {
+     "value": "timestamp_ntz'1582-10-10 01:02:03'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '1582-09-30 06:32:03' for column 'c' at row 1"
+     }
+    },
+    {
+     "value": "timestamp_ntz'0001-01-01 00:00:00'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '0001-01-03 05:30:00' for column 'c' at row 1"
+     }
+    },
+    {
+     "value": "timestamp_ntz'9999-12-31 23:59:59'",
+     "error": {
+      "exception": "java.sql.BatchUpdateException",
+      "message": "Data truncation: Incorrect datetime value: '10000-01-01 05:29:59' for column 'c' at row 1"
+     }
+    }
+   ]
+  },
+  {
+   "type": "timestamp_ntz(7)",
+   "legacy": true,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "timestamp_ntz(9)",
+   "legacy": true,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  },
+  {
+   "type": "timestamp_ltz(9)",
+   "legacy": true,
+   "analysis": {
+    "class": "UNSUPPORTED_DATATYPE",
+    "sqlstate": "0A000"
+   }
+  }
+ ],
+ "modes": [
+  {
+   "name": "no table",
+   "mode": "error",
+   "options": {
+    "tableComment": "it's"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL)' at line 1"
+   }
+  },
+  {
+   "name": "a table that is there",
+   "mode": "error",
+   "options": {},
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL)' at line 1"
+   }
+  },
+  {
+   "name": "a table that is there",
+   "mode": "ignore",
+   "options": {},
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL)' at line 1"
+   }
+  },
+  {
+   "name": "append",
+   "mode": "append",
+   "options": {},
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL)' at line 1"
+   }
+  },
+  {
+   "name": "batches of two",
+   "mode": "append",
+   "options": {
+    "batchsize": "2"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL)' at line 1"
+   }
+  },
+  {
+   "name": "overwrite",
+   "mode": "overwrite",
+   "options": {},
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL)' at line 1"
+   }
+  },
+  {
+   "name": "truncate",
+   "mode": "overwrite",
+   "options": {
+    "truncate": "true"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL)' at line 1"
+   }
+  },
+  {
+   "name": "cascade",
+   "mode": "overwrite",
+   "options": {
+    "truncate": "true",
+    "cascadeTruncate": "true"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL)' at line 1"
+   }
+  },
+  {
+   "name": "column types",
+   "mode": "overwrite",
+   "options": {
+    "createTableColumnTypes": "id INT",
+    "createTableOptions": "ENGINE=InnoDB"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL) ENGINE=InnoDB' at line 1"
+   }
+  },
+  {
+   "name": "a column the table lacks",
+   "mode": "append",
+   "options": {},
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "exception": "java.sql.SQLSyntaxErrorException",
+    "message": "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'b` LONGTEXT NOT NULL)' at line 1"
+   }
+  },
+  {
+   "name": "a plain column the table lacks",
+   "mode": "append",
+   "options": {},
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "CREATE TABLE steps (`other` BIGINT NOT NULL)",
+    "SET autocommit=1",
+    "SET autocommit=0",
+    "SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+    "SELECT @@session.transaction_read_only",
+    "INSERT INTO steps (`other`) VALUES (0)",
+    "COMMIT",
+    "ROLLBACK",
+    "SET autocommit=1",
+    "SELECT * FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ]
+  },
+  {
+   "name": "a column in another case",
+   "mode": "append",
+   "options": {},
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SELECT * FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "class": "INVALID_ATTRIBUTE_NAME_SYNTAX",
+    "sqlstate": "42601"
+   }
+  },
+  {
+   "name": "no rows",
+   "mode": "append",
+   "options": {},
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SELECT * FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "class": "INVALID_ATTRIBUTE_NAME_SYNTAX",
+    "sqlstate": "42601"
+   }
+  },
+  {
+   "name": "isolation NONE",
+   "mode": "append",
+   "options": {
+    "isolationLevel": "NONE"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SELECT * FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "class": "INVALID_ATTRIBUTE_NAME_SYNTAX",
+    "sqlstate": "42601"
+   }
+  },
+  {
+   "name": "isolation READ_UNCOMMITTED",
+   "mode": "append",
+   "options": {
+    "isolationLevel": "READ_UNCOMMITTED"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SELECT * FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "class": "INVALID_ATTRIBUTE_NAME_SYNTAX",
+    "sqlstate": "42601"
+   }
+  },
+  {
+   "name": "isolation READ_COMMITTED",
+   "mode": "append",
+   "options": {
+    "isolationLevel": "READ_COMMITTED"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SELECT * FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "class": "INVALID_ATTRIBUTE_NAME_SYNTAX",
+    "sqlstate": "42601"
+   }
+  },
+  {
+   "name": "isolation REPEATABLE_READ",
+   "mode": "append",
+   "options": {
+    "isolationLevel": "REPEATABLE_READ"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SELECT * FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "class": "INVALID_ATTRIBUTE_NAME_SYNTAX",
+    "sqlstate": "42601"
+   }
+  },
+  {
+   "name": "isolation SERIALIZABLE",
+   "mode": "append",
+   "options": {
+    "isolationLevel": "SERIALIZABLE"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SELECT * FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "class": "INVALID_ATTRIBUTE_NAME_SYNTAX",
+    "sqlstate": "42601"
+   }
+  },
+  {
+   "name": "session init",
+   "mode": "append",
+   "options": {
+    "sessionInitStatement": "SET @a = 1",
+    "queryTimeout": "7"
+   },
+   "statements": [
+    "SET autocommit=1",
+    "SELECT 1 FROM steps WHERE 1=0",
+    "SELECT * FROM steps WHERE 1=0",
+    "SET autocommit=1",
+    "SET autocommit=1"
+   ],
+   "error": {
+    "class": "INVALID_ATTRIBUTE_NAME_SYNTAX",
+    "sqlstate": "42601"
+   }
+  }
+ ]
+}

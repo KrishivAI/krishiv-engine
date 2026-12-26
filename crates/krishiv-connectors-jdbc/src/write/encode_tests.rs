@@ -9,6 +9,10 @@ use arrow_array::{
     StringViewArray, Time64NanosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
 };
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
+use tokio_postgres::types::private::BytesMut;
+use tokio_postgres::types::{Format, IsNull, ToSql, Type};
+
+use crate::write::postgres::wire::declared;
 
 fn berlin() -> ZoneRef {
     resolve_zone("Europe/Berlin").unwrap()
@@ -26,6 +30,7 @@ fn encoded<'a>(
         row,
         3,
         &Clock::new(&zone, SparkLine::V4),
+        DateText::WithOffset,
     )
 }
 
@@ -122,8 +127,14 @@ fn unwritable_types_fail_only_for_values() {
     let zone = berlin();
     let clock = Clock::new(&zone, SparkLine::V4);
     let unsupported = EncodeError::Unsupported { position: 3 };
-    assert_eq!(parameter(&array, None, 0, 3, &clock), Err(unsupported));
-    assert_eq!(parameter(&array, None, 1, 3, &clock), Ok(Parameter::Null));
+    assert_eq!(
+        parameter(&array, None, 0, 3, &clock, DateText::WithOffset),
+        Err(unsupported)
+    );
+    assert_eq!(
+        parameter(&array, None, 1, 3, &clock, DateText::WithOffset),
+        Ok(Parameter::Null)
+    );
     assert_eq!(
         encoded(&array, &ColumnType::Int, 0),
         Err(EncodeError::Mismatch { position: 3 })

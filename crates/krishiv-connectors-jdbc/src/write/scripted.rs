@@ -4,8 +4,10 @@
 use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-use tokio_postgres::tls::NoTlsStream;
-use tokio_postgres::{Client, Config, Connection, NoTls};
+use tokio_postgres::{Config, NoTls};
+
+use super::postgres::PgSession;
+use super::session::Session;
 
 /// What a scripted server does with a statement that contains the text.
 #[derive(Clone, Copy)]
@@ -110,7 +112,7 @@ async fn serve(mut stream: DuplexStream, script: Script, log: Log) {
             _ => return,
         };
         let Some(run) = run else { continue };
-        let answer = script.iter().find(|(part, _)| run.contains(part));
+        let answer = script.iter().find(|(part, _)| run.starts_with(part));
         log.lock().unwrap().push(run);
         match answer {
             None | Some((_, Answer::Columns(_))) => reply(&mut out, b'C', b"DONE 1\0"),
@@ -127,10 +129,8 @@ async fn serve(mut stream: DuplexStream, script: Script, log: Log) {
     }
 }
 
-/// The two halves of a session with a server that follows `script`, and what the server ran.
-pub(crate) async fn session(
-    script: Script,
-) -> (Client, Connection<DuplexStream, NoTlsStream>, Log) {
+/// A session with a server that follows `script`, and what the server ran.
+pub(crate) async fn session(script: Script) -> (Box<dyn Session>, Log) {
     let (ours, theirs) = tokio::io::duplex(1 << 16);
     let log = Log::default();
     tokio::spawn(serve(theirs, script, Arc::clone(&log)));
@@ -140,12 +140,5 @@ pub(crate) async fn session(
         .connect_raw(ours, NoTls)
         .await
         .unwrap();
-    (client, connection, log)
-}
-
-/// As [`session`], with a task that drives the connection.
-pub(crate) async fn client(script: Script) -> (Client, Log) {
-    let (client, connection, log) = session(script).await;
-    tokio::spawn(connection);
-    (client, log)
+    (Box::new(PgSession::new(client, connection)), log)
 }

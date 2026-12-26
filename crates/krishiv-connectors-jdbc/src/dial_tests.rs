@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use tokio::net::TcpListener;
 
-use super::{DialError, dial, dial_addresses};
+use super::{DialError, dial, dial_addresses, lookup};
 
 async fn listener() -> (TcpListener, SocketAddr) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -51,4 +51,16 @@ async fn the_next_address_is_tried_when_one_does_not_answer() {
     drop(server);
     let none = dial_addresses([shut].into_iter(), |_| true).await;
     assert!(matches!(none, Err(DialError::Connect(_))));
+}
+
+#[tokio::test]
+async fn a_lookup_gives_only_the_allowed_addresses() {
+    let local = IpAddr::from(Ipv4Addr::LOCALHOST);
+    let found = lookup("127.0.0.1", 1, |ip| ip == local).await.unwrap();
+    assert_eq!(found, [local]);
+    // A mapped address is judged, and dialled, as the IPv4 address it is.
+    let found = lookup("[::ffff:127.0.0.1]", 1, |ip| ip == local).await;
+    assert_eq!(found.unwrap(), [local]);
+    let refused = lookup("127.0.0.1", 1, |_| false).await;
+    assert!(matches!(refused, Err(DialError::Refused)));
 }

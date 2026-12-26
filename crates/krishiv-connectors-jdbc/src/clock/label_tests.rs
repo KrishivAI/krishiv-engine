@@ -115,3 +115,21 @@ fn offsets_show_only_the_parts_they_have() {
     assert_eq!(shown(3_208), "+00:53:28");
     assert_eq!(shown(-3_601), "-01:00:01");
 }
+
+/// Recorded from Spark 4.1 to 4.3 and MySQL Connector/J 9.4.0 with both zones Asia/Kolkata.
+#[test]
+fn a_shifted_wall_time_is_a_moment_of_utc() {
+    let kolkata = zone("Asia/Kolkata");
+    let clock = Clock::new(&kolkata, SparkLine::V4);
+    let precise = wall(2024, 2, 29, 12, 34) + 56 * SECOND + 789_012;
+    let old = wall(1582, 10, 10, 1, 2) + 3 * SECOND;
+    let last = wall(9999, 12, 31, 23, 59) + 59 * SECOND;
+    for (given, sent) in [
+        (precise, "2024-02-29 18:04:56.789012"),
+        (old, "1582-09-30 06:32:03.0"),
+        (wall(1, 1, 1, 0, 0), "0001-01-03 05:30:00.0"),
+        (last, "10000-01-01 05:29:59.0"),
+    ] {
+        assert_eq!(clock.timestamp_ntz_shifted(given), sent);
+    }
+}

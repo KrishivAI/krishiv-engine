@@ -8,7 +8,7 @@ use krishiv_kernels::datetime::resolve_zone;
 
 use super::*;
 use crate::clock::SparkLine;
-use crate::write::scripted::{Answer, Script, client};
+use crate::write::scripted::{Answer, Script, session};
 
 fn settings(isolation: Isolation) -> Settings<'static> {
     Settings {
@@ -24,7 +24,7 @@ async fn write(
     settings: Settings<'_>,
     values: &[i32],
 ) -> (Result<u64, TransactionError>, Vec<String>) {
-    let (client, log) = client(script).await;
+    let (session, log) = session(script).await;
     let types = vec![Some(ColumnType::Int)];
     let insert = Insert {
         dialect: crate::dialect::of("jdbc:postgresql:").unwrap(),
@@ -37,7 +37,7 @@ async fn write(
     let clock = Clock::new(&zone, SparkLine::V4);
     let array: ArrayRef = Arc::new(Int32Array::from(values.to_vec()));
     let result = async {
-        let mut open = Transaction::begin(client, Arc::new(insert), settings).await?;
+        let mut open = Transaction::begin(session, Arc::new(insert), settings).await?;
         match open.send(&[array], values.len(), &clock).await {
             Ok(()) => open.commit().await,
             Err(error) => {
@@ -112,7 +112,7 @@ async fn a_commit_is_sent_once_and_its_answer_is_judged() {
 
 #[tokio::test]
 async fn a_transaction_with_a_failed_insert_is_never_committed() {
-    let (client, log) = client(&[]).await;
+    let (session, log) = session(&[]).await;
     let types = vec![Some(ColumnType::Int)];
     let insert = Insert {
         dialect: crate::dialect::of("jdbc:postgresql:").unwrap(),
@@ -123,9 +123,13 @@ async fn a_transaction_with_a_failed_insert_is_never_committed() {
     };
     let zone = resolve_zone("UTC").unwrap();
     let clock = Clock::new(&zone, SparkLine::V4);
-    let mut open = Transaction::begin(client, Arc::new(insert), settings(Isolation::ReadCommitted))
-        .await
-        .unwrap();
+    let mut open = Transaction::begin(
+        session,
+        Arc::new(insert),
+        settings(Isolation::ReadCommitted),
+    )
+    .await
+    .unwrap();
     let wrong: ArrayRef = Arc::new(StringArray::from(vec!["x"]));
     let error = open.send(&[wrong], 1, &clock).await.unwrap_err();
     assert!(matches!(error, TransactionError::Encode(_)));
@@ -142,11 +146,11 @@ async fn a_transaction_with_a_failed_insert_is_never_committed() {
 
 #[tokio::test]
 async fn an_unknown_zone_matters_only_to_arrays_of_timestamps() {
-    let script: Script = &[("set_config", Answer::Refuse("22023"))];
+    let script: Script = &[("SELECT set_config", Answer::Refuse("22023"))];
     let (result, _) = write(script, settings(Isolation::ReadCommitted), &[1]).await;
     assert_eq!(result.unwrap(), 1);
 
-    let (client, _) = client(script).await;
+    let (session, _) = session(script).await;
     let types = vec![Some(ColumnType::Array(Box::new(ColumnType::Timestamp)))];
     let insert = Insert {
         dialect: crate::dialect::of("jdbc:postgresql:").unwrap(),
@@ -155,23 +159,11 @@ async fn an_unknown_zone_matters_only_to_arrays_of_timestamps() {
         types,
         batch_size: 2,
     };
-    let result =
-        Transaction::begin(client, Arc::new(insert), settings(Isolation::ReadCommitted)).await;
+    let result = Transaction::begin(
+        session,
+        Arc::new(insert),
+        settings(Isolation::ReadCommitted),
+    )
+    .await;
     assert!(matches!(result, Err(TransactionError::Server(_))));
-}
-
-#[test]
-fn offsets_are_spelled_out_for_the_server() {
-    for (zone, expected) in [
-        ("Europe/Berlin", "Europe/Berlin"),
-        ("Etc/GMT+5", "Etc/GMT+5"),
-        ("UTC", "UTC"),
-        ("Z", "UTC"),
-        ("+05:30", "<+05:30:00>-05:30:00"),
-        ("GMT-3", "<-03:00:00>+03:00:00"),
-        ("UTC+0530", "<+05:30:00>-05:30:00"),
-        ("+x", "+x"),
-    ] {
-        assert_eq!(server_zone(zone), expected, "{zone}");
-    }
 }

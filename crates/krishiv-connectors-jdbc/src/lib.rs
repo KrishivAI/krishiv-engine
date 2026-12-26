@@ -19,12 +19,16 @@ pub mod dial;
 pub mod dialect;
 mod java;
 pub mod limits;
+#[cfg(feature = "mysql")]
+pub mod mysql;
 pub mod options;
 pub mod partition;
 #[cfg(feature = "postgres")]
 pub mod read;
 pub mod signin;
 pub mod sql;
+#[cfg(feature = "sqlserver")]
+pub mod sqlserver;
 pub mod tls;
 pub mod types;
 pub mod url;

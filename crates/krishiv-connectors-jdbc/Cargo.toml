@@ -10,20 +10,28 @@ publish = false
 
 [features]
 default = ["postgres"]
-# The Postgres driver and the connection made with it.
-postgres = [
-    "dep:aws-lc-rs",
+# What every driver's write needs of the engine; a driver's feature turns it on.
+driver = [
     "dep:futures",
     "dep:krishiv-common",
     "dep:krishiv-exec",
     "dep:krishiv-memory",
     "dep:krishiv-types",
-    "dep:tokio-postgres",
     "dep:tracing",
     "tokio/macros",
     "tokio/rt",
     "tokio/sync",
     "tokio/time",
+]
+# The MySQL driver and the connection made with it.
+mysql = ["driver", "dep:mysql_async"]
+# The SQL Server driver and the connection made with it.
+sqlserver = ["driver", "dep:tiberius", "dep:tokio-util"]
+# The Postgres driver and the connection made with it.
+postgres = [
+    "driver",
+    "dep:aws-lc-rs",
+    "dep:tokio-postgres",
 ]
 
 [lints]
@@ -40,14 +48,21 @@ krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0", optional = true }
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0", optional = true }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0", optional = true }
+mysql_async = { workspace = true, optional = true }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 thiserror.workspace = true
+tiberius = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util", "net"] }
 tokio-postgres = { workspace = true, optional = true }
 tokio-rustls.workspace = true
+tokio-util = { workspace = true, features = ["compat"], optional = true }
 tracing = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
 rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
+
+[[test]]
+name = "mysql_live"
+required-features = ["mysql"]

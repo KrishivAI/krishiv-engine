@@ -23,13 +23,13 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | `http://`, `https://` | limited | no | batch | yes | yes | yes | [Object stores](object-stores.md#http-and-https) |
 | Connector SDK (Rust, experimental) | yes | yes | batch | no (from 0.4, registered from Rust) | n/a | n/a | [Connector SDK](sdk.md) |
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
-| JDBC (PostgreSQL) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
+| JDBC (PostgreSQL, MySQL, SQL Server) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
 | Kafka | no | no | n/a | no | no | no | [Kafka](kafka.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 
 ## Not available in 0.3
 
-- **JDBC.** No artifact has it: `format("jdbc")` and `USING jdbc` fail. A source build can [write to PostgreSQL](jdbc.md). Use a
+- **JDBC.** No artifact has it: `format("jdbc")` and `USING jdbc` fail. A source build can [write to PostgreSQL, MySQL and SQL Server](jdbc.md). Use a
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
 - **Kafka and CDC.** The crates exist and hold no code yet; see [Kafka](kafka.md) and [CDC](cdc.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Makes the target table ready, over one session, before the first row is sent.
 
-use tokio_postgres::Client;
-
-use crate::connect::server_message;
-use crate::dialect::{ColumnType, Dialect, TypeRules};
+use crate::dialect::{ColumnType, Dialect, Failure, TypeRules};
 use crate::sql::Statement;
 use crate::write::columns::{ColumnError, Field, Names, create_list, insert_names};
 use crate::write::modes::{AlreadyExists, Plan, SaveMode, plan};
 use crate::write::options::WriteOptions;
-use crate::write::transaction::set;
+use crate::write::session::{ServerError, Session};
 
 /// Why the table is not ready.
 #[derive(Debug, thiserror::Error)]
@@ -21,8 +18,8 @@ pub enum TargetError {
     #[error(transparent)]
     Columns(#[from] ColumnError),
     /// The server or the driver refused.
-    #[error("{}", server_message(.0))]
-    Server(#[source] tokio_postgres::Error),
+    #[error("{0}")]
+    Server(#[source] ServerError),
 }
 
 /// What is written, apart from the rows.
@@ -47,25 +44,26 @@ pub struct Ready {
     pub comment_failed: Option<String>,
 }
 
-async fn run(client: &Client, text: &str) -> Result<(), TargetError> {
-    // `execute` prepares the text, so the server takes one statement only.
-    client
-        .execute(text, &[])
-        .await
-        .map(|_| ())
-        .map_err(TargetError::Server)
+async fn run(session: &mut dyn Session, text: &str) -> Result<(), TargetError> {
+    session.run(text).await.map_err(TargetError::Server)
 }
 
 /// Whether the table exists. Spark 4.0 takes any error for a missing table; as from 4.1 on, only the
 /// errors that say so count here.
-async fn exists(client: &Client, dialect: &dyn Dialect, table: &str) -> Result<bool, TargetError> {
+async fn exists(
+    session: &mut dyn Session,
+    dialect: &dyn Dialect,
+    table: &str,
+) -> Result<bool, TargetError> {
     // Run and not only prepared, because the server checks the right to read when it runs.
-    match client.query(&dialect.exists_text(table), &[]).await {
-        Ok(_) => Ok(true),
+    match session.run(&dialect.exists_text(table)).await {
+        Ok(()) => Ok(true),
         Err(error)
-            if error
-                .code()
-                .is_some_and(|state| dialect.is_not_found(state.code())) =>
+            if dialect.is_not_found(Failure {
+                state: error.state(),
+                number: error.number(),
+                message: &error.to_string(),
+            }) =>
         {
             Ok(false)
         }
@@ -75,32 +73,26 @@ async fn exists(client: &Client, dialect: &dyn Dialect, table: &str) -> Result<b
 
 /// The table's column names; nothing when the server refuses to give them, as in Spark.
 async fn table_columns(
-    client: &Client,
+    session: &mut dyn Session,
     options: &WriteOptions,
 ) -> Result<Option<Vec<String>>, TargetError> {
     let text = Statement::schema(&options.common);
-    match client.prepare(text.inner()).await {
-        Ok(statement) => Ok(Some(
-            statement
-                .columns()
-                .iter()
-                .map(|column| column.name().to_owned())
-                .collect(),
-        )),
-        Err(error) if error.as_db_error().is_some() => Ok(None),
+    match session.columns(text.inner()).await {
+        Ok(columns) => Ok(Some(columns)),
+        Err(error) if error.state().is_some() => Ok(None),
         Err(error) => Err(TargetError::Server(error)),
     }
 }
 
 /// Does what `mode` asks to the table and gives the columns to insert into. Each statement stands on
 /// its own, as in Spark, so a failed write can leave the table empty or gone. The caller has checked
-/// the right to change it, and polls the session's connection.
+/// the right to change it.
 ///
 /// # Errors
 /// [`TargetError`]. The types of a new table are checked before the old one is dropped; Spark drops
 /// first.
 pub async fn prepare(
-    client: &Client,
+    session: &mut dyn Session,
     dialect: &dyn Dialect,
     options: &WriteOptions,
     mode: SaveMode,
@@ -110,11 +102,12 @@ pub async fn prepare(
     let seconds = options.common.query_timeout;
     if seconds > 0 {
         // It also bounds the wait for a lock on the table.
-        set(client, "statement_timeout", &format!("{seconds}s"))
+        session
+            .limit(seconds.unsigned_abs().into())
             .await
             .map_err(TargetError::Server)?;
     }
-    let there = exists(client, dialect, table).await?;
+    let there = exists(session, dialect, table).await?;
     let plan = plan(mode, there, options.truncate, dialect.truncate_cascades())?;
     let mut comment_failed = None;
     let columns = match plan {
@@ -122,12 +115,12 @@ pub async fn prepare(
         Plan::Insert | Plan::Truncate => {
             if plan == Plan::Truncate {
                 run(
-                    client,
+                    session,
                     &dialect.truncate_text(table, options.cascade_truncate),
                 )
                 .await?;
             }
-            let columns = table_columns(client, options).await?;
+            let columns = table_columns(session, options).await?;
             Some(insert_names(shape.fields, columns.as_deref(), shape.names)?)
         }
         Plan::Create | Plan::Recreate => {
@@ -139,13 +132,15 @@ pub async fn prepare(
                 shape.rules,
             )?;
             if plan == Plan::Recreate {
-                run(client, &dialect.drop_text(table)).await?;
+                run(session, &dialect.drop_text(table)).await?;
             }
             let create = dialect.create_text(table, &list, &options.create_table_options);
-            run(client, &create).await?;
+            run(session, &create).await?;
             if !options.table_comment.is_empty() {
-                let comment = dialect.comment_text(table, &options.table_comment);
-                comment_failed = run(client, &comment).await.err().map(|e| e.to_string());
+                comment_failed = match dialect.comment_text(table, &options.table_comment) {
+                    Some(comment) => run(session, &comment).await.err().map(|e| e.to_string()),
+                    None => Some("Spark sets no table comment in this database".to_owned()),
+                };
             }
             Some(insert_names(shape.fields, None, shape.names)?)
         }
@@ -157,5 +152,6 @@ pub async fn prepare(
 }
 
 #[cfg(test)]
+#[cfg(feature = "postgres")]
 #[path = "target_tests.rs"]
 mod tests;
