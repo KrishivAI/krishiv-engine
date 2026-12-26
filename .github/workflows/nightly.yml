@@ -783,6 +783,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # pyarrow<27: 27.0.0 rejects the positional schema that `test_nullability_narrow` passes to `from_arrays`.
           - { version: "4.3.0", sha: "98bc0212c947", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "53.71", pyspark: "pyspark[connect]" }
           - { version: "4.2.1", sha: "617618396087", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "53.72", pyspark: "pyspark[connect]" }
           - { version: "4.1.4", sha: "45b9b176e6e2", python: "3.12", deps: "pandas<3 numpy pyarrow<27", min_rate: "51.78", pyspark: "pyspark[connect]" }
