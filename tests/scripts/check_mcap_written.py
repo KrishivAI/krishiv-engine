@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check that the MCAP files krishiv writes open in the MCAP library and Rerun.
+"""Check that the MCAP files krishiv writes open in the MCAP library, CLI and Rerun.
 
-Write the files, then check them (from the repository root):
+The nightly `mcap-interop` job runs this. By hand, with the `mcap` CLI on PATH,
+write the files, then check them (from the repository root):
 
     KRISHIV_MCAP_DUMP=$D cargo test -p krishiv-io --lib \\
         dump_written_files_for_readers -- --ignored
@@ -55,19 +56,19 @@ def check_typed(path: Path) -> None:
     check(list(second.ints) == [0, 2] and dict(second.tags) == {}, f"{path.name}: {second}")
 
 
-def rerun(*args: str) -> str:
-    done = subprocess.run(["rerun", *args], capture_output=True, text=True, check=False)
-    check(done.returncode == 0, f"rerun {' '.join(args)}: {done.stderr}")
+def run(*args: str) -> str:
+    done = subprocess.run(args, capture_output=True, text=True, check=False)
+    check(done.returncode == 0, f"{' '.join(args)}: {done.stdout}{done.stderr}")
     return done.stdout
 
 
 def check_rerun(path: Path) -> None:
     rrd = path.with_suffix(".rrd")
-    rerun("mcap", "convert", str(path), "-o", str(rrd))
-    rerun("rrd", "verify", str(rrd))
+    run("rerun", "mcap", "convert", str(path), "-o", str(rrd))
+    run("rerun", "rrd", "verify", str(rrd))
     if path.stem == "typed":
         # Rerun decoded the Protobuf payloads with the descriptor in the file.
-        check("krishiv.Message:message" in rerun("rrd", "print", str(rrd)), "typed: not decoded")
+        check("krishiv.Message:message" in run("rerun", "rrd", "print", str(rrd)), "typed: not decoded")
 
 
 def main() -> None:
@@ -75,6 +76,7 @@ def main() -> None:
     for name in ("envelope-zstd", "envelope-none", "typed"):
         path = directory / f"{name}.mcap"
         (check_typed if name == "typed" else check_envelope)(path)
+        run("mcap", "doctor", str(path))
         check_rerun(path)
         print(f"ok: {path.name}")
 

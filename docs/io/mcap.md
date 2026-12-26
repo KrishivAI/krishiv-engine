@@ -134,7 +134,8 @@ inside an array or as a map's value, a field name that is not a Protobuf identif
 only in case or `_` (Protobuf's JSON names would collide) are refused when the write is planned.
 
 `tests/scripts/check_mcap_written.py` reads written files, both message rows and typed, with the MCAP Python library
-(checking the CRCs) and converts them with `rerun mcap convert`. It is run by hand, not in CI.
+(checking the CRCs), runs `mcap doctor` on them and converts them with `rerun mcap convert`. The nightly
+`mcap-interop` job runs it.
 
 ## Filters and splits
 

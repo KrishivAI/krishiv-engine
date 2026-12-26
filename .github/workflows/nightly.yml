@@ -1007,8 +1007,45 @@ jobs:
           diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
+  # The MCAP files krishiv writes, read by the MCAP project's Python library and CLI and by Rerun.
+  mcap-interop:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    timeout-minutes: 45
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - uses: $/.github/actions/setup-uv
+      - name: mcap CLI v0.4.0 (checksum pinned)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download releases/mcap-cli/v0.4.0 -R foxglove/mcap -p mcap-linux-amd64 -D "$RUNNER_TEMP/mcap"
+          echo "3ace13bc8f0273c69742f25695f7f2df84aed57ddd7c36d5f9a59561dc719fb1  $RUNNER_TEMP/mcap/mcap-linux-amd64" | sha256sum -c -
+          install -m 755 "$RUNNER_TEMP/mcap/mcap-linux-amd64" "$RUNNER_TEMP/mcap/mcap"
+          echo "$RUNNER_TEMP/mcap" >> "$GITHUB_PATH"
+      - name: Write the files
+        run: |
+          KRISHIV_MCAP_DUMP="$RUNNER_TEMP/dump" cargo test --locked -p krishiv-io --lib \
+            dump_written_files_for_readers -- --ignored
+      - name: Read them back
+        run: >
+          uv run --no-project --python 3.12 --with mcap==1.7.0
+          --with mcap-protobuf-support==0.6.0 --with rerun-sdk==0.47.0
+          python tests/scripts/check_mcap_written.py "$RUNNER_TEMP/dump"
+
   rerun-lost-runners:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1026,7 +1063,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
