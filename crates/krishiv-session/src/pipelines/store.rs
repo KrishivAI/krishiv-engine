@@ -46,6 +46,8 @@ pub(crate) struct CarriedDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PipelineRow {
     pub(crate) current_version: u64,
+    /// When the first version was deployed, in milliseconds since the Unix epoch.
+    pub(crate) created_at: i64,
     pub(crate) owner: OwnerIdentity,
     pub(crate) state: PipelineState,
     /// Set by a transfer until the new owner starts or resumes the pipeline.
@@ -281,6 +283,7 @@ impl PipelineCatalog {
 
         let row = self.rows.entry(id.clone()).or_insert_with(|| PipelineRow {
             current_version: version,
+            created_at: deployment.deployed_at,
             owner: deployment.owner.clone(),
             state: PipelineState::default(),
             awaiting_owner: None,

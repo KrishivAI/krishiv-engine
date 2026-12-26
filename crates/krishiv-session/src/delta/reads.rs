@@ -327,6 +327,39 @@ impl DeltaReads {
         Ok(table)
     }
 
+    /// The root `source` reads, and the table id and version this query reads there.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) async fn root_version(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+    ) -> Result<(String, String), KrishivError> {
+        let (_, root) = self.root_of(source)?;
+        let table = self.open(source, name).await?;
+        // With the id, a table created again at the same root is a change.
+        let id = table.snapshot().table_configuration().metadata().id();
+        let at = format!("{id}@{}", table.version());
+        Ok((root.as_str().to_owned(), at))
+    }
+
+    /// The root `source` reads, and when the version this query reads there was committed;
+    /// `None` when that cannot be read. The time is only shown, so it never fails a query.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) async fn root_commit_time(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+    ) -> Result<(String, Option<i64>), KrishivError> {
+        let (_, root) = self.root_of(source)?;
+        let table = self.open(source, name).await?;
+        let at = table.commit_time_us().await.ok();
+        Ok((root.as_str().to_owned(), at))
+    }
+
     fn find(&self, root: &str) -> Option<Arc<DeltaTable>> {
         self.lock()
             .iter()
@@ -511,6 +544,20 @@ impl DeltaReads {
             properties,
             name,
         )
+    }
+
+    /// The materialized view table at the location `source` names.
+    ///
+    /// # Errors
+    /// As [`Self::root_of`].
+    pub(crate) fn mv_table(
+        &self,
+        source: &ReadSource,
+    ) -> Result<krishiv_connectors_delta::mv::DeltaMvTable, KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        Ok(krishiv_connectors_delta::mv::DeltaMvTable::new(
+            self.engine(store, root)?,
+        ))
     }
 
     /// Whether the location `source` names holds a Delta table.

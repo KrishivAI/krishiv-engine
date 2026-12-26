@@ -494,6 +494,13 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_MV_CATALOG_UNREADABLE" : {
+    "message" : [
+      "The stored record of a materialized view cannot be read: <reason>."
+    ],
+    "sqlState" : "XX000",
+    "audience" : "operator"
+  },
   "KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR" : {
     "message" : [
       "The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again."

@@ -619,8 +619,8 @@ enum Rule {
     NonLinear,
 }
 
-/// Design §2's aggregate rows. Anything not named (MIN, MAX, percentiles, sketches, UDAFs, ...)
-/// has no retractable accumulator.
+/// Design §2's aggregate rows, plus MIN and MAX (ADR 0017 update 2026-12-23), which recompute the
+/// touched groups. Anything not named (percentiles, sketches, UDAFs, ...) is non-linear.
 fn aggregate_rule(f: &ResolvedFunction) -> Rule {
     // An argument of unknown type counts as a float: recomputing is always exact.
     let float_arg = || {
@@ -672,6 +672,7 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                 {
                     Rule::Recompute(RecomputeCause::OrderDependentAggregate)
                 }
+                "min" | "max" => Rule::Recompute(RecomputeCause::NonLinearAggregate),
                 _ => Rule::NonLinear,
             }
         }

@@ -401,7 +401,7 @@ fn format_name(format: StoredFormat) -> &'static str {
     }
 }
 
-pub(super) fn quoted(name: &DatasetName) -> String {
+pub(crate) fn quoted(name: &DatasetName) -> String {
     let parts: Vec<String> = name.iter().map(|part| quote_identifier(part)).collect();
     parts.join(".")
 }

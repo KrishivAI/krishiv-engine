@@ -78,6 +78,16 @@ service AdminService {
 
   // Changes the session defaults of new sessions, all or none. Needs `Manage` on the cluster.
   rpc SetConfigDefaults(SetConfigDefaultsRequest) returns (SetConfigDefaultsResponse);
+
+  // Stops new runs of a declarative pipeline until it is resumed. Needs `Operate`.
+  rpc PausePipeline(PausePipelineRequest) returns (PipelineStateResponse);
+
+  // Lets a paused pipeline run again. After an owner transfer only the new owner
+  // may resume it. Needs `Operate`.
+  rpc ResumePipeline(ResumePipelineRequest) returns (PipelineStateResponse);
+
+  // Runs a pipeline once. Needs `Operate`.
+  rpc RefreshPipeline(RefreshPipelineRequest) returns (RefreshPipelineResponse);
 }
 
 message GetVersionRequest {}
@@ -196,6 +206,32 @@ message CancelQueryRequest {
 }
 
 message CancelQueryResponse {}
+
+// The pipeline is named as ALTER PIPELINE names it.
+message PausePipelineRequest {
+  string pipeline = 1;
+  string request_id = 2;
+}
+
+message ResumePipelineRequest {
+  string pipeline = 1;
+  string request_id = 2;
+}
+
+message PipelineStateResponse {
+  // The pipeline's state after the change.
+  string state = 1;
+}
+
+message RefreshPipelineRequest {
+  string pipeline = 1;
+  bool full_refresh = 2;
+  string request_id = 3;
+}
+
+message RefreshPipelineResponse {
+  string run_id = 1;
+}
 
 message CancelQueriesByTagRequest {
   // `k` or `k=v`.

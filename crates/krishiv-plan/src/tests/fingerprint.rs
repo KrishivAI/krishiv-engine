@@ -255,6 +255,55 @@ fn with(input: LogicalPlan, ctes: Vec<(&str, LogicalPlan)>) -> LogicalPlan {
 }
 
 #[test]
+fn a_cte_without_a_projection_ignores_an_unreferenced_source_column() {
+    let mut wider = ab();
+    wider.push(col("z", DataType::String));
+    // `WITH w AS (TABLE t), x AS (TABLE w) SELECT a FROM <w|x>`: each reference lists every
+    // column of its definition.
+    for from in ["w", "x"] {
+        let q = || {
+            with(
+                LogicalPlan::table([from]).project(vec![c("a")]),
+                vec![("w", t()), ("x", LogicalPlan::table(["w"]))],
+            )
+        };
+        assert_eq!(
+            fp(q(), catalog(ab(), None)),
+            fp(q(), catalog(wider.clone(), None)),
+            "{from}"
+        );
+        let widened = vec![col("a", DataType::Long), col("b", DataType::Long)];
+        assert_ne!(
+            fp(q(), catalog(ab(), None)),
+            fp(q(), catalog(widened, None)),
+            "{from}"
+        );
+    }
+}
+
+#[test]
+fn a_cte_read_by_position_keeps_every_source_column() {
+    let mut wider = ab();
+    wider.push(col("z", DataType::String));
+    let w = || Arc::new(LogicalPlan::table(["w"]));
+    let queries = [
+        LogicalPlan::table(["w"]),
+        LogicalPlan::new(PlanNode::Union {
+            inputs: vec![w(), w()],
+            by_name: false,
+            allow_missing_columns: false,
+        }),
+    ];
+    for q in queries {
+        let q = with(q, vec![("w", t())]);
+        assert_ne!(
+            fp(q.clone(), catalog(ab(), None)),
+            fp(q, catalog(wider.clone(), None))
+        );
+    }
+}
+
+#[test]
 fn a_with_query_ignores_an_unreferenced_source_column() {
     let mut wider = ab();
     wider.push(col("z", DataType::String));
@@ -379,4 +428,24 @@ fn version_1_fingerprints_are_pinned() {
         "what the fingerprint writes changed: stored deployments would read every member as \
          changed. Bump FINGERPRINT_VERSION and keep the version 1 walk."
     );
+}
+
+#[test]
+fn the_columns_read_from_each_cte_reference_are_in_the_fingerprint() {
+    let mut wider = ab();
+    wider.push(col("z", DataType::String));
+    // `WITH w AS (TABLE t) SELECT <one> FROM w UNION ALL SELECT <two> FROM w`
+    let q = |one: &str, two: &str| {
+        let read = |name: &str| Arc::new(LogicalPlan::table(["w"]).project(vec![c(name)]));
+        let union = LogicalPlan::new(PlanNode::Union {
+            inputs: vec![read(one), read(two)],
+            by_name: false,
+            allow_missing_columns: false,
+        });
+        with(union, vec![("w", t())])
+    };
+    let base = |one, two| fp(q(one, two), catalog(ab(), None));
+    assert_ne!(base("a", "a"), base("b", "b"));
+    assert_ne!(base("a", "a"), base("a", "b"));
+    assert_eq!(base("a", "b"), fp(q("a", "b"), catalog(wider, None)));
 }

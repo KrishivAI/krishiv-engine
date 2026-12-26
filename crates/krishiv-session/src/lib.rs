@@ -87,6 +87,7 @@ pub mod logging;
 mod memory_table;
 mod metric_view;
 mod monitor;
+pub mod mv;
 mod nested_value;
 mod observation;
 #[cfg(feature = "telemetry-otlp")]
@@ -131,6 +132,8 @@ mod streams;
 mod system;
 mod system_catalogs;
 mod system_groups;
+mod system_mvs;
+mod system_pipelines;
 mod table_commands;
 mod telemetry;
 mod trace_context;

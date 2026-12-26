@@ -130,6 +130,15 @@ impl DeltaMvTable {
             .await?
     }
 
+    /// The table's id (`metaData.id`), as a sink commit names it.
+    ///
+    /// # Errors
+    /// The table's read errors.
+    pub async fn table_id(&self) -> Result<String, KrishivError> {
+        let snapshot = self.latest().await?;
+        Ok(snapshot.table_configuration().metadata().id().to_owned())
+    }
+
     /// The head snapshot, as a new read of the log.
     async fn latest(&self) -> Result<SnapshotRef, KrishivError> {
         let root = self.label();

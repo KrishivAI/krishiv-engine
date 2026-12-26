@@ -39,7 +39,7 @@ pub enum LifecycleState {
 }
 
 impl LifecycleState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Active => "active",
             Self::Paused => "paused",
@@ -336,6 +336,33 @@ pub(super) async fn runs(
             .map(RunRecord::from)
             .collect()
     }))
+}
+
+/// A pipeline as the `system` tables list it.
+pub(crate) struct VisiblePipeline {
+    pub(crate) status: PipelineStatus,
+    pub(crate) created_at: i64,
+    /// Oldest first.
+    pub(crate) runs: Vec<super::run_record::RunRecord>,
+}
+
+/// The pipelines `caller` owns, or every one when `all`, by id.
+pub(crate) fn visible_pipelines(
+    catalog: &PipelineCatalog,
+    caller: &OwnerIdentity,
+    all: bool,
+) -> Vec<VisiblePipeline> {
+    catalog
+        .rows()
+        .filter(|(_, row)| all || row.owner == *caller)
+        .filter_map(|(id, row)| {
+            Some(VisiblePipeline {
+                status: status_of(catalog, id)?,
+                created_at: row.created_at,
+                runs: catalog.runs_of(id).to_vec(),
+            })
+        })
+        .collect()
 }
 
 fn status_of(catalog: &PipelineCatalog, id: &str) -> Option<PipelineStatus> {

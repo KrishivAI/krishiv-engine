@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The entry's stored form and the store's compare-and-set.
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+/// The committed bytes of format 1. A change here needs a new format version.
+const GOLDEN: &str = concat!(
+    r#"{"entry_format_version":1,"id":"mv-1","name":["spark_catalog","default","v"],"#,
+    r#""owner":{"name":"ann","tenant":null,"service":false},"#,
+    r#""definition":{"query":"SELECT 1","current_catalog":"spark_catalog","#,
+    r#""current_namespace":["default"],"primary_key":[],"every":null,"incremental":"AUTO"},"#,
+    r#""storage":{"kind":"lake","format":"delta","location":"file:///lake/v","table_ident":null},"#,
+    r#""table_id":null,"#,
+    r#""state":{"source_versions":{"t":"7"},"table_version":3,"refreshed_def":null,"epoch":2,"#,
+    r#""plan_fp":"0f"}}"#,
+);
+
+fn entry() -> MvEntry {
+    MvEntry {
+        entry_format_version: ENTRY_FORMAT_VERSION,
+        id: "mv-1".to_owned(),
+        name: ["spark_catalog", "default", "v"]
+            .map(str::to_owned)
+            .to_vec(),
+        owner: MvOwner::new("ann", None, PrincipalKind::User),
+        definition: MvDefinition {
+            query: "SELECT 1".to_owned(),
+            current_catalog: "spark_catalog".to_owned(),
+            current_namespace: vec!["default".to_owned()],
+            primary_key: Vec::new(),
+            every: None,
+            incremental: "AUTO".to_owned(),
+        },
+        storage: MvStorage::Lake {
+            format: MvFormat::Delta,
+            location: "file:///lake/v".to_owned(),
+            table_ident: None,
+        },
+        table_id: None,
+        state: MvState {
+            source_versions: BTreeMap::from([("t".to_owned(), "7".to_owned())]),
+            table_version: Some(3),
+            refreshed_def: None,
+            epoch: 2,
+            plan_fp: Some("0f".to_owned()),
+            data_time_us: None,
+            source_commit_time_us: None,
+        },
+    }
+}
+
+fn record(started_us: i64) -> RefreshRecord {
+    RefreshRecord {
+        started_us,
+        duration_us: 5,
+        trigger: RefreshTrigger::Manual,
+        reasons: vec!["full_requested".to_owned()],
+        source_versions: BTreeMap::new(),
+        outcome: RefreshOutcome::Skipped,
+        data_time_before_us: None,
+        data_time_after_us: None,
+    }
+}
+
+fn refused(bytes: &str) -> String {
+    MvEntry::decode(bytes.as_bytes())
+        .expect_err("refused")
+        .to_string()
+}
+
+#[test]
+fn an_entry_is_stored_as_the_golden_bytes() {
+    let bytes = entry().encode().expect("encode");
+    assert_eq!(String::from_utf8_lossy(&bytes), GOLDEN);
+    assert_eq!(MvEntry::decode(GOLDEN.as_bytes()).expect("decode"), entry());
+}
+
+#[test]
+fn a_newer_format_and_an_unknown_kind_are_refused_by_name() {
+    let newer = GOLDEN.replace(r#""entry_format_version":1"#, r#""entry_format_version":9"#);
+    let e = refused(&newer);
+    assert!(e.contains("KRISHIV_MV_CATALOG_UNREADABLE"), "{e}");
+    assert!(e.contains("entry format 9"), "{e}");
+    let kind = GOLDEN.replace(r#""kind":"lake""#, r#""kind":"from_the_future""#);
+    let e = refused(&kind);
+    assert!(e.contains("from_the_future"), "{e}");
+    assert!(refused("{").contains("KRISHIV_MV_CATALOG_UNREADABLE"));
+}
+
+#[test]
+fn a_history_record_round_trips() {
+    let r = record(1);
+    let bytes = r.encode().expect("encode");
+    assert_eq!(RefreshRecord::decode(&bytes).expect("decode"), r);
+}
+
+#[test]
+fn data_times_round_trip_and_are_absent_in_older_bytes() {
+    let mut e = entry();
+    let old = e.encode().expect("encode");
+    assert!(!String::from_utf8_lossy(&old).contains("time_us"));
+    assert_eq!(MvEntry::decode(&old).expect("decode"), e);
+    e.state.data_time_us = Some(8);
+    e.state.source_commit_time_us = Some(6);
+    let bytes = e.encode().expect("encode");
+    assert_eq!(MvEntry::decode(&bytes).expect("decode"), e);
+
+    let mut r = record(1);
+    let old = r.encode().expect("encode");
+    assert!(!String::from_utf8_lossy(&old).contains("data_time"));
+    assert_eq!(RefreshRecord::decode(&old).expect("decode"), r);
+    r.data_time_before_us = Some(8);
+    r.data_time_after_us = Some(9);
+    let bytes = r.encode().expect("encode");
+    assert_eq!(RefreshRecord::decode(&bytes).expect("decode"), r);
+}
+
+#[test]
+fn replace_needs_the_revision_it_read() {
+    let store = MemoryMvStore::new();
+    let name = entry().name;
+    let first = store.create(entry()).expect("create").expect("free");
+    assert_eq!(store.create(entry()).expect("create"), None);
+    let second = store
+        .replace(entry(), first)
+        .expect("replace")
+        .expect("same");
+    assert_eq!(store.replace(entry(), first).expect("replace"), None);
+    assert!(store.remove(&name).expect("remove"));
+    assert_eq!(store.replace(entry(), second).expect("replace"), None);
+    let again = store.create(entry()).expect("create").expect("free");
+    assert!(again > second, "a revision is never given out twice");
+}
+
+#[test]
+fn history_keeps_the_newest_records_of_the_view_it_was_taken_from() {
+    let store = MemoryMvStore::new();
+    let name = entry().name;
+    store.create(entry()).expect("create");
+    for at in 0..4 {
+        store.record(&name, "mv-1", record(at), 2).expect("record");
+    }
+    store
+        .record(&name, "an-older-view", record(9), 2)
+        .expect("record");
+    let kept: Vec<i64> = store
+        .history(&name)
+        .expect("history")
+        .iter()
+        .map(|r| r.started_us)
+        .collect();
+    assert_eq!(kept, [2, 3]);
+}
