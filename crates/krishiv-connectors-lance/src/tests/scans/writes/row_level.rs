@@ -14,6 +14,8 @@ use lance_table_runtime::rowids::load_row_id_sequence;
 use super::*;
 
 mod golden;
+#[cfg(feature = "cloud")]
+mod object_stores;
 
 /// A table of the values 0 to 5 in one fragment.
 async fn six(folder: &Path, options: &[(&str, &str)]) -> LanceTable {
