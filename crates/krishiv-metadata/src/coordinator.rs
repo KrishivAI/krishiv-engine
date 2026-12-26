@@ -486,7 +486,9 @@ impl Disk<'_> {
         entries.extend(self.batch(batch_index, term, at, protocol, &[self.term_start()])?);
 
         self.vote(volume_id, term)?;
-        if tail_len >= self.roll {
+        // A crash can leave a new segment without a good entry. It has the
+        // name that a new one would get, so the log goes on in it.
+        if tail_len >= self.roll && log.tail != campaign_index {
             let mut segment = SegmentHeader {
                 volume_id,
                 first_index: campaign_index,

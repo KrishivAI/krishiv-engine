@@ -5,6 +5,7 @@
 #![cfg(feature = "server")]
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
 )]
 

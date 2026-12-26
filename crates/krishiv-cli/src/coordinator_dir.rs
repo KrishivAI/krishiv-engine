@@ -24,6 +24,11 @@ use krishiv_session::places::{allowed_roots, overlap, resolve_links};
 /// # Errors
 /// `KRISHIV_COORDINATOR_START_REFUSED`: the folder is not apart from the other
 /// folders, another server holds it, or its log cannot be used.
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "CLI binary: the start lines are its interface"
+)]
 pub(crate) fn open(config: &Config, authenticated: bool) -> Result<Option<Coordinator>, String> {
     let Some(dir) = setting(config, &COORDINATOR_DIR) else {
         println!(

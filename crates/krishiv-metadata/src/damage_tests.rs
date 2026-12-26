@@ -158,13 +158,17 @@ fn a_missing_file_is_refused() {
     for starts in [1, 2] {
         let disk = Disk::after(starts, NO_ROLL);
         let mark = Disk::names().mark();
+        let segment = Disk::names().segment(0);
         let paths: Vec<PathBuf> = disk.files().into_keys().collect();
         assert_eq!(paths.len(), 5);
         for one in &paths {
             for other in &paths {
                 let what = format!("{starts} starts, without {one:?} and {other:?}");
                 let left = without(&disk, &[one, other]);
-                if *one != mark && *other != mark {
+                if *one == segment && *other == segment {
+                    // The other files are read first; `last` names the entry.
+                    refused_as_damaged(&left, &what, "was durable and is not in the log");
+                } else if *one != mark && *other != mark {
                     refused_as_damaged(&left, &what, "it is missing");
                 } else if starts == 2 || [one, other].contains(&&Disk::names().volume_id()) {
                     refused_as_mark_lost(&left, &what);
@@ -589,7 +593,6 @@ fn a_record_of_another_release_is_named() {
     let cases = [
         (envelope(2, 100, None), "protocol version 2"),
         (envelope(1, 104, None), "the kind 104 is not known"),
-        (envelope(1, 1, None), "the kind 1 is not known"),
         (envelope(1, 100, Some("x.new")), "[x.new]"),
     ];
     for (record, says) in cases {
@@ -599,6 +602,12 @@ fn a_record_of_another_release_is_named() {
             says,
         );
     }
+    // No release stores a message between servers.
+    refused_as_damaged(
+        &with_entry(2, |e| batch(e).records.push(envelope(1, 1, None))),
+        "a message",
+        "the kind 1 is a message, not a stored record",
+    );
 }
 
 #[test]
