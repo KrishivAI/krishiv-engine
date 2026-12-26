@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import inspect
 import itertools
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any, Protocol
 
 from krishiv._udf._host import PySparkRuntimeError, PySparkTypeError, PySparkValueError
@@ -808,8 +808,6 @@ def _cogrouped_map_arrow(f: Callable[..., Any], return_type: Any) -> Runner:
 # iterator form SQL_GROUPED_AGG_PANDAS_ITER_UDF (217): worker.py:3486-3507, wrap_grouped_agg_pandas_iter_udf
 # (worker.py:857-872) ---
 def _grouped_agg_pandas(f: Callable[..., Any], return_type: Any, iterator: bool) -> Runner:
-    import pandas as pd
-
     udf = fail_on_stopiteration(f)
 
     def run(source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
@@ -817,34 +815,45 @@ def _grouped_agg_pandas(f: Callable[..., Any], return_type: Any, iterator: bool)
         schema = _engine_schema(return_type, conf)
         arg_offsets = range(arity)
         for group in _groups(source):
-            series_iter = (
-                tuple(
-                    _to_pandas(
-                        _spark_batch(b, conf.timezone),
-                        conf,
-                        struct_in_pandas="dict",
-                        ndarray_as_list=False,
-                        df_for_struct=False,
-                    )
-                )
-                for _side, b in group
-            )
-            if iterator:
-                if len(arg_offsets) == 1:
-                    args_iter: Iterator[Any] = (batch_series[arg_offsets[0]] for batch_series in series_iter)
-                else:
-                    args_iter = (tuple(batch_series[o] for o in arg_offsets) for batch_series in series_iter)
-                result = udf(args_iter)
+            series_iter = (_agg_series(b, conf) for _side, b in group)
+            if len(arg_offsets) == 1:
+                args_iter: Iterator[Any] = (batch_series[arg_offsets[0]] for batch_series in series_iter)
             else:
-                batches = list(series_iter)
-                num_columns = len(batches[0])
-                concatenated = [
-                    pd.concat([batch[i] for batch in batches], ignore_index=True) for i in range(num_columns)
-                ]
-                result = with_names(udf, conf)(*[concatenated[o] for o in arg_offsets])
-            yield _from_pandas(pd.Series([result]), return_type, conf, schema)
+                args_iter = (tuple(batch_series[o] for o in arg_offsets) for batch_series in series_iter)
+            yield _from_pandas(pd.Series([udf(args_iter)]), return_type, conf, schema)
 
-    return run
+    import pandas as pd
+
+    if iterator:
+        return run
+
+    def bind() -> Evaluator:
+        conf = _runner_conf()
+        schema = _engine_schema(return_type, conf)
+
+        def evaluate(group: list[Any]) -> Any:
+            batches = [_agg_series(b, conf) for b in group]
+            num_columns = len(batches[0])
+            concatenated = [pd.concat([batch[i] for batch in batches], ignore_index=True) for i in range(num_columns)]
+            result = with_names(udf, conf)(*concatenated)
+            return _from_pandas(pd.Series([result]), return_type, conf, schema)
+
+        return evaluate
+
+    return _bound_runner(bind)
+
+
+def _agg_series(batch: Any, conf: RunnerConf) -> tuple[Any, ...]:
+    """One input batch of a grouped aggregate as its argument Series."""
+    return tuple(
+        _to_pandas(
+            _spark_batch(batch, conf.timezone),
+            conf,
+            struct_in_pandas="dict",
+            ndarray_as_list=False,
+            df_for_struct=False,
+        )
+    )
 
 
 # --- SQL_GROUPED_AGG_ARROW_UDF (252): worker.py:2648-2686; SQL_GROUPED_AGG_ARROW_ITER_UDF (254):
@@ -857,7 +866,7 @@ def _grouped_agg_arrow(f: Callable[..., Any], return_type: Any, iterator: bool) 
 
     udf_func = fail_on_stopiteration(f)
 
-    def run(source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
+    def bind() -> Evaluator:
         conf = _runner_conf()
         schema = _engine_schema(return_type, conf)
         return_schema = to_arrow_schema(
@@ -865,14 +874,13 @@ def _grouped_agg_arrow(f: Callable[..., Any], return_type: Any, iterator: bool) 
             timezone="UTC",
             prefers_large_types=conf.use_large_var_types,
         )
-        args_offsets = range(arity)
 
         def extract_args(batch: Any) -> Any:
-            args = tuple(batch.column(o) for o in args_offsets)
+            args = tuple(batch.columns)
             return args[0] if len(args) == 1 else args
 
-        for group in _groups(source):
-            batches = (_spark_batch(b, conf.timezone) for _side, b in group)
+        def evaluate(group: Iterable[Any]) -> Any:
+            batches = (_spark_batch(b, conf.timezone) for b in group)
             if iterator:
                 batch_iter = map(extract_args, batches)
                 result = udf_func(batch_iter)
@@ -888,9 +896,54 @@ def _grouped_agg_arrow(f: Callable[..., Any], return_type: Any, iterator: bool) 
                     concatenated = pa.RecordBatch.from_struct_array(
                         pa.concat_arrays([b.to_struct_array() for b in batch_list])
                     )
-                result = with_names(udf_func, conf)(*[concatenated.column(o) for o in args_offsets])
+                result = with_names(udf_func, conf)(*concatenated.columns)
             batch = pa.RecordBatch.from_arrays([pa.array([result])], ["_0"])
-            yield _from_arrow(ArrowBatchTransformer.enforce_schema(batch, return_schema), schema)
+            return _from_arrow(ArrowBatchTransformer.enforce_schema(batch, return_schema), schema)
+
+        return evaluate
+
+    if not iterator:
+        return _bound_runner(bind)
+
+    def run(source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
+        evaluate = bind()
+        for group in _groups(source):
+            yield evaluate(b for _side, b in group)
+
+    return run
+
+
+Evaluator = Callable[[Any], Any]
+"""One grouped-aggregate UDF bound to its task's conf: a group's input batches to its one-row result batch."""
+
+
+def _bound_runner(bind: Callable[[], Evaluator]) -> Runner:
+    """The runner of a non-iterator grouped aggregate, carrying ``bind`` so that several can share one task."""
+
+    def run(source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
+        evaluate = bind()
+        for group in _groups(source):
+            yield evaluate([b for _side, b in group])
+
+    run.bind = bind  # type: ignore[attr-defined]
+    return run
+
+
+def combine_grouped_aggs(aggs: Sequence[tuple[Evaluator, int]]) -> Runner:
+    """One runner for several grouped aggregates of one aggregation, as Spark runs them in one worker
+    (``read_udfs``): the input columns are each UDF's arguments in turn (``aggs`` gives each evaluator with its
+    argument count), and each group yields one result batch per UDF."""
+
+    def run(source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
+        for group in _groups(source):
+            batches = [b for _side, b in group]
+            results = []
+            start = 0
+            for evaluate, width in aggs:
+                columns = list(range(start, start + width))
+                results.append(evaluate([b.select(columns) for b in batches]))
+                start += width
+            yield tuple(results)
 
     return run
 
@@ -1193,10 +1246,11 @@ class _GroupedAgg:
     the embedded runtime calls ``window`` for a call over a window, as Spark runs the same UDF as
     ``ArrowWindowPythonExec``'s eval type there (``worker.py:3509-3536``)."""
 
-    __slots__ = ("_run", "window")
+    __slots__ = ("_run", "bind", "window")
 
     def __init__(self, run: Runner, window: Runner) -> None:
         self._run = run
+        self.bind: Callable[[], Evaluator] = run.bind  # type: ignore[attr-defined]
         self.window = window
 
     def __call__(self, source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
