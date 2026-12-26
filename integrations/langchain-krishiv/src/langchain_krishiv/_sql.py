@@ -31,6 +31,8 @@ _TOKEN = re.compile(
     """,
     re.DOTALL | re.VERBOSE,
 )
+# One part of a dotted name and the dot after it, if there is one.
+_PART = re.compile(r"(?:`((?:[^`]|``)*)`|([^.`][^.]*))(?:(\.)|\Z)")
 
 
 class Refused(ValueError):
@@ -71,8 +73,19 @@ def read_statement(sql: str) -> str:
 
 def _quoted(name: str) -> str:
     """A ``table``, ``schema.table`` or ``catalog.schema.table`` name, each part backquoted."""
-    parts = [p[1:-1] if len(p) > 1 and p[0] == p[-1] == "`" else p for p in name.strip().split(".")]
-    if len(parts) > 3 or not all(parts):
+    text = name.strip()
+    parts: list[str] = []
+    position = 0
+    # A dot inside backquotes is part of the name, and two backquotes there stand for one.
+    while found := _PART.match(text, position):
+        quoted, plain, dot = found.groups()
+        parts.append(plain if quoted is None else quoted.replace("``", "`"))
+        position = found.end()
+        if not dot:
+            break
+    else:
+        parts = []
+    if not 1 <= len(parts) <= 3 or not all(parts):
         raise Refused(f"not a table or schema name: {name!r}")
     return ".".join("`" + p.replace("`", "``") + "`" for p in parts)
 
@@ -97,6 +110,8 @@ class Database:
             fetched = cursor.fetchmany(self.max_rows + 1) if columns else []
         rows: list[str] = []
         size = len(json.dumps(columns))
+        if size > self.max_chars:
+            raise Refused(f"the column names alone are over {self.max_chars} characters; select fewer columns")
         for row in fetched[: self.max_rows]:
             text = json.dumps(list(row), default=str)
             size += len(text) + 2

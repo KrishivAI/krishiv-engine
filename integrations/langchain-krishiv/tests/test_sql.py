@@ -65,6 +65,34 @@ def test_names_are_quoted() -> None:
     assert connection.ran == ["DESCRIBE TABLE `sales`.`odd`", "SHOW TABLES IN `x``; DROP`"]
 
 
+@pytest.mark.parametrize(
+    ("name", "quoted"),
+    [
+        ("default.`my.table`", "`default`.`my.table`"),
+        ("sales.`a``b`", "`sales`.`a``b`"),
+        ("`a`.b.`c`", "`a`.`b`.`c`"),
+    ],
+)
+def test_a_quoted_part_keeps_its_dots_and_backticks(name: str, quoted: str) -> None:
+    connection = Connection([], [])
+    Database(lambda: connection).describe_table(name)
+    assert connection.ran == [f"DESCRIBE TABLE {quoted}"]
+
+
+@pytest.mark.parametrize("name", ["", "a.", ".a", "a..b", "a.b.c.d", "`abc", "`a`b"])
+def test_a_name_that_is_not_a_name_is_refused(name: str) -> None:
+    connection = Connection([], [])
+    with pytest.raises(Refused):
+        Database(lambda: connection).describe_table(name)
+    assert connection.ran == []
+
+
+def test_column_names_over_the_size_limit_are_refused() -> None:
+    connection = Connection(["x" * 100], [(1,)])
+    with pytest.raises(Refused, match="column names"):
+        Database(lambda: connection, max_chars=50).run_query("SELECT 1")
+
+
 def test_a_tool_tells_the_model_about_a_refusal() -> None:
     connection = Connection([], [])
     query = sql_tools(connect=lambda: connection)[2]
