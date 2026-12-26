@@ -28,7 +28,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::StatementInner;
 use super::model::{Column, ErrorBody, Manifest, State, SubmitRequest};
-use super::registry::{Record, Removal};
+use super::registry::{Record, Removal, query_id};
 use super::remote::Stored;
 use crate::auth::SessionOwner;
 use crate::execute::arrow::spark_batch;
@@ -187,7 +187,11 @@ async fn start(
         let text = format!("USE {target}");
         guarded(record, client, s.sql_boxed(&text)).await?;
     }
-    let options = QueryOptions::new().tags(request.tags.iter().cloned());
+    // `system.queries.query_id` is the statement's id, so a caller finds its query's row, profile
+    // and events by the id it was given. The session is this statement's alone: the id is free.
+    let options = QueryOptions::new()
+        .operation_id(query_id(&record.id))
+        .tags(request.tags.iter().cloned());
     // The values are written into the text as literals (Spark Connect's parameterised
     // `SqlCommand`); the client's text never holds a value.
     let text = if matches!(request.args, SqlArgs::None) {
