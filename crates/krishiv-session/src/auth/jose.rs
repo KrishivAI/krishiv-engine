@@ -167,7 +167,7 @@ impl Object {
     }
 
     /// The string member `name`; `Ok(None)` when absent, an error when not a string.
-    fn opt_str(&self, name: &str) -> Result<Option<&str>, JoseError> {
+    pub(super) fn opt_str(&self, name: &str) -> Result<Option<&str>, JoseError> {
         match self.0.get(name) {
             None => Ok(None),
             Some(Value::String(s)) => Ok(Some(s)),
@@ -494,7 +494,7 @@ pub(crate) fn check_claims(
 
 /// A usable principal name: non-empty, at most [`MAX_PRINCIPAL_BYTES`], no control or format
 /// characters (it is logged and shown in `system.queries`).
-fn is_name(s: &str) -> bool {
+pub(super) fn is_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_PRINCIPAL_BYTES
         && !s.chars().any(|c| c.is_control() || is_format_char(c))

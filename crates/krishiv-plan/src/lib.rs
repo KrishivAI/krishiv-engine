@@ -267,7 +267,7 @@ pub use plan::{
 };
 pub use python::{
     check_python_aggregates, check_python_relation_determinism, is_python_udaf,
-    plan_is_deterministic, python_relation_is_deterministic,
+    plan_is_deterministic, python_relation_is_deterministic, user_function,
 };
 pub use raises::{
     conjuncts, decimal_never_raises, exact_decimal, has_subquery, is_deterministic, leakproof,

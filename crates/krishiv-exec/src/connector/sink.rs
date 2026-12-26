@@ -646,12 +646,15 @@ impl Sink for ConnectorSink {
             // request that has left must still be answered and, when it definitely failed, undone.
             let (done_tx, done_rx) = oneshot::channel::<Result<()>>();
             let (job, shared, id) = (Arc::clone(&g.job), Arc::clone(&self.shared), id.clone());
+            // The query does not end while the commit runs, also after a cancel.
+            let in_flight = ctx.query().blocking_started();
             drop(crate::console::spawn_named(
                 ctx.executor(),
                 ctx.query(),
                 ctx.query().class(),
                 &crate::console::io_task_name("connector-commit"),
                 Box::pin(async move {
+                    let _in_flight = in_flight;
                     let Some(began) = job.began.get() else {
                         return;
                     };
