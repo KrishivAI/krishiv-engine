@@ -364,48 +364,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_callers_traceparent_reaches_the_query_history() {
-        use serde_json::json;
-
-        let dir = tempfile::tempdir().unwrap();
-        let server = KrishivMcpServer::with_tools(McpConfig::new(dir.path()));
-        let (near, far) = tokio::io::duplex(1 << 16);
-        let serving = tokio::spawn(async move {
-            server
-                .serve(tokio::io::split(far))
-                .await
-                .unwrap()
-                .waiting()
-                .await
-        });
-        let mut client = tokio::io::BufReader::new(near);
-        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-11-25", "capabilities": {},
-            "clientInfo": {"name": "t", "version": "0"}}});
-        exchange(&mut client, init, 1).await;
-        client
-            .get_mut()
-            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
-            .await
-            .unwrap();
-
-        let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
-        let call = |id: u64, sql: &str, meta: serde_json::Value| {
-            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
-                "name": "run_query", "arguments": {"sql": sql}, "_meta": meta}})
-        };
-        let meta = json!({"traceparent": format!("00-{trace}-00f067aa0ba902b7-01")});
-        exchange(&mut client, call(2, "SELECT 1", meta), 2).await;
-        let history = "SELECT client_trace_id FROM system.query.history \
-                       WHERE client_trace_id IS NOT NULL";
-        let read = exchange(&mut client, call(3, history, json!({})), 3).await;
-        let result = read.last().unwrap();
-        assert_eq!(result["result"]["isError"], false, "{result}");
-        assert!(result.to_string().contains(trace), "{result}");
-        serving.abort();
-    }
-
-    #[tokio::test]
     async fn a_slow_query_sends_progress_before_its_result() {
         use serde_json::json;
 

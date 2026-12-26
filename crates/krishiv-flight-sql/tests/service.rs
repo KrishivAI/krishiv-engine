@@ -2223,13 +2223,20 @@ async fn a_requests_operation_tags_reach_its_query_history_row() {
         transaction_id: None,
     };
     let descriptor = FlightDescriptor::new_cmd(cmd.as_any().encode_to_vec());
-    let mut request = authed(descriptor.clone(), OPS, None);
-    let value = "krishiv.ml.run_id=abc, etl".parse().expect("header");
-    request.metadata_mut().insert(TAGS, value);
-    let response = h.client.get_flight_info(request).await.expect("info");
+    let response = h
+        .client
+        .get_flight_info(authed(descriptor.clone(), OPS, None))
+        .await
+        .expect("info");
     let cookie = set_cookie(response.metadata()).expect("cookie");
-    let ticket = ticket(&response.into_inner());
-    fetch(&mut h, OPS, Some(&cookie), ticket)
+    // A query runs on DoGet, so its tags are that request's.
+    let mut get = authed(ticket(&response.into_inner()), OPS, Some(&cookie));
+    let value = "krishiv.ml.run_id=abc, etl".parse().expect("header");
+    get.metadata_mut().insert(TAGS, value);
+    let stream = h.client.do_get(get).await.expect("stream").into_inner();
+    let stream = stream.map_err(|s| FlightError::Tonic(Box::new(s)));
+    FlightRecordBatchStream::new_from_flight_data(stream)
+        .try_collect::<Vec<_>>()
         .await
         .expect("rows");
 
@@ -2244,14 +2251,14 @@ async fn a_requests_operation_tags_reach_its_query_history_row() {
     let column = batches[0].column(0).as_any().downcast_ref::<StringArray>();
     assert_eq!(column.expect("strings").value(0), "2,,");
 
-    let mut request = authed(descriptor, OPS, Some(&cookie));
-    request
-        .metadata_mut()
-        .insert(TAGS, "a,,b".parse().expect("header"));
-    let refused = h
+    let response = h
         .client
-        .get_flight_info(request)
+        .get_flight_info(authed(descriptor, OPS, Some(&cookie)))
         .await
-        .expect_err("empty tag");
+        .expect("info");
+    let mut get = authed(self::ticket(&response.into_inner()), OPS, Some(&cookie));
+    get.metadata_mut()
+        .insert(TAGS, "a,,b".parse().expect("header"));
+    let refused = h.client.do_get(get).await.expect_err("empty tag");
     assert_eq!(refused.code(), Code::InvalidArgument, "{refused:?}");
 }

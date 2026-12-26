@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use arrow_array::Array as _;
+use arrow_schema::SchemaRef;
 use futures::StreamExt as _;
 use krishiv_common::error::{KrishivError, KrishivMcpQueueFull};
 use krishiv_session::agent::{
@@ -19,7 +20,10 @@ use krishiv_session::agent::{
     DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
     render_counted, render_error, render_estimate, render_stopped_counted, session_zone,
 };
-use krishiv_session::{PathPrefixPolicy, Principal, QueryOptions, Session, StreamRegistry};
+use krishiv_session::{
+    DataFrame, PathPrefixPolicy, Principal, QueryOptions, RecordBatchStream, Session,
+    StreamRegistry,
+};
 use krishiv_sql::ParserOptions;
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
@@ -779,15 +783,7 @@ impl Tools {
         // `EXPLAIN ANALYZE` runs the query inside `sql`, before any stream
         // exists: the deadline covers that too, and dropping the future
         // cancels the query.
-        let prepared = async {
-            let (traceparent, baggage) = INBOUND_TRACE.try_with(Clone::clone).unwrap_or_default();
-            let options =
-                QueryOptions::new().inbound_trace(traceparent.as_deref(), baggage.as_deref());
-            let df = session.sql_with(sql, options).await?;
-            let schema = df.schema().await?;
-            let stream = df.execute_stream().await?;
-            Ok::<_, KrishivError>((df, schema, stream))
-        };
+        let prepared = start_query(&session, sql);
         let (df, schema, mut stream) = match deadline {
             Some(at) => {
                 match tokio::time::timeout(at.saturating_duration_since(Instant::now()), prepared)
@@ -1235,6 +1231,19 @@ tokio::task_local! {
     pub(crate) static INBOUND_TRACE: (Option<String>, Option<String>);
 }
 
+/// Starts `sql` on `session`, in the trace of the call's `_meta` when it named one.
+async fn start_query(
+    session: &Session,
+    sql: &str,
+) -> Result<(DataFrame, SchemaRef, RecordBatchStream), KrishivError> {
+    let (traceparent, baggage) = INBOUND_TRACE.try_with(Clone::clone).unwrap_or_default();
+    let options = QueryOptions::new().inbound_trace(traceparent.as_deref(), baggage.as_deref());
+    let df = session.sql_with(sql, options).await?;
+    let schema = df.schema().await?;
+    let stream = df.execute_stream().await?;
+    Ok((df, schema, stream))
+}
+
 /// A fresh session: its policy confines file reads to `data` and, once the
 /// `data` tables are registered, allows only `Select`. Nothing a call does
 /// outlives it. An entry that cannot be registered (a link that leaves
@@ -1395,6 +1404,42 @@ mod udf_runtime_tests {
             ErrorClass::KrishivUdfNotAvailable,
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    /// The history is per session and each call has its own, so it is read on the call's session.
+    #[tokio::test]
+    async fn a_callers_traceparent_reaches_the_query_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let (session, _) = child_session(dir.path()).await.unwrap();
+        let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let parent = format!("00-{trace}-00f067aa0ba902b7-01");
+        INBOUND_TRACE
+            .scope((Some(parent), None), async {
+                let (_df, _, mut stream) = start_query(&session, "SELECT 1").await.unwrap();
+                while let Some(batch) = stream.next().await {
+                    batch.unwrap();
+                }
+            })
+            .await;
+        let history = "SELECT client_trace_id FROM system.queries \
+                       WHERE client_trace_id IS NOT NULL";
+        let batches = session.sql(history).await.unwrap().collect().await.unwrap();
+        let ids: Vec<String> = batches
+            .iter()
+            .flat_map(|b| {
+                let ids = b
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<arrow_array::StringArray>();
+                ids.unwrap().iter().flatten().map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(ids, [trace]);
     }
 }
 
