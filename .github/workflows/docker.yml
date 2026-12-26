@@ -9,6 +9,9 @@ on:
   workflow_call:
   workflow_dispatch:
   pull_request:
+    # A draft runs no job here (owner 2026-12-24); marking it ready starts the run, and converting to
+    # draft cancels the one in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - docker/**
       - .dockerignore
@@ -30,6 +33,7 @@ concurrency:
 
 jobs:
   image-amd64:
+    if: github.event.pull_request.draft != true
     name: image (linux/amd64)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -95,6 +99,7 @@ jobs:
         run: examples/docker-compose/smoke.sh krishiv:ci
 
   image-arm64:
+    if: github.event.pull_request.draft != true
     name: image (linux/arm64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
