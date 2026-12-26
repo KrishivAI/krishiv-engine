@@ -3512,6 +3512,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-connectors-fluss"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
+ "arrow-ipc 60.2.0",
+ "arrow-schema 60.2.0",
+ "arrow-select 60.2.0",
+ "bytes",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-io",
+ "krishiv-memory",
+ "krishiv-store",
+ "krishiv-stream",
+ "krishiv-types",
+ "prost",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "krishiv-connectors-iceberg"
 version = "0.3.0"
 dependencies = [

@@ -230,6 +230,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_FLUSS_CLIENT_ERROR" : {
+    "message" : [
+      "The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_GRANTS_STORE_FAILURE" : {
     "message" : [
       "The grants store cannot be <operation>: <reason>. No grant was changed and access is denied until an administrator restores the store."
@@ -850,6 +856,12 @@
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_SOURCE_DATA_LOSS" : {
+    "message" : [
+      "Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`."
+    ],
+    "sqlState" : "22000"
   },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [

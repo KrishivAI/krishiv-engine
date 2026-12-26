@@ -10,5 +10,6 @@
   "python-data-sources": "Python data sources",
   "sdk": "Connector SDK (Rust)",
   "kafka": "Kafka",
+  "fluss": "Apache Fluss",
   "cdc": "Change data capture"
 }

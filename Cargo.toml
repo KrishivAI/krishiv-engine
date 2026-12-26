@@ -231,6 +231,8 @@ rustls = { version = "0.23", default-features = false }
 rcgen = { version = "0.14.10", default-features = false }
 # Server TLS on the listeners (P3-T002 design §3.5): the async acceptor over `rustls`.
 tokio-rustls = { version = "0.26.6", default-features = false }
+# The system's certificate authorities for the TLS of the queue connectors; already in the tree through reqwest.
+rustls-native-certs = { version = "0.8.4", default-features = false }
 # OIDC JWT signatures (krishiv-session `oidc`); already in the tree as rustls's crypto provider.
 aws-lc-rs = { version = "1.18.2", default-features = false, features = ["aws-lc-sys"] }
 tracing = { version = "0.1.44", default-features = false }

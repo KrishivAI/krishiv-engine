@@ -339,6 +339,52 @@
         {
           "artifact": "wheel",
           "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        }
+      ],
+      "key": "fluss",
+      "name": "Apache Fluss sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
           "reason": "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)"
         },
         {
