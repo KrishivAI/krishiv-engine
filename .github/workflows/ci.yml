@@ -109,6 +109,8 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - id: filter
         env:
@@ -528,6 +530,8 @@ jobs:
           toolchain: 1.99.1
           components: clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # telemetry-otlp is off in every default build: compile its code and tests here too, and
@@ -572,9 +576,9 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          # Only a PR run saves: a queue ref's cache is never read again (only main's and the ref's own are);
-          # main-measure.yml's `test` job saves the one the queue restores.
-          save-if: ${{ github.event_name == 'pull_request' && matrix.shard == 1 }}
+          # Only a run on main saves (a save from a queue run can hold the queue for an hour);
+          # main-measure.yml's `test` job saves the one PR and queue runs restore.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
           shared-key: test-shard
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/install-tool
@@ -682,8 +686,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: needs.changes.outputs.full == 'true'
         with:
-          # Only a PR run saves: a queue ref's cache is never read again (only main's and the ref's own are);
-          # main-measure.yml's `test` job saves the one the queue restores.
+          # Restore only; main-measure.yml's `test` job saves this cache.
           save-if: false
           shared-key: test-shard
       - uses: $/.github/actions/setup-mold
@@ -837,8 +840,8 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: hack
-          # The job runs nightly and on release branches only (no pull request), so the nightly run saves.
-          save-if: ${{ github.event_name == 'schedule' && matrix.shard == 1 }}
+          # The job runs nightly and on release branches only (no pull request), so the nightly run on main saves.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/install-tool
         with:
@@ -889,6 +892,8 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - run: cargo xtask layering
       - run: cargo xtask quarantine
@@ -915,6 +920,7 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/connect-protogen
       # 4.3 is what krishiv-connect compiles; 4.2 still feeds the descriptor the golden tests read.
       - run: cargo run --locked --manifest-path tools/connect-protogen/Cargo.toml -- --check 4.3
@@ -942,6 +948,7 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/plan-protogen
       - run: cargo run --locked --manifest-path tools/plan-protogen/Cargo.toml -- --check
       - run: cargo test --locked --manifest-path tools/plan-protogen/Cargo.toml
@@ -972,6 +979,7 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             tools/admin-protogen
             tools/access-protogen
@@ -1025,6 +1033,7 @@ jobs:
           tool: cargo-fuzz@0.13.2
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: fuzz
       # cargo-fuzz has no --locked and rewrites a stale lock file without a word (krishiv-io's
       # brotli-decompressor, num-traits and thiserror edges were missing for weeks). Fail instead.
@@ -1061,6 +1070,8 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - name: Install rustdoc-md
         run: cargo install rustdoc-md --version 0.2.0 --locked
@@ -1086,6 +1097,8 @@ jobs:
         with:
           toolchain: "1.97"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - run: cargo check --workspace --all-targets --locked
         env:
@@ -1109,6 +1122,8 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - run: cargo doc --workspace --no-deps --locked
 
@@ -1134,6 +1149,8 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - run: .github/scripts/publish-dry-run.sh
 
@@ -1185,6 +1202,8 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: rustup toolchain install nightly-2026-08-12 --profile minimal --component miri,rust-src
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
         if: steps.gate.outputs.run == 'true'
       # `cargo miri test` interprets on one core, one binary after the other: 27 to 40 minutes of wall time for
       # the same work (Miri's own clock was equal to the second on all of 2026-11-28/29's runs), so a slow runner
@@ -1233,6 +1252,8 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: rustup toolchain install nightly-2026-08-12 --profile minimal --component miri,rust-src
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
         if: steps.gate.outputs.run == 'true'
       - uses: $/.github/actions/install-tool
         if: steps.gate.outputs.run == 'true'
@@ -1286,6 +1307,8 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: rustup toolchain install nightly-2026-08-12 --profile minimal --component miri,rust-src
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
         if: steps.gate.outputs.run == 'true'
       # Miri reports every target feature not enabled at compile time as absent, so the
       # miri-kernels run takes simdutf8's scalar fallback. With AVX2 on at compile time
@@ -1333,6 +1356,8 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: rustup toolchain install nightly-2026-08-12 --profile minimal --component miri,rust-src
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
         if: steps.gate.outputs.run == 'true'
       - name: Miri (Arrow C stream bridge of krishiv-python)
         if: steps.gate.outputs.run == 'true'
@@ -1394,6 +1419,8 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
         if: steps.gate.outputs.run == 'true'
       - name: Build the test binaries
         if: steps.gate.outputs.run == 'true'
@@ -1452,6 +1479,8 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
         if: needs.changes.outputs.full == 'true'
       - uses: $/.github/actions/setup-mold
         if: needs.changes.outputs.full == 'true'
@@ -1504,6 +1533,8 @@ jobs:
       - uses: $/.github/actions/free-disk
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/setup-uv
       - name: Install Python ${{ matrix.python }}
