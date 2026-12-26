@@ -175,3 +175,16 @@ fn tables_over_the_same_files_keep_their_own_columns() {
     assert_eq!(column(&s, "SELECT a FROM t1 WITH ('sep' = ',')"), ["1"]);
     assert_eq!(column(&s, "SELECT y FROM t2 WITH ('sep' = ',')"), ["2"]);
 }
+
+#[test]
+fn a_table_option_with_an_escape_reads_as_the_character() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("f.csv"), "1\t2\n3\t4\n").unwrap();
+    let s = Session::new().unwrap();
+    block_on(s.sql(&format!(
+        "CREATE TABLE tabbed (a STRING, b STRING) USING csv OPTIONS ('sep' = '\\t') LOCATION '{}'",
+        sql_path(dir.path())
+    )))
+    .unwrap();
+    assert_eq!(column(&s, "SELECT b FROM tabbed ORDER BY b"), ["2", "4"]);
+}

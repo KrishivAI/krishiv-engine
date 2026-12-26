@@ -5,14 +5,15 @@
 //! `overwrite`, `delete` or `append` as Java's `BaseRowDelta`), a bag change deletes the first
 //! copies in (file path, position) order, the state mismatches write nothing, a replay is a
 //! `NoOp`, a foreign append in the window is a lost race that the next check reports, a v3
-//! table gets DVs and its inserts the lineage columns, a non-main ref takes the commit, an
+//! table gets DVs and its inserts the lineage columns, a target that changes its partition spec
+//! between refreshes equals a recompute, a non-main ref takes the commit, an
 //! attempt onto a ref without a snapshot appends.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
-use iceberg::spec::{DataFileFormat, Operation};
+use iceberg::spec::{DataFileFormat, Operation, Transform, UnboundPartitionSpec};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::mv_table::{
     DeltaAttempt, MvCommit, MvDelta, MvSink as _, MvTable as _, SinkCommit, TableCheck,
@@ -23,6 +24,7 @@ use krishiv_exec::{Executor, ExecutorConfig, TokioExecutor};
 use krishiv_memory::{MemoryConfig, MemoryPool as _, TreePool};
 use krishiv_types::batch::{Batch, Weights};
 
+use super::maintenance_tests::{edit, make_current};
 use super::mor_tests::{Mor, delete_entries, upgrade};
 use super::mv::IcebergMvTable;
 use super::mv_sink_tests::{Fixture, commit, files_settled_at, foreign, own, snapshot_of, summary};
@@ -467,6 +469,59 @@ fn a_v3_table_gets_dvs_and_its_inserts_lineage() {
     // the replacement of id 1 takes the next row id (3) and the commit's sequence number (2).
     assert_eq!(lineage, ["0|0|1", "1|3|2", "2|2|1"]);
     assert!(m.next_row_id() >= 4, "next-row-id {}", m.next_row_id());
+}
+
+/// The view's own table changes its partition spec between two refreshes: the change deletes rows
+/// of the older spec's files, its inserts take the new spec, and the table is the full recompute.
+#[test]
+fn a_target_that_changes_its_spec_between_refreshes_equals_a_recompute() {
+    for v3 in [false, true] {
+        let f = Fixture::new(ixn_schema());
+        if v3 {
+            upgrade(&f.env, &f.catalog);
+        }
+        let sink = mv_sink(&f, "main");
+        let mut version = seeded(&f, &sink, &[(0, "n0"), (1, "n1"), (2, "n2"), (3, "n3")]);
+        let specs = [
+            (2, "x_identity", Transform::Identity),
+            (1, "id_bucket", Transform::Bucket(4)),
+        ];
+        let changes = [
+            keyed(&[(1, "n1", -1), (1, "u1", 1), (3, "n3", -1), (7, "n7", 1)]),
+            // Row 0 is in a file of the first spec, rows 1 and 7 in files of the second.
+            bag(&[(0, "n0", -1), (1, "u1", -1), (7, "n7", -1), (7, "u7", 1)]),
+        ];
+        let recomputed: [&[(i64, &str)]; 2] = [
+            &[(0, "n0"), (1, "u1"), (2, "n2"), (7, "n7")],
+            &[(2, "n2"), (7, "u7")],
+        ];
+        for (i, ((source, name, transform), delta)) in specs.into_iter().zip(&changes).enumerate() {
+            let spec = UnboundPartitionSpec::builder()
+                .add_partition_field(source, name, transform)
+                .unwrap()
+                .build();
+            let meta = edit(f.catalog.metadata(), |b| {
+                b.add_partition_spec(spec)
+                    .unwrap()
+                    .set_default_partition_spec(-1)
+                    .unwrap()
+            });
+            make_current(&f.catalog, meta, &format!("respec-{i}"));
+            let epoch = 2 + u64::try_from(i).unwrap();
+            version = committed(apply(&f, &sink, &commit(own(), epoch), version, delta));
+            assert_eq!(
+                read_back(&f.env, &f.catalog),
+                rendered(recomputed[i]),
+                "v3 {v3}, change {i}"
+            );
+            let check = f
+                .env
+                .rt
+                .block_on(sink.check(version.clone(), &own(), &f.uuid()));
+            assert!(check.unwrap().is_clean(), "v3 {v3}, change {i}");
+        }
+        assert_eq!(f.pool.reserved(), 0);
+    }
 }
 
 #[test]

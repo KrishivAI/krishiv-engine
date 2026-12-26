@@ -1,6 +1,6 @@
 ---
 source: crates/krishiv-sql/src/tests/commands.rs
-expression: "snapshot_stmts(&[\"ALTER TABLE t ADD COLUMN c INT\",\n\"ALTER TABLE t ADD COLUMNS (a INT COMMENT 'the a', b STRING)\",\n\"ALTER TABLE t DROP COLUMN c\", \"ALTER TABLE t DROP COLUMNS (a, b)\",\n\"ALTER TABLE t RENAME COLUMN a TO b\", \"ALTER TABLE t RENAME TO t2\",\n\"ALTER TABLE t CHANGE a TYPE STRING\",\n\"ALTER TABLE t CHANGE COLUMN a COMMENT 'the a'\",\n\"ALTER TABLE t CHANGE a FIRST\", \"ALTER TABLE t CHANGE a AFTER b\",\n\"ALTER TABLE t CHANGE a SET NOT NULL\", \"ALTER TABLE t CHANGE a DROP NOT NULL\",\n\"ALTER TABLE t ALTER COLUMN a COMMENT 'the a'\",\n\"ALTER TABLE t ALTER a SET NOT NULL\", \"ALTER TABLE t ALTER a DROP NOT NULL\",\n\"ALTER TABLE t ALTER a SET DEFAULT 1\", \"ALTER TABLE t ALTER a DROP DEFAULT\",\n\"ALTER TABLE t SET TBLPROPERTIES ('yes' = 'no')\",\n\"ALTER TABLE t UNSET TBLPROPERTIES ('yes')\",\n\"ALTER TABLE t UNSET TBLPROPERTIES IF EXISTS ('a', 'b')\",\n\"ALTER TABLE t SET SERDEPROPERTIES ('yes' = 'no')\",\n\"ALTER TABLE t SET LOCATION 'loc'\",\n\"ALTER TABLE t ADD PARTITION (c = 'Us', d = 1)\",\n\"ALTER TABLE t ADD IF NOT EXISTS PARTITION (c = 'Us') LOCATION 'loc1' PARTITION (d = 2)\",\n\"ALTER TABLE t DROP PARTITION (c = 'Us')\",\n\"ALTER TABLE t DROP IF EXISTS PARTITION (c = 'Us'), PARTITION (d = 2) PURGE\",\n\"ALTER TABLE t PARTITION (c = 'Us') SET SERDEPROPERTIES ('yes' = 'no')\",\n\"ALTER TABLE t PARTITION (c = 'Us') RENAME TO PARTITION (c = 'Them')\",\n\"ALTER TABLE t PARTITION (c = 'Us', d = 1) SET LOCATION 'loc2'\",\n\"ALTER TABLE t RECOVER PARTITIONS\",\n\"ALTER TABLE IDENTIFIER('ta' || 'b') ADD COLUMN c2 INT\",\n\"ALTER TABLE IDENTIFIER('tab') RENAME TO IDENTIFIER('tab_renamed')\",])"
+expression: "snapshot_stmts(&[\"ALTER TABLE t ADD COLUMN c INT\",\n\"ALTER TABLE t ADD COLUMNS (a INT COMMENT 'the a', b STRING)\",\n\"ALTER TABLE t DROP COLUMN c\", \"ALTER TABLE t DROP COLUMNS (a, b)\",\n\"ALTER TABLE t RENAME COLUMN a TO b\", \"ALTER TABLE t RENAME TO t2\",\n\"ALTER TABLE t CHANGE a TYPE STRING\",\n\"ALTER TABLE t CHANGE COLUMN a COMMENT 'the a'\",\n\"ALTER TABLE t CHANGE a FIRST\", \"ALTER TABLE t CHANGE a AFTER b\",\n\"ALTER TABLE t CHANGE a SET NOT NULL\", \"ALTER TABLE t CHANGE a DROP NOT NULL\",\n\"ALTER TABLE t CHANGE COLUMN a a BIGINT\",\n\"ALTER TABLE t CHANGE a A BIGINT COMMENT 'c' AFTER b\",\n\"ALTER TABLE t CHANGE comment comment STRING\",\n\"ALTER TABLE t CHANGE type type STRING FIRST\",\n\"ALTER TABLE t CHANGE a.b b INT FIRST\",\n\"ALTER TABLE t ALTER COLUMN a TYPE BIGINT\", \"ALTER TABLE t ALTER a FIRST\",\n\"ALTER TABLE t ALTER a AFTER b\",\n\"ALTER TABLE t ALTER COLUMN a COMMENT 'the a'\",\n\"ALTER TABLE t ALTER a SET NOT NULL\", \"ALTER TABLE t ALTER a DROP NOT NULL\",\n\"ALTER TABLE t ALTER a SET DEFAULT 1\", \"ALTER TABLE t ALTER a DROP DEFAULT\",\n\"ALTER TABLE t SET TBLPROPERTIES ('yes' = 'no')\",\n\"ALTER TABLE t UNSET TBLPROPERTIES ('yes')\",\n\"ALTER TABLE t UNSET TBLPROPERTIES IF EXISTS ('a', 'b')\",\n\"ALTER TABLE t SET SERDEPROPERTIES ('yes' = 'no')\",\n\"ALTER TABLE t SET LOCATION 'loc'\",\n\"ALTER TABLE t ADD PARTITION (c = 'Us', d = 1)\",\n\"ALTER TABLE t ADD IF NOT EXISTS PARTITION (c = 'Us') LOCATION 'loc1' PARTITION (d = 2)\",\n\"ALTER TABLE t DROP PARTITION (c = 'Us')\",\n\"ALTER TABLE t DROP IF EXISTS PARTITION (c = 'Us'), PARTITION (d = 2) PURGE\",\n\"ALTER TABLE t PARTITION (c = 'Us') SET SERDEPROPERTIES ('yes' = 'no')\",\n\"ALTER TABLE t PARTITION (c = 'Us') RENAME TO PARTITION (c = 'Them')\",\n\"ALTER TABLE t PARTITION (c = 'Us', d = 1) SET LOCATION 'loc2'\",\n\"ALTER TABLE t RECOVER PARTITIONS\",\n\"ALTER TABLE IDENTIFIER('ta' || 'b') ADD COLUMN c2 INT\",\n\"ALTER TABLE IDENTIFIER('tab') RENAME TO IDENTIFIER('tab_renamed')\",])"
 ---
 -- ALTER TABLE t ADD COLUMN c INT
 AlterTable(
@@ -455,6 +455,339 @@ AlterTable(
             span: 14..36,
         },
         span: 0..36,
+    },
+)
+-- ALTER TABLE t CHANGE COLUMN a a BIGINT
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "a",
+                    quoted: false,
+                    span: 28..29,
+                },
+            ),
+            action: Hive {
+                data_type: DataTypeSpec {
+                    kind: Primitive {
+                        name: "bigint",
+                        args: [],
+                    },
+                    collation: None,
+                    span: 32..38,
+                    nanos_types: false,
+                },
+                comment: None,
+                position: None,
+            },
+            span: 14..38,
+        },
+        span: 0..38,
+    },
+)
+-- ALTER TABLE t CHANGE a A BIGINT COMMENT 'c' AFTER b
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "a",
+                    quoted: false,
+                    span: 21..22,
+                },
+            ),
+            action: Hive {
+                data_type: DataTypeSpec {
+                    kind: Primitive {
+                        name: "bigint",
+                        args: [],
+                    },
+                    collation: None,
+                    span: 25..31,
+                    nanos_types: false,
+                },
+                comment: Some(
+                    "c",
+                ),
+                position: Some(
+                    After(
+                        Ident(
+                            Ident {
+                                value: "b",
+                                quoted: false,
+                                span: 50..51,
+                            },
+                        ),
+                    ),
+                ),
+            },
+            span: 14..51,
+        },
+        span: 0..51,
+    },
+)
+-- ALTER TABLE t CHANGE comment comment STRING
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "comment",
+                    quoted: false,
+                    span: 21..28,
+                },
+            ),
+            action: Hive {
+                data_type: DataTypeSpec {
+                    kind: Primitive {
+                        name: "string",
+                        args: [],
+                    },
+                    collation: None,
+                    span: 37..43,
+                    nanos_types: false,
+                },
+                comment: None,
+                position: None,
+            },
+            span: 14..43,
+        },
+        span: 0..43,
+    },
+)
+-- ALTER TABLE t CHANGE type type STRING FIRST
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "type",
+                    quoted: false,
+                    span: 21..25,
+                },
+            ),
+            action: Hive {
+                data_type: DataTypeSpec {
+                    kind: Primitive {
+                        name: "string",
+                        args: [],
+                    },
+                    collation: None,
+                    span: 31..37,
+                    nanos_types: false,
+                },
+                comment: None,
+                position: Some(
+                    First,
+                ),
+            },
+            span: 14..43,
+        },
+        span: 0..43,
+    },
+)
+-- ALTER TABLE t CHANGE a.b b INT FIRST
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Path(
+                [
+                    Ident {
+                        value: "a",
+                        quoted: false,
+                        span: 21..22,
+                    },
+                    Ident {
+                        value: "b",
+                        quoted: false,
+                        span: 23..24,
+                    },
+                ],
+            ),
+            action: Hive {
+                data_type: DataTypeSpec {
+                    kind: Primitive {
+                        name: "int",
+                        args: [],
+                    },
+                    collation: None,
+                    span: 27..30,
+                    nanos_types: false,
+                },
+                comment: None,
+                position: Some(
+                    First,
+                ),
+            },
+            span: 14..36,
+        },
+        span: 0..36,
+    },
+)
+-- ALTER TABLE t ALTER COLUMN a TYPE BIGINT
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "a",
+                    quoted: false,
+                    span: 27..28,
+                },
+            ),
+            action: Type(
+                DataTypeSpec {
+                    kind: Primitive {
+                        name: "bigint",
+                        args: [],
+                    },
+                    collation: None,
+                    span: 34..40,
+                    nanos_types: false,
+                },
+            ),
+            span: 14..40,
+        },
+        span: 0..40,
+    },
+)
+-- ALTER TABLE t ALTER a FIRST
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "a",
+                    quoted: false,
+                    span: 20..21,
+                },
+            ),
+            action: First,
+            span: 14..27,
+        },
+        span: 0..27,
+    },
+)
+-- ALTER TABLE t ALTER a AFTER b
+AlterTable(
+    AlterTable {
+        table: Parts(
+            ObjectName {
+                parts: [
+                    Ident {
+                        value: "t",
+                        quoted: false,
+                        span: 12..13,
+                    },
+                ],
+                span: 12..13,
+            },
+        ),
+        action: ChangeColumn {
+            name: Ident(
+                Ident {
+                    value: "a",
+                    quoted: false,
+                    span: 20..21,
+                },
+            ),
+            action: After(
+                Ident(
+                    Ident {
+                        value: "b",
+                        quoted: false,
+                        span: 28..29,
+                    },
+                ),
+            ),
+            span: 14..29,
+        },
+        span: 0..29,
     },
 )
 -- ALTER TABLE t ALTER COLUMN a COMMENT 'the a'

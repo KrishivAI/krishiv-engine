@@ -171,7 +171,9 @@ impl Session {
                 let change = match action {
                     ChangeColumnAction::Comment(c) => ColumnChange::Comment(c.clone()),
                     ChangeColumnAction::SetNotNull => ColumnChange::SetNotNull,
-                    _ => ColumnChange::DropNotNull,
+                    ChangeColumnAction::DropNotNull => ColumnChange::DropNotNull,
+                    // A new type or position, and Hive's form that restates the type.
+                    _ => return Err(refused("ALTER TABLE")),
                 };
                 Ask::Column {
                     path: path_of(column)?,
@@ -208,7 +210,8 @@ impl Session {
                         ColumnChange::SetDefault(text)
                     }
                     AlterColumnAction::DropDefault => ColumnChange::DropDefault,
-                    _ => ColumnChange::DropNotNull,
+                    AlterColumnAction::DropNotNull => ColumnChange::DropNotNull,
+                    _ => return Err(refused("ALTER TABLE")),
                 };
                 Ask::Column { path, change }
             }

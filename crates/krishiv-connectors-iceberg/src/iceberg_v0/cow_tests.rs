@@ -665,19 +665,30 @@ pub(super) fn add_deletes(
     catalog: &Arc<Catalog>,
     make: impl FnOnce(&[String]) -> Vec<iceberg::spec::DataFile>,
 ) {
-    foreign_deletes(env, catalog, make, false);
+    foreign_deletes(env, catalog, 0, make, false);
+}
+
+/// [`add_deletes`] for delete files written under partition spec `spec_id`.
+pub(super) fn add_deletes_in_spec(
+    env: &Env,
+    catalog: &Arc<Catalog>,
+    spec_id: i32,
+    make: impl FnOnce(&[String]) -> Vec<iceberg::spec::DataFile>,
+) {
+    foreign_deletes(env, catalog, spec_id, make, false);
 }
 
 /// A foreign `delete` snapshot that removes every live delete file and adds
 /// none (as a compaction or `removeDeletes` would).
 pub(super) fn remove_all_deletes(env: &Env, catalog: &Arc<Catalog>) {
-    foreign_deletes(env, catalog, |_| Vec::new(), true);
+    foreign_deletes(env, catalog, 0, |_| Vec::new(), true);
 }
 
 /// [`add_deletes`], also removing every live delete file when `remove`.
 fn foreign_deletes(
     env: &Env,
     catalog: &Arc<Catalog>,
+    spec_id: i32,
     make: impl FnOnce(&[String]) -> Vec<iceberg::spec::DataFile>,
     remove: bool,
 ) {
@@ -699,7 +710,7 @@ fn foreign_deletes(
             &env.at(&format!("rowdelta-m0-{seq}.avro")),
             &m,
             id,
-            0,
+            spec_id,
             ManifestContentType::Deletes,
         )
         .unwrap();

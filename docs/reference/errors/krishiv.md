@@ -313,6 +313,30 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The grants store cannot be <operation>: <reason>. No grant was changed and access is denied until an administrator restores the store.
 ~~~
 
+## KRISHIV_ICEBERG_ALTER_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the Iceberg table <table> was not applied in any of <attempts> requests: other commits changed the table each time. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema, partition spec, sort order (each with its default ID) and properties before running it again.
+~~~
+
+## KRISHIV_ICEBERG_ALTER_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported change of the Iceberg table <table>: <message>
+~~~
+
 ## KRISHIV_ICEBERG_COMMIT_CONFLICT
 
 SQLSTATE `40001`.

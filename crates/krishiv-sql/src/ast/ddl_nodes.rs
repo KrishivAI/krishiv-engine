@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and DML nodes, and the `impl Expr` helpers.
+//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and
+//! DML nodes, and the `impl Expr` helpers.
 
 use super::*;
 
@@ -930,6 +931,17 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
+    /// `REPLACE COLUMNS (columns)`.
+    ReplaceColumns(Vec<ColumnDef>),
+    /// `ALTER COLUMN` of several columns: each one a [`Self::ChangeColumn`] or
+    /// [`Self::AlterColumn`].
+    AlterColumns(Vec<AlterTableAction>),
+    /// `ADD|DROP|REPLACE PARTITION FIELD ..` (Iceberg's extension grammar).
+    PartitionField(PartitionFieldChange),
+    /// `WRITE ..` (Iceberg's extension grammar).
+    WriteOrder(WriteSpec),
+    /// `SET|DROP IDENTIFIER FIELDS ..` (Iceberg's extension grammar).
+    IdentifierFields(IdentifierFields),
 }
 
 /// How a `CREATE`/`REPLACE BRANCH|TAG` treats a ref that exists or does not.
@@ -982,6 +994,16 @@ pub enum ChangeColumnAction {
     SetNotNull,
     /// `DROP NOT NULL`.
     DropNotNull,
+    /// Hive's `CHANGE [COLUMN] name name type [COMMENT '...'] [FIRST | AFTER column]`, whose new
+    /// name is the old one (the parser refuses a rename).
+    Hive {
+        /// The type.
+        data_type: DataTypeSpec,
+        /// `COMMENT '...'`.
+        comment: Option<String>,
+        /// `FIRST` or `AFTER column`.
+        position: Option<Box<ChangeColumnAction>>,
+    },
 }
 
 /// The change of an `ALTER TABLE ... ALTER [COLUMN]` action.

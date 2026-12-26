@@ -146,6 +146,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `rewrite_data_files` order and `where`: `RowLevelTable::rewrite_order` resolves `strategy` and `sort_order` over the table's order into keys (`maintenance/sort_order.rs`, `rewrite_files.rs`, `rewrite_scan.rs`)
 - Expire and concurrent refs: a snapshot removal asserts every ref as planned, `main` included (`maintenance/expire.rs`)
 - Refs and snapshot procedures: `change_refs` runs branch and tag `CREATE`/`REPLACE`/`DROP`, `fast_forward`
+- `ALTER TABLE`: the session sends `TableChange`s as JSON to the internal procedure `__alter_table`; a conflict resolves again, an unknown commit answer is never sent again (`maintenance/alter.rs`)
+- `ALTER TABLE` partition fields, write order, identifier fields, `REPLACE COLUMNS`: one partition-field change per statement; on a metastore catalog a v1 identity partition field cannot be dropped, nor can one column have two time transforms (`maintenance/alter/{terms,partition,order}.rs`)
 - Expire and gzip metadata: `maintenance/expire.rs` `checked_load` parses the `metadata.json` an answer names as plain JSON
 - `statistics()` takes no filter: the row estimate sums every live file, not the files left after pruning
 - A deletion vector is read at the length its manifest declares without the `krishiv.catalog.maxMetadataBytes` cap the metadata files get (`deletes.rs`)

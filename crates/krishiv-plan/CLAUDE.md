@@ -38,6 +38,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/reads.rs` `column_reads`: the columns each table read reads, walked over the final resolved plan per scan appearance
 - `src/analyzer/access_control.rs` the IR of `GRANT` / `REVOKE` / `SHOW GRANTS` / role statements
 - `src/analyzer/table_change.rs` `CatalogCapabilities`, `TableChange` / `NamespaceChange`, and `apply_changes`
+- `src/analyzer/field_transform.rs` `FieldTransform`, `TransformArg`, `WriteOrderField`: the transforms of partition field and write order changes
+- `src/analyzer/table_change_json.rs` the JSON form of `TableChange`s for a connector's internal `ALTER TABLE` procedure
 - `src/analyzer/catalog_write.rs` `CatalogWrite`, `TableInfo`, `NamespaceInfo`, `CreateMode`
 - `src/analyzer/contract.rs` the tests every catalog shares
 - `src/analyzer/input_file.rs` `input_file_name()` / `input_file_block_start()` / `input_file_block_length()`
@@ -103,6 +105,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   `semantic_key` (Spark's `semanticEquals`: commutative operands sorted, `a > b` as `b < a`); a memo keyed by
   address must never see an expression that is dropped (`group_substitute` keys probes with a fresh memo).
 - Security barrier (E14, design `P3-E14-security-barrier.md`): `PlanNode::SecurityBarrier { input, policy }` has its input's rows and attribute ids; `PolicyRef` (`barrier.rs`) is the securable, the `PrincipalKey` and the policy version, and two barriers are equal only with equal references and inputs. `leakproof(e, ansi)` (`raises.rs`) is `runs_on_any_row` and every call declared (`Builtin::leakproof`, the registry's `FunctionDef::leakproof`): a declaration is a security decision, separate from the never-raises list. Nothing places a barrier yet (`AllowWith` stays refused until P5-T045).
+- `serde_json` is a normal dependency (ADR 0028), used only by `analyzer/table_change_json.rs`; every artifact already links it.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 
