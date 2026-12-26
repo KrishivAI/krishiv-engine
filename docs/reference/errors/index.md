@@ -1723,10 +1723,12 @@ Krishiv raises.
 | [`DELTA_MULTIPLE_CDC_BOUNDARY`](delta.md#delta_multiple_cdc_boundary) | `42614` |
 | [`DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE`](delta.md#delta_multiple_source_row_matching_target_row_in_merge) | `21506` |
 | [`DELTA_NON_DETERMINISTIC_FUNCTION_NOT_SUPPORTED`](delta.md#delta_non_deterministic_function_not_supported) | `0AKDC` |
+| [`DELTA_NON_PARTITION_COLUMN_ABSENT`](delta.md#delta_non_partition_column_absent) | `KD005` |
 | [`DELTA_NOT_A_DELTA_TABLE`](delta.md#delta_not_a_delta_table) | `0AKDD` |
 | [`DELTA_NOT_NULL_CONSTRAINT_VIOLATED`](delta.md#delta_not_null_constraint_violated) | `23502` |
 | [`DELTA_NO_START_FOR_CDC_READ`](delta.md#delta_no_start_for_cdc_read) | `42601` |
 | [`DELTA_OPERATION_NOT_ALLOWED`](delta.md#delta_operation_not_allowed) | `0AKDC` |
+| [`DELTA_PARTITION_COLUMN_NOT_FOUND`](delta.md#delta_partition_column_not_found) | `42703` |
 | [`DELTA_PATH_EXISTS`](delta.md#delta_path_exists) | `42K04` |
 | [`DELTA_PROTOCOL_CHANGED`](delta.md#delta_protocol_changed) | `2D521` |
 | [`DELTA_REPLACE_WHERE_MISMATCH`](delta.md#delta_replace_where_mismatch) | `44000` |
@@ -1827,7 +1829,9 @@ Krishiv raises.
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |
 | [`KRISHIV_MALFORMED_JSON`](krishiv.md#krishiv_malformed_json) | `22018` |
+| [`KRISHIV_MCP_COST_LIMIT`](krishiv.md#krishiv_mcp_cost_limit) | `54000` |
 | [`KRISHIV_MCP_QUEUE_FULL`](krishiv.md#krishiv_mcp_queue_full) | `53400` |
+| [`KRISHIV_MCP_RESULT_TOO_WIDE`](krishiv.md#krishiv_mcp_result_too_wide) | `54000` |
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
@@ -1835,6 +1839,7 @@ Krishiv raises.
 | [`KRISHIV_MV_TABLE_STATE_MISMATCH`](krishiv.md#krishiv_mv_table_state_mismatch) | `XX000` |
 | [`KRISHIV_NATIVE_ENGINE_UNAVAILABLE`](krishiv.md#krishiv_native_engine_unavailable) | `58030` |
 | [`KRISHIV_NO_OBSERVE_BEFORE_GET`](krishiv.md#krishiv_no_observe_before_get) | `42K0E` |
+| [`KRISHIV_OBJECT_STORE_ACCESS_DENIED`](krishiv.md#krishiv_object_store_access_denied) | `42501` |
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
 | [`KRISHIV_OBSERVATION_REUSED`](krishiv.md#krishiv_observation_reused) | `42K0E` |
 | [`KRISHIV_OPERATION_LIMIT`](krishiv.md#krishiv_operation_limit) | `53400` |
