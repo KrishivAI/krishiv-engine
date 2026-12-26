@@ -1146,6 +1146,7 @@ mod runtime {
         assert!(e.to_string().contains("write failed"), "{e}");
         let sink = sink(&udfs, &raising(TELL));
         let e = epoch(&sink, 5).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2070, "{e}");
         assert!(e.to_string().contains("Writing job failed"), "{e}");
         let late = block_on(sink.task_writer(1).prepare(EpochId(5))).unwrap_err();
         assert!(late.to_string().contains("aborted"), "{late}");
@@ -1173,6 +1174,7 @@ mod runtime {
             b.prepare(EpochId(0)),
         ));
         for e in [a.unwrap_err(), b.unwrap_err()] {
+            assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2070, "{e}");
             assert!(e.to_string().contains("Writing job failed"), "{e}");
         }
     }
