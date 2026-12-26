@@ -42,6 +42,9 @@ struct Asked {
 fn write_answer(port: u16, path: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
     let ok = |json: String| (200, String::new(), json.into_bytes());
     let text = String::from_utf8_lossy(body);
+    if let Some(answer) = odd_answer(port, path, &text) {
+        return answer;
+    }
     if path.contains("/preupload/") {
         let mode = if text.contains(".csv\"") {
             "lfs"
@@ -68,6 +71,64 @@ fn write_answer(port: u16, path: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
         Some(_) => ok("{}".to_owned()),
         None => (404, String::new(), Vec::new()),
     }
+}
+
+/// The datasets `acme/{kind}`, whose LFS answers are the unusual ones.
+fn odd_answer(port: u16, path: &str, text: &str) -> Option<(u16, String, Vec<u8>)> {
+    let ok = |json: String| Some((200, String::new(), json.into_bytes()));
+    let base = format!("http://127.0.0.1:{port}");
+    if let Some(part) = path.strip_prefix("/part/") {
+        let etag = if part.starts_with("noetag") {
+            String::new()
+        } else {
+            "ETag: \"e\"\r\n".to_owned()
+        };
+        return Some((200, etag, Vec::new()));
+    }
+    if path == "/complete" || path == "/verify" {
+        return ok("{}".to_owned());
+    }
+    let (kind, rest) = path
+        .strip_prefix("/api/datasets/acme/")
+        .or_else(|| path.strip_prefix("/datasets/acme/"))?
+        .split_once('/')?;
+    let kind = kind.trim_end_matches(".git");
+    if kind == "tiny" {
+        return None;
+    }
+    if rest.starts_with("commit/") {
+        return ok("{}".to_owned());
+    }
+    if rest.starts_with("preupload/") {
+        return ok(match kind {
+            "ignored" => "{\"files\":[{\"shouldIgnore\":true}]}".to_owned(),
+            "nomode" => "{\"files\":[{}]}".to_owned(),
+            "garbled" => "not json".to_owned(),
+            _ => "{\"files\":[{\"uploadMode\":\"lfs\"}]}".to_owned(),
+        });
+    }
+    let oid = text
+        .split_once("\"oid\":\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map_or("", |(oid, _)| oid);
+    let actions = match kind {
+        // Two parts of the two bytes of `7\n`, then a verification.
+        "parts" | "noetag" => format!(
+            "{{\"upload\":{{\"href\":\"{base}/complete\",\"header\":{{\"chunk_size\":\"1\",\
+             \"1\":\"{base}/part/{kind}-1\",\"2\":\"{base}/part/{kind}-2\"}}}},\
+             \"verify\":{{\"href\":\"{base}/verify\"}}}}"
+        ),
+        "badsize" => format!(
+            "{{\"upload\":{{\"href\":\"{base}/complete\",\"header\":{{\"chunk_size\":\"x\"}}}}}}"
+        ),
+        "nourl" => "{\"upload\":{}}".to_owned(),
+        // The Hub holds the object already.
+        "held" => "{}".to_owned(),
+        _ => return ok("{\"objects\":[{\"error\":{\"code\":422}}]}".to_owned()),
+    };
+    ok(format!(
+        "{{\"objects\":[{{\"oid\":\"{oid}\",\"actions\":{actions}}}]}}"
+    ))
 }
 
 /// The status, extra headers and body of one request.
@@ -374,4 +435,47 @@ fn a_branch_that_moved_fails_the_write() {
     let s = session(port);
     let err = write(&s, "append", "hf://datasets/acme/tiny@moved/out").unwrap_err();
     assert!(err.to_string().contains("branch changed"), "{err}");
+}
+
+#[test]
+fn a_large_file_goes_up_in_parts_and_is_verified() {
+    let (port, log) = serve();
+    let s = session(port);
+    write(&s, "append", "hf://datasets/acme/parts/out").unwrap();
+    let seen = log.lock().unwrap();
+    for line in ["PUT /part/parts-1", "PUT /part/parts-2", "POST /verify"] {
+        assert!(seen.iter().any(|r| r.starts_with(line)), "{line}: {seen:?}");
+    }
+    let done = seen.iter().find(|r| r.starts_with("POST /complete"));
+    assert!(done.unwrap().contains("\"partNumber\":2"), "{seen:?}");
+}
+
+#[test]
+fn a_file_the_hub_holds_is_committed_without_an_upload() {
+    let (port, log) = serve();
+    let s = session(port);
+    write(&s, "append", "hf://datasets/acme/held/out").unwrap();
+    assert!(commits(&log)[0].contains("\"lfsFile\""));
+    let seen = log.lock().unwrap();
+    assert!(seen.iter().all(|r| !r.starts_with("PUT ")), "{seen:?}");
+}
+
+#[test]
+fn an_upload_the_hub_answers_wrongly_fails_without_a_commit() {
+    let (port, log) = serve();
+    let s = session(port);
+    for (kind, needle) in [
+        ("ignored", ".gitignore"),
+        ("nomode", "no upload mode"),
+        ("garbled", "not JSON"),
+        ("noetag", "no ETag"),
+        ("badsize", "bad part size"),
+        ("nourl", "no upload URL"),
+        ("refused", "refused the object"),
+    ] {
+        let path = format!("hf://datasets/acme/{kind}/out");
+        let err = write(&s, "append", &path).unwrap_err();
+        assert!(format!("{err:?}").contains(needle), "{kind}: {err:?}");
+    }
+    assert!(commits(&log).is_empty());
 }
