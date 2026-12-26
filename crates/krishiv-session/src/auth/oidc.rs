@@ -27,7 +27,7 @@ use krishiv_common::error::KrishivError;
 use tokio::sync::oneshot;
 
 use super::AuthFailure;
-use super::jose::{self, Alg, ClaimRules, Identity, JoseError, Jwk, KeyMaterial};
+use super::jose::{self, Alg, ClaimRules, Identity, JoseError, Jwk, Jws, KeyMaterial};
 use super::oidc_config::OidcConfig;
 use super::secret_ref::invalid;
 
@@ -283,27 +283,8 @@ impl Oidc {
             Ok(jws) => jws,
             Err(e) => return refused(e),
         };
-        let alg = jws.header.alg;
-        if !self.algorithms.contains(&alg) {
-            return refused(JoseError::Invalid("algorithm not allowed"));
-        }
-        let (keys, fitting) = match self.jwks.lookup(jws.header.kid.as_deref(), alg, now) {
-            Lookup::Keys(keys, fitting) => (keys, fitting),
-            Lookup::Refresh if may_refresh => return Verified::Refresh,
-            Lookup::Refresh => {
-                self.request(None);
-                return Verified::Failed(AuthFailure::Unavailable);
-            }
-            Lookup::NoKeys => return Verified::Failed(AuthFailure::Unavailable),
-            Lookup::Unknown => return refused(JoseError::Invalid("unknown key")),
-            Lookup::Ambiguous => return refused(JoseError::Invalid("no kid and several keys")),
-        };
-        let signed = fitting
-            .iter()
-            .filter_map(|i| keys.get(*i))
-            .any(|k| verify_signature(alg, k, jws.signing_input, &jws.signature));
-        if !signed {
-            return refused(JoseError::Invalid("signature"));
+        if let Err(outcome) = self.check_signature(&jws, now, may_refresh) {
+            return *outcome;
         }
         let rules = ClaimRules {
             issuer: &self.issuer,
@@ -317,6 +298,67 @@ impl Oidc {
         match jose::check_claims(&jws.claims, &rules, unix_now) {
             Ok(identity) => Verified::Ok(identity),
             Err(e) => refused(e),
+        }
+    }
+
+    /// The issuer whose tokens this verifies.
+    pub(super) fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    /// The audience of the SQL surfaces.
+    pub(super) fn audience(&self) -> &str {
+        &self.audience
+    }
+
+    /// The claim that names the principal.
+    pub(super) fn principal_claim(&self) -> &str {
+        &self.principal_claim
+    }
+
+    /// The claim that lists the groups.
+    pub(super) fn role_claim(&self) -> &str {
+        &self.role_claim
+    }
+
+    /// Checks the algorithm and the signature of a parsed token against the issuer's keys, and nothing about its
+    /// claims: the caller applies its own claim rules. `Err` is the outcome to return ([`Verified::Refresh`] or
+    /// [`Verified::Failed`]).
+    pub(crate) fn check_signature(
+        &self,
+        jws: &Jws<'_>,
+        now: Instant,
+        may_refresh: bool,
+    ) -> Result<(), Box<Verified>> {
+        let alg = jws.header.alg;
+        if !self.algorithms.contains(&alg) {
+            return Err(Box::new(refused(JoseError::Invalid(
+                "algorithm not allowed",
+            ))));
+        }
+        let (keys, fitting) = match self.jwks.lookup(jws.header.kid.as_deref(), alg, now) {
+            Lookup::Keys(keys, fitting) => (keys, fitting),
+            Lookup::Refresh if may_refresh => return Err(Box::new(Verified::Refresh)),
+            Lookup::Refresh => {
+                self.request(None);
+                return Err(Box::new(Verified::Failed(AuthFailure::Unavailable)));
+            }
+            Lookup::NoKeys => return Err(Box::new(Verified::Failed(AuthFailure::Unavailable))),
+            Lookup::Unknown => return Err(Box::new(refused(JoseError::Invalid("unknown key")))),
+            Lookup::Ambiguous => {
+                return Err(Box::new(refused(JoseError::Invalid(
+                    "no kid and several keys",
+                ))));
+            }
+        };
+        let signed = fitting
+            .iter()
+            .filter_map(|i| keys.get(*i))
+            .any(|k| verify_signature(alg, k, jws.signing_input, &jws.signature));
+        if signed {
+            Ok(())
+        } else {
+            Err(Box::new(refused(JoseError::Invalid("signature"))))
         }
     }
 
