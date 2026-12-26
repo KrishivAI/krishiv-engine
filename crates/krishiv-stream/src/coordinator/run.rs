@@ -684,7 +684,8 @@ impl<'a> EpochBatchedLoop<'a> {
             if self.commit_group(epoch).await?.is_none() {
                 return Ok(EpochOutcome::Cancelled);
             }
-            let _released = self.core.release(epoch).await?;
+            // Its checkpoint was released when it became durable (`epoch`), or by the run before a
+            // restart: a group's close releases nothing.
             if self.core.tracker.tracks(epoch) {
                 self.core.tracker.forget_through(epoch)?;
             }

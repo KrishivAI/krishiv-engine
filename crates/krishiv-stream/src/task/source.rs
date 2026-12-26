@@ -240,7 +240,8 @@ pub enum SourceControl {
         epoch: EpochId,
         /// The barrier's kind (the record fixes it).
         kind: BarrierKind,
-        /// The next epoch's context, sent on in `EpochStart`; its epoch is `epoch + 1`.
+        /// The next epoch's context, sent on in `EpochStart`; its epoch is `epoch + 1`, or a
+        /// later one when a planned replay skips epochs.
         next: Arc<EpochContext>,
         /// Splits newly assigned to the task (R2): read from `next` on. Their starts are in
         /// `next`'s record; usually empty. Open-ended, except in a replay epoch (R10): there
@@ -597,7 +598,9 @@ impl<C: ControlInput> ContinuousControl<C> {
                 } => {
                     if self.last_epoch.is_some_and(|last| epoch <= last)
                         || self.open_epoch.is_some_and(|open| epoch != open)
-                        || epoch.next() != Some(next.epoch)
+                        // A planned replay (ADR 0085) may skip epochs: `next` only has to be later,
+                        // and the request after this one has to close it.
+                        || next.epoch <= epoch
                     {
                         return Err(InternalError {
                             message: format!(

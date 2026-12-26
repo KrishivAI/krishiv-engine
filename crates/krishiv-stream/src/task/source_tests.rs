@@ -394,8 +394,30 @@ async fn continuous_control_closed_before_end_is_an_error() {
     assert!(err.to_string().contains("closed before End"), "{err}");
 }
 
+/// A replay planned after a fall-back skips epochs the task never sees: the request that closes
+/// epoch 1 opens epoch 4, and the next one closes epoch 4.
+#[tokio::test]
+async fn continuous_control_follows_a_planned_replay_gap() {
+    let over_the_gap = SourceControl::BarrierRequest {
+        epoch: EpochId(1),
+        kind: BarrierKind::EpochOnly,
+        next: context(4),
+        units: Vec::new(),
+        at_units_end: true,
+    };
+    let mut control = ContinuousControl::new(Messages(
+        [over_the_gap, barrier_request(4), SourceControl::End].into(),
+    ))
+    .starting_at(context(1));
+    let (frames, _) = drain(&mut control).await.unwrap();
+    assert_eq!(
+        frames,
+        ["start1", "barrier1", "start4", "barrier4", "start5", "end"]
+    );
+}
+
 /// The continuous protocol errors: a `StartEpoch`, an epoch that does not grow, a `next` that is
-/// not the epoch after.
+/// not a later epoch, a request that does not close the epoch `next` opened.
 #[tokio::test]
 async fn continuous_control_protocol_violations_are_internal_errors() {
     for (messages, needle) in [
@@ -411,11 +433,15 @@ async fn continuous_control_protocol_violations_are_internal_errors() {
             vec![SourceControl::BarrierRequest {
                 epoch: EpochId(1),
                 kind: BarrierKind::Checkpoint,
-                next: context(3),
+                next: context(1),
                 units: Vec::new(),
                 at_units_end: false,
             }],
-            "(next EpochId(3))",
+            "(next EpochId(1))",
+        ),
+        (
+            vec![barrier_request(1), barrier_request(3)],
+            "BarrierRequest EpochId(3)",
         ),
     ] {
         let mut control = ContinuousControl::new(Messages(messages.into()));
