@@ -105,6 +105,7 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           # One cache entry per shard: the benchmark build (bench profile, codspeed
           # instrumentation) shares no artifacts with the other workflows' dev/test builds,
           # and a run that is cut off or fails after the build still saves what it compiled.
