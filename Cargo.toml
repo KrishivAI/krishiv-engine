@@ -227,7 +227,7 @@ tower = { version = "0.5.3", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
 rust-embed = { version = "8.13", default-features = false }
 utoipa = { version = "6.0", default-features = false }
-rmcp = { version = "3.5.1", default-features = false }
+rmcp = { version = "3.9.0", default-features = false }
 rustls = { version = "0.23", default-features = false }
 # Self-signed certificate of the container entrypoint (`krishiv container-entrypoint`); rustls's provider, never ring.
 rcgen = { version = "0.14.10", default-features = false }
