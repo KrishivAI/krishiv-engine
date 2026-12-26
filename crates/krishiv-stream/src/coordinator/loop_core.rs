@@ -11,19 +11,24 @@ use std::task::Poll;
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_types::stream::{EpochId, SourceOffset, SourceSplit, TaskId};
+use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
 use super::cut::Assignment;
+use super::data_time::DataTime;
 use super::epoch::{AckOutcome, EpochTracker};
-use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo};
+use super::facts::EpochFacts;
+use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo, Offsets};
 use super::retention::{Leaving, Retention};
 use super::run::{CloseOutcome, LoopConfig};
 use super::source_commit::SourceCommits;
 use super::store::{CheckpointStore, CreateOutcome};
 use super::write::{WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
+use crate::data_loss::LossTally;
+use crate::late_rows::LateRowsTally;
 use crate::manifest::Manifest;
 use crate::source::ReadUnit;
+use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 
 /// `$core.race($call, false)` (see [`LoopCore::race`]): its value, or `return $stop` on `Cancel`.
@@ -85,6 +90,10 @@ impl Handover {
 }
 
 /// What the `select` yielded.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one short-lived value per turn of the loop, matched at once and never stored"
+)]
 pub(crate) enum Step {
     Event(CoordinatorEvent),
     Write(WriteDone),
@@ -125,6 +134,16 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) found: BTreeSet<SourceSplit>,
     /// What the sources are told once an epoch is committed (S0 §6.1).
     pub(crate) source_commits: SourceCommits,
+    /// Late rows per operator, each ack counted once, when its epoch aligns.
+    pub(crate) late_rows: LateRowsTally,
+    /// The rows dated too far ahead, per watermark.
+    pub(crate) future_rows: RowTally<WatermarkId>,
+    /// Records left out of the query's input (`onBadRecord`).
+    pub(crate) bad_records: RowTally<()>,
+    /// The gaps of sources that go on after lost records.
+    pub(crate) source_loss: LossTally,
+    /// Through which time the sources are in the output.
+    pub(crate) data_time: DataTime,
     /// A `Cancel` was read by [`LoopCore::race`]: the caller's loop ends as cancelled.
     pub(crate) cancelled: bool,
     /// A `Stop` was read: no later epoch starts.
@@ -147,6 +166,7 @@ impl<'a> LoopCore<'a> {
     ) -> Self {
         let tracker = EpochTracker::new(config.generation, max_in_flight_checkpoints);
         let assignment = Assignment::new(config.tasks.iter().copied());
+        let data_time = DataTime::new(config.sources.iter().copied(), None);
         Self {
             io,
             store,
@@ -166,6 +186,11 @@ impl<'a> LoopCore<'a> {
             ended_splits: BTreeSet::new(),
             found: BTreeSet::new(),
             source_commits: SourceCommits::default(),
+            late_rows: LateRowsTally::new(),
+            future_rows: RowTally::default(),
+            bad_records: RowTally::default(),
+            source_loss: LossTally::default(),
+            data_time,
             cancelled: false,
             stopping: false,
             close: CloseOutcome {
@@ -454,6 +479,18 @@ impl<'a> LoopCore<'a> {
             .tracker
             .carried_acks(epoch, |task, split| self.carries(task, split, epoch));
         let acks: Vec<&BarrierAck> = self.tracker.acks(epoch).chain(&carried).collect();
+        let io = self.io;
+        let facts = EpochFacts {
+            late_rows: self.late_rows.per_operator().clone(),
+            future_rows: self.future_rows.totals().clone(),
+            bad_records: self.bad_records.total(),
+            source_loss: self.source_loss.totals().clone(),
+            data_time_us: self
+                .data_time
+                .once_committed(epoch, &|s, at, head| io.reached(s, at, head)),
+            key_load: crate::key_load::fold(acks.iter().flat_map(|a| &a.key_load)),
+        };
+        io.epoch_facts(epoch, &facts);
         self.io.writer().manifest(epoch, &acks, &self.ended_splits)
     }
 
@@ -485,8 +522,7 @@ impl<'a> LoopCore<'a> {
     }
 
     /// `epoch` aligned and its cut and manifest are built: its splits that ended join
-    /// [`LoopCore::ended_splits`] (call before the manifest), and handovers no later epoch
-    /// carries are dropped (call after).
+    /// [`LoopCore::ended_splits`] and its late rows the totals. Call it before the manifest.
     pub(crate) fn note_ended(&mut self, epoch: EpochId) {
         let ended: Vec<SourceSplit> = self
             .tracker
@@ -494,6 +530,50 @@ impl<'a> LoopCore<'a> {
             .flat_map(|ack| ack.ended_splits.iter().cloned())
             .collect();
         self.ended_splits.extend(ended);
+        for ack in self.tracker.acks(epoch) {
+            self.late_rows.record(epoch, &ack.late_rows);
+            self.future_rows.record(epoch, &ack.future_rows);
+            self.bad_records.record(epoch, &[((), ack.bad_records)]);
+            self.source_loss.record(epoch, &ack.source_gaps);
+        }
+        if let Some(alert) = self.late_rows.end_epoch(epoch) {
+            self.io.late_rows(&alert, self.late_rows.per_operator());
+        }
+        if let Some((rows, _)) = self.future_rows.end_epoch(epoch) {
+            self.io.future_rows(epoch, &rows, self.future_rows.totals());
+        }
+        if let Some((_, records)) = self.bad_records.end_epoch(epoch) {
+            self.io
+                .bad_records(epoch, records, self.bad_records.total());
+        }
+        let gaps = self.source_loss.end_epoch(epoch);
+        if !gaps.is_empty() {
+            self.io.source_gaps(epoch, &gaps, self.source_loss.totals());
+        }
+    }
+
+    /// `epoch` read through `ends`: what its commit tells the sources, and what it does to the
+    /// data time.
+    pub(crate) fn note_ends(&mut self, epoch: EpochId, ends: Offsets) {
+        self.source_commits.note(epoch, ends.clone());
+        let ended = self
+            .tracker
+            .acks(epoch)
+            .flat_map(|ack| ack.ended_splits.iter().cloned())
+            .collect();
+        self.data_time.note(epoch, ends, ended);
+    }
+
+    /// `source`'s newest positions at `at_us` were `head`.
+    pub(crate) fn observe_head(&mut self, source: SourceId, head: Option<Offsets>, at_us: i64) {
+        let Some(head) = head else { return };
+        let io = self.io;
+        let moved = self
+            .data_time
+            .observe(source, head, at_us, &|s, at, head| io.reached(s, at, head));
+        if moved {
+            io.data_time(self.data_time.current());
+        }
     }
 
     /// Drops the handovers that no epoch after `epoch` carries; their ended tasks' positions of
@@ -637,6 +717,12 @@ impl<'a> LoopCore<'a> {
         epoch: EpochId,
     ) -> Result<Option<()>, KrishivError> {
         let io = self.io;
+        if self
+            .data_time
+            .commit(epoch, &|s, at, head| io.reached(s, at, head))
+        {
+            io.data_time(self.data_time.current());
+        }
         for source in self.config.sources.clone() {
             let held_back =
                 self.config.destructive_hold_back && io.committed_is_destructive(source);

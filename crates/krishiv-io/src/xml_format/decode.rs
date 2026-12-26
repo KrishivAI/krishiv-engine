@@ -9,11 +9,13 @@ use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, StringArray};
 use arrow_schema::{DataType, Field, Fields, SchemaRef};
 use bytes::Bytes;
+use krishiv_types::bad_record::BadRecord;
 
 use super::charset;
 use super::env::env;
 use super::options::{Mode, XmlOptions};
 use super::records::{Record, split_records};
+use crate::bad_record::{Kept, keeps_bad};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
@@ -39,6 +41,7 @@ pub(crate) struct XmlDecoder {
     next: usize,
     done: bool,
     metrics: ScanUnitMetrics,
+    kept: Kept,
     held: usize,
     row_tag: String,
 }
@@ -100,6 +103,7 @@ impl XmlDecoder {
             next: 0,
             done: units.units.is_empty(),
             metrics,
+            kept: Kept::new(keeps_bad(o)),
             held: 0,
             charset,
             batch_bytes: 0,
@@ -201,8 +205,15 @@ impl XmlDecoder {
         )
         .map_err(|e| FormatError::Corrupt(e.to_string()))?;
         if let Some(k) = keep {
+            for (i, record) in self.ranges[first..first + n].iter().enumerate() {
+                if !k.value(i) {
+                    let at = u64::try_from(first + i).ok();
+                    self.kept.text(&text[record.range.clone()], at, None)?;
+                }
+            }
             batch = arrow_select::filter::filter_record_batch(&batch, &k)
                 .map_err(|e| FormatError::Corrupt(e.to_string()))?;
+            self.metrics.bad_records += (n - batch.num_rows()) as u64;
             n = batch.num_rows();
         }
         self.metrics.rows += n as u64;
@@ -262,6 +273,10 @@ impl Decoder for XmlDecoder {
 
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
+    }
+
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        self.kept.take()
     }
 }
 

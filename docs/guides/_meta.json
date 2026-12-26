@@ -38,5 +38,6 @@
   "upgrading-from-0.2": "Upgrading from 0.2",
   "run-krishiv-in-docker": "Run Krishiv in Docker",
   "local-lakehouse-docker-compose": "Local lakehouse with docker compose",
-  "incremental-views": "Incremental materialized views"
+  "incremental-views": "Incremental materialized views",
+  "late-rows": "Late rows in streaming queries"
 }

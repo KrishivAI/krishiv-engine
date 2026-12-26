@@ -211,6 +211,7 @@ pub trait EpochRunner {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
+        at_us: i64,
     ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>>;
 
     /// The epoch the next cut takes (an idle progress's pending batch id).
@@ -256,8 +257,11 @@ impl EpochRunner for EpochBatchedLoop<'_> {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
+        at_us: i64,
     ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>> {
-        Box::pin(EpochBatchedLoop::available_now_targets(self, wrapped))
+        Box::pin(EpochBatchedLoop::available_now_targets(
+            self, wrapped, at_us,
+        ))
     }
 
     fn next_epoch(&self) -> EpochId {
@@ -475,7 +479,8 @@ async fn available_now(
             ));
         }
     }
-    let Some(targets) = runner.available_now_targets(&wrapped).await? else {
+    let at_us = env.now_ms().saturating_mul(1000);
+    let Some(targets) = runner.available_now_targets(&wrapped, at_us).await? else {
         return Ok(DriveEnd::Cancelled);
     };
     runner.set_bound(CutBound::UpTo { targets, wrapped });

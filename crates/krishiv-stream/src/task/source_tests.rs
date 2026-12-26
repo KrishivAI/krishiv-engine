@@ -97,6 +97,10 @@ impl StreamSource for UnitSource {
             events,
             done: false,
             index: unit.index,
+            gaps: (unit.index == AFTER_A_GAP)
+                .then(|| gap_before(split(&unit.split.0)))
+                .into_iter()
+                .collect(),
         });
         let wait = self
             .slow
@@ -133,11 +137,23 @@ impl StreamSource for UnitSource {
     }
 }
 
+/// The index of a unit whose reader finds a gap of two records before it.
+const AFTER_A_GAP: u32 = 7;
+
+fn gap_before(split: SourceSplit) -> crate::SourceGap {
+    crate::SourceGap {
+        split,
+        from: SourceOffset::new(1, b"gap"),
+        missing: Some(2),
+    }
+}
+
 /// Plays its events; its position is `[index, done]`. Cancel-safe.
 struct UnitReader {
     events: VecDeque<SplitEvent>,
     done: bool,
     index: u32,
+    gaps: Vec<crate::SourceGap>,
 }
 
 impl SplitReader for UnitReader {
@@ -154,6 +170,10 @@ impl SplitReader for UnitReader {
 
     fn position(&self) -> SourceOffset {
         SourceOffset::new(1, &[u8::try_from(self.index).unwrap(), u8::from(self.done)])
+    }
+
+    fn take_gaps(&mut self) -> Vec<crate::SourceGap> {
+        std::mem::take(&mut self.gaps)
     }
 }
 
@@ -246,6 +266,19 @@ fn position(index: u8) -> SourceOffset {
     SourceOffset::new(1, &[index, 1])
 }
 
+/// A gap that a unit's reader finds is in the cut of the epoch it read, and in no other.
+#[tokio::test]
+async fn a_readers_gap_is_in_its_epochs_cut() {
+    let (mut input, _source) = input([
+        start_epoch(1, vec![unit("a", AFTER_A_GAP, 1, UNIT_END)]),
+        start_epoch(2, vec![unit("a", 8, 1, UNIT_END)]),
+        SourceControl::End,
+    ]);
+    let (_, cuts) = drain(&mut input).await.unwrap();
+    let gaps: Vec<_> = cuts.into_iter().map(|cut| cut.gaps).collect();
+    assert_eq!(gaps, [vec![gap_before(split("a"))], vec![], vec![]]);
+}
+
 /// T5, the input: three units in two epochs are all read, each to its end, in order; the input
 /// emits each `Barrier(e)` itself, and its cut holds each unit's end.
 #[tokio::test]
@@ -281,10 +314,12 @@ async fn t5_epoch_batched_source_reads_every_unit_and_emits_its_barriers() {
             SourceCut {
                 positions: vec![with(u0, position(0)), with(u1, position(0))],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(u2, position(1))],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
             SourceCut::default(),
         ]
@@ -638,6 +673,7 @@ async fn t6_an_ended_source_task_acks_its_position_at_end() {
         .into(),
         done: false,
         index: 0,
+        gaps: Vec::new(),
     };
     let barrier = StreamFrame::Barrier(BarrierFrame {
         epoch: EpochId(1),
@@ -806,14 +842,17 @@ async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_
             SourceCut {
                 positions: vec![with(a.clone()), with(b)],
                 ended_splits: vec![split("b")],
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(a.clone()), with(c.clone())],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(a), with(c)],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
         ]
     );
@@ -989,14 +1028,17 @@ async fn r10_a_replay_barrier_waits_for_the_epochs_units_to_end() {
             SourceCut {
                 positions: vec![with(a), with(b)],
                 ended_splits: vec![split("b")],
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(c.clone())],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(c)],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
         ]
     );

@@ -78,6 +78,7 @@ use crate::error::{Result, internal};
 use crate::morsel::Lane;
 use crate::morsel::MorselCursor;
 use crate::operator::{GlobalState, LocalState, Source};
+use crate::physical::{ScanDeal, SplitFileRef};
 
 mod meta_cols;
 pub(crate) use meta_cols::spark_dir_text;
@@ -481,6 +482,13 @@ impl ScanPushdown for FileScan {
         Ok(Arc::new(self.clone().with_file_splits(files, partitions)))
     }
 
+    fn deal(&self) -> Option<ScanDeal> {
+        Some(ScanDeal::Files {
+            files: self.files.iter().map(SplitFileRef::from_file_ref).collect(),
+            partitions: self.plan().to_vec(),
+        })
+    }
+
     fn output_schema(&self, pushdowns: &ScanPushdowns) -> Result<SchemaRef> {
         check_capabilities(self, pushdowns)?;
         Ok(table_request(self, pushdowns)?.output)
@@ -522,6 +530,8 @@ pub struct FileScanMetrics {
     /// (`krishiv_io::ScanGate`: another stream's share, or the pool
     /// spilling for it); part of the scan's `blocked_io`.
     pub decode_gate_wait_ns: u64,
+    /// Records the decoders dropped because they could not decode them.
+    pub bad_records: u64,
     /// Units decoded with the row filter (predicate columns first).
     pub units_filtered: u64,
     /// Units decoded without it.
@@ -606,6 +616,12 @@ impl FileScanMetrics {
                 self.decode_overcommit_bytes,
             )]));
         }
+        if self.bad_records > 0 {
+            out.extend(crate::metrics::counts([(
+                "scan_bad_records",
+                self.bad_records,
+            )]));
+        }
         if self.decode_gate_wait_ns > 0 {
             out.extend(crate::metrics::counts([(
                 "decode_gate_wait_ns",
@@ -637,6 +653,7 @@ impl FileScanMetrics {
         self.units_unfiltered += m.units_unfiltered;
         self.row_filter_rows += m.row_filter_rows;
         self.row_filter_kept += m.row_filter_kept;
+        self.bad_records += m.bad_records;
     }
 }
 
@@ -717,8 +734,16 @@ struct FileScanGlobal {
     io: IoContext,
 }
 
-/// Adds what a finished (or abandoned) split cost to the scan's totals.
-fn record_split(metrics: &Mutex<FileScanMetrics>, current: &Current) {
+/// Adds what a finished (or abandoned) split cost to the scan's totals, and
+/// the records it left out to the task's count.
+fn record_split(
+    metrics: &Mutex<FileScanMetrics>,
+    current: &Current,
+    bad_records: Option<&krishiv_types::bad_record::BadRecords>,
+) {
+    if let Some(kept) = bad_records {
+        kept.count(current.stream.metrics().bad_records);
+    }
     let mut metrics = metrics.lock().unwrap_or_else(PoisonError::into_inner);
     metrics.add(
         &current.stream.metrics(),
@@ -778,12 +803,15 @@ struct FileScanLocal {
     /// `UNION ALL` input after the first): added to a partition-ordered
     /// batch's partition index, as Spark's `UnionRDD` numbers partitions.
     base: u32,
+    /// Where the undecodable records are counted, and with
+    /// `onBadRecord=dead_letter` kept. `None` when the query has no collector.
+    bad_records: Option<Arc<krishiv_types::bad_record::BadRecords>>,
 }
 
 impl Drop for FileScanLocal {
     fn drop(&mut self) {
         if let Some(current) = self.current.take() {
-            record_split(&self.totals, &current);
+            record_split(&self.totals, &current, self.bad_records.as_deref());
         }
     }
 }
@@ -1097,8 +1125,8 @@ impl FileScanSource {
             .ok_or_else(|| internal(format!("split of file {i} out of {}", self.files.len())))
     }
 
-    fn end_split(&self, current: &Current) {
-        record_split(&self.metrics, current);
+    fn end_split(&self, current: &Current, local: &FileScanLocal) {
+        record_split(&self.metrics, current, local.bad_records.as_deref());
     }
 
     /// The morsels the drivers of `ctx`'s executor claim: whole splits
@@ -1490,9 +1518,16 @@ impl FileScanSource {
                 return Ok(None);
             }
             if let Some(cur) = local.current.as_mut() {
-                match cur.stream.next_batch().await? {
+                let next = cur.stream.next_batch().await?;
+                let file = self.file(cur.file)?;
+                if let Some(kept) = &local.bad_records {
+                    kept.extend(cur.stream.take_bad_records().into_iter().map(|mut r| {
+                        r.split = Some(file.display_path());
+                        r
+                    }))?;
+                }
+                match next {
                     Some(b) => {
-                        let file = self.file(cur.file)?;
                         let b = self.with_partition_columns(b, &cur.partition_values)?;
                         let b = local.rows.apply(b)?;
                         let b = match &cur.row_file {
@@ -1508,7 +1543,7 @@ impl FileScanSource {
                     }
                     None => {
                         if let Some(done) = local.current.take() {
-                            self.end_split(&done);
+                            self.end_split(&done, local);
                             if let Some(on) = done.stream.row_filter_measured() {
                                 local.row_filter = Some((done.file, on));
                             }
@@ -1815,6 +1850,13 @@ impl Source for FileScanSource {
             position: None,
             totals: Arc::clone(&self.metrics),
             base: ctx.partition_base(),
+            bad_records: if self.format_options.str(krishiv_io::ON_BAD_RECORD)
+                == Some("dead_letter")
+            {
+                Some(super::dead_letters(ctx)?)
+            } else {
+                ctx.bad_records().cloned()
+            },
         }))
     }
 

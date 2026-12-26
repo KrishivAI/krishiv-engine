@@ -32,13 +32,15 @@
 //! how an aggregate or join on the same keys below avoids a second
 //! shuffle (Spark's co-partitioning, ADR 0010's bucketed joins).
 //!
-//! Every hash exchange of a plan hashes with the same function, named in
-//! the plan ([`HashScheme::KeyGroupV1`]: key-group ranges of the routing
-//! hash `H_kg`), and the same partition count (chosen per query by the
-//! task, I5), so equal hash keys mean equal placement.
+//! Every hash exchange of a plan hashes with the routing hash `H_kg` and
+//! names the version its keys need ([`HashScheme::of_keys`]). The versions
+//! give a key both cover the same hash, and every exchange has the same
+//! partition count (chosen per query by the task, I5), so equal hash keys
+//! mean equal placement.
 
 use std::sync::Arc;
 
+use arrow_schema::DataType;
 use krishiv_plan::{AttrId, Expr, LogicalPlan};
 
 use super::build::{Planned, Planner};
@@ -259,6 +261,14 @@ pub(crate) fn range_keys(keys: &[SortKey], layout: &[AttrId]) -> Result<Vec<Rang
         .collect()
 }
 
+/// The types of the columns `keys` of `input`.
+fn key_types<'a>(input: &'a Planned, keys: &'a [usize]) -> impl Iterator<Item = &'a DataType> {
+    let fields = input.schema.fields();
+    keys.iter()
+        .filter_map(|&k| fields.get(k))
+        .map(|f| f.data_type())
+}
+
 impl Planner<'_> {
     /// `input`, under an exchange if its placement does not meet
     /// `required`.
@@ -273,13 +283,14 @@ impl Planner<'_> {
         let partitioning = match required {
             Distribution::Single => Partitioning::Single,
             Distribution::Broadcast => Partitioning::Broadcast,
-            Distribution::Clustered(keys) => Partitioning::Hash {
-                keys: keys
+            Distribution::Clustered(keys) => {
+                let keys = keys
                     .iter()
                     .map(|a| input.column(*a))
-                    .collect::<Result<_>>()?,
-                scheme: HashScheme::KeyGroupV1,
-            },
+                    .collect::<Result<Vec<_>>>()?;
+                let scheme = HashScheme::of_keys(key_types(&input, &keys));
+                Partitioning::Hash { keys, scheme }
+            }
             Distribution::Ordered(keys) => Partitioning::Range {
                 keys: keys
                     .iter()
@@ -332,23 +343,34 @@ impl Planner<'_> {
         {
             return Ok((probe, build));
         }
-        let hash = |p: &Planned, keys: &[AttrId]| -> Result<Partitioning> {
+        // Both sides name the version the keys of either need, so the two
+        // exchanges of a join always agree.
+        let types: Vec<DataType> = key_types(&probe, probe_keys)
+            .chain(key_types(&build, build_keys))
+            .cloned()
+            .collect();
+        let hash = |p: &Planned, keys: &[AttrId], at: &[usize]| -> Result<Partitioning> {
+            let by = at.iter().flat_map(|&i| [i, i + pa.len()]);
             Ok(Partitioning::Hash {
-                keys: keys.iter().map(|a| p.column(*a)).collect::<Result<_>>()?,
-                scheme: HashScheme::KeyGroupV1,
+                keys: pick(keys, at)
+                    .iter()
+                    .map(|a| p.column(*a))
+                    .collect::<Result<_>>()?,
+                scheme: HashScheme::of_keys(by.filter_map(|i| types.get(i))),
             })
         };
         if let Some(at) = probe_at.first() {
-            let by = hash(&build, &pick(&ba, at))?;
+            let by = hash(&build, &ba, at)?;
             let build = self.exchange(build, by)?;
             return Ok((probe, build));
         }
         if let Some(at) = build_at.first() {
-            let by = hash(&probe, &pick(&pa, at))?;
+            let by = hash(&probe, &pa, at)?;
             let probe = self.exchange(probe, by)?;
             return Ok((probe, build));
         }
-        let (pb, bb) = (hash(&probe, &pa)?, hash(&build, &ba)?);
+        let all: Vec<usize> = (0..pa.len()).collect();
+        let (pb, bb) = (hash(&probe, &pa, &all)?, hash(&build, &ba, &all)?);
         Ok((self.exchange(probe, pb)?, self.exchange(build, bb)?))
     }
 
@@ -382,15 +404,11 @@ impl Planner<'_> {
                     .ok_or_else(|| super::build::internal("a repartition key out of its input"))
             })
             .collect::<Result<Vec<AttrId>>>()?;
-        // The routing hash covers no nested key (array, map, struct, the
-        // calendar interval struct): such a key plans and runs on one
-        // worker, where no row is routed, but a distributed run refuses it
-        // when it routes (`KRISHIV_UNSUPPORTED_FEATURE`), as for grouping and
-        // join keys (queue-opus-b1, routing of nested keys).
-        let partitioning = Partitioning::Hash {
-            keys,
-            scheme: HashScheme::KeyGroupV1,
-        };
+        // A key no version of the routing hash covers (a variant) plans and
+        // runs on one worker, where no row is routed, but a distributed run
+        // refuses it (`KRISHIV_UNSUPPORTED_FEATURE`).
+        let scheme = HashScheme::of_keys(key_types(&keyed, &keys));
+        let partitioning = Partitioning::Hash { keys, scheme };
         let moved = self.exchange(keyed, partitioning)?;
         debug_assert_eq!(moved.placement, Placement::Hash(vec![attrs]));
         if moved.layout.len() == width {
@@ -654,6 +672,24 @@ mod tests {
         assert!(p.hashed_by(&a(&[2, 1])));
         assert!(!p.hashed_by(&a(&[1, 2])));
         assert!(!Placement::Unknown.hashed_by(&a(&[1])));
+    }
+
+    #[test]
+    fn an_exchange_names_the_version_its_keys_need() {
+        use arrow_schema::Field;
+        let list = DataType::List(std::sync::Arc::new(Field::new(
+            "item",
+            DataType::Int32,
+            true,
+        )));
+        let of = |types: &[DataType]| HashScheme::of_keys(types);
+        assert_eq!(of(&[]), HashScheme::KeyGroupV1);
+        assert_eq!(
+            of(&[DataType::Int32, DataType::Utf8]),
+            HashScheme::KeyGroupV1
+        );
+        assert_eq!(of(std::slice::from_ref(&list)), HashScheme::KeyGroupV2);
+        assert_eq!(of(&[DataType::Int32, list]), HashScheme::KeyGroupV2);
     }
 
     #[test]

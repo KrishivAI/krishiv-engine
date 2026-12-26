@@ -157,6 +157,7 @@ impl EpochRunner for Script {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
+        _at_us: i64,
     ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>> {
         self.wrapped_asked.push(wrapped.clone());
         std::future::ready(Ok(Some(Offsets::new()))).boxed_local()

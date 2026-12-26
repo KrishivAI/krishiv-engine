@@ -10,11 +10,12 @@
 
 use super::{StreamChannel, StreamFrame, StreamSender, route};
 use crate::error::{Result, internal};
-use crate::physical::StreamExchangePlan;
+use crate::physical::{HashScheme, StreamExchangePlan};
 
 /// The senders of one task's stream exchange (see the module docs).
 pub struct StreamExchangeWriter {
     keys: Vec<usize>,
+    scheme: HashScheme,
     senders: Vec<Box<dyn StreamSender>>,
 }
 
@@ -22,6 +23,7 @@ impl std::fmt::Debug for StreamExchangeWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StreamExchangeWriter")
             .field("keys", &self.keys)
+            .field("scheme", &self.scheme)
             .field("tasks", &self.senders.len())
             .finish()
     }
@@ -51,6 +53,7 @@ impl StreamExchangeWriter {
             .collect::<Result<_>>()?;
         Ok(Self {
             keys: plan.keys.clone(),
+            scheme: plan.scheme(),
             senders,
         })
     }
@@ -65,7 +68,7 @@ impl StreamExchangeWriter {
             StreamFrame::Data(batch) => {
                 let tasks = u32::try_from(self.senders.len())
                     .map_err(|_| internal("stream exchange: task count above u32".to_owned()))?;
-                for (to, rows) in route(&batch, &self.keys, tasks)? {
+                for (to, rows) in route(&batch, &self.keys, self.scheme, tasks)? {
                     let sender = self
                         .senders
                         .get_mut(to as usize)

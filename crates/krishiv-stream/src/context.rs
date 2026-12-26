@@ -33,3 +33,8 @@ pub struct StreamTaskContext {
     /// spill files and the executor.
     pub exec: Arc<TaskContext>,
 }
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::StreamTaskContext;
+}

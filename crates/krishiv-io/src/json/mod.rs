@@ -38,6 +38,29 @@ use crate::options::{FormatOptions, OptionSchema};
 use crate::request::ScanRequest;
 use crate::text::TextMetadata;
 
+/// The rows of `batch` as Spark's JSON writer renders them, one object a
+/// line without the last line's end; NULL fields are shown.
+///
+/// # Errors
+/// `UNSUPPORTED_DATA_TYPE_FOR_DATASOURCE` for a nested column, and a value
+/// the writer cannot render.
+pub fn row_as_json(batch: &arrow_array::RecordBatch) -> FormatResult<Vec<u8>> {
+    // The gate of the session is for files; this is text about a row.
+    let user = std::collections::BTreeMap::from([(
+        crate::text::TIME_TYPE_CONF.to_owned(),
+        krishiv_common::secret::OptionValue::Plain("true".to_owned()),
+    )]);
+    let (options, _) = OPTIONS.parse(&user, &krishiv_common::config::Config::default())?;
+    let mut encoder = encode::JsonEncoder::new(batch.schema_ref(), &options)?;
+    encoder.write(batch)?;
+    encoder.flush()?;
+    let mut text = encoder.take_bytes().map(|b| b.to_vec()).unwrap_or_default();
+    if text.last() == Some(&b'\n') {
+        text.pop();
+    }
+    Ok(text)
+}
+
 /// Spark's JSON format for flat records (see the module docs).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct JsonFormat;

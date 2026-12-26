@@ -239,6 +239,13 @@ pub trait ScanPushdown: Send + Sync {
         let _ = (files, partitions);
         Err(internal("this scan does not read files".to_owned()))
     }
+    /// How a driver shares this scan's rows out over the tasks of a stage:
+    /// its listed files and the partitions a local run reads, which
+    /// [`Self::with_file_splits`] takes back. `None` (the default) for a scan
+    /// that cannot be dealt: its stage runs as one task.
+    fn deal(&self) -> Option<crate::physical::ScanDeal> {
+        None
+    }
     /// The same scan reading exactly `batches`, as a distributed task does.
     /// The default refuses: only in-memory scans honour it.
     ///

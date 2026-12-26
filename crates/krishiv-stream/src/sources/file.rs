@@ -226,6 +226,8 @@ struct Log {
     /// An `AvailableNow` run's listing (Spark's `allFilesForTriggerAvailableNow`, S4 §3.2): the
     /// run reads these files and lists no more, so one that vanishes fails its read.
     available_now: Option<Vec<FileEntry>>,
+    /// Whether the last cut took every file the listing found.
+    at_head: bool,
 }
 
 impl Log {
@@ -359,12 +361,15 @@ impl FileSource {
         apply_limit(limit, &mut max_files, &mut max_bytes);
         let mut taken: Vec<FileEntry> = Vec::new();
         let mut bytes = 0u64;
+        let mut exhausted = true;
         for file in fresh {
             if max_files.is_some_and(|n| u64::try_from(taken.len()).is_ok_and(|len| len >= n)) {
+                exhausted = false;
                 break;
             }
             let total = bytes.saturating_add(file.size);
             if !taken.is_empty() && max_bytes.is_some_and(|m| total > m) {
+                exhausted = false;
                 break;
             }
             bytes = total;
@@ -378,12 +383,14 @@ impl FileSource {
             }
             log.batches.push(taken);
         }
+        log.at_head = exhausted;
         Ok(log.last())
     }
 
     /// [`Self::cut`] among the files of the `AvailableNow` listing only.
     fn cut_listed(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
         if start < self.lock().last() {
+            self.lock().at_head = false;
             return Ok(self.lock().last());
         }
         let Some(listed) = self.lock().available_now.clone() else {
@@ -396,6 +403,7 @@ impl FileSource {
 
     async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
         if start < self.lock().last() {
+            self.lock().at_head = false;
             // Batches above the start exist already: adopt them, select nothing new.
             return Ok(self.lock().last());
         }
@@ -552,6 +560,17 @@ impl StreamSource for FileSource {
             Ok(out)
         }
         .boxed()
+    }
+
+    fn head(
+        &self,
+        cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        self.lock().at_head.then(|| cut.clone())
+    }
+
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        matches!((decode(at), decode(head)), (Ok(at), Ok(head)) if at >= head)
     }
 
     fn supports_available_now(&self) -> bool {

@@ -40,7 +40,8 @@ impl Run {
             name: Arc::from("ttl"),
         };
         let last = from.map_or(0, |(e, _)| e);
-        let mut handle = block_on(backend.open(&ns, 1, 0..4, from.map(|(_, s)| s)))?;
+        let snapshots = from.map_or(&[][..], |(_, s)| std::slice::from_ref(s));
+        let mut handle = block_on(backend.open(&ns, 1, 0..4, snapshots))?;
         let state = block_on(TtlState::open(
             handle.as_mut(),
             0..4,

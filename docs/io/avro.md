@@ -28,6 +28,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `ignoreExtension` | boolean | `true` | — | Must be true (the default): the framework lists files without filtering by extension, so extensions are always ignored; false is refused. |
 | `krishiv.avro.blockRows` | integer ≥ 1 | unset | — | Internal: the most rows a written block holds (the default and the ceiling are 4096). |
 | `mode` | `PERMISSIVE`, `DROPMALFORMED`, `FAILFAST` | `FAILFAST` | — | How corrupt records are handled: FAILFAST (the default, as Spark's) fails the read; PERMISSIVE and DROPMALFORMED drop the rest of the block (PERMISSIVE keeps one null row). |
+| `onBadRecord` | `fail`, `skip`, `dead_letter` | unset | — | What a read does with a malformed record: `fail` stops the query, `skip` drops the record and counts it in the scan's `scan_bad_records` metric, `dead_letter` drops and counts it too and writes it to the table `<target>__bad` with the reason (only for a query that writes a table). Not together with `mode`; unset, `mode` decides. |
 | `positionalFieldMatching` | boolean | `false` | — | Match a file's fields to the read schema by position instead of by name. |
 | `recordName` | string | `topLevelRecord` | — | The record name of a written schema built from the data (without `avroSchema`). |
 | `recordNamespace` | string | `` | — | The record namespace of a written schema built from the data (without `avroSchema`). |

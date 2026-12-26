@@ -50,6 +50,49 @@ session setting an unset option falls back to), so they cannot drift from the co
 | `timeZone` | the time zone for timestamps without an offset |
 | `krishiv.write.idempotencyKey` | write: a retried write with the same key writes nothing (see [Delta](../connectors/delta.md#make-a-retried-write-safe)) |
 
+## Bad records
+
+`onBadRecord` says what a CSV, JSON, XML or Avro read does with a record it cannot use. It replaces `mode` for the read: setting both is
+an error, and without it `mode` decides as in Spark. It is a Krishiv option; Spark has no equivalent.
+
+| Value | What happens |
+|---|---|
+| `fail` | the query stops with the record's error |
+| `skip` | the record is left out and counted |
+| `dead_letter` | the record is left out, counted, and stored with the reason in the table `<target>__bad` |
+
+A bad record is one the decoder refuses, or a row that a filter, projection or generator between the read and the first aggregate, join or
+sort fails on (a cast, for example). The same expression after that point still fails the query.
+
+`dead_letter` needs a query that writes a catalog table: `INSERT`, `CREATE TABLE ... AS SELECT`, `saveAsTable`, `insertInto` or `writeTo` into a
+file table. A query that only reads, a write to a path and a write into a Delta or Iceberg table are refused before they start.
+
+<!-- no-run: needs a directory of CSV files -->
+```python
+orders = spark.read.schema("id INT, amount DOUBLE").option("onBadRecord", "dead_letter").csv("in/orders/")
+orders.write.mode("append").saveAsTable("orders")
+spark.table("orders__bad").select("_source", "_record", "_error_message").show()
+```
+
+The table has the same columns for every input:
+
+| Column | Type | Content |
+|---|---|---|
+| `_source`, `_split`, `_offset` | `STRING` | where the record came from, as far as it is known |
+| `_record` | `BINARY` | the raw record, or for an expression error the row as JSON |
+| `_operator` | `STRING` | the operator that failed; `NULL` for the decoder |
+| `_error_class`, `_error_message` | `STRING` | the error |
+| `_epoch` | `BIGINT` | the streaming epoch; `NULL` for a batch write |
+
+- The table is created by the first write that has a bad record, as the user who runs the write; that user needs the right to create and
+  write it. If it cannot be written, the statement fails and the target is unchanged.
+- Bad records are stored before the target commits, so none is lost. If the target's commit then fails, or you run the statement again,
+  the table can hold a record twice.
+- **It holds raw input, including columns your query dropped.** Protect it as you protect the source.
+- One write keeps at most 256 MiB of bad records and fails above that.
+- An Avro block that breaks off in the middle is one record in the table: the rest of the block.
+- A row with a nested column that fails in an expression cannot be stored and fails the query.
+
 ## Save modes and directory layout
 
 | Mode | When the path already exists |

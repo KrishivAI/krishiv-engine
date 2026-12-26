@@ -460,6 +460,7 @@ impl Session {
             skip_duplicate_check,
             replace_under,
             overwrite_dynamic,
+            bad_records,
         } = target;
         let mode = SaveMode::parse(&mode)?;
         if !skip_duplicate_check {
@@ -590,6 +591,9 @@ impl Session {
         );
         let held_env = QueryEnv {
             history_hold: Some(Arc::clone(&hold)),
+            bad_records: bad_records
+                .as_ref()
+                .map(crate::dead_letters::DeadLetters::kept),
             ..env.clone()
         };
         let written = async {
@@ -693,6 +697,16 @@ impl Session {
                         drop(io.delete(&store, &f.path).await);
                     }
                     return Err(denied);
+                }
+                // Stored before the target's commit: a failure between the two leaves records in the
+                // dead-letter table that a retry stores again, never a record that is in neither.
+                if let Some(dead) = &bad_records
+                    && let Err(error) = self.store_dead_letters(dead).await
+                {
+                    for f in &files {
+                        drop(io.delete(&store, &f.path).await);
+                    }
+                    return Err(error);
                 }
                 write
                     .commit(&io, format.as_ref(), schema, &parsed, files.clone())

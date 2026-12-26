@@ -6,8 +6,9 @@ use std::sync::Arc;
 use arrow_schema::SchemaRef;
 use krishiv_types::batch::Batch;
 
+use super::bad_rows::BadRows;
 use super::expr::Predicate;
-use super::{PartitionState, local_mut};
+use super::{RowState, local_mut};
 use crate::context::TaskContext;
 use crate::error::Result;
 use crate::operator::{LocalState, Operator, OperatorOutput};
@@ -28,12 +29,28 @@ use crate::operator::{LocalState, Operator, OperatorOutput};
 pub struct Filter {
     schema: SchemaRef,
     predicate: Arc<dyn Predicate>,
+    /// Set for `onBadRecord=skip`.
+    bad_rows: Option<BadRows>,
 }
 
 impl Filter {
     /// A filter over batches of `schema`.
     pub fn new(schema: SchemaRef, predicate: Arc<dyn Predicate>) -> Arc<Self> {
-        Arc::new(Self { schema, predicate })
+        Arc::new(Self {
+            schema,
+            predicate,
+            bad_rows: None,
+        })
+    }
+
+    /// This operator leaving out the rows its expression fails on
+    /// (`onBadRecord=skip`), counted in `bad`.
+    pub(crate) fn skipping(&self, bad: BadRows) -> Arc<Self> {
+        Arc::new(Self {
+            schema: Arc::clone(&self.schema),
+            predicate: Arc::clone(&self.predicate),
+            bad_rows: Some(bad),
+        })
     }
 }
 
@@ -54,17 +71,34 @@ impl Operator for Filter {
         Arc::clone(&self.schema)
     }
 
+    fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
+        self.bad_rows
+            .as_ref()
+            .map(BadRows::metrics)
+            .unwrap_or_default()
+    }
+
     fn local_state(&self, ctx: &TaskContext) -> Result<LocalState> {
-        Ok(Box::new(PartitionState::of(ctx)))
+        Ok(Box::new(RowState::of(ctx, self.bad_rows.as_ref())?))
     }
 
     fn execute(&self, input: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
         if input.num_rows() == 0 {
             return Ok(OperatorOutput::NeedMoreInput(None));
         }
-        let partition = local_mut::<PartitionState>(local, "Filter")?.index(input.split());
-        let mask = self.predicate.evaluate_in(input.data(), partition)?;
-        let out = input.filter(&mask)?;
+        let state = local_mut::<RowState>(local, "Filter")?;
+        let partition = state.partition.index(input.split());
+        let select = |b: &Batch| -> Result<Batch> {
+            let mask = self.predicate.evaluate_in(b.data(), partition)?;
+            b.filter(&mask)
+        };
+        let out = match &self.bad_rows {
+            None => select(input)?,
+            Some(bad) => match bad.run_batch(input, state.kept.as_deref(), select)? {
+                Some(out) => out,
+                None => return Ok(OperatorOutput::NeedMoreInput(None)),
+            },
+        };
         if out.num_rows() == 0 {
             return Ok(OperatorOutput::NeedMoreInput(None));
         }

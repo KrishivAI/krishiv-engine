@@ -166,6 +166,8 @@ pub(crate) struct WriteTarget {
     /// already decided it (`INSERT OVERWRITE` of a catalog table): the write then never decides it again from
     /// another configuration snapshot or from options it was not given. `None`: decided from `options`.
     pub(crate) overwrite_dynamic: Option<bool>,
+    /// The dead-letter table of a write into a table; `None` for a write by path, which has none.
+    pub(crate) bad_records: Option<crate::dead_letters::DeadLetters>,
 }
 
 /// A fresh job id naming a write's files (`part-00000-<id>-c000...`), in

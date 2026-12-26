@@ -111,9 +111,9 @@ impl NonIncrementalOp {
                 ACCEPT,
             ),
             Self::UnroutableKeyType => (
-                "a group, join or DISTINCT key of struct, array, map, time or calendar interval \
-                 type, or of an unresolved type",
-                "key on a scalar column",
+                "a group, join or DISTINCT key that is or contains a variant, geometry or \
+                 geography, or of an unresolved type",
+                "key on a column of another type, or on a value taken out of it",
             ),
             Self::Other(name) => {
                 return OTHER_OPERATORS

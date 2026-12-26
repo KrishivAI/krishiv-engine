@@ -289,6 +289,27 @@ fn a_record_a_column_rejects_leaves_no_partial_row() {
         assert_eq!(ts_of(&got), vec![Some(1_000_000)], "{name}");
         assert_eq!(d_of(&got), vec![Some(100)], "{name}");
         assert_eq!(index_of(&got), vec![0], "{name}");
+        // `onBadRecord` = `skip` is the same read, and counts both records.
+        let skip = env.options(&[("onBadRecord", "skip")]);
+        let whole = ByteRange::whole(file.size);
+        let (got, bad) = env.scan_counted(&file, &req, &skip, whole).unwrap();
+        assert_eq!(a_of(&concat(&out_schema, &got)), vec![Some(1)], "{name}");
+        assert_eq!(bad, 2, "{name}");
+        // `dead_letter` reads and counts the same, and keeps one entry: the
+        // bad record with the rest of its block.
+        let keep = env.options(&[("onBadRecord", "dead_letter")]);
+        let (got, bad, kept) = env.scan_kept(&file, &req, &keep, whole).unwrap();
+        assert_eq!(a_of(&concat(&out_schema, &got)), vec![Some(1)], "{name}");
+        assert_eq!((bad, kept.len()), (2, 1), "{name}");
+        assert_eq!(kept[0].offset.as_deref(), Some("1"), "{name}");
+        assert!(!kept[0].record.is_empty(), "{name}");
+        assert!(
+            kept[0].error_message.contains("dropped with it: 2"),
+            "{name}"
+        );
+        let fail = env.options(&[("onBadRecord", "fail")]);
+        let e = run(&fail, &req).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{name}");
         // Unselected, the bad record is never read, in any mode.
         let mut skipped = req.clone();
         skipped.selection = Some(RowSelection::excluding(3, [1]));

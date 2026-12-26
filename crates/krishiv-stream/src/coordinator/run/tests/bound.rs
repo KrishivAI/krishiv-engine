@@ -66,7 +66,7 @@ async fn available_now_reads_by_the_limit_up_to_its_targets() {
     let io = FakeIo::new(5);
     let store = MemoryCheckpointStore::new();
     let mut run = new_loop_with(&io, &store, limited(ReadLimit::MaxRows(2)));
-    let targets = run.available_now_targets(&BTreeSet::new()).await;
+    let targets = run.available_now_targets(&BTreeSet::new(), 0).await;
     let Ok(Some(targets)) = targets else {
         panic!("targets: {targets:?}");
     };
@@ -110,7 +110,7 @@ async fn a_wrapped_source_is_cut_to_its_targets_in_one_step() {
     let store = MemoryCheckpointStore::new();
     let mut run = new_loop_with(&io, &store, limited(ReadLimit::MaxRows(2)));
     let wrapped = BTreeSet::from([SourceId(0)]);
-    let targets = run.available_now_targets(&wrapped).await;
+    let targets = run.available_now_targets(&wrapped, 0).await;
     let Ok(Some(targets)) = targets else {
         panic!("targets: {targets:?}");
     };
@@ -157,7 +157,7 @@ async fn available_now_runs_the_no_data_epoch_r8_asks_for() {
     let io = FakeIo::new(4);
     let store = MemoryCheckpointStore::new();
     let mut run = new_loop_with(&io, &store, limited(ReadLimit::MaxRows(2)));
-    let targets = run.available_now_targets(&BTreeSet::new()).await;
+    let targets = run.available_now_targets(&BTreeSet::new(), 0).await;
     let Ok(Some(targets)) = targets else {
         panic!("targets: {targets:?}");
     };
@@ -198,7 +198,7 @@ async fn a_restart_mid_available_now_replays_the_record_then_takes_new_targets()
     let mut run =
         resumed(&io, &store, GEN + 1, Some(EpochId(0))).with_profile(ProfileKind::Triggered);
     assert!(run.has_replay());
-    let targets = run.available_now_targets(&BTreeSet::new()).await;
+    let targets = run.available_now_targets(&BTreeSet::new(), 0).await;
     let Ok(Some(targets)) = targets else {
         panic!("targets: {targets:?}");
     };
@@ -242,7 +242,10 @@ async fn a_cancel_during_the_targets_or_a_bounded_cut_ends_the_run() {
     let mut run = new_loop(&io, &store);
     assert!(io.tx.send(CoordinatorEvent::Cancel).is_ok());
     let wrapped = BTreeSet::from([SourceId(0)]);
-    assert_eq!(run.available_now_targets(&wrapped).await.ok(), Some(None));
+    assert_eq!(
+        run.available_now_targets(&wrapped, 0).await.ok(),
+        Some(None)
+    );
     assert!(run.run_epoch(10, &[]).await.is_err());
 
     let mut run = new_loop(&io, &store);

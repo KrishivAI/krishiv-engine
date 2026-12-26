@@ -1192,6 +1192,11 @@ impl ScanPushdown for IcebergScan {
         Ok(Arc::new(scan))
     }
 
+    /// The snapshot's data files; a task finds each one's deletes by its path.
+    fn deal(&self) -> Option<krishiv_exec::physical::ScanDeal> {
+        self.base.deal()
+    }
+
     fn output_schema(&self, pushdowns: &ScanPushdowns) -> krishiv_exec::Result<SchemaRef> {
         if !self.parts.lineage {
             return self.inner_output_schema(pushdowns);

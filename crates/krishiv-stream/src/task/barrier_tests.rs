@@ -27,6 +27,12 @@ use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
 use crate::source::ReadUnit;
 use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId};
 
+mod bad;
+mod future;
+mod key_load;
+mod kill;
+mod late;
+
 type Log = Arc<Mutex<Vec<String>>>;
 
 fn exec(q: &Arc<QueryContext>, op: u32) -> Arc<TaskContext> {
@@ -93,6 +99,7 @@ fn watermark(us: i64) -> StreamFrame {
 const NONE: StepInput<'static> = StepInput {
     source_positions: &[],
     ended_splits: &[],
+    source_gaps: &[],
 };
 
 /// Accepts `frame` and collects every output.
@@ -302,6 +309,11 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
         descriptor: Arc::from(&b"p0"[..]),
     };
     let ended = [split.clone()];
+    let gaps = [crate::SourceGap {
+        split: split.clone(),
+        from: SourceOffset::new(1, b"3"),
+        missing: Some(2),
+    }];
     let at = [(split, unit, SourceOffset::new(1, b"9"))];
     s.accept(
         0,
@@ -309,6 +321,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
         &StepInput {
             source_positions: &at,
             ended_splits: &ended,
+            source_gaps: &gaps,
         },
     )
     .await
@@ -329,6 +342,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
     );
     assert_eq!(ack.source_positions, at.to_vec());
     assert_eq!(ack.ended_splits, ended.to_vec());
+    assert_eq!(ack.source_gaps, gaps.to_vec());
     assert!(ack.state.is_empty() && s.take_ack().is_none());
     out.extend(feed(&mut s, start(2, 0, 0)).await.unwrap());
     out.extend(feed(&mut s, StreamFrame::Data(batch(2))).await.unwrap());

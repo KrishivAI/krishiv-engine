@@ -43,11 +43,14 @@ use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StructA
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, SchemaRef, TimeUnit};
 use bytes::Bytes;
+use krishiv_types::bad_record::BadRecord;
 
 use super::AvroMetadata;
 use super::block_codec;
 use super::options::{AvroOptions, Mode, Rebase};
+use super::row_width::row_width;
 use super::schema::{UnionShape, field_default, null_branch_index, schema_kind, union_shape};
+use crate::bad_record::{Kept, malformed};
 use crate::error::{FormatError, FormatResult, internal, unsupported};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::request::{ROW_INDEX_COLUMN, ScanRequest, project_batch};
@@ -1244,6 +1247,8 @@ fn value_bytes(value: &AvroValue) -> usize {
 struct OpenBlock {
     bytes: Vec<u8>,
     pos: usize,
+    /// Where the record read last starts.
+    last: usize,
     left: u64,
     file_row: u64,
 }
@@ -1273,55 +1278,8 @@ pub(crate) struct AvroDecoder {
     peak_value_bytes: usize,
     all_nullable: bool,
     metrics: ScanUnitMetrics,
+    kept: Kept,
     done: bool,
-}
-
-/// A rough width of one row of `schema`, for the working-set estimate.
-fn row_width(schema: &SchemaRef) -> usize {
-    fn width(dt: &DataType) -> usize {
-        match dt {
-            DataType::Null => 0,
-            DataType::Boolean => 1,
-            DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Float32
-            | DataType::Date32
-            | DataType::Date64 => 4,
-            DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64
-            | DataType::Float64
-            | DataType::Time32(_)
-            | DataType::Time64(_)
-            | DataType::Timestamp(_, _)
-            | DataType::Dictionary(_, _)
-            | DataType::RunEndEncoded(_, _) => 8,
-            DataType::Float16 => 2,
-            DataType::Decimal32(_, _)
-            | DataType::Decimal64(_, _)
-            | DataType::Decimal128(_, _)
-            | DataType::Decimal256(_, _)
-            | DataType::Duration(_)
-            | DataType::Interval(_) => 16,
-            DataType::Utf8View | DataType::BinaryView => 48,
-            DataType::Utf8 | DataType::Binary => 32,
-            DataType::LargeUtf8
-            | DataType::LargeBinary
-            | DataType::List(_)
-            | DataType::LargeList(_)
-            | DataType::FixedSizeList(_, _)
-            | DataType::ListView(_)
-            | DataType::LargeListView(_)
-            | DataType::Map(_, _)
-            | DataType::Union(_, _) => 64,
-            DataType::FixedSizeBinary(n) => usize::try_from(*n).unwrap_or(usize::MAX),
-            DataType::Struct(fields) => fields.iter().map(|f| width(f.data_type())).sum(),
-        }
-    }
-    schema.fields().iter().map(|f| width(f.data_type())).sum()
 }
 
 impl AvroDecoder {
@@ -1382,6 +1340,7 @@ impl AvroDecoder {
                 ..ScanUnitMetrics::default()
             },
             done: false,
+            kept: Kept::new(o.keep_bad),
         })
     }
 
@@ -1427,6 +1386,7 @@ impl AvroDecoder {
         self.open = Some(OpenBlock {
             bytes: data,
             pos: 0,
+            last: 0,
             left: block.count,
             file_row: block.first_row,
         });
@@ -1440,7 +1400,24 @@ impl AvroDecoder {
         match self.o.mode {
             Mode::FailFast => Err(corrupt(reason)),
             Mode::DropMalformed => {
-                self.open = None;
+                // The records after the bad one go with it, so they count
+                // too. `file_row` is behind `open.file_row` when the bad
+                // record was already taken from `left`.
+                if let Some(open) = self.open.take() {
+                    let taken = open.file_row.saturating_sub(file_row);
+                    let lost = open.left.saturating_add(taken);
+                    self.metrics.bad_records += lost;
+                    // One entry for all of them: past the bad record nothing
+                    // tells where the next one starts.
+                    self.kept.push(|| {
+                        // The bytes are in the record's own column.
+                        let e = malformed(
+                            &format!("{reason}; records of the block dropped with it: {lost}"),
+                            None,
+                        );
+                        BadRecord::new(open.bytes[open.last..].to_vec(), &e).at(&file_row)
+                    })?;
+                }
                 Ok(false)
             }
             Mode::Permissive => {
@@ -1475,6 +1452,7 @@ impl AvroDecoder {
             return Ok(false);
         }
         let file_row = open.file_row;
+        open.last = open.pos;
         let mut cursor = std::io::Cursor::new(&open.bytes[open.pos..]);
         // `apache-avro`'s `GenericDatumReader::read_value` can panic on
         // malformed datum bytes (out-of-range indexes, unchecked slices)
@@ -1696,6 +1674,10 @@ impl Decoder for AvroDecoder {
 
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
+    }
+
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        self.kept.take()
     }
 }
 

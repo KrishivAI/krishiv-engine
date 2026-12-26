@@ -65,6 +65,14 @@ SQLSTATE `42501`.
 The caller may not act for this user. An administrator grants acting for others with "krishiv.auth.principals.CALLER.privileges" = impersonate and lists whom in "krishiv.auth.principals.CALLER.impersonates", where CALLER is the caller's principal name; the server's audit log has the reason.
 ~~~
 
+## KRISHIV_BAD_RECORDS_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The bad records that one task held for the dead-letter table grew past <limit> bytes, so the query stopped before one of them was lost. Check the input: this many bad records often mean a wrong schema or format. To leave the bad records out without a copy, set the option `onBadRecord` to `skip`.
+~~~
+
 ## KRISHIV_CATALOG_DELEGATION_UNAVAILABLE
 
 SQLSTATE `42501`.
@@ -1108,12 +1116,28 @@ SQLSTATE `54000`.
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
 ~~~
 
+## KRISHIV_STREAM_KEY_HASH_MISMATCH
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location.
+~~~
+
 ## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
 
 SQLSTATE `22023`.
 
 ~~~text
 requirement failed: the batch duration should not be negative
+~~~
+
+## KRISHIV_STREAM_SOURCE_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`.
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT

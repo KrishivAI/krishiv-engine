@@ -11,6 +11,7 @@ mod readiness;
 mod spark_value_errors;
 mod stream;
 mod stream_recovery;
+mod watermark_policy;
 
 #[test]
 fn defaults_are_returned_when_unset() {
@@ -1840,6 +1841,38 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
 }
 
 mod profile_aliases;
+
+#[test]
+fn stream_late_rows_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&STREAM_LATE_ROWS)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    c.set("krishiv.stream.lateRows", "SIDE_OUTPUT").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("side_output"));
+    c.set("krishiv.stream.lateRows", "drop").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("drop"));
+    assert!(c.set("krishiv.stream.lateRows", "keep").is_err());
+}
+
+#[test]
+fn stream_delivery_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&STREAM_DELIVERY)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    c.set("krishiv.stream.delivery", "EXACTLY_ONCE").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("exactly_once"));
+    c.set("krishiv.stream.delivery", "at_least_once").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("at_least_once"));
+    assert!(c.set("krishiv.stream.delivery", "idempotent").is_err());
+}
 
 /// The S18 join flags are off by default and take only a boolean.
 #[test]

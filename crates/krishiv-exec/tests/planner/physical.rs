@@ -525,9 +525,23 @@ fn hash_exchanges_route_by_the_named_function() {
         _,
         _,
     >(vec![Some(vec![Some(1)])])];
-    assert!(
-        HashScheme::KeyGroupV1
-            .partitions(&unsupported, 4, &mut out)
-            .is_err()
-    );
+    // Version 1 has no bytes for an array key; version 2 has, and is version 1
+    // on every key version 1 routes.
+    let list = unsupported[0].data_type();
+    assert!(!HashScheme::KeyGroupV1.routes(list));
+    assert!(HashScheme::KeyGroupV2.routes(list));
+    HashScheme::KeyGroupV2
+        .partitions(&unsupported, 4, &mut out)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(out.len(), 1);
+    let (mut v1, mut v2) = (Vec::new(), Vec::new());
+    for (scheme, out) in [
+        (HashScheme::KeyGroupV1, &mut v1),
+        (HashScheme::KeyGroupV2, &mut v2),
+    ] {
+        scheme
+            .partitions(&keys, 64, out)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert_eq!(v1, v2);
 }

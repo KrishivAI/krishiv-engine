@@ -43,10 +43,11 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{
-    EpochContext, EpochId, EpochRecord, ProfileKind, SourceId, SourceSplit, TaskId,
+    EpochContext, EpochId, EpochRecord, ProfileKind, SourceId, SourceSplit, TaskId, WatermarkId,
 };
 
 use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
+use super::data_time::DataTime;
 use super::epoch::EpochPhase;
 use super::io::{CoordinatorIo, Offsets};
 use super::loop_core::{Generation, LoopCore, internal, raced};
@@ -56,11 +57,15 @@ use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteKind};
 use crate::checkpoint_file::WriterId;
+use crate::data_loss::{LossTally, SourceLoss};
+use crate::late_rows::LateRowsTally;
 use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
+use crate::propagate::StatefulOpId;
 use crate::record::{encode_record, record_path};
 use crate::released::ReleasedThrough;
 use crate::source::ReadLimit;
+use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 
 /// What one call of [`EpochBatchedLoop::run_epoch`] did.
@@ -156,6 +161,20 @@ pub struct Resume {
     /// The positions each retained usable manifest holds; the caller leaves unreadable ones
     /// out, and those past `durable` are ignored.
     pub manifests: BTreeMap<EpochId, Offsets>,
+    /// The `durable` manifest's late rows per operator ([`Manifest::late_rows`]).
+    ///
+    /// [`Manifest::late_rows`]: crate::manifest::Manifest::late_rows
+    pub late_rows: BTreeMap<StatefulOpId, u64>,
+    /// The `durable` manifest's future rows per watermark.
+    pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// The `durable` manifest's left-out records.
+    pub bad_records: u64,
+    /// The `durable` manifest's lost records per split.
+    pub source_loss: BTreeMap<SourceSplit, SourceLoss>,
+    /// The `committed` epoch's data time ([`Manifest::data_time_us`]).
+    ///
+    /// [`Manifest::data_time_us`]: crate::manifest::Manifest::data_time_us
+    pub data_time_us: Option<i64>,
 }
 
 /// What bounds each cut (S4 §2, §3).
@@ -199,6 +218,8 @@ pub struct EpochBatchedLoop<'a> {
     profile: ProfileKind,
     /// What bounds each cut (S4 §3).
     bound: CutBound,
+    /// When the `AvailableNow` targets were asked for.
+    targets_at_us: Option<i64>,
     /// Starts resolved for the targets (S4 §3.2), kept for the record that first assigns the
     /// split, so no start is asked twice (R2).
     pending_starts: Offsets,
@@ -246,6 +267,7 @@ impl<'a> EpochBatchedLoop<'a> {
             poisoned: false,
             profile: ProfileKind::EpochBatched,
             bound: CutBound::Limit,
+            targets_at_us: None,
             pending_starts: Offsets::new(),
         }
     }
@@ -288,8 +310,10 @@ impl<'a> EpochBatchedLoop<'a> {
     pub async fn available_now_targets(
         &mut self,
         wrapped: &BTreeSet<SourceId>,
+        at_us: i64,
     ) -> Result<Option<Offsets>, KrishivError> {
         self.enter()?;
+        self.targets_at_us = Some(at_us);
         let outcome = self.targets(wrapped).await;
         self.leave(outcome, Option::is_none).await
     }
@@ -403,6 +427,24 @@ impl<'a> EpochBatchedLoop<'a> {
         }
         for split in &resume.ended_splits {
             self.core.assignment.retire(split);
+        }
+        self.core.late_rows = LateRowsTally::restored(resume.late_rows);
+        self.core.future_rows = RowTally::restored(resume.future_rows);
+        self.core.bad_records = RowTally::restored_total(resume.bad_records);
+        self.core.source_loss = LossTally::restored(resume.source_loss);
+        self.core.data_time = DataTime::new(
+            self.core.config.sources.iter().copied(),
+            resume.data_time_us,
+        );
+        if let (Some(durable), Some(ends)) = (resume.durable, &previous_end) {
+            let ended = resume.ended_splits.clone();
+            self.core.data_time.note(durable, ends.clone(), ended);
+            if resume.committed >= Some(durable) {
+                let io = self.core.io;
+                self.core
+                    .data_time
+                    .commit(durable, &|s, at, head| io.reached(s, at, head));
+            }
         }
         self.core.ended_splits = resume.ended_splits;
         self.core.source_commits =
@@ -750,7 +792,7 @@ impl<'a> EpochBatchedLoop<'a> {
             self.core.assignment.retire(split);
         }
         self.last_eviction_us = view.for_eviction_us;
-        self.core.source_commits.note(epoch, ends.clone());
+        self.core.note_ends(epoch, ends.clone());
         self.previous_end = Some(ends);
         // R16 (a): the first manifest create of the generation waits for the tasks' close, and
         // is "tried" from before it is sent.
@@ -841,11 +883,28 @@ impl<'a> EpochBatchedLoop<'a> {
                 .filter(|(s, _)| s.source == *source)
                 .map(|(s, o)| (s.clone(), o.clone()))
                 .collect();
-            ends.extend(raced!(
+            let cut = raced!(
                 self.core,
                 Box::pin(source_cut(io, &self.bound, &limit, *source, &from)),
                 CANCELLED
-            ));
+            );
+            self.core.source_loss.record(epoch, &io.take_gaps(*source));
+            // Data time: what the source had when it was asked, and when that was.
+            let (head, at_us) = match &self.bound {
+                CutBound::All => (Some(cut.clone()), Some(batch_timestamp_us)),
+                CutBound::Limit if limit == ReadLimit::All => {
+                    (Some(cut.clone()), Some(batch_timestamp_us))
+                }
+                CutBound::Limit => (io.head(*source, &cut), Some(batch_timestamp_us)),
+                CutBound::UpTo { wrapped, .. } if wrapped.contains(source) => {
+                    (Some(cut.clone()), self.targets_at_us)
+                }
+                CutBound::UpTo { .. } => (io.head(*source, &cut), self.targets_at_us),
+            };
+            if let Some(at_us) = at_us {
+                self.core.observe_head(*source, head, at_us);
+            }
+            ends.extend(cut);
         }
         // R9 / R8.
         let first_epoch = self.previous_end.is_none() && epoch == EpochId::FIRST;

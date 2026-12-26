@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The config entries of the streaming runtime: the credit budget of a
 //! stream receiver and the largest frame a sender cuts (S0 §1.3, S3), the
-//! adaptive epoch's ceiling and switch (S3-B), unaligned checkpoints, and the
+//! adaptive epoch's ceiling and switch (S3-B), late rows, future rows, delivery, unaligned checkpoints, and the
 //! entries read when a streaming query starts: checkpoint retention and the
 //! recovery rules of its start (S0 §5.4, §5.5; design 0.4-S6-S7 D3-D5), each
 //! fixed for the query when it starts (a later `SET` applies to the next start).
@@ -53,6 +53,79 @@ pub static STREAM_MAX_FRAME_BYTES: ConfigEntry = ConfigEntry {
           into frames of at most this size, or of the credit the receiver granted when that \
           is smaller. Must be at least `krishiv.stream.minInputBytes`. Fixed for a run when \
           it starts.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.stream.lateRows`.
+pub static STREAM_LATE_ROWS: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.lateRows",
+    value_type: ValueType::Enum(&["auto", "drop", "side_output"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("auto"))),
+    doc: "What a stateful streaming operator does with a row that arrives at or below the \
+          watermark. Every late row is counted per operator either way (`system.streams` \
+          `late_rows_dropped`). `drop` drops it, as Spark does. `side_output` also writes it to \
+          the table `<target>__late` beside the query's target, with the columns `_epoch`, \
+          `_operator` and `_watermark_us` added. `auto` is `side_output` for pipelines and \
+          incremental views and `drop` for Spark-API (`writeStream`) queries, which keep \
+          Spark's behaviour unless this is set.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.stream.futureRows.maxAhead`.
+pub static STREAM_FUTURE_ROWS_MAX_AHEAD: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.futureRows.maxAhead",
+    value_type: ValueType::Duration,
+    default: None,
+    doc: "How far ahead of its epoch's timestamp the event time of a streaming row may be. A row \
+          further ahead is a future row: it is counted per watermark and handled as \
+          `krishiv.stream.futureRows.action` says, so one record with a wrong clock cannot move \
+          the watermark past every open window. Unset, the default, there is no such limit, as \
+          in Spark. The epoch's recorded timestamp is used, so a replayed epoch judges its rows \
+          alike. In the continuous profile the value must be at least \
+          `krishiv.stream.maxEpochInterval`. Fixed for a run when it starts.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.stream.futureRows.action`.
+pub static STREAM_FUTURE_ROWS_ACTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.futureRows.action",
+    value_type: ValueType::Enum(&["ignore", "cap", "side_output"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("ignore"))),
+    doc: "What happens to a row further ahead than `krishiv.stream.futureRows.maxAhead`; without \
+          that limit this has no effect. `ignore` keeps the row in the query but does not count \
+          it for the watermark. `cap` keeps the row and counts it as if its event time were at \
+          the limit, which can close windows early when the limit is larger than the watermark \
+          delay. `side_output` does not count it and writes it to the table `<target>__future` \
+          instead of passing it on. Under `ignore` and `cap` a row dated 2099 still opens a 2099 \
+          window, whose state stays until the watermark gets there; use `side_output` to keep \
+          such rows out of the state.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.stream.delivery`.
+pub static STREAM_DELIVERY: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.delivery",
+    value_type: ValueType::Enum(&["auto", "exactly_once", "at_least_once"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("auto"))),
+    doc: "The delivery guarantee a streaming query asks of its sinks. The sink option \
+          `krishiv.delivery` sets it for one sink and wins over this key. `auto` takes what the \
+          sink provides: `exactly_once` for the two-phase-commit sinks (Iceberg, Delta), \
+          `at_least_once` for the others (Kafka, `foreach`, `foreachBatch`, console, memory). \
+          `exactly_once` on a sink that provides only at-least-once delivery fails the query at \
+          start. `at_least_once` is a lower bound: a two-phase-commit sink still commits exactly \
+          once.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",

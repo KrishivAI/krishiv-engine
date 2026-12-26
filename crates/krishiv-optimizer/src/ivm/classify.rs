@@ -271,17 +271,16 @@ impl<'a> Walk<'a> {
     }
 
     /// The `norm()` part of a stateful operator's state key, `keys`: its routing key and, for a `DISTINCT`
-    /// call, the call's arguments. `unroutable_key_type` when `H_kg` v1 does not route one of its types or
-    /// `norm v1` reserves its code (nested, `time`, calendar interval; design §2 r8 F2, §3), or the type is
-    /// unknown. For a distinct argument the exchange routes by the group key alone; the plan is refused
-    /// for the reserved code, not for routing (review 8080f7355 nit 1).
+    /// call, the call's arguments. `unroutable_key_type` when no version of `H_kg` routes one of its types
+    /// (a variant, a geometry or geography, alone or nested), or the type is unknown.
     fn route<'e>(&mut self, keys: impl IntoIterator<Item = &'e Expr>) {
         let types: Vec<Option<DataType>> = keys.into_iter().map(Expr::resolved_type).collect();
         self.route_types(types.iter().map(Option::as_ref));
     }
 
     fn route_types<'t>(&mut self, mut types: impl Iterator<Item = Option<&'t DataType>>) {
-        if !types.all(|t| t.is_some_and(|t| routing::routable(&t.to_arrow()))) {
+        if !types.all(|t| t.is_some_and(|t| routing::key_group_version([&t.to_arrow()]).is_some()))
+        {
             self.operator(NonIncrementalOp::UnroutableKeyType);
         }
     }

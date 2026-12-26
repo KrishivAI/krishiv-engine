@@ -91,7 +91,7 @@ mod tests;
 
 pub use dir::{SpillConfig, SpillManager, SpillScope, check_spill_root};
 pub use error::SpillError;
-pub use reader::{SpillFile, SpillReader};
+pub use reader::{SpillFile, SpillFrames, SpillReader};
 pub use writer::SpillWriter;
 
 mod codec_scratch;

@@ -28,6 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `cohort.rs` `reserve_in_cohort`: a request the pool refuses waits while another member of a query cohort holds memory it frees on its own
 - `loom_model.rs`
 - `operators/` stateless operators: `scan.rs` MemoryScan + `ScanPushdown`
+- `bad_rows.rs` `BadRows`, the rows skipped under `onBadRecord=skip` or `dead_letter`; `physical/instantiate/bad_records.rs` which operators skip
 - `filter.rs`
 - `project.rs`
 - `limit.rs`

@@ -173,6 +173,11 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("stream_exchange_global").features,
         ["stream_exchange"]
     );
+    // The scheme is not on the wire: a reader that knows version 1 only must refuse the plan.
+    assert_eq!(
+        message("stream_exchange_nested_key").features,
+        ["key_group_hash_v2", "stream_exchange"]
+    );
     assert_eq!(
         message("stream_exchange_source").features,
         ["stream_exchange"]
@@ -483,6 +488,10 @@ fn constructs_map_to_one_feature_or_the_baseline() {
         (
             krishiv_exec::physical::HashScheme::KeyGroupV1,
             Some(Feature::KeyGroupHash),
+        ),
+        (
+            krishiv_exec::physical::HashScheme::KeyGroupV2,
+            Some(Feature::KeyGroupHashV2),
         ),
     ] {
         assert_eq!(
@@ -2125,6 +2134,39 @@ fn an_unknown_hash_scheme_is_corrupt() {
     }
     assert_eq!(hashed, 1);
     corrupt(&m, "an unknown hash scheme");
+}
+
+/// Version 2 of the routing hash is a feature of its own: a reader that knows version 1 only would
+/// send the rows of one nested key to another task, so it refuses both kinds of exchange by name.
+#[test]
+fn a_reader_without_key_group_hash_v2_refuses_a_nested_routing_key() {
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::KeyGroupHashV2),
+    );
+    for name in ["exchange_hash_key_group_v2", "stream_exchange_nested_key"] {
+        let (_, plan) = cases().into_iter().find(|(n, _)| n == name).unwrap();
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["key_group_hash_v2".to_owned()]
+            },
+            "{name}"
+        );
+        assert_eq!(decode(&bytes).unwrap(), plan, "{name}");
+    }
+    // Version 1 plans stay readable by it.
+    for name in ["exchange_hash_key_group", "stream_exchange"] {
+        let bytes = message(name).encode_to_vec();
+        assert!(
+            decode_with(&bytes, &Limits::default(), &older).is_ok(),
+            "{name}"
+        );
+    }
+    assert_eq!(Feature::KeyGroupHashV2.kind(), FeatureKind::Semantic);
 }
 
 /// A `Subquery` expression's `IN` values are entered when scanning for UDF

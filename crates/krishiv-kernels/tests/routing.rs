@@ -190,10 +190,9 @@ fn key_groups_are_spread_evenly() {
 #[test]
 fn unsupported_types_and_bad_lengths_are_errors() {
     let ints: ArrayRef = Arc::new(Int32Array::from(vec![1]));
-    let list =
-        arrow_array::ListArray::from_iter_primitive::<Int32Type, _, _>(vec![Some(vec![Some(1)])]);
+    let wide = arrow_array::Decimal256Array::from(vec![Some(arrow_buffer::i256::ONE)]);
     let mut out = Vec::new();
-    assert!(hash_columns(&[&list], &mut out).is_err());
+    assert!(hash_columns(&[&wide], &mut out).is_err());
     let two = Int32Array::from(vec![1, 2]);
     assert!(hash_columns(&[ints.as_ref(), &two], &mut out).is_err());
     assert!(hash_columns(&[], &mut out).is_ok() && out.is_empty());
@@ -268,11 +267,7 @@ fn routable_matches_what_hash_columns_hashes() {
         );
     }
     let list = D::List(item);
-    for (values, want) in [
-        (D::Utf8, true),
-        (D::Decimal256(76, 0), false),
-        (list, false),
-    ] {
+    for (values, want) in [(D::Utf8, true), (D::Decimal256(76, 0), false), (list, true)] {
         let dict = D::Dictionary(Box::new(D::Int32), Box::new(values.clone()));
         assert_eq!(routable(&dict), want, "{dict}");
         assert_eq!(routable(&dict), routable(&values));

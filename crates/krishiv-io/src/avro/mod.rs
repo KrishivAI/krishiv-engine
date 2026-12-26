@@ -15,6 +15,7 @@ mod decode;
 mod encode;
 mod intervals;
 mod options;
+mod row_width;
 mod schema;
 
 #[cfg(test)]

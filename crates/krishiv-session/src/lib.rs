@@ -64,6 +64,7 @@ mod command;
 mod conf;
 mod config_defaults;
 mod dataframe;
+mod dead_letters;
 mod delta;
 pub mod egress;
 pub mod events;

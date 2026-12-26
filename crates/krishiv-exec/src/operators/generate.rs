@@ -13,6 +13,7 @@ use arrow_select::take::{take, take_record_batch};
 use krishiv_plan::GeneratorKind;
 use krishiv_types::batch::{Batch, Weights};
 
+use super::bad_rows::BadRows;
 use super::expr::ScalarExpr;
 use super::local_mut;
 use crate::context::TaskContext;
@@ -34,6 +35,8 @@ pub struct Generate {
     arg: Arc<dyn ScalarExpr>,
     /// The input column that is the argument: read, not carried.
     skip: Option<usize>,
+    /// Set for `onBadRecord=skip`.
+    bad_rows: Option<BadRows>,
 }
 
 impl Generate {
@@ -66,7 +69,21 @@ impl Generate {
             outer,
             arg,
             skip,
+            bad_rows: None,
         }))
+    }
+
+    /// This operator leaving out the rows its expression fails on
+    /// (`onBadRecord=skip`), counted in `bad`.
+    pub(crate) fn skipping(&self, bad: BadRows) -> Arc<Self> {
+        Arc::new(Self {
+            schema: Arc::clone(&self.schema),
+            kind: self.kind,
+            outer: self.outer,
+            arg: Arc::clone(&self.arg),
+            skip: self.skip,
+            bad_rows: Some(bad),
+        })
     }
 }
 
@@ -136,12 +153,17 @@ fn generated_fields(kind: GeneratorKind, outer: bool, ty: &DataType) -> Result<V
 struct Cursor {
     batch_size: usize,
     partition: super::PartitionState,
+    /// Where the rows `arg` fails on are kept, when they are.
+    kept: Option<Arc<krishiv_types::bad_record::BadRecords>>,
     pending: Option<Pending>,
 }
 
 /// The current input batch: the elements of its argument, the row being
 /// generated and how many of its elements are out.
 struct Pending {
+    /// The input batch without its bad rows, when it had any: what
+    /// `elements` and `row` count, instead of the batch passed in.
+    good: Option<Batch>,
     elements: Elements,
     row: usize,
     done: usize,
@@ -278,10 +300,23 @@ impl Operator for Generate {
         Arc::clone(&self.schema)
     }
 
+    fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
+        self.bad_rows
+            .as_ref()
+            .map(BadRows::metrics)
+            .unwrap_or_default()
+    }
+
     fn local_state(&self, ctx: &TaskContext) -> Result<LocalState> {
         Ok(Box::new(Cursor {
             batch_size: ctx.query().config().batch_size.max(1),
             partition: super::PartitionState::of(ctx),
+            kept: self
+                .bad_rows
+                .as_ref()
+                .map(|b| b.collector(ctx))
+                .transpose()?
+                .flatten(),
             pending: None,
         }))
     }
@@ -294,16 +329,37 @@ impl Operator for Generate {
                 if input.num_rows() == 0 {
                     return Ok(OperatorOutput::NeedMoreInput(None));
                 }
-                let arg = self
-                    .arg
-                    .evaluate_in(input.data(), cur.partition.index(input.split()))?;
+                let partition = cur.partition.index(input.split());
+                let eval = |b: &Batch| self.arg.evaluate_in(b.data(), partition);
+                let (good, arg) = match &self.bad_rows {
+                    None => (None, eval(input)?),
+                    Some(bad) => {
+                        let mut parts =
+                            bad.run(input, cur.kept.as_deref(), |b| Ok((b.clone(), eval(b)?)))?;
+                        match (parts.len(), parts.pop()) {
+                            (_, None) => return Ok(OperatorOutput::NeedMoreInput(None)),
+                            (1, Some((b, arg))) => (Some(b), arg),
+                            (_, Some(last)) => {
+                                parts.push(last);
+                                let parts: Vec<Batch> = parts.into_iter().map(|(b, _)| b).collect();
+                                let good = Batch::concat(&input.data().schema(), &parts)?
+                                    .with_split(input.split());
+                                let arg = eval(&good)?;
+                                (Some(good), arg)
+                            }
+                        }
+                    }
+                };
                 Pending {
+                    good,
                     elements: Elements::of(self.kind, &arg)?,
                     row: 0,
                     done: 0,
                 }
             }
         };
+        let good = pending.good.clone();
+        let input = good.as_ref().unwrap_or(input);
         let elements = &pending.elements;
         // The input row and the element each output row reads (`None`: the
         // NULL row of an outer generator), and its position.

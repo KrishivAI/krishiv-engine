@@ -2,7 +2,7 @@
 //! Tests for the epoch-batched coordinator loop over a fake io and the memory store.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_types::stream::{
     EpochId, EpochRecord, NoDataEpoch, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+    WatermarkId,
 };
 use tokio::sync::mpsc;
 
@@ -17,12 +18,15 @@ use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, PreviousGe
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
 use crate::coordinator::cut::{NoDataRule, OperatorNoData};
+use crate::coordinator::facts::EpochFacts;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
 use crate::coordinator::retention::{ManifestState, Retention};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::data_loss::{SourceGap, SourceLoss};
+use crate::late_rows::LateRowsAlert;
 use crate::manifest::Manifest;
 use crate::marker::{decode_marker, marker_path};
 use crate::record::{decode_record, record_path};
@@ -67,6 +71,11 @@ fn ack(epoch: EpochId, task: TaskId) -> BarrierAck {
         prepared: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
+        key_load: Vec::new(),
+        future_rows: Vec::new(),
+        bad_records: 0,
+        source_gaps: Vec::new(),
     }
 }
 
@@ -94,6 +103,8 @@ impl CheckpointWriter for FakeWriter {
         Box::pin(async { Ok(()) })
     }
 }
+
+type FutureCall = (u64, BTreeMap<WatermarkId, u64>, BTreeMap<WatermarkId, u64>);
 
 /// One source with one split `s0` whose end is `end`; every `StartEpoch` is acked at once unless
 /// `lose` is set, then the task is reported lost instead.
@@ -124,6 +135,30 @@ struct FakeIo {
     limits: Mutex<Vec<ReadLimit>>,
     /// `AvailableNow` targets asked (S4 §3.2).
     prepared: AtomicUsize,
+    /// The late rows every ack reports.
+    late: Mutex<Vec<(u32, u64)>>,
+    /// The hot and wide keys every ack reports.
+    key_load: Mutex<Vec<crate::key_load::KeyLoad>>,
+    /// The future rows every ack reports.
+    future: Mutex<Vec<(WatermarkId, u64)>>,
+    /// Every `future_rows` call: the epoch, its rows and the totals.
+    future_calls: Mutex<Vec<FutureCall>>,
+    /// The bad records every ack reports.
+    bad: AtomicU64,
+    /// Every `bad_records` call: the epoch, its records and the total.
+    bad_calls: Mutex<Vec<(u64, u64, u64)>>,
+    /// The gaps every ack reports.
+    read_gaps: Mutex<Vec<SourceGap>>,
+    /// The gaps the source finds at every cut.
+    cut_gaps: Mutex<Vec<SourceGap>>,
+    /// Every `source_gaps` call: the epoch and its new gaps.
+    gap_calls: Mutex<Vec<(u64, Vec<SourceGap>)>>,
+    /// What `head` answers; `None` is a source that knows none.
+    newest: Mutex<Option<u8>>,
+    /// Every `epoch_facts`, `late_rows` and `data_time` call.
+    facts: Mutex<Vec<(u64, EpochFacts)>>,
+    alerts: Mutex<Vec<(LateRowsAlert, BTreeMap<u32, u64>)>>,
+    times: Mutex<Vec<Option<i64>>>,
 }
 
 /// A `foreachBatch` fake. A call with an event set sends it, then runs until its actions are
@@ -243,6 +278,19 @@ impl FakeIo {
             hook: None,
             limits: Mutex::new(Vec::new()),
             prepared: AtomicUsize::new(0),
+            late: Mutex::new(Vec::new()),
+            key_load: Mutex::new(Vec::new()),
+            future: Mutex::new(Vec::new()),
+            future_calls: Mutex::new(Vec::new()),
+            bad: AtomicU64::new(0),
+            bad_calls: Mutex::new(Vec::new()),
+            read_gaps: Mutex::new(Vec::new()),
+            cut_gaps: Mutex::new(Vec::new()),
+            gap_calls: Mutex::new(Vec::new()),
+            newest: Mutex::new(None),
+            facts: Mutex::new(Vec::new()),
+            alerts: Mutex::new(Vec::new()),
+            times: Mutex::new(Vec::new()),
         }
     }
 
@@ -271,6 +319,11 @@ impl CoordinatorIo for FakeIo {
             } else {
                 CoordinatorEvent::Ack(BarrierAck {
                     generation: self.generation.load(Ordering::SeqCst),
+                    late_rows: self.late.lock().map(|l| l.clone()).unwrap_or_default(),
+                    key_load: self.key_load.lock().map(|l| l.clone()).unwrap_or_default(),
+                    future_rows: self.future.lock().map(|l| l.clone()).unwrap_or_default(),
+                    bad_records: self.bad.load(Ordering::SeqCst),
+                    source_gaps: self.read_gaps.lock().map(|l| l.clone()).unwrap_or_default(),
                     ..ack(context.epoch, task)
                 })
             };
@@ -332,6 +385,65 @@ impl CoordinatorIo for FakeIo {
             return Box::pin(std::future::pending());
         }
         Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), off(end))).collect()) })
+    }
+
+    fn head(&self, _source: SourceId, cut: &Offsets) -> Option<Offsets> {
+        let newest = self.newest.lock().ok().and_then(|n| *n)?;
+        Some(cut.keys().map(|s| (s.clone(), off(newest))).collect())
+    }
+
+    fn reached(&self, _split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at.bytes[0] >= head.bytes[0]
+    }
+
+    fn epoch_facts(&self, epoch: EpochId, facts: &EpochFacts) {
+        if let Ok(mut all) = self.facts.lock() {
+            all.push((epoch.0, facts.clone()));
+        }
+    }
+
+    fn late_rows(&self, alert: &LateRowsAlert, totals: &BTreeMap<u32, u64>) {
+        if let Ok(mut all) = self.alerts.lock() {
+            all.push((alert.clone(), totals.clone()));
+        }
+    }
+
+    fn future_rows(
+        &self,
+        epoch: EpochId,
+        rows: &BTreeMap<WatermarkId, u64>,
+        totals: &BTreeMap<WatermarkId, u64>,
+    ) {
+        if let Ok(mut all) = self.future_calls.lock() {
+            all.push((epoch.0, rows.clone(), totals.clone()));
+        }
+    }
+
+    fn bad_records(&self, epoch: EpochId, records: u64, total: u64) {
+        if let Ok(mut all) = self.bad_calls.lock() {
+            all.push((epoch.0, records, total));
+        }
+    }
+
+    fn take_gaps(&self, _source: SourceId) -> Vec<SourceGap> {
+        self.cut_gaps.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn source_gaps(
+        &self,
+        epoch: EpochId,
+        gaps: &[SourceGap],
+        _totals: &BTreeMap<SourceSplit, SourceLoss>,
+    ) {
+        if let Ok(mut all) = self.gap_calls.lock() {
+            all.push((epoch.0, gaps.to_vec()));
+        }
+    }
+
+    fn data_time(&self, at_us: Option<i64>) {
+        if let Ok(mut all) = self.times.lock() {
+            all.push(at_us);
+        }
     }
 
     fn supports_available_now(&self, _source: SourceId) -> bool {
@@ -1722,6 +1834,7 @@ async fn an_epoch_waits_for_the_aligned_tasks_acks() {
 }
 
 mod bound;
+mod facts;
 mod groups;
 
 /// The calls so far: each manifest's epoch and the position it gives for the split.

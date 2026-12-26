@@ -33,13 +33,14 @@
 //!
 //! **Acks.** The ack of `Barrier(e)` carries the barrier's source positions, the rows read and
 //! written since the last ack and, at a checkpoint barrier only, the stateful stages' state
-//! snapshots (snapshots at an epoch-only barrier are an `INTERNAL_ERROR`).
+//! snapshots (snapshots at an epoch-only barrier are an `INTERNAL_ERROR`). A chain with an
+//! [`EventTimeGuard`] also acks its watermark's event-time statistics and future rows.
 //!
 //! The current timestamp of krishiv-exec expressions is still fixed at plan time; carrying the
 //! epoch's batch timestamp into exec expressions goes through the per-epoch context factory
 //! later.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
@@ -49,14 +50,22 @@ use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
 use krishiv_exec::{FlushOutput, LocalState, Operator, OperatorOutput, TaskContext};
 use krishiv_memory::MemoryError;
 use krishiv_state::StateSnapshot;
+use krishiv_types::bad_record::BadRecords;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochContext, SourceSplit, WatermarkView};
+use krishiv_types::stream::{EpochContext, EpochId, SourceSplit, WatermarkId, WatermarkView};
 
 use super::run::{FrameStep, SourcePositions, StepInput, cancellable};
 use super::source::{WATERMARK_RUN, yield_once};
-use crate::ack::BarrierAck;
+use crate::ack::{BarrierAck, EventTimeStats};
+use crate::bad_records::BadRecordsWriter;
 use crate::context::StreamTaskContext;
+use crate::data_loss::SourceGap;
+use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsWriter};
+use crate::key_load::KeyLoad;
+use crate::late_rows::LateRowsWriter;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::propagate::StatefulOpId;
+use crate::sink::PreparedTxn;
 
 /// One operator of a task's chain.
 #[derive(Clone)]
@@ -107,6 +116,34 @@ struct Pending {
     input: u32,
     batch: Batch,
     prefetched: bool,
+    /// Whether the stage's [`EventTime`] has read the batch.
+    timed: bool,
+}
+
+/// The chain's watermark definition: the guard on one stage's input, and what it found since the
+/// last ack.
+struct EventTime {
+    stage: usize,
+    guard: EventTimeGuard,
+    /// Where the future rows go, for [`FutureRowsAction::SideOutput`].
+    side: Option<FutureRowsWriter>,
+    stats: EventTimeStats,
+    future_rows: u64,
+}
+
+impl EventTime {
+    /// Takes what was found since the last ack: statistics and future rows, each left out when
+    /// there is nothing to report.
+    #[expect(clippy::type_complexity, reason = "the two fields of the ack")]
+    fn take(&mut self) -> (Vec<(WatermarkId, EventTimeStats)>, Vec<(WatermarkId, u64)>) {
+        let id = self.guard.watermark;
+        let stats = std::mem::replace(&mut self.stats, EventTimeStats::EMPTY);
+        let rows = std::mem::take(&mut self.future_rows);
+        (
+            Vec::from_iter((stats.count > 0).then_some((id, stats))),
+            Vec::from_iter((rows > 0).then_some((id, rows))),
+        )
+    }
 }
 
 enum Drain {
@@ -157,10 +194,28 @@ pub struct BarrierStep {
     ended: bool,
     positions: SourcePositions,
     ended_splits: Vec<SourceSplit>,
+    source_gaps: Vec<SourceGap>,
     snapshots: Vec<StateSnapshot>,
     rows_in: u64,
     rows_out: u64,
     ack: Option<BarrierAck>,
+    /// Late input rows per operator since the last ack.
+    late_rows: BTreeMap<StatefulOpId, u64>,
+    /// Hot and wide keys per operator, taken at the barrier.
+    key_load: Vec<KeyLoad>,
+    /// Where the late rows go; `None` drops them.
+    side: Option<LateRowsWriter>,
+    /// The watermark this chain defines, if any.
+    event_time: Option<EventTime>,
+    /// The epoch late and future rows belong to, and its recorded timestamp. Unlike `epoch` it
+    /// stays set during the barrier's drains, where a later stage may still find such rows.
+    rows_of: Option<(EpochId, i64)>,
+    /// Where the task's decoder and operators put the records they leave out.
+    bad: Option<Arc<BadRecords>>,
+    /// The dead-letter table; `None` only counts.
+    bad_side: Option<BadRecordsWriter>,
+    /// Records left out since the last ack.
+    bad_records: u64,
 }
 
 impl fmt::Debug for BarrierStep {
@@ -227,11 +282,124 @@ impl BarrierStep {
             ended: false,
             positions: Vec::new(),
             ended_splits: Vec::new(),
+            source_gaps: Vec::new(),
             snapshots: Vec::new(),
             rows_in: 0,
             rows_out: 0,
             ack: None,
+            late_rows: BTreeMap::new(),
+            key_load: Vec::new(),
+            side: None,
+            event_time: None,
+            rows_of: None,
+            bad: None,
+            bad_side: None,
+            bad_records: 0,
         })
+    }
+
+    /// Counts the records put into `bad` and writes the kept ones to `side`, whose transaction
+    /// goes into the checkpoint's ack. The task's epoch contexts and its source's decoder must
+    /// hold the same `bad` ([`TaskContext::with_bad_records`]).
+    #[must_use]
+    pub fn with_bad_records(
+        mut self,
+        bad: Arc<BadRecords>,
+        side: Option<BadRecordsWriter>,
+    ) -> Self {
+        self.bad = Some(bad);
+        self.bad_side = side;
+        self
+    }
+
+    /// Takes what the decoder and the operators left out so far into the open epoch.
+    async fn drain_bad(&mut self) -> Result<(), KrishivError> {
+        let Some(bad) = &self.bad else {
+            return Ok(());
+        };
+        self.bad_records = self.bad_records.saturating_add(bad.take_count());
+        let records = bad.take();
+        if let (Some(side), Some((epoch, _))) = (&mut self.bad_side, self.rows_of) {
+            side.write(records, epoch).await?;
+        }
+        Ok(())
+    }
+
+    /// Writes the late rows to `side` instead of dropping them. Its transaction is prepared at
+    /// the checkpoint barrier and goes into the ack beside the main sink's.
+    #[must_use]
+    pub fn with_side_output(mut self, side: LateRowsWriter) -> Self {
+        self.side = Some(side);
+        self
+    }
+
+    /// Defines a watermark on the input of stage `stage`: `guard` reads the event times there and
+    /// judges the rows. `side` takes the future rows when the guard's action is
+    /// [`FutureRowsAction::SideOutput`]; its transaction goes into the checkpoint barrier's ack.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the chain has no such stage, and for `SideOutput` without `side` or
+    /// after a stateful stage (which would have seen the rows already).
+    pub fn with_event_time(
+        mut self,
+        stage: usize,
+        guard: EventTimeGuard,
+        side: Option<FutureRowsWriter>,
+    ) -> Result<Self, KrishivError> {
+        if stage >= self.slots.len() {
+            return Err(internal(format!(
+                "event times on stage {stage} of a chain of {}",
+                self.slots.len()
+            )));
+        }
+        if guard
+            .policy
+            .is_some_and(|p| p.action == FutureRowsAction::SideOutput)
+        {
+            if side.is_none() {
+                return Err(internal("future rows without a table".to_owned()));
+            }
+            if self.slots[..stage]
+                .iter()
+                .any(|s| matches!(s, Slot::Stateful { .. }))
+            {
+                return Err(internal(format!(
+                    "future rows leave at stage {stage}, after a stateful stage"
+                )));
+            }
+        }
+        self.event_time = Some(EventTime {
+            stage,
+            guard,
+            side,
+            stats: EventTimeStats::EMPTY,
+            future_rows: 0,
+        });
+        Ok(self)
+    }
+
+    /// Reads the event times of `p`, the input of stage `s`, once. Future rows that leave the
+    /// query are taken out of the batch.
+    async fn read_event_times(&mut self, s: usize, p: &mut Pending) -> Result<(), KrishivError> {
+        let Some(time) = self.event_time.as_mut().filter(|t| t.stage == s) else {
+            return Ok(());
+        };
+        if std::mem::replace(&mut p.timed, true) {
+            return Ok(());
+        }
+        let (epoch, epoch_time_us) = self
+            .rows_of
+            .ok_or_else(|| internal("event times before the first epoch".to_owned()))?;
+        let judged = time.guard.judge(p.batch.clone(), epoch_time_us)?;
+        p.batch = judged.rows;
+        time.stats.merge(&judged.stats);
+        if let Some(future) = judged.future {
+            time.future_rows = time.future_rows.saturating_add(future.rows);
+            if let Some(side) = &mut time.side {
+                side.write(future, epoch).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn on_epoch_start(&mut self, ctx: Arc<EpochContext>) -> Result<(), KrishivError> {
@@ -273,6 +441,7 @@ impl BarrierStep {
                 });
             }
         }
+        self.rows_of = Some((ctx.epoch, ctx.batch_timestamp_us));
         self.epoch = Some(ctx);
         Ok(())
     }
@@ -347,6 +516,7 @@ impl BarrierStep {
                         input,
                         batch,
                         prefetched: false,
+                        timed: false,
                     });
                 }
             }
@@ -376,6 +546,7 @@ impl BarrierStep {
                 self.barrier_drains(b)?;
                 self.positions = at.source_positions.to_vec();
                 self.ended_splits = at.ended_splits.to_vec();
+                self.source_gaps = at.source_gaps.to_vec();
                 self.drains.push_back(Drain::Forward {
                     frame: StreamFrame::Barrier(b),
                     ack: Some(b),
@@ -393,6 +564,7 @@ impl BarrierStep {
                         self.barrier_drains(b)?;
                         self.positions = at.source_positions.to_vec();
                         self.ended_splits = at.ended_splits.to_vec();
+                        self.source_gaps = at.source_gaps.to_vec();
                         Some(b)
                     }
                     None => None,
@@ -417,6 +589,7 @@ impl BarrierStep {
                 input: 0,
                 batch,
                 prefetched: false,
+                timed: false,
             });
             return None;
         }
@@ -429,6 +602,11 @@ impl BarrierStep {
         let Some(mut p) = self.pending[s].take() else {
             return Ok(None);
         };
+        let rows = p.batch.num_rows();
+        self.read_event_times(s, &mut p).await?;
+        if p.batch.num_rows() == 0 && rows > 0 {
+            return Ok(None); // Every row left for the future-row table.
+        }
         let out = match &mut self.slots[s] {
             Slot::Stateless { op, ctx, local } => {
                 let (Some(ctx), Some(local)) = (ctx.as_ref(), local.as_mut()) else {
@@ -460,9 +638,17 @@ impl BarrierStep {
                     return Ok(None);
                 }
                 settle(&mut self.granted[s], &self.task.exec);
+                for late in op.take_late(local) {
+                    let count = self.late_rows.entry(late.operator).or_default();
+                    *count = count.saturating_add(late.rows);
+                    if let (Some(side), Some((epoch, _))) = (&mut self.side, self.rows_of) {
+                        side.write(late, epoch).await?;
+                    }
+                }
                 out
             }
         };
+        self.drain_bad().await?;
         match out {
             OperatorOutput::NeedMoreInput(b) => Ok(b),
             OperatorOutput::HaveMoreOutput(b) => {
@@ -504,6 +690,9 @@ impl BarrierStep {
                     }
                     EmitStep::Done(snapshots) => {
                         let snapshots = snapshots.unwrap_or_default();
+                        if matches!(trigger, EmitTrigger::Barrier(_)) {
+                            self.key_load.extend(op.take_key_load(local));
+                        }
                         match trigger {
                             EmitTrigger::Barrier(BarrierFrame {
                                 kind: BarrierKind::Checkpoint,
@@ -567,7 +756,20 @@ impl BarrierStep {
                     return Ok(Drained::Done);
                 };
                 if let Some(b) = ack {
-                    self.ack = Some(self.take_ack_of(b));
+                    self.drain_bad().await?;
+                    let mut prepared = Vec::new();
+                    if b.kind == BarrierKind::Checkpoint {
+                        if let Some(side) = &mut self.side {
+                            prepared.push(side.prepare(b.epoch).await?);
+                        }
+                        if let Some(side) = self.event_time.as_mut().and_then(|t| t.side.as_mut()) {
+                            prepared.push(side.prepare(b.epoch).await?);
+                        }
+                        if let Some(side) = &mut self.bad_side {
+                            prepared.push(side.prepare(b.epoch).await?);
+                        }
+                    }
+                    self.ack = Some(self.take_ack_of(b, prepared));
                 }
                 Ok(Drained::Frame(frame))
             }
@@ -583,21 +785,30 @@ impl BarrierStep {
         }
     }
 
-    fn take_ack_of(&mut self, barrier: BarrierFrame) -> BarrierAck {
+    fn take_ack_of(&mut self, barrier: BarrierFrame, prepared: Vec<PreparedTxn>) -> BarrierAck {
+        let (event_time, future_rows) = match &mut self.event_time {
+            Some(time) => time.take(),
+            None => (Vec::new(), Vec::new()),
+        };
         BarrierAck {
             epoch: barrier.epoch,
             generation: self.task.generation,
             task: self.task.task,
             source_positions: std::mem::take(&mut self.positions),
-            event_time: Vec::new(),
+            event_time,
             watermarks: Vec::new(),
             split_watermarks: Vec::new(),
             state: std::mem::take(&mut self.snapshots),
-            prepared: Vec::new(),
+            prepared,
             ended_splits: std::mem::take(&mut self.ended_splits),
             new_splits: Vec::new(),
             rows_in: std::mem::take(&mut self.rows_in),
             rows_out: std::mem::take(&mut self.rows_out),
+            late_rows: std::mem::take(&mut self.late_rows).into_iter().collect(),
+            key_load: std::mem::take(&mut self.key_load),
+            future_rows,
+            bad_records: std::mem::take(&mut self.bad_records),
+            source_gaps: std::mem::take(&mut self.source_gaps),
         }
     }
 

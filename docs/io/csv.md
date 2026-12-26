@@ -64,6 +64,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `nanValue` | string | unset | — | The text of NaN (default `NaN`). |
 | `negativeInf` | string | unset | — | The text of -Infinity (default `-Inf`). |
 | `nullValue` | string | unset | — | The text that reads and writes as NULL (default empty). |
+| `onBadRecord` | `fail`, `skip`, `dead_letter` | unset | — | What a read does with a malformed record: `fail` stops the query, `skip` drops the record and counts it in the scan's `scan_bad_records` metric, `dead_letter` drops and counts it too and writes it to the table `<target>__bad` with the reason (only for a query that writes a table). Not together with `mode`; unset, `mode` decides. |
 | `positiveInf` | string | unset | — | The text of +Infinity (default `Inf`). |
 | `preferDate` | string | unset | — | Inference: try a DATE (and a TIME) before a TIMESTAMP (default true; always off under `timeParserPolicy=LEGACY`, where any value is accepted). |
 | `prefersDate` | string | unset | — | Accepted, any value, no effect: not a `CSVOptions` name. |

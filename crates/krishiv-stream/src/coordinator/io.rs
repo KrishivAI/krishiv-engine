@@ -10,9 +10,13 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId};
+use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
+use super::facts::EpochFacts;
 use crate::ack::BarrierAck;
+use crate::data_loss::{SourceGap, SourceLoss};
+use crate::late_rows::LateRowsAlert;
+use crate::propagate::StatefulOpId;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
 
@@ -191,6 +195,57 @@ pub trait CoordinatorIo: Send + Sync {
 
     /// Builds what makes an epoch `Durable` and `Committed`.
     fn writer(&self) -> &dyn CheckpointWriter;
+
+    /// The newest positions `source` knew when it answered `cut`
+    /// ([`StreamSource::head`](crate::source::StreamSource::head)); `None` when it cannot tell,
+    /// and then the query has no data time from this source.
+    fn head(&self, _source: SourceId, _cut: &Offsets) -> Option<Offsets> {
+        None
+    }
+
+    /// Whether `split` read through `at` has everything before `head`
+    /// ([`StreamSource::reached`](crate::source::StreamSource::reached)).
+    fn reached(&self, _split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head
+    }
+
+    /// `epoch`'s facts, given just before [`CheckpointWriter::manifest`] builds its manifest.
+    fn epoch_facts(&self, _epoch: EpochId, _facts: &EpochFacts) {}
+
+    /// An epoch dropped late rows: that epoch's counts, and the totals per operator so far.
+    fn late_rows(&self, _alert: &LateRowsAlert, _totals: &BTreeMap<StatefulOpId, u64>) {}
+
+    /// An epoch read rows dated too far ahead: how many per watermark, and the totals so far.
+    fn future_rows(
+        &self,
+        _epoch: EpochId,
+        _rows: &BTreeMap<WatermarkId, u64>,
+        _totals: &BTreeMap<WatermarkId, u64>,
+    ) {
+    }
+
+    /// An epoch left out bad records (`onBadRecord`): how many, and the total so far.
+    fn bad_records(&self, _epoch: EpochId, _records: u64, _total: u64) {}
+
+    /// The gaps `source` found since the last call; asked after each cut of it
+    /// ([`StreamSource::take_gaps`](crate::source::StreamSource::take_gaps)).
+    fn take_gaps(&self, _source: SourceId) -> Vec<SourceGap> {
+        Vec::new()
+    }
+
+    /// An epoch passed over lost records: the gaps not reported before, and what each split lost
+    /// so far.
+    fn source_gaps(
+        &self,
+        _epoch: EpochId,
+        _gaps: &[SourceGap],
+        _totals: &BTreeMap<SourceSplit, SourceLoss>,
+    ) {
+    }
+
+    /// The query's data time moved: every source change visible at this time is in its output,
+    /// late rows and rows of open windows excepted.
+    fn data_time(&self, _data_time_us: Option<i64>) {}
 
     /// Resolves once `duration` has passed on the run's clock; the loop's timeouts (R16 (a))
     /// race it. Cancel safe.

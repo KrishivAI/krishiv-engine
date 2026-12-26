@@ -46,6 +46,12 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_BAD_RECORDS_LIMIT" : {
+    "message" : [
+      "The bad records that one task held for the dead-letter table grew past <limit> bytes, so the query stopped before one of them was lost. Check the input: this many bad records often mean a wrong schema or format. To leave the bad records out without a copy, set the option `onBadRecord` to `skip`."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_CATALOG_DELEGATION_UNAVAILABLE" : {
     "message" : [
       "The catalog <catalog> needs a delegated user token: <reason>. The server never uses its own identity for a catalog with \"auth\" = delegated."
@@ -845,11 +851,23 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STREAM_KEY_HASH_MISMATCH" : {
+    "message" : [
+      "The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STREAM_REAL_TIME_BATCH_DURATION" : {
     "message" : [
       "requirement failed: the batch duration should not be negative"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_SOURCE_DATA_LOSS" : {
+    "message" : [
+      "Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`."
+    ],
+    "sqlState" : "22000"
   },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [

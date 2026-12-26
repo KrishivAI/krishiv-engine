@@ -11,7 +11,7 @@ mod deal;
 mod fragment;
 mod stages;
 
-pub use deal::TableDealer;
+pub use deal::{ScanDealer, TableDealer};
 pub use fragment::{Stage, StageInput, fragment, streaming_scans};
 pub use stages::{Partials, StageRunner, StageSplits, merge_partials, produced, stage_tasks};
 

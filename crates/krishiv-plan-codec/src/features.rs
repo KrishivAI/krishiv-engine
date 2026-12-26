@@ -42,7 +42,7 @@ use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, is_moment};
 use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
-    StreamExchangePlan, TableWriteRequest,
+    TableWriteRequest,
 };
 use krishiv_exec::planner::{DELETE_WHERE_OPTION, TableBase, TableVersion, WriteMode};
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
@@ -159,6 +159,7 @@ registry! {
     (join_full_outer, JoinFullOuter, POST_MIGRATION_READER_VERSION, Semantic, "The `FULL_OUTER` hash join: both sides preserved, with no equivalent plan without it."),
     (join_single_match, JoinSingleMatch, POST_MIGRATION_READER_VERSION, Semantic, "The single-match flag of a `LeftOuter` hash join (a scalar subquery: more than one match per probe row is an error)."),
     (key_group_hash, KeyGroupHash, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges that route by key-group ranges of the routing hash `H_kg` version 1 (XXH64, seed 0, of the normalized key bytes, folded over several columns)."),
+    (key_group_hash_v2, KeyGroupHashV2, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges and stream exchanges with a key only version 2 of the routing hash `H_kg` covers (`time`, array, map, struct): version 1, bit for bit, on every other key."),
     (kll_sketch_aggregates, KllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches KLL quantile aggregates (`kll_sketch_agg_bigint`, `_float`, `_double` with their folded k; `kll_merge_agg_*` with their folded k, if any): a sketch per group."),
     (lambda_functions, LambdaFunctions, POST_MIGRATION_READER_VERSION, Semantic, "Lambda expressions (`x -> body`) and variables: the bound bodies of higher-order function arguments (`transform`, `filter`, `exists`, `forall`)."),
     (late_fetch, LateFetch, POST_MIGRATION_READER_VERSION, Optimization, "The `LateFetch` node and a scan's row id: a top-N that ranks a narrow scan and reads the other columns of its rows afterwards."),
@@ -257,6 +258,8 @@ pub enum Construct<'a> {
     AsOfLocalCheck(&'a str),
     /// An exchange's partitioning.
     Partitioning(&'a Partitioning),
+    /// The function a stream exchange routes by, which its key types decide.
+    StreamRouting(HashScheme),
     /// A window function.
     Window(&'a WindowFunction),
     /// A window function's frame.
@@ -664,10 +667,16 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             }
             JoinType::FullOuter => Some(Feature::JoinFullOuter),
         },
+        // The stream nodes came with version 1, so only version 2 is news.
+        Construct::StreamRouting(scheme) => match scheme {
+            HashScheme::Unpinned | HashScheme::KeyGroupV1 => None,
+            HashScheme::KeyGroupV2 => Some(Feature::KeyGroupHashV2),
+        },
         Construct::Partitioning(p) => match p {
             Partitioning::Hash { scheme, .. } => match scheme {
                 HashScheme::Unpinned => None,
                 HashScheme::KeyGroupV1 => Some(Feature::KeyGroupHash),
+                HashScheme::KeyGroupV2 => Some(Feature::KeyGroupHashV2),
             },
             Partitioning::Single
             | Partitioning::Broadcast
@@ -1009,8 +1018,14 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .for_each(|field| visit_arrow_field(field, f));
         }
         // A stream exchange writes its schema, as an exchange source does.
-        PhysNode::StreamExchange(StreamExchangePlan { schema, .. })
-        | PhysNode::StreamExchangeSource { schema, .. } => schema
+        PhysNode::StreamExchange(x) => {
+            f(Construct::StreamRouting(x.scheme()));
+            x.schema
+                .fields()
+                .iter()
+                .for_each(|field| visit_arrow_field(field, f));
+        }
+        PhysNode::StreamExchangeSource { schema, .. } => schema
             .fields()
             .iter()
             .for_each(|field| visit_arrow_field(field, f)),

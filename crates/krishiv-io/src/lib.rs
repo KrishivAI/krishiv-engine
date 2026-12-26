@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod avro;
+mod bad_record;
 mod binary_file;
 pub mod calendar_switch;
 mod commit;
@@ -95,7 +96,7 @@ pub use io::{
     Tail, VersionToken, infer_schema_cached, is_server_scoped_option, parse_object_url,
     query_registry, register, register_with_options,
 };
-pub use json::JsonFormat;
+pub use json::{JsonFormat, row_as_json};
 /// Whether this build has the cloud store builders, from `krishiv-store`.
 pub use krishiv_store::CLOUD_BUILDERS;
 /// Refuses an `hf://` directory or glob (no listing), from `krishiv-store`.
@@ -109,8 +110,8 @@ pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 pub use krishiv_store::{PolicyConnector, Redirects, SharedHttpClients};
 pub use local_path::local_object_path;
 pub use options::{
-    FILE_SOURCE_OPTIONS, FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec,
-    OptionWarning,
+    FILE_SOURCE_OPTIONS, FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema,
+    OptionSpec, OptionWarning, on_bad_record_spec,
 };
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
@@ -150,5 +151,7 @@ pub use write::{
 };
 pub use xml_format::XmlFormat;
 
+#[cfg(test)]
+mod bad_record_tests;
 #[cfg(test)]
 mod tests;

@@ -1392,6 +1392,7 @@ impl Session {
             io,
             config,
             history_hold: None,
+            bad_records: None,
             parser,
             analysis,
             catalog,
@@ -1824,6 +1825,9 @@ impl Session {
             },
             pool,
         );
+        if let Some(kept) = &env.bad_records {
+            query.set_bad_records(Arc::clone(kept));
+        }
         // The query's row in `system.queries`, and (when metrics are on) its
         // one metrics fold, both closed by the guard when the stream ends,
         // fails or is dropped.

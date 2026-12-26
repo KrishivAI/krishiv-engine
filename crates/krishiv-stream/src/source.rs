@@ -11,6 +11,8 @@ use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
+use crate::data_loss::SourceGap;
+
 /// A streaming source. Offsets in records and manifests are keyed by `SourceSplit` (source id,
 /// split), so two sources never collide.
 pub trait StreamSource: Send + Sync + fmt::Debug {
@@ -32,6 +34,12 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// The gaps the source found since the last call, while it listed its splits or cut an epoch
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked after each cut. Default: none.
+    fn take_gaps(&self) -> Vec<SourceGap> {
+        Vec::new()
+    }
+
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
 
@@ -50,6 +58,22 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         start: &'a BTreeMap<SplitId, SourceOffset>,
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>>;
+
+    /// The newest positions the source knew when it last answered [`StreamSource::latest_offset`]
+    /// with `cut`: the end of its data at that time, past `cut` when the read limit held the cut
+    /// back. `None` when it does not know; the query then has no data time.
+    fn head(
+        &self,
+        _cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        None
+    }
+
+    /// Whether reading `split` through `at` covers everything before `head`. A source whose
+    /// offsets have an order compares them; the default takes equal ones only.
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head
+    }
 
     /// Whether `AvailableNow` reads this source by its read limit up to targets fixed at the
     /// run's start (Spark's `SupportsTriggerAvailableNow`, S4 §3.2). Default: no (`rate`, `socket`).
@@ -185,6 +209,17 @@ pub trait SplitReader: Send {
 
     /// The offset after the last row returned.
     fn position(&self) -> SourceOffset;
+
+    /// The gaps the reader found since the last call
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked at each cut. Default: none.
+    fn take_gaps(&mut self) -> Vec<SourceGap> {
+        Vec::new()
+    }
+}
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 }
 
 #[cfg(test)]

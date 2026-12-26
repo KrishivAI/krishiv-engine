@@ -200,3 +200,18 @@ fn available_now_reads_up_to_the_targets_only() {
         block_on(source.latest_offset_until(&starts, &ReadLimit::All, &BTreeMap::new())).unwrap();
     assert_eq!(none[&split(&source)], from);
 }
+
+#[test]
+fn the_cut_is_the_head_and_a_later_cut_reaches_an_earlier_one() {
+    let source = source();
+    let from = start(&source);
+    source.add(batch(&[1])).unwrap();
+    let first = cut(&source, &from);
+    let ends = BTreeMap::from([(split(&source), first.clone())]);
+    assert_eq!(source.head(&ends), Some(ends));
+    source.add(batch(&[2])).unwrap();
+    let second = cut(&source, &first);
+    let id = split(&source);
+    assert!(source.reached(&id, &first, &first) && source.reached(&id, &second, &first));
+    assert!(!source.reached(&id, &first, &second));
+}
