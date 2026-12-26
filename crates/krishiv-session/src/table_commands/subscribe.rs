@@ -9,6 +9,7 @@ use arrow_array::RecordBatch;
 use futures::StreamExt as _;
 use krishiv_common::config::{ConfigValue, SUBSCRIBE_RETENTION};
 use krishiv_connectors_delta::cdf::{Position, Since, SnapshotChanges, Subscription};
+use krishiv_connectors_delta::table::DeltaTable;
 use krishiv_exec::CancellationToken;
 use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_sql::ast::{DdlName, DeltaTarget};
@@ -16,6 +17,7 @@ use krishiv_sql::ast::{DdlName, DeltaTarget};
 use super::delta_writes::is_delta_path;
 use super::*;
 use crate::delta::DELTA;
+use crate::delta::columns_of;
 use crate::session::RecordBatchStream;
 
 /// One commit of a subscribed table.
@@ -200,24 +202,20 @@ impl Session {
             )
             .await?;
         let (engine, cancel) = env.catalog.delta.long_lived_engine(&found.source)?;
+        let pinned = engine.clone();
         let inner = Subscription::open(engine, since, retention).await?;
         let snapshot = if full {
-            // Qualified, so that a temporary view of the same name does not stand in.
-            let from = if by_path {
-                relation.to_owned()
-            } else {
-                format!(
-                    "{}.{}.{}",
-                    quoted(crate::catalog::CATALOG),
-                    quoted(&name.namespace),
-                    quoted(&name.name)
-                )
-            };
-            let changes = inner.snapshot().await?;
+            // The pinned version is scanned directly: a session refuses Delta time travel.
             let version = inner.position().version();
+            let table = Arc::new(DeltaTable::open(pinned, Some(version), &env.config).await?);
+            let columns = columns_of(&table)?;
+            let (hidden, entry) = self
+                .state
+                .catalog
+                .put_hidden_provider(columns.clone(), table);
+            let changes = inner.snapshot().await?;
             let rows = self
-                .sql(&format!("SELECT * FROM {from} VERSION AS OF {version}"))
-                .await?
+                .hidden_frame(&hidden, entry, &columns)
                 .execute_stream()
                 .await?;
             Some(Snapshot {
@@ -236,8 +234,4 @@ impl Session {
             cancel,
         })
     }
-}
-
-fn quoted(part: &str) -> String {
-    format!("`{}`", part.replace('`', "``"))
 }

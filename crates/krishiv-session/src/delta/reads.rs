@@ -607,7 +607,7 @@ fn same_columns(
     }
 }
 
-fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
+pub(crate) fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
     fields_columns(&table.schema())
 }
 
