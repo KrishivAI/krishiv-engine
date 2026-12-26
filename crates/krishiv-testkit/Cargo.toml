@@ -46,6 +46,7 @@ default = ["collations-icu"]
 collations-icu = ["krishiv-session/collations-icu"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 insta = { workspace = true }
 # The built-in function registry, for its function-matrix coverage test.
 krishiv-functions = { path = "../krishiv-functions" }

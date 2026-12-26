@@ -52,6 +52,7 @@ parquet = { workspace = true, features = ["arrow"], optional = true }
 object_store = { workspace = true, optional = true }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-buffer = { workspace = true }
 criterion.workspace = true
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }

@@ -18,6 +18,7 @@ futures-core.workspace = true
 
 [dev-dependencies]
 futures = { workspace = true, features = ["std", "executor"] }
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 
 [lints]
 workspace = true

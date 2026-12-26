@@ -3254,12 +3254,14 @@ dependencies = [
  "krishiv-server",
  "krishiv-session",
  "krishiv-types",
+ "krishiv-workspace-hack",
 ]
 
 [[package]]
 name = "krishiv-access-proto"
 version = "0.3.0"
 dependencies = [
+ "krishiv-workspace-hack",
  "prost",
 ]
 
@@ -3268,6 +3270,7 @@ name = "krishiv-alloc"
 version = "0.3.0"
 dependencies = [
  "krishiv-common",
+ "krishiv-workspace-hack",
  "libmimalloc-sys",
  "rustix",
 ]
@@ -3282,6 +3285,7 @@ dependencies = [
  "arrow-schema 58.4.2",
  "arrow-schema 60.2.0",
  "krishiv-common",
+ "krishiv-workspace-hack",
 ]
 
 [[package]]
@@ -3299,6 +3303,7 @@ dependencies = [
  "krishiv-kernels",
  "krishiv-memory",
  "krishiv-session",
+ "krishiv-workspace-hack",
  "mimalloc",
  "parquet 60.2.0",
  "proptest",
@@ -3326,6 +3331,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-store",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "reqwest 0.13.5",
  "rusqlite",
  "serde_json",
@@ -3365,6 +3371,7 @@ dependencies = [
  "krishiv-session",
  "krishiv-sql",
  "krishiv-udf-pool",
+ "krishiv-workspace-hack",
  "libmimalloc-sys",
  "mimalloc",
  "rcgen",
@@ -3394,6 +3401,7 @@ name = "krishiv-common"
 version = "0.3.0"
 dependencies = [
  "codspeed-criterion-compat",
+ "krishiv-workspace-hack",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
@@ -3411,6 +3419,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "prost",
  "prost-reflect",
  "prost-types",
@@ -3445,6 +3454,7 @@ dependencies = [
  "krishiv-types",
  "krishiv-udf-pool",
  "krishiv-udf-sandbox",
+ "krishiv-workspace-hack",
  "prost",
  "prost-types",
  "rustix",
@@ -3468,11 +3478,15 @@ dependencies = [
  "arrow-schema 60.2.0",
  "futures",
  "futures-core",
+ "krishiv-workspace-hack",
 ]
 
 [[package]]
 name = "krishiv-connectors-cdc"
 version = "0.3.0"
+dependencies = [
+ "krishiv-workspace-hack",
+]
 
 [[package]]
 name = "krishiv-connectors-delta"
@@ -3502,6 +3516,7 @@ dependencies = [
  "krishiv-optimizer",
  "krishiv-plan",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "serde",
  "serde_json",
@@ -3540,6 +3555,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "parquet 60.2.0",
  "proptest",
@@ -3555,6 +3571,9 @@ dependencies = [
 [[package]]
 name = "krishiv-connectors-kafka"
 version = "0.3.0"
+dependencies = [
+ "krishiv-workspace-hack",
+]
 
 [[package]]
 name = "krishiv-exec"
@@ -3584,6 +3603,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "loom",
  "object_store",
  "proptest",
@@ -3612,6 +3632,7 @@ dependencies = [
  "krishiv-session",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "prost",
  "tempfile",
  "tokio",
@@ -3639,6 +3660,7 @@ dependencies = [
  "krishiv-kernels",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "quick-xml 0.41.0",
  "regex-automata",
  "regex-syntax",
@@ -3672,6 +3694,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-store",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "loom",
  "lz4_flex 0.14.0",
  "memchr",
@@ -3709,6 +3732,7 @@ dependencies = [
  "jiff",
  "krishiv-common",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "libm",
  "md-5 0.11.0",
  "memchr",
@@ -3734,6 +3758,7 @@ dependencies = [
  "krishiv-session",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "rmcp",
  "serde_json",
  "tempfile",
@@ -3752,6 +3777,7 @@ dependencies = [
  "codspeed-criterion-compat",
  "krishiv-common",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "loom",
  "proptest",
  "rustix",
@@ -3774,6 +3800,7 @@ dependencies = [
  "futures",
  "krishiv-common",
  "krishiv-session",
+ "krishiv-workspace-hack",
  "mimalloc",
  "napi",
  "napi-build",
@@ -3799,6 +3826,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "proptest",
  "serde_json",
 ]
@@ -3818,6 +3846,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "proptest",
  "serde_json",
  "thiserror 2.0.21",
@@ -3839,6 +3868,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "prost",
  "serde_json",
@@ -3891,6 +3921,7 @@ dependencies = [
  "krishiv-shuffle",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "tempfile",
  "tokio",
@@ -3915,6 +3946,7 @@ dependencies = [
  "krishiv-server",
  "krishiv-session",
  "krishiv-ui-assets",
+ "krishiv-workspace-hack",
  "prost",
  "prost-reflect",
  "prost-types",
@@ -3961,6 +3993,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "object_store",
  "opentelemetry",
  "opentelemetry-http",
@@ -4000,6 +4033,7 @@ dependencies = [
  "krishiv-exec",
  "krishiv-memory",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4027,6 +4061,7 @@ dependencies = [
  "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "object_store",
  "parquet 60.2.0",
  "prost",
@@ -4045,6 +4080,7 @@ dependencies = [
  "krishiv-kernels",
  "krishiv-plan",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "proptest",
  "serde_json",
  "thiserror 2.0.21",
@@ -4061,6 +4097,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-kernels",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "proptest",
  "slatedb",
@@ -4078,6 +4115,7 @@ dependencies = [
  "http",
  "humantime",
  "krishiv-common",
+ "krishiv-workspace-hack",
  "object_store",
  "reqwest 0.13.5",
  "tokio",
@@ -4100,6 +4138,7 @@ dependencies = [
  "krishiv-plan-codec",
  "krishiv-state",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "serde",
  "serde_json",
@@ -4131,6 +4170,7 @@ dependencies = [
  "krishiv-session",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "parquet 60.2.0",
  "regex-lite",
@@ -4152,6 +4192,7 @@ dependencies = [
  "arrow-select 60.2.0",
  "codspeed-criterion-compat",
  "krishiv-common",
+ "krishiv-workspace-hack",
  "proptest",
  "serde_json",
 ]
@@ -4173,6 +4214,7 @@ dependencies = [
  "krishiv-session",
  "krishiv-types",
  "krishiv-udf-sandbox",
+ "krishiv-workspace-hack",
  "rustix",
  "serde",
  "serde_json",
@@ -4186,6 +4228,7 @@ name = "krishiv-udf-sandbox"
 version = "0.3.0"
 dependencies = [
  "krishiv-common",
+ "krishiv-workspace-hack",
  "landlock",
  "libc",
  "rustix",
@@ -4200,13 +4243,141 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "krishiv-types",
+ "krishiv-workspace-hack",
 ]
 
 [[package]]
 name = "krishiv-ui-assets"
 version = "0.3.0"
 dependencies = [
+ "krishiv-workspace-hack",
  "rust-embed",
+]
+
+[[package]]
+name = "krishiv-workspace-hack"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-data 60.2.0",
+ "arrow-flight",
+ "arrow-ipc 60.2.0",
+ "arrow-schema 60.2.0",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.23.1",
+ "bitflags 2.13.2",
+ "block-buffer 0.12.1",
+ "bytes",
+ "cc",
+ "chrono",
+ "clap",
+ "clap_builder",
+ "crc32fast",
+ "crypto-common 0.1.7",
+ "crypto-common 0.2.2",
+ "derive_more",
+ "derive_more-impl",
+ "digest 0.10.7",
+ "digest 0.11.3",
+ "errno",
+ "fastrand",
+ "flatbuffers",
+ "flate2",
+ "form_urlencoded",
+ "futures",
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "half",
+ "hashbrown 0.17.1",
+ "httparse",
+ "hybrid-array",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_normalizer",
+ "icu_provider",
+ "indexmap 2.14.2",
+ "libc",
+ "libmimalloc-sys",
+ "linux-raw-sys",
+ "litemap",
+ "log",
+ "memchr",
+ "mimalloc",
+ "miniz_oxide 0.9.1",
+ "mio",
+ "nix",
+ "num-bigint 0.4.8",
+ "num-traits",
+ "object_store",
+ "once_cell",
+ "ouroboros",
+ "potential_utf",
+ "prost",
+ "prost-types",
+ "quick-xml 0.41.0",
+ "rand 0.10.3",
+ "rand_core 0.6.4",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "reqwest 0.13.5",
+ "rust-embed-utils",
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_bytes",
+ "serde_core",
+ "serde_json",
+ "sha2",
+ "simd-adler32",
+ "simdutf8",
+ "similar",
+ "slab",
+ "smallvec",
+ "stable_deref_trait",
+ "strum 0.28.0",
+ "syn 2.0.119",
+ "syn 3.0.9",
+ "sync_wrapper",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tinystr",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tokio-util",
+ "tonic",
+ "tower",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+ "twox-hash",
+ "url",
+ "uuid",
+ "winapi",
+ "windows-sys 0.61.2",
+ "winnow 0.7.15",
+ "writeable",
+ "yoke",
+ "zerofrom",
+ "zeroize",
+ "zerotrie",
+ "zerovec",
+ "zlib-rs",
 ]
 
 [[package]]

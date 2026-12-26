@@ -29,6 +29,7 @@ tonic = { workspace = true, features = ["router"] }
 tracing.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time"] }

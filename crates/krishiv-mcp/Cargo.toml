@@ -30,6 +30,7 @@ serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 tempfile.workspace = true
 serde_json = { workspace = true, features = ["std"] }

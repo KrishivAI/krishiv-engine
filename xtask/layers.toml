@@ -3,7 +3,13 @@
 # SDK crates sit at layer 1, so they may depend only on L0-L1 crates.
 
 # Workspace members that are not part of the product layering.
-ignore = ["xtask"]
+ignore = ["krishiv-workspace-hack", "xtask"]
+
+# The cargo-hakari crate (`.config/hakari.toml`): a dev-dependency of every member, so a `-p` test build picks the same
+# third-party features as the workspace build. krishiv-python has no Rust tests; xtask is a tool of its own.
+[workspace-hack]
+package = "krishiv-workspace-hack"
+exempt = ["krishiv-python", "xtask"]
 
 [layers]
 krishiv-common = 0

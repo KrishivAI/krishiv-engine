@@ -1,0 +1,2 @@
+# cargo-machete reads this file: every dependency here is unused in code on purpose.
+Cargo.toml

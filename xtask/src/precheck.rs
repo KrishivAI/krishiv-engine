@@ -65,6 +65,7 @@ pub const STEP_IDS: &[&str] = &[
     "layering",
     "deny",
     "machete",
+    "workspace-hack",
     "tokio-console",
     "clippy",
     "doc",
@@ -100,7 +101,7 @@ pub fn mapping(check: &str) -> Option<Mapping> {
         "test" => Mapping::Local(&["nextest"]),
         "deny" => Mapping::Local(&["deny", "tokio-console"]),
         "machete" => Mapping::Local(&["machete"]),
-        "layering" => Mapping::Local(&["layering"]),
+        "layering" => Mapping::Local(&["layering", "workspace-hack"]),
         "docs" => Mapping::Local(&["doc"]),
         "python-quality" => {
             Mapping::Local(&["python-quality", "python-tests", "python-wheel-tests"])
@@ -704,6 +705,16 @@ pub fn plan(ch: &Changes, o: &Opts, has: &dyn Fn(&str) -> bool, xtask: &str) -> 
         )
     } else {
         skip("machete", "no Cargo.toml/Cargo.lock change")
+    });
+    steps.push(if ch.manifests {
+        needs(
+            "workspace-hack",
+            "cargo-hakari",
+            has,
+            vec![Cmd::new("cargo", &["hakari", "generate", "--diff"])],
+        )
+    } else {
+        skip("workspace-hack", "no Cargo.toml/Cargo.lock change")
     });
     steps.push(if ch.manifests {
         // The default feature tree must not leak the console subscriber or

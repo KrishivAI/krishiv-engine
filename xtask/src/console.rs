@@ -33,7 +33,24 @@ pub fn console_leaks(tree: &str) -> Vec<String> {
 /// CLI that ships in the `dist` build.
 const CHECKED_PACKAGES: [&str; 2] = ["krishiv", "krishiv-cli"];
 
-/// Runs `cargo tree -e features -p <package>` for each checked package and
+/// The `cargo tree` arguments for one package. Dev edges are left out: a dev-dependency such as
+/// `krishiv-workspace-hack` turns tokio's `tracing` feature on for test builds, never in a shipped build.
+fn tree_args(package: &str) -> [&str; 10] {
+    [
+        "tree",
+        "--locked",
+        "-e",
+        "no-dev,features",
+        "-p",
+        package,
+        "--prefix",
+        "none",
+        "--color",
+        "never",
+    ]
+}
+
+/// Runs `cargo tree -e no-dev,features -p <package>` for each checked package and
 /// fails on any console leak.
 ///
 /// # Errors
@@ -42,10 +59,7 @@ pub fn run_console_check(root: &Path) -> Result<(), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     for package in CHECKED_PACKAGES {
         let out = Command::new(&cargo)
-            .args([
-                "tree", "--locked", "-e", "features", "-p", package, "--prefix", "none", "--color",
-                "never",
-            ])
+            .args(tree_args(package))
             .current_dir(root)
             .output()
             .map_err(|e| format!("failed to run cargo tree: {e}"))?;
@@ -70,6 +84,14 @@ pub fn run_console_check(root: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_dependencies_are_not_part_of_the_checked_tree() {
+        let args = tree_args("krishiv");
+        let edges = args.iter().position(|a| *a == "-e").map(|i| args[i + 1]);
+        assert_eq!(edges, Some("no-dev,features"));
+        assert!(args.contains(&"krishiv"));
+    }
 
     #[test]
     fn clean_trees_pass() {

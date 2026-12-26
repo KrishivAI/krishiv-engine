@@ -289,10 +289,17 @@ uuid = { version = "1.28", default-features = false }
 # 95% CI 0.976-0.997; up to 10% on single queries) and ~5% smaller than thin LTO, for a
 # longer link step. panic stays "unwind": the Python bridge catches panics at the FFI
 # boundary with `catch_unwind`.
-# Test builds keep line tables only (backtraces and panics still name file:line): full debug info made a lane's
-# test target 60-70 GB and filled the build machines' disks (2026-11-20). Coverage instruments without debug info.
-[profile.test]
+# Dev and test builds (`test` inherits `dev`) keep line tables only (backtraces and panics still name file:line): full
+# debug info made a lane's test target 60-70 GB and filled the build machines' disks (2026-11-20). Coverage instruments
+# without debug info. To inspect variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=2`.
+[profile.dev]
 debug = "line-tables-only"
+
+# Dependencies are built once and then run by every test: `opt-level = 1` cut the CPU time of ten slow tests by about
+# 40% (2026-12-25) and made a test build in an empty target folder cost about 1.7 times the CPU. The workspace's own
+# crates stay unoptimized, and dependencies are not rebuilt after an edit.
+[profile.dev.package."*"]
+opt-level = 1
 
 # Spill files are LZ4 frames. arrow-ipc opens a new lz4_flex frame decoder for every
 # compressed buffer, and each one zero-fills a 256 KB block window first; lz4_flex's

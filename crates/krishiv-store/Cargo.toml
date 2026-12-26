@@ -49,5 +49,6 @@ cloud = [
 ]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 async-trait.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "process", "rt-multi-thread", "sync", "test-util", "time"] }

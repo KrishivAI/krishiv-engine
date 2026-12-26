@@ -51,6 +51,7 @@ jiff = { workspace = true, features = ["std"], optional = true }
 mimalloc = { workspace = true, optional = true }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-array.workspace = true
 # Signs the OIDC token of `tests/server.rs`.
 aws-lc-rs.workspace = true

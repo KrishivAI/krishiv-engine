@@ -44,3 +44,6 @@ tokio = { workspace = true, features = ["sync"] }
 
 [build-dependencies]
 napi-build.workspace = true
+
+[dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }

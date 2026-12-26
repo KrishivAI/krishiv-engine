@@ -861,6 +861,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - uses: $/.github/actions/setup-mold
       - run: cargo xtask layering
+      # The generated feature list of krishiv-workspace-hack matches Cargo.lock; fix with `cargo hakari generate`.
+      - uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-hakari@0.9.39
+      - run: cargo hakari generate --diff
       - run: cargo xtask quarantine
       - run: cargo xtask check-format-neutral
 

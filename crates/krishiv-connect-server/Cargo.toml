@@ -47,6 +47,7 @@ tracing.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # The declared Iceberg REST catalog of `tests/delegated_catalog.rs` (P3-T067 §3.3).
 krishiv-catalogs = { path = "../krishiv-catalogs", features = ["session", "testing"] }
 # The local Iceberg table `tests/delegated_catalog.rs` reads rows of (`testing::write_table`).

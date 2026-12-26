@@ -50,6 +50,7 @@ tracing = { workspace = true, features = ["std"] }
 url.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 async-trait.workspace = true
 futures = { workspace = true, features = ["std"] }
 tempfile.workspace = true

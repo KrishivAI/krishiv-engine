@@ -16,3 +16,6 @@ workspace = true
 
 [dependencies]
 prost = { workspace = true, features = ["derive", "std"] }
+
+[dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }

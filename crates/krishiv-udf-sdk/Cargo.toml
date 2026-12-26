@@ -17,3 +17,6 @@ krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }

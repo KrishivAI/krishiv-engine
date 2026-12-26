@@ -30,6 +30,7 @@ tracing = { workspace = true, features = ["std"] }
 rustix.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
