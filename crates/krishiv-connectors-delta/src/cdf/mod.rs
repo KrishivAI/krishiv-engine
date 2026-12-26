@@ -15,7 +15,7 @@ pub mod weights;
 
 pub use self::bounds::{ChangeBound, ChangeRange};
 pub use self::read::{ChangeBatches, ChangeFeed};
-pub use self::subscribe::{Commit, Position, Since, Subscription};
+pub use self::subscribe::{Commit, Position, Since, SnapshotChanges, Subscription};
 pub use self::table::ChangeFeedTable;
 pub use self::weights::{weight_of, weighted};
 

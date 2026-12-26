@@ -153,6 +153,8 @@ pub use config_defaults::{ConfigListing, ConfigSource};
 pub use sessions::Transport;
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_surface};
+#[cfg(feature = "delta")]
+pub use table_commands::{ChangeCommit, TableSubscription};
 
 pub mod agent;
 

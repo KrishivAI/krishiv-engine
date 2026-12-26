@@ -269,6 +269,26 @@ impl DeltaReads {
         Ok((at.store, url))
     }
 
+    /// An engine over the table `source` reads that outlives this query: its kernel calls end
+    /// with the returned token, not with the query's (a changelog subscription's).
+    pub(crate) fn long_lived_engine(
+        &self,
+        source: &ReadSource,
+    ) -> Result<(DeltaEngine, Arc<CancellationToken>), KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        let cancel = Arc::new(CancellationToken::new());
+        let engine = DeltaEngine::new(
+            self.io.clone(),
+            store,
+            root,
+            self.runtime.clone(),
+            DeltaLimits::from_config(&self.config),
+            Arc::clone(&cancel),
+            LogPool::process(&self.config),
+        )?;
+        Ok((engine, cancel))
+    }
+
     pub(super) fn engine(&self, store: StoreId, root: Url) -> Result<DeltaEngine, KrishivError> {
         self.start_watcher();
         DeltaEngine::new(
@@ -605,7 +625,7 @@ fn same_columns(
     }
 }
 
-fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
+pub(crate) fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
     fields_columns(&table.schema())
 }
 

@@ -11,6 +11,10 @@ publish = true
 [lints]
 workspace = true
 
+[features]
+# `DoExchange` table subscriptions (0.4 S19).
+delta = ["krishiv-session/delta"]
+
 [dependencies]
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-connect-server = { path = "../krishiv-connect-server", version = "=0.3.0" }

@@ -53,6 +53,9 @@ mod served_environment;
 mod session_open;
 #[path = "service/session_options.rs"]
 mod session_options;
+#[cfg(feature = "delta")]
+#[path = "service/subscribe.rs"]
+mod subscribe;
 #[path = "service/updates.rs"]
 mod updates;
 

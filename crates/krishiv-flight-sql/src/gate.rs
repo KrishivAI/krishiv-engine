@@ -77,6 +77,9 @@ pub(crate) enum FlightRpc {
     GetSessionOptions,
     /// The `CloseSession` action.
     CloseSession,
+    /// `DoExchange` of `krishiv.subscribe.v1.Subscribe`.
+    #[cfg(feature = "delta")]
+    Subscribe,
     /// A command whose `Any` could not be decoded.
     Malformed(&'static str),
     /// Anything else: the RPC, and the command type or action named in the answer.
@@ -145,6 +148,19 @@ impl FlightRpc {
         }
     }
 
+    /// A `DoExchange`, from the descriptor of its first message.
+    #[cfg(feature = "delta")]
+    fn of_exchange(first: Option<&FlightData>) -> Self {
+        let Some(descriptor) = first.and_then(|d| d.flight_descriptor.as_ref()) else {
+            return Self::Malformed("a DoExchange without a FlightDescriptor");
+        };
+        match Any::decode(descriptor.cmd.as_ref()) {
+            Ok(any) if any.type_url == crate::subscribe::SUBSCRIBE_TYPE_URL => Self::Subscribe,
+            Ok(any) => Self::Unsupported(format!("DoExchange of {:?}", any.type_url)),
+            Err(_) => Self::Malformed("a DoExchange command"),
+        }
+    }
+
     /// A `DoAction` action.
     fn of_action(action: &Action) -> Self {
         match action.r#type.as_str() {
@@ -182,6 +198,8 @@ pub(crate) fn check_flight(rpc: &FlightRpc) -> Result<(), Status> {
         | FlightRpc::SetSessionOptions
         | FlightRpc::GetSessionOptions
         | FlightRpc::CloseSession => Ok(()),
+        #[cfg(feature = "delta")]
+        FlightRpc::Subscribe => Ok(()),
         FlightRpc::Malformed(what) => Err(Status::invalid_argument(format!(
             "{what} is not a Flight SQL command"
         ))),
@@ -265,6 +283,9 @@ impl FlightService for FlightGate {
     type ListFlightsStream = <Inner as FlightService>::ListFlightsStream;
     type DoGetStream = <Inner as FlightService>::DoGetStream;
     type DoPutStream = <Inner as FlightService>::DoPutStream;
+    #[cfg(feature = "delta")]
+    type DoExchangeStream = crate::subscribe::ExchangeStream;
+    #[cfg(not(feature = "delta"))]
     type DoExchangeStream = <Inner as FlightService>::DoExchangeStream;
     type DoActionStream = <Inner as FlightService>::DoActionStream;
     type ListActionsStream = <Inner as FlightService>::ListActionsStream;
@@ -392,6 +413,30 @@ impl FlightService for FlightGate {
         }
     }
 
+    #[cfg(feature = "delta")]
+    async fn do_exchange(
+        &self,
+        request: Request<Streaming<FlightData>>,
+    ) -> Result<Response<Self::DoExchangeStream>, Status> {
+        let (metadata, extensions, stream) = request.into_parts();
+        let mut stream: Peekable<Streaming<FlightData>> = stream.peekable();
+        let first = match std::pin::Pin::new(&mut stream).peek().await {
+            Some(Ok(data)) => Some(data.clone()),
+            Some(Err(s)) => return Err(s.clone()),
+            None => None,
+        };
+        self.gate(&FlightRpc::of_exchange(first.as_ref()))?;
+        let request = Request::from_parts(metadata, extensions, ());
+        let caller = self.0.admit_new(&request)?;
+        let descriptor = first.and_then(|d| d.flight_descriptor);
+        let result = self
+            .0
+            .subscribe_exchange(stream, descriptor.as_ref(), request.metadata(), &caller)
+            .await;
+        self.0.counted(Command::Subscribe, result)
+    }
+
+    #[cfg(not(feature = "delta"))]
     async fn do_exchange(
         &self,
         _request: Request<Streaming<FlightData>>,
@@ -481,6 +526,25 @@ mod tests {
 
     fn any_of<M: ProstMessageExt>(m: &M) -> Vec<u8> {
         m.as_any().encode_to_vec()
+    }
+
+    #[cfg(feature = "delta")]
+    #[test]
+    fn only_the_subscribe_command_is_served_over_do_exchange() {
+        let of = |type_url: &str| {
+            let any = Any {
+                type_url: type_url.to_owned(),
+                value: Vec::new().into(),
+            };
+            let data =
+                FlightData::new().with_descriptor(FlightDescriptor::new_cmd(any.encode_to_vec()));
+            FlightRpc::of_exchange(Some(&data))
+        };
+        let subscribe = of(crate::subscribe::SUBSCRIBE_TYPE_URL);
+        assert_eq!(subscribe, FlightRpc::Subscribe);
+        assert!(check_flight(&subscribe).is_ok());
+        assert!(check_flight(&of("type.googleapis.com/other")).is_err());
+        assert!(check_flight(&FlightRpc::of_exchange(None)).is_err());
     }
 
     #[test]

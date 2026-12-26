@@ -74,6 +74,36 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
 - The ADBC driver refuses to send a batch over its message limit (16 MiB by default): pass a large table as
   `table.to_reader(max_chunksize=...)`.
 
+## Subscribe to a table's changes
+
+A client can follow the changes of a Delta table over plain Arrow Flight. The Flight SQL drivers (ADBC, JDBC) have no
+call for this: use `DoExchange` from an Arrow Flight client. The first message carries a `FlightDescriptor` whose
+command is a protobuf `Any` with the type URL `type.googleapis.com/krishiv.subscribe.v1.Subscribe`:
+
+```protobuf
+message Subscribe {
+  string relation = 1;              // [catalog.][schema.]name or delta.`path`
+  string since = 2;                 // "full" or empty, "latest", or a position token
+  optional uint64 retention_ms = 3; // default: krishiv.subscribe.retention (1d)
+}
+message ChangeMetadata {            // the app_metadata of each data message
+  string position = 1;
+  bool last_in_commit = 2;
+}
+```
+
+- `full` (the default) sends the current rows as inserts and then each later commit; `latest` sends only later commits.
+- Rows have the columns of the change data feed, so the table needs `delta.enableChangeDataFeed`.
+- To resume, pass as `since` a position from a message whose `last_in_commit` is true. Positions are kept by the
+  client, and delivery is at least once: the commit after the position can arrive again.
+- The response header `x-krishiv-subscribe-position` is the position the subscription starts after. A `full`
+  subscription has none; its position arrives with the last of the current rows.
+- The stream stays open and the server looks for new commits every 500 ms. A schema change sends a new schema message.
+- The stream ends with an error when the session is closed, the token expires, the server drains, `SELECT` is revoked,
+  or the position can no longer be served (`KRISHIV_SUBSCRIPTION_EXPIRED`: read the table again, then subscribe from
+  `latest`).
+- A table with a row filter or a column mask is refused.
+
 ## Not supported yet
 
 | What a client does | What happens | Use instead |
