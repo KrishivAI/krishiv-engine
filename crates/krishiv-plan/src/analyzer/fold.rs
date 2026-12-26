@@ -899,7 +899,9 @@ fn registry(
         }
         _ => {}
     }
-    if !is_argument_pure(name) && !is_foldable_datetime(name) {
+    // `array(...)` of constants is a constant too: the AI tasks take their labels and fields as one.
+    let array = name.eq_ignore_ascii_case("array");
+    if !array && !is_argument_pure(name) && !is_foldable_datetime(name) {
         return None;
     }
     let args = match values(kids) {
