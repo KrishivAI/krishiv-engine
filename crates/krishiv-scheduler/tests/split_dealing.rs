@@ -6,7 +6,6 @@
 #![expect(
     clippy::panic,
     clippy::unwrap_used,
-    clippy::unwrap_in_result,
     reason = "test helpers sit outside #[test] fns"
 )]
 
