@@ -219,9 +219,9 @@ pub(super) async fn lower_graph(
                 )),
             };
             check_plan(&quoted(&member.name), &plan, &nested)?;
-            let found = names(&plan, &nested)?;
             // A definition may name things by a case rule of its own.
             let sensitive = case_sensitivity(&inputs.conf).unwrap_or(case_sensitive);
+            let found = names(&plan, sensitive, &nested)?;
             let mut reads = BTreeSet::new();
             let mut unqualified = BTreeSet::new();
             for table in &found.tables {

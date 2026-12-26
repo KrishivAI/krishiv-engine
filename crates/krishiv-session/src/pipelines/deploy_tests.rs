@@ -677,6 +677,17 @@ async fn members_reading_each_other_in_a_circle_are_refused() {
 }
 
 #[tokio::test]
+async fn a_with_name_like_a_member_is_not_a_read_of_it() {
+    let f = Fixture::new().await;
+    let graph = vec![
+        // Each `WITH` name is the other member's, or the member's own.
+        mv("a", "WITH B AS (SELECT k FROM src) SELECT k FROM b"),
+        mv("b", "WITH b AS (SELECT k FROM a) SELECT k FROM b"),
+    ];
+    deploy(&f.session, f.request("p", graph)).await;
+}
+
+#[tokio::test]
 async fn client_code_is_refused_with_its_own_class_for_a_user_who_is_not_the_owner() {
     let f = Fixture::new().await;
     deploy(
