@@ -568,15 +568,26 @@ mod subscriptions {
         let from = |v: u64| Since::Position(format!("ks1:{v}:{id}").parse().unwrap());
         let mut all = at(from(0)).unwrap();
         let mut seen = Vec::new();
-        while let Some(commit) = env.block_on(all.next()).unwrap() {
-            assert!(commit.batches.iter().any(|b| b.num_rows() > 0));
-            seen.push(commit.position);
+        while let Some(mut commit) = env.block_on(all.next()).unwrap() {
+            let mut rows = 0;
+            while let Some(batch) = env.block_on(commit.next_batch()).unwrap() {
+                rows += batch.num_rows();
+            }
+            assert!(rows > 0);
+            seen.push(commit.position().clone());
         }
         assert!(seen.len() >= 2, "{seen:?}");
         assert!(seen.windows(2).all(|w| w[0].version() < w[1].version()));
         let mut resumed = at(Since::Position(seen[0].clone())).unwrap();
-        let next = env.block_on(resumed.next()).unwrap().unwrap();
-        assert_eq!(next.position, seen[1]);
+        // A commit dropped before its end is not acknowledged.
+        let unread = env.block_on(resumed.next()).unwrap().unwrap();
+        assert_eq!(unread.position(), &seen[1]);
+        drop(unread);
+        assert_eq!(resumed.position(), &seen[0]);
+        let mut next = env.block_on(resumed.next()).unwrap().unwrap();
+        assert_eq!(next.position(), &seen[1]);
+        while env.block_on(next.next_batch()).unwrap().is_some() {}
+        assert_eq!(resumed.position(), &seen[1]);
     }
 
     #[test]
