@@ -663,7 +663,7 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                 "var_pop" | "var_samp" | "variance" | "stddev" | "stddev_pop" | "stddev_samp"
                 | "std" | "covar_pop" | "covar_samp" | "corr" | "skewness" | "kurtosis"
                 | "regr_avgx" | "regr_avgy" | "regr_intercept" | "regr_r2" | "regr_slope"
-                | "regr_sxx" | "regr_sxy" | "regr_syy" => {
+                | "regr_sxx" | "regr_sxy" | "regr_syy" | "__product" => {
                     Rule::Recompute(RecomputeCause::FloatAggregate)
                 }
                 "first" | "first_value" | "last" | "last_value" | "any_value" | "collect_list"

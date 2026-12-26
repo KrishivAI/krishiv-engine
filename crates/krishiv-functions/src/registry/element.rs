@@ -38,6 +38,16 @@ fn array_size(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     Ok(ArgType::new(DataType::Integer, c.any_nullable()))
 }
 
+/// Whether `array[index]` can be NULL (Spark's `computeNullabilityFromArray`): under ANSI, where
+/// an index out of range raises, an index that is not a constant reads a NULL only from a NULL array
+/// or element (whatever the index's own nullability).
+fn array_element_nullable(c: &CallTypes<'_>, array: &krishiv_types::ArrayType) -> bool {
+    !c.ansi()
+        || c.foldable(1)
+        || c.args().first().is_none_or(|a| a.nullable)
+        || array.contains_null()
+}
+
 /// The element of the array argument, or the `UNEXPECTED_INPUT_TYPE` error.
 fn element_of(name: &str, c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     match c.data_type(0) {
@@ -65,6 +75,10 @@ fn element_at_named(name: &'static str, c: &CallTypes<'_>) -> Result<ArgType, Kr
             .into())
         }
         Some(DataType::Map(m)) => Ok(ArgType::new(m.value_type().clone(), true)),
+        Some(DataType::Array(a)) if name == "element_at" => Ok(ArgType::new(
+            a.element_type().clone(),
+            array_element_nullable(c, a),
+        )),
         Some(DataType::Array(_)) => element_of(name, c),
         _ => Err(unexpected(name, c, 0, "(\"ARRAY\" or \"MAP\")")),
     }
@@ -125,7 +139,10 @@ fn subscript(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
             .into())
         }
         Some(DataType::Map(m)) => Ok(ArgType::new(m.value_type().clone(), true)),
-        Some(DataType::Array(a)) => Ok(ArgType::new(a.element_type().clone(), true)),
+        Some(DataType::Array(a)) => Ok(ArgType::new(
+            a.element_type().clone(),
+            array_element_nullable(c, a),
+        )),
         other => Err(InvalidExtractBaseFieldType {
             base: format!("\"{}\"", c.sql(0).unwrap_or_default()),
             other: quoted(other),

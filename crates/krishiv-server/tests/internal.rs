@@ -1235,3 +1235,23 @@ async fn the_streams_page_lists_running_streams_first_with_only_allowlisted_colu
     assert!(live.get("internal_note").is_none(), "{live}");
     assert_eq!(page["streams"][1]["error"], "source gone");
 }
+
+/// The policy the Playwright page check serves (`ui/tests/fixture_server.py`) is the one the server sends: a
+/// page that passes the check must not need more than the real policy allows.
+#[tokio::test]
+async fn the_page_check_fixture_serves_the_servers_content_security_policy() {
+    let py = include_str!("../../../ui/tests/fixture_server.py");
+    let from = py.find("CSP = (").expect("CSP in fixture_server.py") + "CSP = (".len();
+    let to = from + py[from..].find("\n)").expect("end of CSP");
+    let fixture: String = py[from..to]
+        .lines()
+        .map(|l| l.trim().trim_matches('"'))
+        .collect();
+    let (addr, _) = start(false).await;
+    let (_, head, _) = request(addr, "GET", "/", true).await;
+    let sent = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-security-policy: "))
+        .expect("the server sends a content-security-policy");
+    assert_eq!(sent.trim(), fixture);
+}
