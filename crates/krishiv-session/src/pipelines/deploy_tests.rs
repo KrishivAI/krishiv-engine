@@ -287,6 +287,36 @@ async fn deploy_dry_run_no_state_change() {
 }
 
 #[tokio::test]
+async fn deploy_dry_run_stores_no_evolved_view_schema() {
+    let f = Fixture::new().await;
+    f.sql("CREATE TABLE base (k INT) USING parquet").await;
+    f.sql("CREATE VIEW ev WITH SCHEMA EVOLUTION AS SELECT * FROM base")
+        .await;
+    f.sql("DROP TABLE base").await;
+    f.sql("CREATE TABLE base (k INT, added STRING) USING parquet")
+        .await;
+    let stored = || {
+        crate::store::CatalogStore::table(&*f.session.state.catalog.store, "default", "ev")
+            .unwrap()
+            .columns
+            .len()
+    };
+
+    // A principal with groups makes the deploy analyse as the caller and again as the owner.
+    let session = f
+        .session
+        .new_session_as(in_groups("owner", &["g"]), Arc::new(AllowAll));
+    let mut dry = f.request("p", vec![mv("m", "SELECT k FROM ev")]);
+    dry.dry_run = true;
+    deploy(&session, dry).await;
+    assert_eq!(stored(), 1);
+
+    // An ordinary query still stores the evolved schema.
+    f.sql("SELECT * FROM ev").await;
+    assert_eq!(stored(), 2);
+}
+
+#[tokio::test]
 async fn deploy_full_refresh_records_definition_changed() {
     let f = Fixture::new().await;
     let graph = |filter: &str| {

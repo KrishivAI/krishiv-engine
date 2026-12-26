@@ -654,7 +654,10 @@ async fn analyse_for_both(
     let request = &prepared.request;
     let caller = &session.state.principal;
     let case_sensitive = prepared.case_sensitive;
-    let found = analyse_graph(session, request, graph, caller, added, case_sensitive)
+    // A deploy that records nothing must not write the catalog through its analysis either.
+    let mut analysing = session.clone();
+    analysing.keep_stored_views = request.dry_run || prepared.storage_less();
+    let found = analyse_graph(&analysing, request, graph, caller, added, case_sensitive)
         .await
         .map_err(|e| e.error)?;
     let is_owner = *owner == prepared.caller;
@@ -677,7 +680,7 @@ async fn analyse_for_both(
         }
     }
     let runs_as = owner_principal(owner);
-    analyse_graph(session, request, graph, &runs_as, added, case_sensitive)
+    analyse_graph(&analysing, request, graph, &runs_as, added, case_sensitive)
         .await
         .map_err(|MemberError { member, .. }| {
             let member = request.graph.members.get(member);
