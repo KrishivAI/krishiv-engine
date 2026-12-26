@@ -12,6 +12,7 @@ use krishiv_common::secret::OptionValue;
 use crate::{DataFrame, Session};
 
 mod reader;
+mod sdk_source;
 mod writer;
 
 pub use reader::DataStreamReader;
@@ -20,6 +21,8 @@ pub use writer::DataStreamWriter;
 /// Set by the first streaming read of the process. A stream enters a plan only through
 /// [`DataStreamReader`], so until then a batch write need not be analysed for one.
 static STREAMS_READ: AtomicBool = AtomicBool::new(false);
+
+pub(crate) use sdk_source::factory as source_factory;
 
 /// The options of a builder, keyed as written and matched ignoring case.
 type Options = std::collections::BTreeMap<String, OptionValue>;

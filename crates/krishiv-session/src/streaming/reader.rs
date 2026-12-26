@@ -122,7 +122,7 @@ impl DataStreamReader {
         let name = super::provider(&self.format);
         // A connector's name is matched ignoring case, also one Spark does not know.
         let lower = name.to_ascii_lowercase();
-        let connector = self.session.runtime().stream_sources.get(&lower).cloned();
+        let connector = super::source_factory(&self.session, &lower)?;
         if connector.is_none() && !is_known(&name) {
             return Err(DataSourceNotFound {
                 provider: self.format,

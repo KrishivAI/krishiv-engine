@@ -1,10 +1,10 @@
 ---
-description: "Write a batch source or sink in Rust against the Krishiv connector SDK: the traits, the gate, pushdown and writes. Experimental."
+description: "Write a source or sink in Rust against the Krishiv connector SDK: the traits, the gate, pushdown and writes. Experimental."
 ---
 
 # Connector SDK
 
-**Source: yes. Sink: yes.** Batch only, local execution. **Status:** experimental, behind `krishiv.experimental.connectorSdk`. The crate is `krishiv-connector-sdk` (re-exported as `krishiv::connector`), version line `0.0.x`; a trait change bumps it and there is no semver promise yet. This is the way to add a system in Rust that Krishiv has no connector for.
+**Source: yes. Sink: yes.** Batch and `readStream`, local execution. **Status:** experimental, behind `krishiv.experimental.connectorSdk`. The crate is `krishiv-connector-sdk` (re-exported as `krishiv::connector`), version line `0.0.x`; a trait change bumps it and there is no semver promise yet. This is the way to add a system in Rust that Krishiv has no connector for.
 
 ## The shape
 
@@ -51,6 +51,17 @@ With the key on, a registered connector is also reached from SQL.
 - A connector's option values are all treated as sensitive: `DESCRIBE`, `SHOW CREATE TABLE`, `EXPLAIN` and the query history show `*********(redacted)` or the keys only.
 - Refused: `CREATE TABLE ... AS SELECT`, `REPLACE TABLE`, `saveAsTable`, `PARTITIONED BY`, `CLUSTER BY`, buckets, `LOCATION` (use `OPTIONS (path ..)`), `TRUNCATE TABLE`, `ANALYZE TABLE`, `DELETE`, `UPDATE`, `MERGE` and an `INSERT` into the temporary view.
 
+## Streams: `readStream`
+
+A connector that implements `open_stream` is also a `readStream` source under its registered name, behind the same key.
+
+```rust
+session.conf().set("krishiv.experimental.connectorSdk", "true")?;
+let events = session.read_stream().format("three").load()?;
+```
+
+`Connector::open_stream(request, context)` returns an `Arc<dyn StreamSource>`, which gives the schema and a `SplitReader` per split. Connect on first use, not in `open_stream`: it runs while the query is being analysed, where there is no task, so work on a blocking thread and query memory are refused there. When an egress policy is enforced, the query is refused: Krishiv cannot hold the connector's client to the policy. A registered Krishiv stream source and a built-in format name come first.
+
 ## Manifest, test and discovery
 
 A connector describes itself and can be tried out before a query uses it. All three are Rust calls on a session, need the key, and are not reachable from SQL or Python.
@@ -69,4 +80,4 @@ let tables = session.discover_connector("range", &[("n", "10")], &[], 100, limit
 
 ## Limits
 
-No streaming, no distributed execution, no Python egress. See [Stability](../concepts/stability.md).
+No streaming sinks, no distributed execution, no Python egress. See [Stability](../concepts/stability.md).
