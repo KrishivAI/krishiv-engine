@@ -17,7 +17,7 @@ use crate::request::ScanRequest;
 fn written(extra: &serde_json::Value, rows: &[&str]) -> Vec<u8> {
     let o = options(extra);
     let mut enc = super::encode::CsvEncoder::new(&ddl("a string"), &o).expect("encoder");
-    let column = std::sync::Arc::new(arrow_array::StringArray::from(rows.to_vec()));
+    let column = std::sync::Arc::new(arrow_array::StringViewArray::from(rows.to_vec()));
     let batch = arrow_array::RecordBatch::try_new(ddl("a string"), vec![column]).expect("batch");
     enc.write(&batch).expect("write");
     let mut out = enc.take_bytes().map(|b| b.to_vec()).unwrap_or_default();
