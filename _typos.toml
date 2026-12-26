@@ -51,6 +51,8 @@ extend-exclude = [
     "**/pnpm-lock.yaml",
     "**/*.out",
     "**/*.sql",
+    # generated from dependency licences; crate names such as `writeable`
+    "crates/krishiv-ext-js/modules/THIRD-PARTY-NOTICES.txt",
 ]
 
 [default]

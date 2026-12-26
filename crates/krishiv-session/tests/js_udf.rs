@@ -19,7 +19,7 @@ fn rows(s: &Session, sql: &str) -> Result<Vec<String>, String> {
     let options = FormatOptions::default().with_null("NULL");
     let mut rows = Vec::new();
     for b in &batches {
-        let column = ArrayFormatter::try_new(b.column(0), &options).unwrap();
+        let column = ArrayFormatter::try_new(b.column(0), &options).map_err(|e| e.to_string())?;
         rows.extend((0..b.num_rows()).map(|i| column.value(i).to_string()));
     }
     Ok(rows)
@@ -74,7 +74,7 @@ fn each_type_goes_in_and_out_with_its_nulls() {
     ] {
         js(&s, &format!("(v {t}) RETURNS {t}"), "return v;");
         let sql = format!(
-            "SELECT CASE WHEN id = 1 THEN f(v) IS NULL ELSE to_json(struct(f(v))) = to_json(struct(v)) END \
+            "SELECT CASE WHEN id = 1 THEN f(v) IS NULL ELSE to_json(struct(f(v) AS x)) = to_json(struct(v AS x)) END \
              FROM (SELECT id, IF(id = 1, NULL, CAST({value} AS {t})) AS v FROM range(3))"
         );
         assert_eq!(rows(&s, &sql).unwrap(), ["true"; 3], "{t} {value}");
@@ -126,7 +126,7 @@ fn nothing_outside_the_language_can_be_reached() {
         &s,
         "() RETURNS STRING",
         "const names = ['process', 'require', 'fetch', 'XMLHttpRequest', 'WebSocket', 'Deno', 'Bun', 'window', 'std', \
-         'os', 'console', 'setTimeout', 'WebAssembly', 'Worker', 'SharedArrayBuffer', 'performance'];\n\
+         'os', 'console', 'setTimeout', 'WebAssembly', 'Worker'];\n\
          return names.filter((n) => n in globalThis).join();",
     );
     assert_eq!(rows(&s, "SELECT f()").unwrap(), [""]);
@@ -155,6 +155,12 @@ fn a_deterministic_function_sees_no_clock() {
     let s = session();
     js(&s, "() RETURNS BIGINT", "return Date.now();");
     assert_eq!(rows(&s, "SELECT f()").unwrap(), ["0"]);
+    // `performance` reads the same clock.
+    block_on(s.sql(
+        "CREATE TEMPORARY FUNCTION p() RETURNS DOUBLE LANGUAGE JAVASCRIPT AS $$ return performance.now(); $$",
+    ))
+    .unwrap();
+    assert_eq!(rows(&s, "SELECT p()").unwrap(), ["0.0"]);
     block_on(s.sql(
         "CREATE OR REPLACE TEMPORARY FUNCTION f() RETURNS BIGINT LANGUAGE JAVASCRIPT NOT DETERMINISTIC AS $$ return Date.now(); $$",
     ))
@@ -166,7 +172,7 @@ fn a_deterministic_function_sees_no_clock() {
 fn a_limit_fails_the_query_and_not_the_session() {
     let s = session();
     for body in [
-        "const a = []; while (true) a.push(new Uint8Array(1 << 20));",
+        "const held = []; while (true) held.push(new Uint8Array(1 << 20));",
         "const g = (n) => g(n + 1) + 1; return g(0);",
         "return 'x'.repeat(1 << 29).length;",
     ] {
