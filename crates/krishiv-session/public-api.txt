@@ -2800,6 +2800,7 @@ pub fn krishiv_session::DataFrame::agg(&self, impl core::iter::traits::collect::
 pub fn krishiv_session::DataFrame::alias(&self, &str) -> Self
 pub fn krishiv_session::DataFrame::cache(&self) -> Self
 pub fn krishiv_session::DataFrame::col(&self, &str) -> krishiv_session::Column
+pub fn krishiv_session::DataFrame::metadata_column(&self, &str) -> krishiv_session::Column
 pub async fn krishiv_session::DataFrame::collect(&self) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::cross_join(&self, &Self) -> Self
 pub fn krishiv_session::DataFrame::cube(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> krishiv_session::GroupedData
@@ -2916,6 +2917,9 @@ pub async fn krishiv_session::DataFrame::schema_for_metadata(&self) -> core::res
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::explain_with(&self, krishiv_session::ExplainMode, krishiv_session::GraphFormat) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 impl krishiv_session::DataFrame
+pub fn krishiv_session::DataFrame::nearest_by_join(&self, &Self, krishiv_session::Column, i32, &str, &str, &str) -> core::result::Result<Self, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::zip(&self, &Self) -> Self
+impl krishiv_session::DataFrame
 pub fn krishiv_session::DataFrame::observe(&self, &krishiv_session::Observation, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 impl core::clone::Clone for krishiv_session::DataFrame
 pub fn krishiv_session::DataFrame::clone(&self) -> krishiv_session::DataFrame
@@ -2923,6 +2927,7 @@ impl core::fmt::Debug for krishiv_session::DataFrame
 pub fn krishiv_session::DataFrame::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::DataFrameReader
 impl krishiv_session::DataFrameReader
+pub fn krishiv_session::DataFrameReader::changes(self, &str) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrameReader::csv<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::format(self, &str) -> Self
 pub fn krishiv_session::DataFrameReader::json<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame

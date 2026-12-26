@@ -65,13 +65,6 @@ impl Translator<'_> {
         let node = match kind {
             ExprType::Literal(l) => ExprNode::Literal(literal(l)?),
             ExprType::UnresolvedAttribute(a) => {
-                if a.is_metadata_column == Some(true) {
-                    return Err(unsupported_field(
-                        "Expression.UnresolvedAttribute",
-                        "is_metadata_column",
-                        "metadata columns",
-                    ));
-                }
                 let name = parse_attribute_name(&a.unparsed_identifier)?;
                 // The analyzer binds a lambda body's names without a plan id to the lambda's
                 // parameters first (a one-part name, or the first part of `x.field`), so a
@@ -84,6 +77,7 @@ impl Translator<'_> {
                     name,
                     plan_id: a.plan_id.map(PlanId),
                     by_identifier: false,
+                    metadata: a.is_metadata_column == Some(true),
                 })
             }
             ExprType::UnresolvedFunction(f) => self.function(f)?,
@@ -129,6 +123,7 @@ impl Translator<'_> {
                     name: v.name_parts.clone(),
                     plan_id: None,
                     by_identifier: false,
+                    metadata: false,
                 })
             }
             ExprType::CallFunction(c) => self.call_function(c)?,

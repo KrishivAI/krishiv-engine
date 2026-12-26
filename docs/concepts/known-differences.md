@@ -266,6 +266,19 @@ hints, also through the projections, filters, `GROUP BY`, `DISTINCT` and window 
 grouping set above a one-partition input may write several files, where Spark may write one. Krishiv then runs the whole
 pipeline of the write on one thread (Spark computes the input of `repartition(1)` in parallel). A count above 1 is accepted and does not set the number of files, which follows the engine's threads.
 
+## Files with a data column named `_metadata`
+
+Spark keeps the hidden file metadata of such a file under another name, and `metadataColumn("_metadata")`
+still finds it. In Krishiv the file then has no metadata column: `_metadata` is the data column, and
+`metadataColumn("_metadata")` fails with `CANNOT_RESOLVE_DATAFRAME_COLUMN`.
+
+## Box plots hold every outlier in memory
+
+`df.plot.box` draws at most 1,001 outliers per column, as PySpark's does. Spark keeps only those while it reads the
+data; Krishiv collects all outliers of the column first and then takes the largest. A column with very many
+outliers needs memory for all of them: filter or sample it before plotting. `boxpoints=False` hides the
+outliers in the figure but still collects them, as in PySpark.
+
 ## `TABLESAMPLE` rows follow the input's partitions
 
 `TABLESAMPLE (x PERCENT)` and `(BUCKET x OUT OF y)` sample as Spark's `SampleExec` does: each row of
@@ -479,8 +492,8 @@ past the server's size limit fail the session's UDF calls with `KRISHIV_PYTHON_A
 ## Python table functions (UDTFs)
 
 A Spark Connect client registers and calls Python UDTFs (`spark.udtf.register`, or a `@udtf` object called on columns). The
-embedded `krishiv` Python package has no `udtf`, `arrow_udtf` or `spark.udtf` yet. `df.asTable()` as an argument over
-Connect raises `KRISHIV_UNSUPPORTED_FEATURE`; use SQL's `TABLE(..)`.
+embedded `krishiv` Python package has no `udtf`, `arrow_udtf` or `spark.udtf` yet, so its `DataFrame.asTable`
+raises `KRISHIV_UNSUPPORTED_FEATURE`. `df.asTable()` as an argument over Connect raises the same; use SQL's `TABLE(..)`.
 
 Registered Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
 `TABLE(t)` arguments with `PARTITION BY` / `ORDER BY` / `WITH SINGLE PARTITION`, `LATERAL f(..)`), with `analyze` at

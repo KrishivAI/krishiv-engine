@@ -178,6 +178,8 @@ mod dataframe_writer;
 mod dataframe_writer_tables;
 #[path = "dataframe_writer_v2.rs"]
 mod dataframe_writer_v2;
+#[path = "dataset_metadata_column.rs"]
+mod dataset_metadata_column;
 #[path = "datasource_temp_view.rs"]
 mod datasource_temp_view;
 #[path = "datepart_time.rs"]
@@ -514,6 +516,8 @@ mod range_tvf;
 mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
+#[path = "reader_changes.rs"]
+mod reader_changes;
 #[path = "reader_table_options.rs"]
 mod reader_table_options;
 #[path = "recursion.rs"]

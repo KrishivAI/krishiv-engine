@@ -192,6 +192,7 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
         name: vec!["a".to_owned()],
         plan_id: Some(PlanId(1)),
         by_identifier: false,
+        metadata: false,
     }));
     let parquet = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
         time_travel: None,

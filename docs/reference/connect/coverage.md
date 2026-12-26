@@ -9,7 +9,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Relation.rel_type
 
-62 arms: 27 done, 21 partial, 10 missing, 4 out of scope.
+62 arms: 28 done, 21 partial, 9 missing, 4 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -58,7 +58,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 44 | lateral_join | partial | a condition with JOIN_TYPE_LEFT_OUTER when the right side is a Python UDTF (refused by the analyzer, as SQL's LEFT JOIN LATERAL ... ON; known-differences); join types other than inner, cross and left outer are INVALID_LATERAL_JOIN_TYPE (Spark fails a classless require) | Join with JoinKind::LateralInner (inner, cross) or LateralLeft (left outer), the node SQL's JOIN LATERAL lowers to; outer references (Column.outer()) are plain attributes resolved with the left side in scope; tests/udf.rs replays the lateralJoin UDTF goldens | P3-T012 | 8 |
 | 45 | chunked_cached_local_relation | missing |  | as #36, from chunked artifacts (4.1+); CHUNKED_CACHED_LOCAL_RELATION_WITHOUT_DATA | P3-T083 | 7 |
 | 46 | relation_changes | missing |  | CDC read (DataFrameReader.changes()): Delta change data feed through table_changes; the Iceberg changelog and is_streaming come later | P3-T021b | 8 |
-| 47 | nearest_by_join | missing |  | top-k per left row by a ranking expression: new NearestByJoin, planned on T077's top-k (num_results 1–100,000) | P3-T077 | 8 |
+| 47 | nearest_by_join | done |  | krishiv_plan::nearest_by_join, the plan of SQL's JOIN ... NEAREST k BY; the arguments are checked in Dataset.nearestByJoin's order (NEAREST_BY_JOIN.*); approx gives the exact result | P3-T077 | 8 |
 | 48 | zip | done |  | PlanNode::Zip; the analyzer merges the two projection chains over their shared base (Spark's ResolveZip), ZIP_PLANS_NOT_MERGEABLE otherwise | P3-T012 | 3 |
 | 90 | fill_na | done |  | ColumnNames(FillNa): the analyzer projects coalesce / nanvl of the cast value in the columns the value's type reaches; NA_FILL_VALUES_EMPTY, NA_FILL_VALUES_LENGTH_MISMATCH; several values are Spark's fillMap (every named column, the last value of a repeated name); a BYTE, SHORT, INT, FLOAT or DECIMAL value is accepted where Spark's one-value fill takes only Long, Double, String, Boolean | P3-T012 | 5 |
 | 91 | drop_na | done |  | ColumnNames(DropNa): the analyzer filters on the count of values that are neither NULL nor NaN (min_non_nulls, else every column of the subset); a nested field in the subset (`s.a`) is UNRESOLVED_COLUMN where Spark resolves it | P3-T012 | 5 |
@@ -78,12 +78,12 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Expression.expr_type
 
-22 arms: 6 done, 8 partial, 7 missing, 1 out of scope.
+22 arms: 7 done, 7 partial, 7 missing, 1 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
 | 1 | literal | partial | Time | Literal/TypedLiteral; nested literals are Literal::{Array,KeyValueMap,Struct}; nanosecond timestamps are refused until the types exist | P3-T012 | 1 |
-| 2 | unresolved_attribute | partial | is_metadata_column | Column; metadata columns (_metadata) → the scan's metadata columns | P3-T012 | 1 |
+| 2 | unresolved_attribute | done |  | Column; is_metadata_column → ColumnRef::metadata, a metadata column of the DataFrame plan_id names | P3-T012 | 1 |
 | 3 | unresolved_function | partial | is_user_defined_function (qualified names) and is_internal | Function with qualifier; internal functions map to Spark's internal names where Krishiv has them, otherwise 56K00-style refusal naming the function | P3-T012 | 1 |
 | 4 | expression_string | done |  | krishiv_sql::parse_and_lower_named_expression, as Session::select_expr and Session::expr (parser options from TranslateConf) | P3-T012a | 1 |
 | 5 | unresolved_star | done |  | Star | P2-T091a | 0 |

@@ -880,6 +880,58 @@ async fn zip_of_different_sources_is_not_mergeable() {
     assert_eq!(error_class(&status), "ZIP_PLANS_NOT_MERGEABLE");
 }
 
+/// `rel` under the plan id `id`.
+fn with_plan_id(id: i64, mut rel: pb::Relation) -> pb::Relation {
+    rel.common = Some(pb::RelationCommon {
+        plan_id: Some(id),
+        ..Default::default()
+    });
+    rel
+}
+
+/// `to_json(df.metadataColumn(name))` of the DataFrame with plan id `id`: a field of the struct would need
+/// `unresolved_extract_value`, which is not translated yet.
+fn metadata_json(id: i64, name: &str) -> pb::Expression {
+    let column = pb::Expression {
+        common: None,
+        expr_type: Some(pb::expression::ExprType::UnresolvedAttribute(
+            pb::expression::UnresolvedAttribute {
+                unparsed_identifier: name.to_owned(),
+                plan_id: Some(id),
+                is_metadata_column: Some(true),
+            },
+        )),
+    };
+    call("to_json", column, "m")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_metadata_column_is_found_by_plan_id_under_a_projection_that_dropped_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("t").to_str().expect("utf-8").to_owned();
+    let writer = Session::new().expect("session");
+    let rows = writer.sql("SELECT 1 AS id").await.expect("rows");
+    rows.write().parquet(&path).await.expect("writes");
+
+    let server = start().await;
+    let files = with_plan_id(1, sql(&format!("SELECT * FROM parquet.`{path}`")));
+    let ids = with_plan_id(2, project(files, vec![attr("id")]));
+    let got = run(
+        &server,
+        project(ids.clone(), vec![metadata_json(1, "_metadata")]),
+    )
+    .await
+    .expect("runs");
+    assert_eq!(got.len(), 1);
+    assert!(got[0][0].contains(".parquet"), "{got:?}");
+
+    // A data column is not one.
+    let status = run(&server, project(ids, vec![metadata_json(1, "id")]))
+        .await
+        .expect_err("refused");
+    assert_eq!(error_class(&status), "CANNOT_RESOLVE_DATAFRAME_COLUMN");
+}
+
 fn call(function: &str, arg: pb::Expression, name: &str) -> pb::Expression {
     use pb::expression::{Alias, ExprType, UnresolvedFunction};
     let call = pb::Expression {
@@ -2728,4 +2780,61 @@ async fn freq_items_streams_more_rows_than_one_batch() {
     let got = freq_items_text(items.as_ref()).expect("text");
     assert!(got.contains(&"7".to_owned()), "{got:?}");
     assert!(got.len() <= 2, "{got:?}");
+}
+
+fn nearest(ranking: Option<pb::Expression>, k: i32, mode: &str) -> pb::Relation {
+    let side = |query: &str| {
+        Some(Box::new(relation(RelType::Sql(pb::Sql {
+            query: query.to_owned(),
+            ..Default::default()
+        }))))
+    };
+    relation(RelType::NearestByJoin(Box::new(pb::NearestByJoin {
+        left: side("SELECT * FROM VALUES (1, 10), (2, 20) AS u(id, s)"),
+        right: side("SELECT * FROM VALUES ('A', 11), ('B', 22), ('C', 5) AS p(name, t)"),
+        ranking_expression: ranking,
+        num_results: k,
+        join_type: "inner".to_owned(),
+        mode: mode.to_owned(),
+        direction: "similarity".to_owned(),
+    })))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nearest_by_join_keeps_the_best_ranked_rows() {
+    let server = start().await;
+    let mut rows = run(&server, nearest(Some(attr("t")), 1, "exact"))
+        .await
+        .unwrap();
+    rows.sort();
+    assert_eq!(
+        rows,
+        strings(&[&["1", "10", "B", "22"], &["2", "20", "B", "22"]])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nearest_by_join_refuses_what_spark_refuses() {
+    let server = start().await;
+    for (rel, class) in [
+        (
+            nearest(Some(attr("t")), 0, "exact"),
+            "NEAREST_BY_JOIN.NUM_RESULTS_OUT_OF_RANGE",
+        ),
+        (
+            nearest(Some(attr("t")), 1, "fast"),
+            "NEAREST_BY_JOIN.UNSUPPORTED_MODE",
+        ),
+        (
+            nearest(Some(attr("t")), 1, ""),
+            "CONNECT_INVALID_PLAN.ASSERTION_FAILURE",
+        ),
+        (
+            nearest(None, 1, "exact"),
+            "CONNECT_INVALID_PLAN.ASSERTION_FAILURE",
+        ),
+    ] {
+        let status = run(&server, rel).await.expect_err("refused");
+        assert_eq!(error_class(&status), class);
+    }
 }

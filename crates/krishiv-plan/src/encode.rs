@@ -85,7 +85,7 @@ mod time_travel;
 mod variant;
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 16;
+pub const ENCODING_VERSION: u16 = 17;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -1388,10 +1388,12 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 name,
                 plan_id,
                 by_identifier,
+                metadata,
             }) => {
                 self.strs(name);
                 self.plan_ref(*plan_id);
                 self.u8(u8::from(*by_identifier));
+                self.u8(u8::from(*metadata));
             }
             ExprNode::Literal(v) => {
                 self.literal(v);

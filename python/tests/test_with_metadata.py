@@ -38,6 +38,12 @@ def test_new_metadata_replaces_the_old(df: DataFrame) -> None:
     assert out.schema["id"].metadata == {"b": 2}
 
 
+def test_an_alias_with_empty_metadata_drops_what_the_column_had(df: DataFrame) -> None:
+    named = df.select(F.col("id").alias("x", metadata={"max": 99}))
+    assert named.select(F.col("x").alias("y")).schema["y"].metadata == {"max": 99}
+    assert named.select(F.col("x").alias("y", metadata={})).schema["y"].metadata == {}
+
+
 def test_alias_with_metadata(df: DataFrame) -> None:
     out = df.select(F.col("id").alias("x", metadata={"max": 99}))
     assert out.columns == ["x"]

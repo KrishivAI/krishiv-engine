@@ -51,6 +51,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/dataframe/merge.rs` `DataFrame::merge_into` and `MergeIntoWriter`, run through the SQL merge
 - `src/dataframe/metadata.rs` `DataFrame::schema_for_metadata` / `analyzed_for_metadata`
 - `src/dataframe/input_files.rs` `DataFrame::input_files` (Spark's `inputFiles`)
+- `src/dataframe/changes.rs` `DataFrameReader::changes`: the option checks and the refusal
+- `src/dataframe/pairs.rs` nearest-by joins and `zip`
 - `src/dataframe/subquery.rs` lateral joins and frames as subquery columns (`scalar`, `exists`, `Column::is_in_query`)
 - `src/access.rs` `StatementInfo` / `Session::statement_info`, write/DDL checks, `Session::authorize_privilege`, the `krishiv::audit` denial record
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints

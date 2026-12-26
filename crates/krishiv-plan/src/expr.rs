@@ -226,6 +226,11 @@ pub struct ColumnRef {
     /// (`variablereference(system.session.v='x')`, `c1.c2` for a field),
     /// while an attribute keeps its own name.
     pub by_identifier: bool,
+    /// PySpark's `df.metadataColumn("_metadata")`: with a `plan_id`, only a
+    /// metadata column of that DataFrame answers, never a data column of the
+    /// name (Spark's `getMetadataAttributeByName`). Without one it is a
+    /// reference by name.
+    pub metadata: bool,
 }
 
 impl ColumnRef {
@@ -236,6 +241,7 @@ impl ColumnRef {
             name,
             plan_id: None,
             by_identifier: false,
+            metadata: false,
         }
     }
 }
@@ -734,6 +740,7 @@ impl Expr {
             name: parts.into_iter().map(Into::into).collect(),
             plan_id: None,
             by_identifier: false,
+            metadata: false,
         }))
     }
 

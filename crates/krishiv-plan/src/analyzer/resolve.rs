@@ -132,15 +132,33 @@ pub(super) struct Carrier {
     /// (`resolveDataFrameStarByPlanId`, v4.2.0 l. 698-710; 4.0.5 Connect run:
     /// `a2.union(a2.select("id", "x")).select("id").select(a2["*"])`).
     pub(super) ambiguous: bool,
+    /// The relation's metadata columns (a file table's `_metadata`, hidden or already read): what
+    /// `df.metadataColumn(name)` finds.
+    pub(super) metadata: Arc<[Attr]>,
 }
 
 impl Carrier {
+    /// The output of `r` and its metadata columns.
+    pub(super) fn of(r: &Rel) -> Self {
+        Self {
+            metadata: r
+                .hidden
+                .iter()
+                .chain(r.out.iter())
+                .filter(|a| super::ops::is_generated_metadata(a))
+                .cloned()
+                .collect(),
+            ..Self::own(Arc::clone(&r.out))
+        }
+    }
+
     /// The output of the relation itself.
     pub(super) fn own(out: Arc<[Attr]>) -> Self {
         Self {
             out,
             star_only: false,
             ambiguous: false,
+            metadata: Arc::from(Vec::new()),
         }
     }
 }
@@ -561,7 +579,8 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
 /// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
 fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
     if let Some(id) = id {
-        Arc::make_mut(&mut r.carriers).insert(id, vec![Carrier::own(Arc::clone(&r.out))]);
+        let carrier = Carrier::of(&r);
+        Arc::make_mut(&mut r.carriers).insert(id, vec![carrier]);
     }
     r
 }
@@ -867,6 +886,7 @@ impl Resolver<'_> {
             }
             r.outer = [r.outer, self.op_outer].into_iter().flatten().min();
             self.op_outer = saved;
+            super::ops::refresh_carried_metadata(&p, &mut r);
             if r.outer.is_none() {
                 self.closed.insert((key.0, env.ctes_id), r.clone());
             }

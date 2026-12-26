@@ -307,6 +307,37 @@ impl PyDataFrame {
         self.derive_with(self.inner.lateral_join(&other.inner, on, outer), other)
     }
 
+    /// `nearestByJoin`: the `num_results` rows of `other` nearest to each row by `ranking`.
+    #[expect(clippy::too_many_arguments, reason = "PySpark's arguments")]
+    fn nearest_by_join(
+        &self,
+        py: Python<'_>,
+        other: &Self,
+        ranking: &PyColumn,
+        num_results: i32,
+        mode: &str,
+        direction: &str,
+        join_type: &str,
+    ) -> PyResult<Self> {
+        let inner = self
+            .inner
+            .nearest_by_join(
+                &other.inner,
+                ranking.inner.clone(),
+                num_results,
+                mode,
+                direction,
+                join_type,
+            )
+            .map_err(|e| to_py(py, &e))?;
+        Ok(self.derive_with(inner, other))
+    }
+
+    /// `zip`: the columns of `other` beside this frame's.
+    fn zip(&self, other: &Self) -> Self {
+        self.derive_with(self.inner.zip(&other.inner), other)
+    }
+
     /// `scalar`: this frame as a one-value subquery.
     fn scalar(&self, py: Python<'_>) -> PyResult<PyColumn> {
         let column = self.as_subquery().scalar();
@@ -507,6 +538,13 @@ impl PyDataFrame {
     fn col(&self, name: &str) -> PyColumn {
         PyColumn {
             inner: self.inner.col(name),
+        }
+    }
+
+    /// The metadata column `name` of this DataFrame (`DataFrame.metadataColumn`).
+    fn metadata_column(&self, name: &str) -> PyColumn {
+        PyColumn {
+            inner: self.inner.metadata_column(name),
         }
     }
 
