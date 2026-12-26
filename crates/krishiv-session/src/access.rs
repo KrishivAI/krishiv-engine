@@ -20,9 +20,8 @@ use krishiv_io::StoreId;
 use krishiv_plan::SourceId;
 use krishiv_plan::analyzer::access_control::{AccessCommand, GrantPrivileges};
 use krishiv_plan::analyzer::{
-    AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
-    SecurableUse, TableIdent, authorize, authorize_quietly, insufficient_permissions,
-    namespace_parts, table_ident,
+    AccessPolicy, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
+    authorize_quietly, insufficient_permissions, namespace_parts, table_ident,
 };
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
 use krishiv_sql::{
@@ -36,6 +35,7 @@ mod intersection;
 mod no_paths;
 mod own_refusals;
 mod path_prefix;
+mod quiet_policy;
 mod read_only;
 mod statement_context;
 
@@ -44,6 +44,7 @@ pub(crate) use guarded_write::refuse_guarded_write;
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
+pub(crate) use quiet_policy::QuietPolicy;
 pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
 
@@ -1774,58 +1775,6 @@ fn read_but_needs(privilege: &str) -> String {
 /// refuses a statement that needs any other (design `P3-T063-analyze-api.md` §3.4): `Monitor` (other
 /// principals' `system.*` rows) and `Usage` (on `system.udf`, sending code the server runs) stay out.
 pub const READ_ONLY_PRIVILEGES: [Privilege; 2] = [Privilege::Select, Privilege::Browse];
-
-/// The policy of a trial analysis ([`crate::session::QueryEnv::set_quiet_denials`], P3 PR-14d):
-/// decides exactly as `inner` does, but is never told of a refusal, so a trial's read denials,
-/// which are answers and not refusals, leave no count or audit record in the provider
-/// (T063 review R2-1). Never a session's policy: only a trial analysis' `AnalysisContext` holds it.
-pub(crate) struct QuietPolicy {
-    inner: Arc<dyn AccessPolicy>,
-}
-
-impl QuietPolicy {
-    /// `inner`, quiet.
-    pub(crate) fn new(inner: Arc<dyn AccessPolicy>) -> Self {
-        Self { inner }
-    }
-}
-
-impl AccessPolicy for QuietPolicy {
-    fn version(&self) -> PolicyVersion {
-        self.inner.version()
-    }
-
-    fn check<'a>(
-        &'a self,
-        principal: &'a Principal,
-        securable: &'a Securable,
-        privilege: Privilege,
-    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
-        self.inner.check(principal, securable, privilege)
-    }
-
-    fn column_level(&self) -> bool {
-        self.inner.column_level()
-    }
-
-    // `denied` keeps the default: told nothing.
-
-    fn prefetch<'a>(
-        &'a self,
-        principal: &'a Principal,
-        items: &'a [(Securable, Privilege)],
-    ) -> BoxFuture<'a, ()> {
-        self.inner.prefetch(principal, items)
-    }
-
-    fn decides(&self, securable: &Securable) -> bool {
-        self.inner.decides(securable)
-    }
-
-    fn refusal_label(&self) -> Option<&'static str> {
-        self.inner.refusal_label()
-    }
-}
 
 /// [`Session::may_list`] for a given principal and policy (also read by `information_schema`).
 pub(crate) async fn may_list_as(
