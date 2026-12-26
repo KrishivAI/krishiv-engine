@@ -91,6 +91,7 @@ mod input_coalesce;
 // (the invertible aggregate state `IncAggregateOp` in krishiv-stream wraps).
 pub mod ivm;
 mod join;
+pub mod loader;
 mod loops;
 mod map_keys;
 mod metrics;

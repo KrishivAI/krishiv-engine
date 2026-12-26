@@ -37,6 +37,8 @@ krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
 thiserror.workspace = true
 # The query profile's JSON document (`profile`).
 serde_json = { workspace = true, features = ["std"] }
+# The checksum and the plan hash of a loader plan (`loader/plan.rs`).
+sha2.workspace = true
 # Store paths of reads by path (`files`).
 object_store.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

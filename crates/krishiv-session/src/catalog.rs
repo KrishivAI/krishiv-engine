@@ -586,6 +586,14 @@ impl QueryCatalog {
             .is_empty()
     }
 
+    /// The one file table this query opened; `None` if it opened none or several.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn only_file_table(&self) -> Option<Arc<FileTable>> {
+        let mut tables = self.opened_tables();
+        let (_, table) = tables.pop()?;
+        tables.is_empty().then_some(table)
+    }
+
     /// Every file table opened for the query, in opening order.
     fn opened_tables(&self) -> Vec<(FilesKey, Arc<FileTable>)> {
         self.opened

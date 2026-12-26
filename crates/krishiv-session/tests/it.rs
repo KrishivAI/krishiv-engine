@@ -392,6 +392,9 @@ mod metrics_registry;
 mod min_max_array;
 #[path = "misc_functions.rs"]
 mod misc_functions;
+#[cfg(feature = "unstable-ir")]
+#[path = "ml_loader.rs"]
+mod ml_loader;
 #[path = "moment_window_goldens.rs"]
 mod moment_window_goldens;
 #[path = "moment_window_legacy.rs"]

@@ -10,6 +10,7 @@ mod console;
 mod dataframe;
 mod errors;
 mod local;
+mod ml;
 mod session;
 mod stream;
 mod udf;
@@ -139,6 +140,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<dataframe::PyObservation>()?;
     m.add_class::<column::PyColumn>()?;
     m.add_class::<window::PyWindowSpec>()?;
+    m.add_class::<ml::PyMlLoaderPlan>()?;
+    m.add_class::<ml::PyMlLoader>()?;
     m.add_function(wrap_pyfunction!(column::column, m)?)?;
     m.add_function(wrap_pyfunction!(column::literal, m)?)?;
     m.add_function(wrap_pyfunction!(column::map_literal, m)?)?;
