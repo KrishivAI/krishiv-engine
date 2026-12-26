@@ -94,6 +94,52 @@ pub(crate) struct Count {
 
 static HOOKS: Mutex<BTreeMap<String, Hook>> = Mutex::new(BTreeMap::new());
 
+/// A blocking closure held at [`parked`] until [`Park::release`].
+#[derive(Default)]
+pub(crate) struct Park {
+    entered: AtomicBool,
+    released: AtomicBool,
+}
+
+impl Park {
+    /// Whether a closure has arrived.
+    pub(crate) fn entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+    }
+}
+
+static PARKS: Mutex<BTreeMap<String, Arc<Park>>> = Mutex::new(BTreeMap::new());
+
+/// The write `write_id` blocks its thread where it calls [`parked`].
+pub(crate) fn park(write_id: &str) -> Arc<Park> {
+    let park = Arc::new(Park::default());
+    PARKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(write_id.to_owned(), Arc::clone(&park));
+    park
+}
+
+/// Inside a blocking closure: waits for the release of the write's [`park`], if it has one, at
+/// most [`WAIT_BOUND`].
+pub(crate) fn parked(write_id: &str) {
+    let park = PARKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(write_id)
+        .cloned();
+    let Some(park) = park else { return };
+    park.entered.store(true, Ordering::SeqCst);
+    let start = std::time::Instant::now();
+    while !park.released.load(Ordering::SeqCst) && start.elapsed() < WAIT_BOUND {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 static FAILS: Mutex<std::collections::BTreeSet<String>> =
     Mutex::new(std::collections::BTreeSet::new());
 

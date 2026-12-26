@@ -4,15 +4,17 @@
 //! write; at most one post-commit checkpoint runs per table root; a scan row without partition
 //! values refuses the overwrite.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use delta_kernel::expressions::{Expression as KExpr, Predicate as Pred, Scalar};
+use futures::FutureExt as _;
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::planner::WriteMode;
 
-use super::super::sink::{CheckpointSlot, ExactCheck, checkpoints_skipped};
+use super::super::sink::{CheckpointSlot, ExactCheck, NewDeltaTable, checkpoints_skipped};
 use super::super::test_hooks::{self, Act, Point};
 use super::streaming::{data_files, new_table, wide_rows};
 use super::{Env, modes_schema};
@@ -245,4 +247,53 @@ fn column_defaults_are_enabled_set_and_dropped_on_a_table() {
         change: ColumnChange::DropDefault,
     })
     .unwrap();
+}
+
+/// Parks `new.create_empty` in its blocking closure, drops it there as a cancelled command
+/// drops its waiter, and asserts that the caller's registration lasts until the closure returns.
+pub(super) fn dropped_while_parked(env: &Env, new: &NewDeltaTable, write_id: &str) {
+    let park = test_hooks::park(write_id);
+    let registration = Arc::new(());
+    env.rt.block_on(async {
+        let mut create = Box::pin(krishiv_exec::keeping(
+            registration.clone(),
+            new.create_empty(write_id, None),
+        ));
+        for _ in 0..500 {
+            assert!((&mut create).now_or_never().is_none());
+            if park.entered() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(park.entered(), "the create never reached its closure");
+        // What a cancelled command does with its waiter.
+        drop(create);
+    });
+    assert!(
+        Arc::strong_count(&registration) > 1,
+        "the registration ended while the commit had not run"
+    );
+    park.release();
+    assert!(
+        eventually(|| Arc::strong_count(&registration) == 1),
+        "the registration outlived the commit"
+    );
+}
+
+/// `CREATE TABLE` runs no query: its commit is in a blocking closure, which holds the caller's
+/// registration after the waiter is dropped, so the statement is not reported as ended.
+#[test]
+fn a_dropped_create_of_an_empty_table_stays_registered_until_its_commit_returns() {
+    let env = Env::new();
+    let new = NewDeltaTable::new(
+        env.engine.clone(),
+        &modes_schema(),
+        vec!["p".to_owned()],
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    dropped_while_parked(&env, &new, "parked-create-empty");
+    assert_eq!(env.latest(), 0);
 }

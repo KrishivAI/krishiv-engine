@@ -33,6 +33,17 @@ use crate::history::QueryHistory;
 use crate::result_cache::ResultCache;
 use crate::store::{InMemoryCatalogStore, Warehouse};
 
+/// The answer of [`EngineRuntime::running_by_tag`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunningStatements {
+    /// No matched statement has work left, blocking work included.
+    pub ended: bool,
+    /// The ids of the matched statements that have not ended, sorted. A
+    /// statement that has no id yet is not listed, and still clears `ended`.
+    pub query_ids: Vec<QueryId>,
+}
+
 /// The process-wide part of the engine, shared by the sessions built on it
 /// (always behind an `Arc`). It ends when the last session, the last result
 /// stream and the last `Arc<EngineRuntime>` are dropped.
@@ -626,11 +637,12 @@ impl EngineRuntime {
     ) -> u64 {
         let index = self.query_index.fetch_add(1, Ordering::Relaxed);
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        // Entries of ended queries go as new ones arrive.
+        // Entries of ended queries go as new ones arrive: not before the blocking
+        // work they counted returns, which [`Self::running_by_tag`] reports.
         live.queries.retain(|_, l| {
             l.query
                 .as_ref()
-                .is_none_or(|q| q.upgrade().is_some_and(|q| !q.is_finished()))
+                .is_none_or(|q| q.upgrade().is_some_and(|q| !q.is_ended()))
         });
         live.queries.insert(
             index,
@@ -769,6 +781,53 @@ impl EngineRuntime {
             .collect();
         let ids = self.cancel_queries(reason, &|s, q| running.contains(&(s, Arc::from(q))));
         self.finish_cancel(reason, ids, actions).0
+    }
+
+    /// Whether the statements `selector` matches have ended, the blocking
+    /// work they counted included, and the ids of those that have not.
+    /// Statements are matched as [`Self::cancel_by_tag`] matches them:
+    /// `caller`'s own, or every principal's with `all_principals`.
+    ///
+    /// The answer is a snapshot: a statement that arrives later is not in it.
+    /// In any doubt it says "not ended".
+    #[must_use]
+    pub fn running_by_tag(
+        &self,
+        selector: &str,
+        caller: &crate::Principal,
+        all_principals: bool,
+    ) -> RunningStatements {
+        let owner = crate::sessions::owner_key(caller);
+        let matches = |t: &crate::action::Tagging| {
+            (all_principals || *t.owner == *owner)
+                && t.tags
+                    .iter()
+                    .any(|(k, v)| crate::resource_groups::tag_matches(selector, k, v))
+        };
+        // The actions first, then the queries: a query is reserved before its
+        // action ends, so a statement moving between them is seen in one.
+        let actions = self.actions.unfinished(|_, t| matches(t));
+        let mut ended = actions.is_empty();
+        let mut query_ids: Vec<QueryId> = actions
+            .into_iter()
+            .flatten()
+            .map(|id| QueryId::minted(id.to_string()))
+            .collect();
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        for l in live.queries.values().filter(|l| matches(&l.tagging)) {
+            // No handle yet: reserved, about to run.
+            if l.query
+                .as_ref()
+                .is_none_or(|q| q.upgrade().is_some_and(|q| !q.is_ended()))
+            {
+                ended = false;
+                query_ids.push(QueryId::minted(l.id.to_string()));
+            }
+        }
+        drop(live);
+        query_ids.sort();
+        query_ids.dedup();
+        RunningStatements { ended, query_ids }
     }
 
     /// Cancels the queries and statements, of any session of the runtime, that carry a tag

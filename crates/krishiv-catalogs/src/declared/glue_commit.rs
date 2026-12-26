@@ -366,7 +366,10 @@ impl PointerStore for GluePointerStore {
             new.base.clone(),
         );
         let (this, base_location) = (self.clone(), base.location.clone());
+        // A statement that is cancelled is not ended while this call runs.
+        let kept = krishiv_exec::kept();
         let joined = tokio::task::spawn_blocking(move || {
+            let _kept = kept;
             let proposed = Proposed::new(&location, &metadata, &base_metadata);
             let done = this.swap_blocking(&base_location, &proposed);
             // Invalidate here, not after the await: a dropped swap future must still

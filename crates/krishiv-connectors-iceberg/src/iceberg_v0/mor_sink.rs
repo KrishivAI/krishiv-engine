@@ -221,12 +221,16 @@ impl Sink for MergeOnReadSink {
             Arc::clone(&failed),
             Arc::clone(&stop),
         );
+        let in_flight = ctx.query().blocking_started();
         drop(krishiv_exec::console::spawn_named(
             ctx.executor(),
             ctx.query(),
             ctx.query().class(),
             &krishiv_exec::console::io_task_name("iceberg-mor"),
-            Box::pin(fut),
+            Box::pin(async move {
+                let _in_flight = in_flight;
+                fut.await;
+            }),
         ));
         Ok(Box::new(SinkLocal {
             batches: batches_tx,

@@ -201,11 +201,23 @@ message CancelQueriesByTagRequest {
   // `k` or `k=v`.
   string selector = 1;
   string request_id = 2;
+  // How long to wait for the matched statements to end, at most 60000; 0 answers at once.
+  uint32 wait_ms = 3;
 }
 
 message CancelQueriesByTagResponse {
   // The queries cancelled.
   repeated string query_ids = 1;
+  // Whether no matched statement has work left, a running commit included. It speaks for `scope`
+  // and `server_instance` only, and not for statements that arrive after the answer.
+  bool ended = 2;
+  // When not `ended`: the ids of matched statements that have not ended, at most 1000. A
+  // statement with no id yet is not listed.
+  repeated string running_ids = 3;
+  // `own`: only the caller's statements were matched. `all`: every principal's.
+  string scope = 4;
+  // The server process that answered; it changes on restart.
+  string server_instance = 5;
 }
 
 message GetReadinessRequest {}

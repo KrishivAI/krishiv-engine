@@ -30,3 +30,17 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
 `crates/krishiv-server/admin-v1/` of the repository. The API revision that a server speaks is in its
 `system.capabilities` rows.
+
+## Cancel by tag and waiting for the end
+
+A cancel returns before the cancelled statements have finished: a commit that is already running goes on.
+`CancelQueriesByTag` takes `waitMs` (default 0, at most 60000) and answers `ended`, `runningIds` (at most 1000),
+`scope` (`own` without `Operate`, else `all`) and `serverInstance`.
+
+To stop a principal's work, first revoke its access, then call with the tag and repeat until `ended` is true,
+each time with a new `requestId` (a repeated `requestId` returns the first answer). A statement that arrives
+during a wait is not cancelled by that call; it keeps `ended` false. The call goes on if the client disconnects.
+
+`ended` speaks only of the matched statements on the server named by `serverInstance`; after a restart,
+compare it. It does not say that a streaming query started by one of them has stopped, that maintenance after
+a commit is over, or that a remote commit whose caller went away has finished.

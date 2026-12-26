@@ -333,6 +333,40 @@ async fn a_cancel_leaves_the_same_operation_id_of_another_session_running() {
     tb.abort();
 }
 
+/// D-3: the answer names its scope and the server process, and `ended` covers only that scope.
+#[tokio::test]
+async fn cancel_by_tag_says_its_scope_and_whether_the_statements_ended() {
+    let f = fixture();
+    let (a, b) = (f.session("alice"), f.session("bob"));
+    let ta = f.start(&a, 1, &["etl"]);
+    let _tb = f.start(&b, 2, &["etl"]);
+    f.gate.queued(2).await;
+    let cancel = |who: &'static str, body: &'static str| {
+        f.call(who, "POST", "/queries:cancelByTag", Some(body))
+    };
+
+    let (status, _) = cancel("alice:viewer", r#"{"selector":"etl","waitMs":60001}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, own) = cancel("alice:viewer", r#"{"selector":"etl","waitMs":60000}"#).await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    assert_eq!(own["scope"], "own");
+    assert_eq!(own["ended"], true, "bob's query still waits: {own}");
+    assert!(
+        own["runningIds"].as_array().is_none_or(Vec::is_empty),
+        "{own}"
+    );
+    assert!(ta.await.unwrap().is_err());
+
+    let (status, all) = cancel("carol:operator", r#"{"selector":"etl","waitMs":60000}"#).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(all["scope"], "all");
+    assert_eq!(all["ended"], true, "{all}");
+    let instance = own["serverInstance"].as_str().unwrap_or_default();
+    assert!(!instance.is_empty(), "{own}");
+    assert_eq!(all["serverInstance"], instance);
+}
+
 #[tokio::test]
 async fn cancel_by_tag_answers_the_same_whether_or_not_others_queries_match() {
     let f = fixture();

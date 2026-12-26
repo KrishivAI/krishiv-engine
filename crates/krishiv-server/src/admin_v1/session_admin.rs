@@ -14,12 +14,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::{BoxFuture, FutureExt};
 use krishiv_session::auth::{Authenticated, DeniedCounts, Role, RolePolicy, Surface};
 use krishiv_session::{
     CancelReason, EngineRuntime, PolicyVersion, Principal, PrincipalKind, Privilege, QueryId,
-    QueryInfo, Securable, SessionInfo,
+    QueryInfo, RunningStatements, Securable, SessionInfo,
 };
 use prost_types::Timestamp;
 
@@ -79,6 +80,28 @@ pub struct SessionAdmin {
     ops: Option<Arc<DrainOps>>,
     /// The `krishiv.auth.*` settings as the operator wrote them (references, never resolved).
     pub(super) startup_auth: Arc<[(String, String)]>,
+    /// Names this process in answers that hold for it alone.
+    instance: String,
+    /// Bounds the calls that wait for statements to end.
+    waiting: tokio::sync::Semaphore,
+}
+
+/// The longest a cancel waits for statements to end.
+const MAX_WAIT_MS: u32 = 60_000;
+/// The calls that may wait at once; further ones answer at once.
+const MAX_WAITING: usize = 64;
+/// The most ids `running_ids` lists.
+const MAX_RUNNING_IDS: usize = 1000;
+/// How often a waiting cancel looks again.
+const WAIT_POLL: Duration = Duration::from_millis(50);
+
+/// The process id and the start time.
+fn process_instance() -> String {
+    let started = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{}-{started}", std::process::id())
 }
 
 impl std::fmt::Debug for SessionAdmin {
@@ -105,7 +128,27 @@ impl SessionAdmin {
             denials: None,
             ops: None,
             startup_auth: Arc::from([]),
+            instance: process_instance(),
+            waiting: tokio::sync::Semaphore::new(MAX_WAITING),
         }
+    }
+
+    /// The matched statements still running, looking again until none is or `wait` passes.
+    async fn wait_ended(&self, selector: &str, who: &Who, wait: Duration) -> RunningStatements {
+        let look = || {
+            self.runtime
+                .running_by_tag(selector, &who.principal, who.operate_queries)
+        };
+        let mut running = look();
+        let Ok(_slot) = self.waiting.try_acquire() else {
+            return running;
+        };
+        let deadline = tokio::time::Instant::now() + wait;
+        while !running.ended && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(WAIT_POLL).await;
+            running = look();
+        }
+        running
     }
 
     /// The same, listing the `krishiv.auth.*` startup settings (as written, so a secret reference
@@ -639,6 +682,19 @@ impl AdminApi for SessionAdmin {
                 );
                 return Err(error);
             }
+            if request.wait_ms > MAX_WAIT_MS {
+                let error =
+                    AdminError::invalid_argument(format!("waitMs must be at most {MAX_WAIT_MS}"));
+                self.log(
+                    &call,
+                    "CancelQueriesByTag",
+                    &request.selector,
+                    !who.operate_queries,
+                    "failed",
+                    &error.error_class,
+                );
+                return Err(error);
+            }
             // Without `Operate` only the caller's own queries match, so the answer never depends
             // on other principals' queries.
             let ids =
@@ -655,7 +711,25 @@ impl AdminApi for SessionAdmin {
                 "ok",
                 "",
             );
-            Ok(CancelQueriesByTagResponse { query_ids: ids })
+            let running = self
+                .wait_ended(
+                    &request.selector,
+                    &who,
+                    Duration::from_millis(request.wait_ms.into()),
+                )
+                .await;
+            Ok(CancelQueriesByTagResponse {
+                query_ids: ids,
+                ended: running.ended,
+                running_ids: running
+                    .query_ids
+                    .iter()
+                    .take(MAX_RUNNING_IDS)
+                    .map(ToString::to_string)
+                    .collect(),
+                scope: if who.operate_queries { "all" } else { "own" }.to_owned(),
+                server_instance: self.instance.clone(),
+            })
         }
         .boxed()
     }

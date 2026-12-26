@@ -2976,6 +2976,7 @@ impl krishiv_session::EngineRuntime
 pub fn krishiv_session::EngineRuntime::builder() -> krishiv_session::EngineRuntimeBuilder
 pub fn krishiv_session::EngineRuntime::cancel(&self, &krishiv_session::QueryId, krishiv_session::CancelReason) -> bool
 pub fn krishiv_session::EngineRuntime::cancel_all(&self, krishiv_session::CancelReason) -> usize
+pub fn krishiv_session::EngineRuntime::running_by_tag(&self, &str, &krishiv_common::principal::Principal, bool) -> krishiv_session::RunningStatements
 pub fn krishiv_session::EngineRuntime::cancel_by_tag(&self, &str, &krishiv_common::principal::Principal, bool) -> alloc::vec::Vec<krishiv_session::QueryId>
 pub fn krishiv_session::EngineRuntime::cancel_in_session(&self, &str, &krishiv_session::QueryId, krishiv_session::CancelReason) -> bool
 pub fn krishiv_session::EngineRuntime::catalogs(&self) -> &alloc::sync::Arc<krishiv_session::catalog_registry::CatalogRegistry>
@@ -3377,6 +3378,17 @@ pub fn krishiv_session::ResourceGroupInfo::eq(&self, &krishiv_session::ResourceG
 impl core::fmt::Debug for krishiv_session::ResourceGroupInfo
 pub fn krishiv_session::ResourceGroupInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::ResourceGroupInfo
+#[non_exhaustive] pub struct krishiv_session::RunningStatements
+pub krishiv_session::RunningStatements::ended: bool
+pub krishiv_session::RunningStatements::query_ids: alloc::vec::Vec<krishiv_session::QueryId>
+impl core::clone::Clone for krishiv_session::RunningStatements
+pub fn krishiv_session::RunningStatements::clone(&self) -> krishiv_session::RunningStatements
+impl core::cmp::Eq for krishiv_session::RunningStatements
+impl core::cmp::PartialEq for krishiv_session::RunningStatements
+pub fn krishiv_session::RunningStatements::eq(&self, &krishiv_session::RunningStatements) -> bool
+impl core::fmt::Debug for krishiv_session::RunningStatements
+pub fn krishiv_session::RunningStatements::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::RunningStatements
 pub struct krishiv_session::RuntimeConf
 impl krishiv_session::RuntimeConf
 pub fn krishiv_session::RuntimeConf::entries(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>

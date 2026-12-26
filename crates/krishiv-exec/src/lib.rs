@@ -91,6 +91,7 @@ mod input_coalesce;
 // (the invertible aggregate state `IncAggregateOp` in krishiv-stream wraps).
 pub mod ivm;
 mod join;
+mod kept;
 mod loops;
 mod map_keys;
 mod metrics;
@@ -123,8 +124,8 @@ pub mod window;
 pub use cancel::CancellationToken;
 pub use console::maybe_init_tokio_console;
 pub use context::{
-    DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, MemoryHandle, OperatorId, QueryContext,
-    QueryId, TaskContext,
+    DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, InFlight, MemoryHandle, OperatorId,
+    QueryContext, QueryId, TaskContext,
 };
 pub use error::Result;
 pub use exchange_stats::{EXCHANGE_HLL_BITS, ExchangeStats, PartitionStats};
@@ -138,6 +139,7 @@ pub use join::{
     NestedLoopJoinNode, NestedLoopSpec, SharedBuildJoinNode, SkewSplit, SortMergeJoin,
     SortMergeJoinNode, merge_join_supported, skew_split_sides,
 };
+pub use kept::{Kept, keeping, kept};
 pub use metrics::prometheus;
 pub use metrics::registry::{
     AUTH_METHOD_LABEL, BUCKETS, CACHE_LABEL, CATALOGUE, CLASS_LABEL, CounterSample,
