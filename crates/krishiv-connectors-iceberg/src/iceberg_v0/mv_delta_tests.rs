@@ -400,6 +400,35 @@ fn a_replay_is_a_noop() {
     );
 }
 
+/// Another run of this very sink is no lost race: the write ends (commit protocol §7.2 "The
+/// writer in the mark").
+#[test]
+fn another_runs_commit_in_the_window_is_refused_not_retried() {
+    use super::mv_writer_tests::{by, run};
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1")]);
+    let other = f.sink("main");
+    let landed = super::mv_race_tests::staged(&f, || {
+        f.append(&other, &by(run(8, 1), 2), vec![named(&[(10, "n10")])])
+            .unwrap();
+    });
+    let theirs = landed.0.current_snapshot_id();
+    let files = parquet_files(&f.env, false).len();
+    let fired = super::mv_race_tests::in_the_window(&f.catalog, landed);
+
+    let delta = keyed(&[(0, "n0", -1), (5, "n5", 1)]);
+    let err = apply(&f, &sink, &by(run(7, 1), 2), first, &delta).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        krishiv_common::error::ErrorClass::KrishivSinkWriterConflict,
+        "{err}"
+    );
+    assert!(fired.load(Ordering::SeqCst), "it landed in the window");
+    assert_eq!(f.catalog.metadata().current_snapshot_id(), theirs);
+    assert_eq!(files_settled_at(&f, files), files);
+}
+
 #[test]
 fn a_foreign_append_in_the_window_loses_the_race_and_the_next_check_reports_it() {
     let f = Fixture::new(ixn_schema());

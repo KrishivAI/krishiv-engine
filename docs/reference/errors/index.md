@@ -1685,6 +1685,11 @@ Krishiv raises.
 |---|---|
 | [`DELTA_CANNOT_MODIFY_APPEND_ONLY`](delta.md#delta_cannot_modify_append_only) | `42809` |
 | [`DELTA_CANNOT_VACUUM_LITE`](delta.md#delta_cannot_vacuum_lite) | `55000` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA`](delta.md#delta_cannot_write_empty_schema) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_ALL_VOID_FIELDS`](delta.md#delta_cannot_write_empty_schemastruct_all_void_fields) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_NO_FIELDS`](delta.md#delta_cannot_write_empty_schemastruct_no_fields) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_ALL_VOID_COLUMNS`](delta.md#delta_cannot_write_empty_schematable_all_void_columns) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_NO_COLUMNS`](delta.md#delta_cannot_write_empty_schematable_no_columns) | `428GU` |
 | [`DELTA_CANNOT_WRITE_INTO_VIEW`](delta.md#delta_cannot_write_into_view) | `0A000` |
 | [`DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`](delta.md#delta_cast_overflow_in_table_write) | `22003` |
 | [`DELTA_CDC_READ_NULL_RANGE_BOUNDARY`](delta.md#delta_cdc_read_null_range_boundary) | `22004` |
@@ -1725,6 +1730,7 @@ Krishiv raises.
 | [`DELTA_MULTIPLE_CDC_BOUNDARY`](delta.md#delta_multiple_cdc_boundary) | `42614` |
 | [`DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE`](delta.md#delta_multiple_source_row_matching_target_row_in_merge) | `21506` |
 | [`DELTA_NON_DETERMINISTIC_FUNCTION_NOT_SUPPORTED`](delta.md#delta_non_deterministic_function_not_supported) | `0AKDC` |
+| [`DELTA_NON_PARTITION_COLUMN_ABSENT`](delta.md#delta_non_partition_column_absent) | `KD005` |
 | [`DELTA_NOT_A_DELTA_TABLE`](delta.md#delta_not_a_delta_table) | `0AKDD` |
 | [`DELTA_NOT_NULL_CONSTRAINT_VIOLATED`](delta.md#delta_not_null_constraint_violated) | `23502` |
 | [`DELTA_NO_COMMITS_FOUND`](delta.md#delta_no_commits_found) | `KD006` |
@@ -1849,6 +1855,7 @@ Krishiv raises.
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
 | [`KRISHIV_OBSERVATION_REUSED`](krishiv.md#krishiv_observation_reused) | `42K0E` |
 | [`KRISHIV_OPERATION_LIMIT`](krishiv.md#krishiv_operation_limit) | `53400` |
+| [`KRISHIV_PREPARED_COMMIT_CORRUPT`](krishiv.md#krishiv_prepared_commit_corrupt) | `58030` |
 | [`KRISHIV_PYTHON_ARTIFACT_REFUSED`](krishiv.md#krishiv_python_artifact_refused) | `22023` |
 | [`KRISHIV_PYTHON_DATA_SOURCE_LIMIT`](krishiv.md#krishiv_python_data_source_limit) | `53400` |
 | [`KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH`](krishiv.md#krishiv_python_udf_eval_type_mismatch) | `39000` |
@@ -1877,6 +1884,7 @@ Krishiv raises.
 | [`KRISHIV_SERVER_DRAINING`](krishiv.md#krishiv_server_draining) | `08004` |
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
 | [`KRISHIV_SESSION_MODE_NOT_ALLOWED`](krishiv.md#krishiv_session_mode_not_allowed) | `42501` |
+| [`KRISHIV_SINK_WRITER_CONFLICT`](krishiv.md#krishiv_sink_writer_conflict) | `55000` |
 | [`KRISHIV_SPILL_CAP_EXCEEDED`](krishiv.md#krishiv_spill_cap_exceeded) | `53100` |
 | [`KRISHIV_SPILL_FILE_CORRUPT`](krishiv.md#krishiv_spill_file_corrupt) | `XX001` |
 | [`KRISHIV_SPILL_IO_ERROR`](krishiv.md#krishiv_spill_io_error) | `58030` |

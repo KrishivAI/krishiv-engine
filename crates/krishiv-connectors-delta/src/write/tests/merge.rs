@@ -32,14 +32,15 @@ use crate::table::DeltaTable;
 const UPSERT: &str = r#"[{"kind":"matched","action":"update","condition":null},
     {"kind":"notMatched","action":"insert","condition":null}]"#;
 
-const INSERT_ONLY: &str = r#"[{"kind":"notMatched","action":"insert","condition":null}]"#;
+pub(super) const INSERT_ONLY: &str =
+    r#"[{"kind":"notMatched","action":"insert","condition":null}]"#;
 
 /// The rewrite of `touched` with `batches` through the `MERGE` table of `table`.
 #[expect(
     clippy::too_many_arguments,
     reason = "test helper: the request's parts"
 )]
-fn merge(
+pub(super) fn merge(
     env: &Env,
     table: &DeltaTable,
     schema: SchemaRef,

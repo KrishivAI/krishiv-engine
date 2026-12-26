@@ -145,28 +145,39 @@ impl Env {
                         .into_batch();
                     batches.push((batch, selection));
                 }
-                let (batch, selection) = batches.into_iter().next().unwrap();
                 // Only selected rows (the live adds) have a path.
-                let selection: Vec<bool> = (0..selection.len())
-                    .map(|i| {
-                        selection[i] && {
-                            let mut one = vec![false; batch.num_rows()];
-                            one[i] = true;
-                            let staged = StagedRemoves {
-                                scan_rows: batch.clone(),
-                                selection: one,
-                            };
-                            remove_actions(&staged).unwrap()[0]
-                                .path
-                                .starts_with(&prefix)
-                        }
+                let mut found: Vec<StagedRemoves> = batches
+                    .into_iter()
+                    .filter_map(|(batch, selection)| {
+                        let selection: Vec<bool> = (0..selection.len())
+                            .map(|i| {
+                                selection[i] && {
+                                    let mut one = vec![false; batch.num_rows()];
+                                    one[i] = true;
+                                    let staged = StagedRemoves {
+                                        scan_rows: batch.clone(),
+                                        selection: one,
+                                    };
+                                    remove_actions(&staged).unwrap()[0]
+                                        .path
+                                        .starts_with(&prefix)
+                                }
+                            })
+                            .collect();
+                        selection.contains(&true).then_some(StagedRemoves {
+                            scan_rows: batch,
+                            selection,
+                        })
                     })
                     .collect();
-                assert_eq!(selection.iter().filter(|s| **s).count(), 1, "{prefix}");
-                StagedRemoves {
-                    scan_rows: batch,
-                    selection,
-                }
+                assert_eq!(found.len(), 1, "batches with {prefix}");
+                let found = found.remove(0);
+                assert_eq!(
+                    found.selection.iter().filter(|s| **s).count(),
+                    1,
+                    "{prefix}"
+                );
+                found
             }))
             .unwrap()
     }
@@ -200,13 +211,23 @@ impl Env {
     }
 }
 
-/// Short waits, few attempts.
+/// Short waits, few attempts. `KRISHIV_TEST_DELTA_OWN_COMMIT=1` runs the suite on Krishiv's
+/// own commit path.
 fn fast() -> RetryLimits {
     RetryLimits {
         max_attempts: 10,
         timeout: std::time::Duration::from_secs(60),
         backoff_min: std::time::Duration::from_millis(1),
         backoff_max: std::time::Duration::from_millis(4),
+        own_commit: std::env::var_os("KRISHIV_TEST_DELTA_OWN_COMMIT").is_some(),
+    }
+}
+
+/// The limits of `fast` on one commit path, whatever the environment says.
+fn on_path(own_commit: bool) -> RetryLimits {
+    RetryLimits {
+        own_commit,
+        ..fast()
     }
 }
 
@@ -750,7 +771,7 @@ fn an_oracle_tables_writer_protocol_is_read_from_its_snapshot() {
     use crate::features::{WriteProtocol, check_write};
     let env = Env::new();
     let p = WriteProtocol::of(&env.snapshot());
-    assert_eq!((p.min_writer_version, p.invariants_in_use), (2, false));
+    assert_eq!((p.min_writer_version, p.used.is_empty()), (2, true));
     assert!(check_write("t", &p).is_ok());
 }
 
@@ -787,20 +808,28 @@ fn delta_commit_response_lost() {
     assert!(env.dir.join("_delta_log/00000000000000000002.crc").exists());
 }
 
-/// A put that fails before writing: the landed check finds nothing and the failure is raised.
+/// The kernel's put fails and the landed check finds nothing: the file may still appear, so the
+/// outcome is unknown, with the store's failure in the reason.
 #[test]
-fn a_failed_put_that_did_not_land_is_raised() {
+fn a_failed_put_that_is_not_found_is_unknown() {
     let env = Env::new();
     let s = env.snapshot();
     env.hooks
         .on_put("_delta_log/00000000000000000002.json", false, || {});
+    // Krishiv's own path sends the same bytes again instead (`own.rs`, P8).
     let e = env
-        .commit(
+        .commit_with(
             &s,
             staged("w", vec![add("w.parquet", Some("x"))], ReadSet::default()),
+            on_path(false),
         )
         .unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed, "{e}");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivDeltaCommitStateUnknown,
+        "{e}"
+    );
+    assert!(e.to_string().contains("[TASK_WRITE_FAILED]"), "{e}");
     assert_eq!(env.latest(), 1);
 }
 
@@ -1113,7 +1142,16 @@ fn winner_parsing() {
     }
 }
 
-/// A winner over `krishiv.catalog.maxMetadataBytes` fails the commit with the limit's class.
+/// Version 2 is taken by a commit that cannot be read, so it may be this write's own, put by a
+/// request the store sent twice: the state is unknown, and the reason names the limit.
+#[track_caller]
+fn assert_unread_winner(result: Result<Committed, KrishivError>) {
+    let (c, m) = class(result);
+    assert_eq!(c, ErrorClass::KrishivDeltaCommitStateUnknown, "{m}");
+    assert!(m.contains("KRISHIV_CATALOG_LIMIT_EXCEEDED"), "{m}");
+}
+
+/// A winner over `krishiv.catalog.maxMetadataBytes` is never read past the limit.
 #[test]
 fn a_winner_over_the_metadata_limit_fails_the_commit() {
     let env = Env::with_limits(DeltaLimits {
@@ -1123,11 +1161,11 @@ fn a_winner_over_the_metadata_limit_fails_the_commit() {
     let s = env.snapshot();
     let big = json!({"commitInfo": {"operation": "WRITE", "pad": "x".repeat(5000)}});
     env.write_commit(2, &[big]);
-    let (c, _) = class(env.commit(
+    let failure = env.commit(
         &s,
         staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default()),
-    ));
-    assert_eq!(c, ErrorClass::KrishivCatalogLimitExceeded);
+    );
+    assert_unread_winner(failure);
 }
 
 /// A winner add whose partition value does not parse counts as a match.
@@ -1152,7 +1190,8 @@ fn an_unparseable_partition_value_counts_as_a_match() {
     assert!(m.contains("n=not-a-number"), "{m}");
 }
 
-/// A winner nested past the depth limit fails the commit with the limit's class.
+/// A winner nested past the depth limit is not read. The kernel's path cannot say whose commit it
+/// is; the own path knows from its first action that this write lost, so the error is definite.
 #[test]
 fn a_winner_past_the_depth_limit_fails_the_commit() {
     let env = Env::with_limits(DeltaLimits {
@@ -1164,11 +1203,11 @@ fn a_winner_past_the_depth_limit_fails_the_commit() {
         2,
         &[json!({"commitInfo": {"operation": "WRITE", "x": {"a": {"b": {"c": {"d": 1}}}}}})],
     );
-    let (c, _) = class(env.commit(
-        &s,
-        staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default()),
-    ));
-    assert_eq!(c, ErrorClass::KrishivCatalogLimitExceeded);
+    let write = || staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default());
+    assert_unread_winner(env.commit_with(&s, write(), on_path(false)));
+    let (c, m) = class(env.commit_with(&s, write(), on_path(true)));
+    assert_eq!(c, ErrorClass::KrishivCatalogLimitExceeded, "{m}");
+    assert_eq!(env.latest(), 2);
 }
 
 #[test]
@@ -1185,6 +1224,7 @@ fn retry_limits_come_from_the_config() {
 }
 
 mod matrix;
+mod own;
 mod writer;
 
 #[test]

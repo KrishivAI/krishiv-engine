@@ -12,6 +12,8 @@ use delta_kernel::{KernelError, Snapshot, SnapshotRef};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::CancellationToken;
 
+use super::own_checkpoint;
+use crate::commit::kernel_refuses;
 use crate::engine::DeltaEngine;
 use crate::error::from_kernel;
 use crate::features::ReadProtocol;
@@ -178,7 +180,7 @@ fn checkpoint_spec(snapshot: &Snapshot) -> Option<CheckpointSpec> {
 
 /// Writes a checkpoint of `version` (section 4.3) on `engine` (detached from the statement);
 /// a failure is logged and counted, never raised: the commit has landed.
-async fn checkpoint(engine: &DeltaEngine, version: u64, name: &str) {
+pub(super) async fn checkpoint(engine: &DeltaEngine, version: u64, name: &str) {
     let root = engine.table_root().as_str().to_owned();
     let table = name.to_owned();
     let done = engine
@@ -188,11 +190,19 @@ async fn checkpoint(engine: &DeltaEngine, version: u64, name: &str) {
                 .at_version(version)
                 .build(e)
                 .map_err(|err| from_kernel(&err, &table))?;
-            let spec = checkpoint_spec(&snapshot);
-            snapshot
-                .checkpoint(e, spec.as_ref())
-                .map_err(|err| from_kernel(&err, &table))?;
-            Ok(())
+            let writer = snapshot
+                .table_configuration()
+                .protocol()
+                .min_writer_version();
+            // The kernel refuses these tables, whether or not they use the feature it lacks.
+            let done = if kernel_refuses(&ReadProtocol::of(&snapshot), writer) {
+                own_checkpoint::write(e, &snapshot).map(|_| ())
+            } else {
+                snapshot
+                    .checkpoint(e, checkpoint_spec(&snapshot).as_ref())
+                    .map(|_| ())
+            };
+            done.map_err(|err| from_kernel(&err, &table))
         })
         .await
         .and_then(|r| r);

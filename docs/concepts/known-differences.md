@@ -1130,9 +1130,18 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
 - **Operation names.** A CTAS commit records the kernel's `CREATE TABLE` (delta-spark: `CREATE TABLE
   AS SELECT`) with the kernel's parameters; a v1 `saveAsTable` overwrite of an existing table is
   recorded as `WRITE` (delta-spark: `CREATE OR REPLACE TABLE AS SELECT`).
-- **commitInfo fields.** `isBlindAppend` is omitted when false (the kernel owns the field);
+- **Writer versions 3 to 6.** Krishiv writes these tables with its own commit code, because `delta_kernel` refuses them.
+  The table keeps its protocol. A write is refused, and names the feature, when the table uses a CHECK constraint, a
+  generated column or an identity column, which Krishiv does not enforce. `REPLACE TABLE` and changes to the columns are
+  refused too. `krishiv.experimental.delta.ownCommit` uses the same commit code for every table.
+- **commitInfo fields.** `isBlindAppend` is omitted when false (the kernel owns the field; Krishiv's own commit code writes
+  `false`);
   `isDynamicPartitionOverwrite` is the string `"true"`, not a boolean; a `replaceWhere` writes no
   `numDeletedRows`; `partitionBy` is always `"[]"`.
+- **Checkpoints.** For writer versions 3 to 6 Krishiv writes one classic Parquet checkpoint, as delta-spark does, but
+  `_last_checkpoint` has no `checksum` (delta-spark reads it at once all the same). A writer that is stopped on an
+  object store can leave an unfinished multipart upload. Krishiv does not remove it: set a lifecycle rule on the bucket
+  that aborts incomplete uploads.
 - **Constraint text.** The nested `DELTA_VIOLATE_CONSTRAINT_WITH_VALUES` message of a
   `replaceWhere` mismatch names the constraint by the filter's text, where delta-spark prints its
   expression tree.

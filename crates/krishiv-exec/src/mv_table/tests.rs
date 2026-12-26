@@ -44,6 +44,8 @@ fn other_app_ids_are_not_marks() {
         "8f2c1d6e",
         "/s",
         "8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f/",
+        // The writer's app id beside the mark's.
+        "8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f/s/writer",
         "",
     ] {
         assert_eq!(SinkMark::from_delta_app_id(id), None, "{id}");
@@ -342,6 +344,48 @@ mod sink {
             .expect("commit");
         assert_eq!(out, SinkCommit::Committed { version: v(9) });
         assert_eq!(t.writes(), [format!("append e1 2 rows on {:?}", v(4))]);
+    }
+
+    /// Another run's newest commit is refused before the epoch is compared, below, at and
+    /// above it, unless it was found in another table or either side names no writer.
+    #[tokio::test]
+    async fn a_commit_of_another_run_is_refused_whatever_its_epoch() {
+        let run = |incarnation| SinkWriter::new(Some("c"), incarnation, 1).expect("writer");
+        let ours = |epoch| commit(epoch).with_writer(SinkLineage::new(run(1)));
+        let own = |epoch, incarnation| {
+            OwnCommit::new(v(7), epoch, Vec::new()).with_writer(Some(StoredWriter::DeltaStamp(
+                run(incarnation).delta_stamp(),
+            )))
+        };
+        for own_epoch in [4, 5, 6] {
+            let t = Fake::new(Some(own(own_epoch, 2)), TableCheck::Clean { head: v(7) });
+            let append = commit_append(&t, &ours(5), v(7), "t", rows(1)).await;
+            let overwrite = commit_overwrite(&t, &ours(5), "t", schema(), rows(1)).await;
+            for e in [
+                append.expect_err("append"),
+                overwrite.expect_err("overwrite"),
+            ] {
+                assert_eq!(e.error_class().name(), "KRISHIV_SINK_WRITER_CONFLICT");
+            }
+            assert!(t.writes().is_empty());
+        }
+        let no_op = SinkCommit::NoOp { version: v(7) };
+        for (own, commit) in [
+            (own(5, 1), ours(5)),
+            (own(5, 2), commit(5)),
+            (OwnCommit::new(v(7), 5, Vec::new()), ours(5)),
+        ] {
+            let t = Fake::new(Some(own), TableCheck::Clean { head: v(7) });
+            let out = commit_append(&t, &commit, v(7), "t", rows(1)).await;
+            assert_eq!(out.expect("append"), no_op);
+        }
+        let elsewhere = own(5, 2).with_table_id("other");
+        let t = Fake::new(Some(elsewhere), TableCheck::Clean { head: v(7) });
+        let out = commit_append(&t, &ours(5), v(7), "t", rows(1)).await;
+        assert_eq!(
+            out.expect("append"),
+            SinkCommit::Committed { version: v(9) }
+        );
     }
 
     #[tokio::test]

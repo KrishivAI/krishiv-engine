@@ -77,6 +77,18 @@ fn delta_commit_retry_entries_parse_and_default() {
     assert!(c.set("krishiv.delta.maxCommitAttempts", "0").is_err());
 }
 
+/// The own commit path is off until a session asks for it.
+#[test]
+fn the_own_delta_commit_path_is_off_by_default() {
+    let mut c = Config::new();
+    let on = |c: &Config| c.get(&DELTA_OWN_COMMIT).and_then(ConfigValue::as_bool);
+    assert_eq!(on(&c), Some(false));
+    c.set("krishiv.experimental.delta.ownCommit", "true")
+        .unwrap();
+    assert_eq!(on(&c), Some(true));
+    assert!(c.set("krishiv.experimental.delta.ownCommit", "2").is_err());
+}
+
 /// E34: the write idempotency key has no default and keeps the caller's text.
 #[test]
 fn the_write_idempotency_key_has_no_default() {

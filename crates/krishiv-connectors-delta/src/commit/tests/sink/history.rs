@@ -32,32 +32,38 @@ fn assert_unknown(result: Result<Committed, KrishivError>, missing: u64) {
 /// The answer to a put is lost, and its version is cleaned up before the landed check.
 #[test]
 fn a_lost_answer_whose_version_was_cleaned_up_is_unknown() {
-    let env = Env::new();
-    let s = env.snapshot();
-    let dir = env.dir.clone();
-    env.hooks
-        .on_put("_delta_log/00000000000000000002.json", true, move || {
-            std::fs::remove_file(log_file(&dir, 2)).unwrap();
-            other_commit(&dir, 3);
-        });
-    let result = env.commit(&s, append());
-    assert_unknown(result, 2);
-    assert_eq!(env.latest(), 3, "nothing was sent again");
+    for own_commit in [false, true] {
+        let env = Env::new();
+        let s = env.snapshot();
+        let dir = env.dir.clone();
+        env.hooks
+            .on_put("_delta_log/00000000000000000002.json", true, move || {
+                std::fs::remove_file(log_file(&dir, 2)).unwrap();
+                other_commit(&dir, 3);
+            });
+        let result = env.commit_with(&s, append(), on_path(own_commit));
+        assert_unknown(result, 2);
+        assert_eq!(env.latest(), 3, "nothing was sent again");
+        assert!(!log_file(&env.dir, 2).exists(), "own: {own_commit}");
+    }
 }
 
 /// This write's commit past a removed version is still found.
 #[test]
 fn the_own_commit_is_found_past_a_removed_version() {
-    let env = Env::new();
-    let s = env.snapshot();
-    let dir = env.dir.clone();
-    env.hooks
-        .on_put("_delta_log/00000000000000000002.json", true, move || {
-            std::fs::rename(log_file(&dir, 2), log_file(&dir, 3)).unwrap();
-        });
-    let c = env.commit(&s, append()).unwrap();
-    assert_eq!((c.version, c.found_by_landed_check), (3, true));
-    assert_eq!(env.latest(), 3);
+    for own_commit in [false, true] {
+        let env = Env::new();
+        let s = env.snapshot();
+        let dir = env.dir.clone();
+        env.hooks
+            .on_put("_delta_log/00000000000000000002.json", true, move || {
+                std::fs::rename(log_file(&dir, 2), log_file(&dir, 3)).unwrap();
+            });
+        let c = env.commit_with(&s, append(), on_path(own_commit)).unwrap();
+        assert_eq!((c.version, c.found_by_landed_check), (3, true));
+        assert_eq!(env.latest(), 3);
+        assert!(!log_file(&env.dir, 2).exists(), "own: {own_commit}");
+    }
 }
 
 /// A lost race with a removed version among the winners: an append is not sent again, since the
@@ -73,6 +79,24 @@ fn a_removed_winner_makes_an_append_unknown() {
             other_commit(&dir, 4);
         });
     assert_unknown(env.commit(&s, append()), 3);
+    assert_eq!(env.latest(), 4, "nothing was sent again");
+}
+
+/// The same when a readable winner is another run's commit: the writer refusal would say that
+/// nothing was committed, and the removed commit may have been this write's own.
+#[test]
+fn a_removed_winner_beside_another_runs_commit_is_unknown() {
+    let env = Env::new();
+    let s = env.snapshot();
+    env.commit(&s, written_by("o", 1, SinkLineage::new(run(8, 1))))
+        .unwrap();
+    let dir = env.dir.clone();
+    env.hooks
+        .on_missing_head("_delta_log/00000000000000000003.json", move || {
+            other_commit(&dir, 4);
+        });
+    let mine = written_by("w", 2, SinkLineage::new(run(7, 1)));
+    assert_unknown(env.commit(&s, mine), 3);
     assert_eq!(env.latest(), 4, "nothing was sent again");
 }
 

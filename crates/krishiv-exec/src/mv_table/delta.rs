@@ -20,7 +20,7 @@ use krishiv_common::error::{KrishivError, KrishivMvTableStateMismatch};
 use krishiv_memory::Reservation;
 use krishiv_types::batch::{Batch, Weights};
 
-use super::{MvCommit, MvSink, SinkCommit, TableCheck, TableVersion, mark_check};
+use super::{MvCommit, MvSink, SinkCommit, TableCheck, TableVersion, replayed};
 use crate::Result;
 use crate::error::internal;
 
@@ -464,11 +464,7 @@ pub async fn commit_delta<S: MvSink + ?Sized>(
 ) -> Result<SinkCommit> {
     let mut attempt = 0;
     loop {
-        if let Some(done) = mark_check(
-            sink.newest_own_commit(commit.mark()).await?.as_ref(),
-            table_id,
-            commit.epoch(),
-        ) {
+        if let Some(done) = replayed(sink, commit, table_id).await? {
             return Ok(done);
         }
         if delta.is_empty() {

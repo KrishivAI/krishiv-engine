@@ -10,7 +10,8 @@
 //! `tightBounds`. The values follow delta-spark 4.4.1's `StatisticsCollection.statsCollector`
 //! (`spark/src/main/scala/org/apache/spark/sql/delta/stats/StatisticsCollection.scala:280-330`):
 //! - `nullCount` counts a value as NULL when it or any struct above it is NULL (Spark's
-//!   `c.isNull` on the nested field);
+//!   `c.isNull` on the nested field); a VOID column, which the file does not hold, counts every
+//!   row and has no bounds ([`VoidColumns`]);
 //! - min and max skip NULLs; a column with no non-NULL value has none (NULL here, omitted by the
 //!   JSON);
 //! - strings: the min is cut to its first 32 code points (`substring(min(c), 0, 32)`, `:296-298`),
@@ -24,12 +25,14 @@
 //! negative NaN below every number. Arrow orders `-0.0` below `0.0`, where Spark has them equal
 //! (a recorded difference when a file holds both).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, RecordBatch, StructArray};
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType as ArrowType, Fields, SortOptions};
 use delta_kernel::schema::{DataType, StructType};
+use delta_kernel::table_features::ColumnMappingMode;
 use krishiv_common::error::{InternalError, KrishivError};
 
 use crate::engine::schema::to_arrow_type;
@@ -114,6 +117,39 @@ pub fn file_stats(
     acc.finish(schema, tight_bounds)
 }
 
+/// The VOID columns of a table by physical name, at one struct level and below it. The kernel
+/// drops them from a file's rows and keeps them in the stats schema's `nullCount`, as a LONG like
+/// every other column, so the logical schema alone tells them from a column missing by mistake.
+#[derive(Debug, Default)]
+pub(crate) struct VoidColumns {
+    columns: HashSet<String>,
+    structs: HashMap<String, VoidColumns>,
+}
+
+impl VoidColumns {
+    /// Those of the logical schema `schema`, structs included (the kernel refuses VOID inside an
+    /// array or a map).
+    pub(crate) fn of(schema: &StructType, mode: ColumnMappingMode) -> Self {
+        let mut out = Self::default();
+        for f in schema.fields() {
+            let name = || f.physical_name(mode).to_owned();
+            match f.data_type() {
+                t if *t == DataType::VOID => {
+                    out.columns.insert(name());
+                }
+                DataType::Struct(child) => {
+                    let below = Self::of(child, mode);
+                    if !below.columns.is_empty() || !below.structs.is_empty() {
+                        out.structs.insert(name(), below);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
 /// Raw rows merged at once when a file's batches reach this many.
 const MERGE_EVERY: usize = 64;
 
@@ -124,9 +160,18 @@ const MERGE_EVERY: usize = 64;
 #[derive(Debug, Default)]
 pub(crate) struct StatsAccumulator {
     raw: Vec<StructArray>,
+    voids: VoidColumns,
 }
 
 impl StatsAccumulator {
+    /// For a file of a table with the VOID columns `voids`.
+    pub(crate) fn new(voids: VoidColumns) -> Self {
+        Self {
+            raw: Vec::new(),
+            voids,
+        }
+    }
+
     /// Adds the rows of `batch` (physical columns).
     pub(crate) fn update(
         &mut self,
@@ -136,6 +181,7 @@ impl StatsAccumulator {
         let root = Column {
             fields: batch.schema().fields().clone(),
             columns: batch.columns().to_vec(),
+            rows: batch.num_rows(),
             nulls: None,
         };
         let mut fields = Vec::new();
@@ -148,12 +194,15 @@ impl StatsAccumulator {
                     struct_of(f.data_type())?,
                     Stat::NullCount,
                     false,
+                    Some(&self.voids),
                 )?),
                 "minValues" => {
-                    Arc::new(nested(&root, struct_of(f.data_type())?, Stat::Min, false)?)
+                    let schema = struct_of(f.data_type())?;
+                    Arc::new(nested(&root, schema, Stat::Min, false, None)?)
                 }
                 "maxValues" => {
-                    Arc::new(nested(&root, struct_of(f.data_type())?, Stat::Max, false)?)
+                    let schema = struct_of(f.data_type())?;
+                    Arc::new(nested(&root, schema, Stat::Max, false, None)?)
                 }
                 "tightBounds" => continue,
                 other => {
@@ -208,6 +257,7 @@ impl StatsAccumulator {
         let root = Column {
             fields: all.fields().clone(),
             columns: all.columns().to_vec(),
+            rows: all.len(),
             nulls: None,
         };
         let done = finish.is_some();
@@ -224,18 +274,21 @@ impl StatsAccumulator {
                     struct_of(f.data_type())?,
                     Stat::Sum,
                     done,
+                    None,
                 )?),
                 "minValues" => Arc::new(nested(
                     &root.level("minValues")?,
                     struct_of(f.data_type())?,
                     Stat::Min,
                     done,
+                    None,
                 )?),
                 "maxValues" => Arc::new(nested(
                     &root.level("maxValues")?,
                     struct_of(f.data_type())?,
                     Stat::Max,
                     done,
+                    None,
                 )?),
                 "tightBounds" => match finish {
                     Some(tight) => Arc::new(BooleanArray::from(vec![tight.then_some(true)])),
@@ -287,6 +340,7 @@ enum Stat {
 struct Column {
     fields: Fields,
     columns: Vec<ArrayRef>,
+    rows: usize,
     nulls: Option<NullBuffer>,
 }
 
@@ -309,6 +363,7 @@ impl Column {
         Ok(Self {
             fields: s.fields().clone(),
             columns: s.columns().to_vec(),
+            rows: s.len(),
             nulls: None,
         })
     }
@@ -324,16 +379,23 @@ fn struct_of(t: &DataType) -> Result<&StructType, KrishivError> {
 }
 
 /// One row of `schema`, the statistic `stat` of each of its leaves over `data`; bounds are cut
-/// and written as delta-spark writes them when `finish`, kept as they are otherwise.
+/// and written as delta-spark writes them when `finish`, kept as they are otherwise. `voids` are
+/// the VOID columns at this level, whose NULLs are counted without a column in `data`.
 fn nested(
     data: &Column,
     schema: &StructType,
     stat: Stat,
     finish: bool,
+    voids: Option<&VoidColumns>,
 ) -> Result<StructArray, KrishivError> {
     let mut fields = Vec::new();
     let mut arrays: Vec<ArrayRef> = Vec::new();
     for f in schema.fields() {
+        if voids.is_some_and(|v| v.columns.contains(f.name())) {
+            fields.push(arrow_schema::Field::new(f.name(), ArrowType::Int64, true));
+            arrays.push(Arc::new(Int64Array::from(vec![rows(data.rows)?])));
+            continue;
+        }
         let column = data.column(f.name()).map_err(|_| {
             internal(&format!(
                 "the stats column {} is not among the written columns",
@@ -354,9 +416,11 @@ fn nested(
                 let level = Column {
                     fields: child_fields.clone(),
                     columns: s.columns().to_vec(),
+                    rows: data.rows,
                     nulls,
                 };
-                Arc::new(nested(&level, child, stat, finish)?)
+                let below = voids.and_then(|v| v.structs.get(f.name()));
+                Arc::new(nested(&level, child, stat, finish, below)?)
             }
             _ => match stat {
                 Stat::NullCount => {
@@ -538,6 +602,29 @@ fn internal(message: &str) -> KrishivError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a VOID column may be absent from the rows: any other is a mistake, not NULLs.
+    #[test]
+    fn a_missing_column_that_is_not_void_is_an_error() {
+        use delta_kernel::schema::StructField;
+        let table = |v: DataType| {
+            StructType::new_unchecked([
+                StructField::nullable("id", DataType::LONG),
+                StructField::nullable("v", v),
+            ])
+        };
+        let counts = DataType::Struct(Box::new(table(DataType::LONG)));
+        let schema = StructType::new_unchecked([StructField::nullable("nullCount", counts)]);
+        let ids: ArrayRef = Arc::new(Int64Array::from(vec![1, 2]));
+        let batch = RecordBatch::try_from_iter([("id", ids)]).unwrap();
+        let update = |v: DataType| {
+            let voids = VoidColumns::of(&table(v), ColumnMappingMode::None);
+            StatsAccumulator::new(voids).update(&batch, &schema)
+        };
+        update(DataType::VOID).unwrap();
+        let err = update(DataType::STRING).unwrap_err().to_string();
+        assert!(err.contains("the stats column v is not among"), "{err}");
+    }
 
     /// The raw bounds own their values: a raw row does not keep the batch's buffers alive
     /// (review 2, N1). A 1 MiB string column leaves a raw row of a few hundred bytes, and the

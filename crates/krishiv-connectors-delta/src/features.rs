@@ -32,15 +32,17 @@
 //! | anything else | refused |
 //!
 //! A refusal is `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` (56038), naming every refused feature in
-//! the protocol's order. Writer versions 1 and 2 are writable; 3 to 6 are
-//! `DELTA_INVALID_PROTOCOL_VERSION`, because the kernel infers `checkConstraints` and the other
-//! legacy features there whether or not the table uses them (finding 1); above 7 too.
+//! the protocol's order. Writer versions 1 to 6 are writable while the table uses no feature of
+//! its version that Krishiv does not enforce; one in use is refused by name
+//! (`UNSUPPORTED_FEATURE.TABLE_OPERATION`). The kernel refuses 3 to 6 altogether, so only
+//! Krishiv's own commit path writes them ([`crate::commit`]). A version above 7 is
+//! `DELTA_INVALID_PROTOCOL_VERSION`.
 //!
 //! # Known differences
 //! - When the kernel refuses an unsupported reader feature itself (at snapshot load, before this
 //!   list runs) it stops at the first one, so only that one is named; delta-spark names all.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use delta_kernel::schema::{DataType, StructType};
 use delta_kernel::{KernelError, Snapshot};
@@ -49,6 +51,7 @@ use krishiv_common::error::{
     KrishivError, UnsupportedFeatureTableOperation,
 };
 
+use crate::commit::{check_writable, in_use};
 use crate::error::{SUPPORTED_READERS, SUPPORTED_WRITERS, delta_version, from_kernel};
 
 /// Reader features Krishiv's scan reads (section 3.5's "yes" rows).
@@ -260,26 +263,30 @@ pub struct WriteProtocol {
     pub read: ReadProtocol,
     /// `minWriterVersion`.
     pub min_writer_version: i32,
-    /// Whether some column, nested ones included, carries `delta.invariants`.
-    pub invariants_in_use: bool,
+    /// The features the table's metadata uses and Krishiv's writer does not enforce or write:
+    /// `invariants`, `checkConstraints`, `generatedColumns`, `identityColumns`, `variantType`.
+    pub used: BTreeSet<&'static str>,
 }
 
 impl WriteProtocol {
     /// The protocol, configuration and schema of `snapshot`.
     #[must_use]
     pub fn of(snapshot: &Snapshot) -> Self {
+        let read = ReadProtocol::of(snapshot);
+        let used = in_use(&read.configuration, &snapshot.schema());
         Self {
-            read: ReadProtocol::of(snapshot),
+            read,
             min_writer_version: snapshot
                 .table_configuration()
                 .protocol()
                 .min_writer_version(),
-            invariants_in_use: has_invariants(&snapshot.schema()),
+            used,
         }
     }
 }
 
-fn has_invariants(schema: &StructType) -> bool {
+/// Whether some column of `schema`, nested ones included, carries `delta.invariants`.
+pub(crate) fn has_invariants(schema: &StructType) -> bool {
     fn in_type(t: &DataType) -> bool {
         match t {
             DataType::Struct(s) => has_invariants(s),
@@ -297,46 +304,36 @@ fn has_invariants(schema: &StructType) -> bool {
 /// `protocol`. Runs before any file is written.
 ///
 /// # Errors
-/// `DELTA_INVALID_PROTOCOL_VERSION` for writer versions 3 to 6 and above 7;
-/// `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` (56038) naming every writer feature outside
-/// [`WRITABLE`] in the protocol's order, and `invariants` while one is in use (on a version 2
-/// table, where the feature is implied, too).
+/// `DELTA_INVALID_PROTOCOL_VERSION` for a writer version outside 1 to 7;
+/// `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` (56038) naming every writer feature Krishiv does not
+/// know, in the protocol's order, and every feature the protocol supports or implies that
+/// [`WriteProtocol::used`] holds.
 pub fn check_write(table: &str, protocol: &WriteProtocol) -> Result<(), KrishivError> {
-    let version = protocol.min_writer_version;
-    match version {
-        1 | 2 => {
-            if version == 2 && protocol.invariants_in_use {
-                return Err(unsupported_for_write(table, &["invariants"]));
-            }
-            Ok(())
-        }
-        7 => {
-            let unsupported: Vec<&str> = protocol
-                .read
-                .writer_features
-                .iter()
-                .flatten()
-                .map(String::as_str)
-                .filter(|f| {
-                    !WRITABLE.contains(f) || (*f == "invariants" && protocol.invariants_in_use)
-                })
-                .collect();
-            if unsupported.is_empty() {
-                Ok(())
-            } else {
-                Err(unsupported_for_write(table, &unsupported))
-            }
-        }
-        _ => Err(DeltaInvalidProtocolVersion {
-            table_name_or_path: table.to_owned(),
-            reader_required: protocol.read.min_reader_version.to_string(),
-            writer_required: version.to_string(),
-            delta_version: delta_version(),
-            supported_readers: SUPPORTED_READERS.to_owned(),
-            supported_writers: WRITABLE_WRITERS.to_owned(),
-        }
-        .into()),
+    check_writable(
+        table,
+        &protocol.read,
+        protocol.min_writer_version,
+        &protocol.used,
+    )
+}
+
+/// `DELTA_INVALID_PROTOCOL_VERSION` for a table at `(reader, writer)`, where Krishiv writes the
+/// writer versions `supported`.
+pub(crate) fn invalid_writer_version(
+    table: &str,
+    reader: i32,
+    writer: i32,
+    supported: &str,
+) -> KrishivError {
+    DeltaInvalidProtocolVersion {
+        table_name_or_path: table.to_owned(),
+        reader_required: reader.to_string(),
+        writer_required: writer.to_string(),
+        delta_version: delta_version(),
+        supported_readers: SUPPORTED_READERS.to_owned(),
+        supported_writers: supported.to_owned(),
     }
+    .into()
 }
 
 /// Checks the protocol a create will write against the writer allow-list, before the create
@@ -432,9 +429,6 @@ fn has_variant(schema: &StructType) -> bool {
     }
     schema.fields().any(|f| in_type(f.data_type()))
 }
-
-/// The writer protocol versions Krishiv writes (`<supportedWriters>` of a write refusal).
-pub const WRITABLE_WRITERS: &str = "[1, 2, 7]";
 
 /// `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` naming `features`, the writer features a statement
 /// would give the table `table`: the refusal by name of DDL whose table Krishiv could not write

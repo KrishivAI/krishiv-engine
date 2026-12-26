@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, MapArray, RecordBatch, StructArray};
@@ -15,19 +16,23 @@ use delta_kernel::schema::{DataType, MapType, StructField, StructType};
 use delta_kernel::transaction::{CommitResult, Transaction};
 use delta_kernel::{FilteredEngineData, Snapshot, SnapshotRef};
 use krishiv_common::error::{
-    DeltaLogFileNotFound, DeltaMaxCommitRetriesExceeded, InternalError,
+    DeltaLogFileNotFound, DeltaMaxCommitRetriesExceeded, ErrorClass, InternalError,
     KrishivDeltaCommitStateUnknown, KrishivError, OperationCanceled,
 };
 
-use super::actions::{self, SchemaOp};
-use super::committer::KrishivCommitter;
+use super::actions::{self, OnIct, SchemaOp};
+use super::committer::{KrishivCommitter, Marked};
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
+use super::own::{
+    End, OnConflict, OwnPut, Path, Puts, Sent, Stamp, TableLog, build, commit_bytes, kernel_refuses,
+};
 use super::winner::{self, FileAction, Walk, WinningCommit};
+use super::writer::WriterTxn;
 use super::{Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
 use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
-use crate::features::{WriteProtocol, check_write};
+use crate::features::{WriteProtocol, check_write, table_operation};
 use crate::write::write_checksum;
 
 /// Winners read per log-pool call; more are read on the next round (small under test, so the
@@ -35,19 +40,22 @@ use crate::write::write_checksum;
 /// a backoff), where Delta checks every winner in one round: a writer far behind with a small
 /// `maxCommitAttempts` can run out of attempts sooner. No winner goes unchecked.
 #[cfg(not(test))]
-pub(super) const WINNERS_PER_READ: usize = 1000;
+pub(crate) const WINNERS_PER_READ: usize = 1000;
 #[cfg(test)]
-pub(super) const WINNERS_PER_READ: usize = 4;
+pub(crate) const WINNERS_PER_READ: usize = 4;
 
 /// What one attempt came to.
 enum Outcome {
     Committed {
         version: u64,
         since_checkpoint: u64,
+        /// The commit file was read to learn that it is this write's, by this call or an earlier.
+        read_back: bool,
     },
     Conflicted(u64),
-    /// A retryable I/O failure or an error from the kernel's commit; the commit file may have
-    /// been written.
+    /// A retryable I/O failure or an error from the kernel's commit, once its committer was
+    /// called, or an own put whose version log cleanup has passed; the commit file may have been
+    /// written.
     Failed(KrishivError),
 }
 
@@ -57,6 +65,8 @@ enum Round {
     Landed(u64),
     /// One of them carries this write's idempotency key: a retry of the same statement committed.
     Keyed(u64),
+    /// None up to the version is this write's, and one conflicts with it.
+    Conflict(KrishivError, u64),
     /// None conflicts; the last checked version.
     Clear(u64),
     /// Log cleanup removed the commit of this version before it was read, and no commit still in
@@ -74,12 +84,22 @@ enum Search {
     Gap(u64),
 }
 
+/// A commit that returned no version.
+#[derive(Debug)]
+pub(crate) struct CommitFailure {
+    /// The failure.
+    pub(crate) error: KrishivError,
+    /// No attempt of this call wrote a commit, and none still can. When false a commit may be in
+    /// the log, now or later: the files it would reference must stay.
+    pub(crate) not_landed: bool,
+}
+
 /// What every attempt shares.
-struct Prepared {
-    staged: StagedCommit,
-    engine_info: String,
-    blind_append: bool,
-    read_version: u64,
+pub(super) struct Prepared {
+    pub(super) staged: StagedCommit,
+    pub(super) engine_info: String,
+    pub(super) blind_append: bool,
+    pub(super) read_version: u64,
 }
 
 /// Commits `staged` on `snapshot`, the snapshot its statement read (see the parent module).
@@ -91,20 +111,68 @@ struct Prepared {
 ///
 /// # Errors
 /// The writer allow-list's refusals; a conflict's class; `DELTA_MAX_COMMIT_RETRIES_EXCEEDED`;
-/// `OPERATION_CANCELED`; a store failure, also one of the landed check (the commit's outcome is
-/// then unknown, and it is never retried blind).
+/// `OPERATION_CANCELED`; a store failure. `KRISHIV_DELTA_COMMIT_STATE_UNKNOWN`, with the failure as
+/// its reason, when a commit file was sent and it is not known whether it is in the log.
 pub async fn commit(
     engine: &DeltaEngine,
     snapshot: SnapshotRef,
     staged: StagedCommit,
     limits: RetryLimits,
 ) -> Result<Committed, KrishivError> {
+    commit_known(engine, snapshot, staged, limits)
+        .await
+        .map_err(|f| f.error)
+}
+
+/// [`commit`], whose failure says whether a commit may be in the log.
+///
+/// # Errors
+/// As [`commit`].
+pub(crate) async fn commit_known(
+    engine: &DeltaEngine,
+    snapshot: SnapshotRef,
+    staged: StagedCommit,
+    limits: RetryLimits,
+) -> Result<Committed, CommitFailure> {
+    let mut puts = Puts::new(snapshot.version());
+    let (table, write_id) = (staged.table.clone(), staged.write_id.clone());
+    let error = match run(engine, snapshot, staged, limits, &mut puts).await {
+        Ok(committed) => return Ok(committed),
+        Err(error) => error,
+    };
+    // Another run of a sink may commit the same files from its checkpoint, so its refusal keeps
+    // them, and keeps its own class.
+    if matches!(
+        error.error_class(),
+        ErrorClass::KrishivDeltaCommitStateUnknown | ErrorClass::KrishivSinkWriterConflict
+    ) {
+        return Err(CommitFailure {
+            error,
+            not_landed: false,
+        });
+    }
+    let failed = puts.fail(error, &table, &write_id, OnConflict::Keep);
+    Err(CommitFailure {
+        not_landed: matches!(failed.end, End::NotLanded { .. }),
+        error: failed.error,
+    })
+}
+
+/// The commit loop. It tells `puts` of every put and what became of it, so that a failure knows
+/// whether a commit may be in the log unseen.
+async fn run(
+    engine: &DeltaEngine,
+    snapshot: SnapshotRef,
+    staged: StagedCommit,
+    limits: RetryLimits,
+    puts: &mut Puts,
+) -> Result<Committed, KrishivError> {
     let started = Instant::now();
     let read_protocol = WriteProtocol::of(&snapshot);
     check_write(&staged.table, &read_protocol)?;
     // Krishiv's own actions are checked once here, so a refusal leaves no commit, and again on
     // each attempt's snapshot (see `attempt`).
-    let injected = actions::prepare(&snapshot, &staged)?;
+    let injected = actions::prepare(&snapshot, &staged, OnIct::Refuse)?;
     let partition_columns = partition_columns(&snapshot, &staged.table)?;
     // A file whose deletion vector is replaced is removed (and added again) as delta-spark's
     // `RemoveFile`/`AddFile` pair: the conflict checker sees it as a removed file.
@@ -162,20 +230,35 @@ pub async fn commit(
     let mut snapshot = snapshot;
     let mut attempts: u64 = 0;
     let mut conflicts: u32 = 0;
+    // The log's newest version, once a round read the log to its end.
+    let mut listed_tip = None;
     loop {
         attempts += 1;
-        let (p, s) = (Arc::clone(&prepared), Arc::clone(&snapshot));
-        let outcome = engine.delta_blocking(move |e| attempt(e, s, &p)).await??;
+        let path = commit_path(&snapshot, &prepared.staged, limits.own_commit)?;
+        let sending = snapshot.version() + 1;
+        puts.sending(sending, listed_tip, path);
+        let outcome = match path {
+            Path::Kernel => {
+                let (p, s) = (Arc::clone(&prepared), Arc::clone(&snapshot));
+                let sent = engine.delta_blocking(move |e| attempt(e, s, &p)).await;
+                first_send(puts, sending, sent)?
+            }
+            Path::Own => {
+                let bounds = (&limits, started);
+                own_attempts(engine, &snapshot, &prepared, bounds, &mut attempts, puts).await?
+            }
+        };
         match outcome {
             Outcome::Committed {
                 version,
                 since_checkpoint,
+                read_back,
             } => {
                 write_checksum(engine, &snapshot, version, &prepared.staged.table).await;
                 return Ok(Committed {
                     version,
                     attempts,
-                    found_by_landed_check: false,
+                    found_by_landed_check: read_back,
                     commits_since_checkpoint: Some(since_checkpoint),
                     deduplicated: false,
                 });
@@ -187,12 +270,17 @@ pub async fn commit(
                 let round = engine
                     .delta_blocking(move |e| check_winners(e, version, &c, &p, out_of_attempts))
                     .await??;
+                if let Round::Conflict(_, last) | Round::Clear(last) = &round {
+                    puts.answered(version, Ok(&Sent::Lost));
+                    puts.searched(*last);
+                }
                 let last = match round {
                     Round::Landed(v) => {
                         write_checksum(engine, &snapshot, v, &prepared.staged.table).await;
                         return Ok(landed(v, attempts));
                     }
                     Round::Keyed(v) => return Ok(deduplicated(v)),
+                    Round::Conflict(error, _) => return Err(error),
                     Round::Clear(_) if out_of_attempts => {
                         return Err(retries_exceeded(
                             attempts,
@@ -214,6 +302,8 @@ pub async fn commit(
                         ));
                     }
                 };
+                let read = last.saturating_sub(version).saturating_add(1);
+                listed_tip = (read < WINNERS_PER_READ as u64).then_some(last);
                 snapshot = snapshot_at(engine, last, &prepared.staged.table).await?;
                 // The race may have been lost to the same statement (a retry that overlapped it).
                 if let Some(version) = keyed_version(engine, &snapshot, &prepared).await? {
@@ -223,6 +313,7 @@ pub async fn commit(
                 backoff(engine, &limits, &prepared.staged.write_id, conflicts).await?;
             }
             Outcome::Failed(error) => {
+                puts.unclear(sending);
                 // Delta raises a store failure too; only a commit that landed is a success.
                 // The winners up to this attempt's snapshot were read before.
                 let from = snapshot.version() + 1;
@@ -278,7 +369,13 @@ fn check_winners(
     {
         return Ok(Round::Landed(w.version));
     }
-    if let Some(w) = winners.iter().find(|w| p.keyed_by(w)) {
+    // Before the epoch: another run's commit of this group is no deduplicated write.
+    let refused = p
+        .sink_writer()
+        .and_then(|writer| writer.check_winners(&winners, &p.staged.table).err());
+    if refused.is_none()
+        && let Some(w) = winners.iter().find(|w| p.keyed_by(w))
+    {
         return Ok(Round::Keyed(w.version));
     }
     if let Some(missing) = missing {
@@ -294,9 +391,15 @@ fn check_winners(
             },
         );
     }
+    // After the gap: a refusal would hide that this write's commit may be in the log.
+    if let Some(error) = refused {
+        return Err(error);
+    }
     if !skip_checks {
         for w in &winners {
-            checker.check(w)?;
+            if let Err(e) = checker.check(w) {
+                return Ok(Round::Conflict(e, last));
+            }
         }
     }
     Ok(Round::Clear(last))
@@ -323,7 +426,8 @@ fn deduplicated(version: u64) -> Committed {
 }
 
 /// The version of `snapshot` when it already has this statement's idempotency key, or its
-/// sink's `txn` at the sink's version or above.
+/// sink's `txn` at the sink's version or above. A sink's writer is checked first
+/// ([`WriterTxn::check_snapshot`]).
 async fn keyed_version(
     engine: &DeltaEngine,
     snapshot: &SnapshotRef,
@@ -334,8 +438,12 @@ async fn keyed_version(
         return Ok(None);
     }
     let (s, table) = (Arc::clone(snapshot), p.staged.table.clone());
+    let writer = p.sink_writer().cloned();
     let found = engine
         .delta_blocking(move |e| -> Result<Option<u64>, KrishivError> {
+            if let Some(writer) = &writer {
+                writer.check_snapshot(e, &s, &table)?;
+            }
             for (app, min) in &keys {
                 let v = s
                     .get_app_id_version(app, e)
@@ -364,6 +472,10 @@ impl Prepared {
         keys
     }
 
+    fn sink_writer(&self) -> Option<&WriterTxn> {
+        self.staged.sink.as_ref()?.writer.as_ref()
+    }
+
     /// Whether winner `w` already committed this statement's key or sink group.
     fn keyed_by(&self, w: &WinningCommit) -> bool {
         self.dedup_keys().iter().any(|(app, min)| {
@@ -374,7 +486,7 @@ impl Prepared {
     }
 }
 
-/// One attempt, on the log pool.
+/// One attempt of the kernel's path, on the log pool ([`own_attempts`] is the other path).
 ///
 /// Krishiv's own actions ([`actions`]) are prepared again on the attempt's snapshot: a retry
 /// runs only after the conflict checker cleared every winner (a winner's `metaData` or
@@ -383,32 +495,215 @@ impl Prepared {
 /// the commit goes through [`KrishivCommitter`]; the kernel's post-commit snapshot is then stale
 /// for metadata and protocol (design note §2.3), so only `commits_since_checkpoint` is read
 /// from it. Never read a post-commit snapshot after an injected commit.
+///
+/// # Errors
+/// Only a failure before the put; one from then on is [`Outcome::Failed`].
 fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outcome, KrishivError> {
     let table = p.staged.table.as_str();
-    let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
-    let txn = transaction(e, snapshot, p, None)?;
+    let injected = actions::prepare(&snapshot, &p.staged, OnIct::Refuse)?;
+    let committer: Box<dyn Committer> = if injected.writes_nothing() {
+        Box::new(FileSystemCommitter::new())
+    } else {
+        Box::new(KrishivCommitter::new(injected))
+    };
+    let called = Arc::new(AtomicBool::new(false));
+    let marked = Box::new(Marked::new(committer, Arc::clone(&called)));
+    let txn = transaction(e, snapshot, p, marked)?;
+    let failed = |err: &delta_kernel::KernelError| {
+        let error = from_kernel(err, table);
+        // Raised only before the file is sent, never after: the storage handler checks the first
+        // two, and the JSON writer checks the file's size.
+        let unsent = matches!(
+            error.error_class(),
+            ErrorClass::OperationCanceled
+                | ErrorClass::KrishivUnsupportedFeature
+                | ErrorClass::KrishivCatalogLimitExceeded
+        );
+        if unsent || !called.load(Ordering::Acquire) {
+            Err(error)
+        } else {
+            Ok(Outcome::Failed(error))
+        }
+    };
     Ok(match txn.commit(e) {
         Ok(CommitResult::Committed(c)) => Outcome::Committed {
+            read_back: false,
             version: c.commit_version(),
             since_checkpoint: c.post_commit_stats().commits_since_checkpoint,
         },
         Ok(CommitResult::Conflicted(c)) => Outcome::Conflicted(c.conflict_version()),
-        Ok(CommitResult::Retryable(r)) => Outcome::Failed(kernel(&r.error)),
-        Err(err) => Outcome::Failed(kernel(&err)),
+        Ok(CommitResult::Retryable(r)) => failed(&r.error)?,
+        Err(err) => failed(&err)?,
     })
 }
 
-/// One attempt's kernel transaction on `snapshot`, committed through `committer` (when none,
-/// Krishiv's own actions pick the committer, see [`attempt`]).
-fn transaction(
+/// Who writes the commit that goes on `snapshot`: the kernel, or the own path for a table the
+/// kernel refuses (every table when `own_commit`). Asked again on every rebased snapshot, whose
+/// protocol a winner may have changed.
+///
+/// # Errors
+/// The writer allow-list's refusals; a change of columns on a table the kernel refuses.
+fn commit_path(
+    snapshot: &Snapshot,
+    staged: &StagedCommit,
+    own_commit: bool,
+) -> Result<Path, KrishivError> {
+    let protocol = WriteProtocol::of(snapshot);
+    check_write(&staged.table, &protocol)?;
+    let refuses = kernel_refuses(&protocol.read, protocol.min_writer_version);
+    if staged.actions.schema_ops.is_empty() {
+        Ok(if refuses || own_commit {
+            Path::Own
+        } else {
+            Path::Kernel
+        })
+    } else if refuses {
+        Err(table_operation(&staged.table, "ALTER TABLE columns"))
+    } else {
+        Ok(Path::Kernel)
+    }
+}
+
+/// What the first send of `version` came to. Its own error, and a call the pool never started,
+/// come before the put; after a panic the put may have been sent.
+fn first_send<T>(
+    puts: &mut Puts,
+    version: u64,
+    sent: Result<Result<T, KrishivError>, KrishivError>,
+) -> Result<T, KrishivError> {
+    let (error, unsent) = match sent {
+        Ok(Ok(sent)) => return Ok(sent),
+        Ok(Err(error)) => (error, true),
+        Err(error) => {
+            let canceled = error.error_class() == ErrorClass::OperationCanceled;
+            (error, canceled)
+        }
+    };
+    if unsent {
+        puts.answered(version, Err(&error));
+    }
+    Err(error)
+}
+
+/// One attempt on the own path, sent again with the same bytes until it is known whose commit
+/// has the version. Each resend counts as an attempt; `bounds` are the limits and the call's
+/// start.
+///
+/// Before each resend the log is looked at: once later versions exist and this one's file does
+/// not, log cleanup removed it. A put there would succeed below the table's head, where no reader
+/// sees it, so the attempt ends as `Failed` and the caller searches the rest of the log.
+///
+/// # Errors
+/// A failure before the first send; past the bounds, or when cancelled between sends, the last
+/// failure, with the put still open.
+async fn own_attempts(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    prepared: &Arc<Prepared>,
+    bounds: (&RetryLimits, Instant),
+    attempts: &mut u64,
+    puts: &mut Puts,
+) -> Result<Outcome, KrishivError> {
+    let (limits, started) = bounds;
+    let version = snapshot.version() + 1;
+    let (s, p, attempt) = (Arc::clone(snapshot), Arc::clone(prepared), *attempts);
+    let sent = engine
+        .delta_blocking(move |e| own_attempt(e, &s, &p, attempt))
+        .await;
+    let (mut put, mut sent) = first_send(puts, version, sent)?;
+    let mut resends: u32 = 0;
+    loop {
+        puts.answered(version, Ok(&sent));
+        let error = match sent {
+            Sent::Landed { read_back } => {
+                return Ok(Outcome::Committed {
+                    version,
+                    read_back,
+                    // As the kernel counts: from version 0 when there is no checkpoint.
+                    since_checkpoint: version
+                        .saturating_sub(snapshot.log_segment().checkpoint_version.unwrap_or(0)),
+                });
+            }
+            Sent::Lost => return Ok(Outcome::Conflicted(version)),
+            Sent::Unresolved(error) => error,
+        };
+        if *attempts > limits.max_attempts || started.elapsed() > limits.timeout {
+            return Err(error);
+        }
+        *attempts += 1;
+        resends = resends.saturating_add(1);
+        backoff(engine, limits, &prepared.staged.write_id, resends).await?;
+        let p = Arc::clone(prepared);
+        let next;
+        (put, next) = engine
+            .delta_blocking(move |e| -> Result<_, KrishivError> {
+                let table = p.staged.table.as_str();
+                let next = match passed(e, version, table) {
+                    Ok(true) => None,
+                    Ok(false) => Some(put.send(&TableLog::new(e, table))?),
+                    // Not sent without the look; the earlier send is as open as before.
+                    Err(error) => Some(Sent::Unresolved(error)),
+                };
+                Ok((put, next))
+            })
+            .await??;
+        sent = match next {
+            Some(sent) => sent,
+            None => return Ok(Outcome::Failed(error)),
+        };
+    }
+}
+
+/// Whether the log goes on after `version` without its commit file. On the log pool.
+fn passed(e: &DeltaEngine, version: u64, table: &str) -> Result<bool, KrishivError> {
+    if winner::exists(e, version, table)? || winner::next_commit(e, version, table)?.is_none() {
+        return Ok(false);
+    }
+    // The file may have appeared, with later ones, between the look and the listing.
+    Ok(!winner::exists(e, version, table)?)
+}
+
+/// Builds the commit file on `snapshot` and sends it once, on the log pool.
+///
+/// # Errors
+/// Only a failure before the put.
+fn own_attempt(
+    e: &DeltaEngine,
+    snapshot: &Snapshot,
+    p: &Prepared,
+    attempt: u64,
+) -> Result<(OwnPut, Sent), KrishivError> {
+    let table = p.staged.table.as_str();
+    // Turning in-commit timestamps on stays refused, as on the kernel's path.
+    actions::prepare(snapshot, &p.staged, OnIct::Refuse)?;
+    let now_ms = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .ok_or_else(|| internal("the system clock is out of range"))?;
+    let stamp = Stamp {
+        now_ms,
+        previous_ict: snapshot
+            .get_in_commit_timestamp(e)
+            .map_err(|err| from_kernel(&err, table))?,
+        previous_file_ms: None,
+        txn_id: format!("{}-{attempt}-{now_ms}", p.staged.write_id),
+    };
+    let bytes = commit_bytes(build(e, snapshot, p, &stamp)?, table)?;
+    let mut put = OwnPut::new(snapshot.version() + 1, &p.staged.write_id, bytes);
+    let sent = put.send(&TableLog::new(e, table))?;
+    Ok((put, sent))
+}
+
+/// One attempt's kernel transaction on `snapshot`, committed through `committer`.
+pub(super) fn transaction(
     e: &DeltaEngine,
     snapshot: SnapshotRef,
     p: &Prepared,
-    committer: Option<Box<dyn Committer>>,
+    committer: Box<dyn Committer>,
 ) -> Result<Transaction, KrishivError> {
     let table = p.staged.table.as_str();
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
-    let injected = actions::prepare(&snapshot, &p.staged)?;
     let mut builder = snapshot
         .update_table(
             p.staged.operation.kernel(),
@@ -437,17 +732,15 @@ fn transaction(
             SchemaOp::SetNullable(column) => builder.set_nullable(column.clone()),
         };
     }
-    let committer: Box<dyn delta_kernel::committer::Committer> = match committer {
-        Some(own) => own,
-        None if injected.writes_nothing() => Box::new(FileSystemCommitter::new()),
-        None => Box::new(KrishivCommitter::new(injected)),
-    };
     let mut txn = builder.build(e, committer).map_err(|err| kernel(&err))?;
     if let Some(key) = &p.staged.idempotency_key {
         txn = txn.with_transaction_id(super::idempotency_app_id(key), 1);
     }
     if let Some(sink) = &p.staged.sink {
         txn = txn.with_transaction_id(sink.app_id.clone(), sink.version);
+        if let Some(writer) = &sink.writer {
+            txn = txn.with_transaction_id(writer.app_id(), writer.stamp());
+        }
     }
     for add in &p.staged.adds {
         txn.add_files(Box::new(KrishivEngineData::new(add.clone())));
@@ -888,7 +1181,7 @@ pub(crate) fn map_row(
         .collect())
 }
 
-fn strings(a: &ArrayRef) -> Result<Vec<Option<String>>, KrishivError> {
+pub(super) fn strings(a: &ArrayRef) -> Result<Vec<Option<String>>, KrishivError> {
     let a = arrow_cast::cast(a, &ArrowType::Utf8)
         .map_err(|e| internal(&format!("a scan row string column: {e}")))?;
     let a = a.as_string::<i32>();

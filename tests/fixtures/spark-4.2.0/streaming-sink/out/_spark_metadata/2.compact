@@ -1,0 +1,4 @@
+v1
+{"path":"file:///work/out/part-00000-ac190ee8-a3eb-4c21-80e2-0cff9bfea347-c000.snappy.parquet","size":480,"isDir":false,"modificationTime":1798164949108,"blockReplication":1,"blockSize":33554432,"action":"add"}
+{"path":"file:///work/out/part-00000-fe214a41-64ab-4ad9-aef5-e95cfbb51871-c000.snappy.parquet","size":480,"isDir":false,"modificationTime":1798164949542,"blockReplication":1,"blockSize":33554432,"action":"add"}
+{"path":"file:///work/out/part-00000-818c1d56-a4a4-4626-a158-29bce02f24c4-c000.snappy.parquet","size":480,"isDir":false,"modificationTime":1798164949900,"blockReplication":1,"blockSize":33554432,"action":"add"}

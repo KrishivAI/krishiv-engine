@@ -8,7 +8,10 @@
 //! 2. One kernel transaction per attempt, built on the log pool with the `FileSystemCommitter`
 //!    (a `put_if_absent` of the next commit file), carrying `commitInfo.tags."krishiv.writeId"`
 //!    (the write's id, fixed for all attempts), `isolationLevel = Serializable` and
-//!    `readVersion`.
+//!    `readVersion`. A table the kernel refuses to write although it uses none of the features in
+//!    the way (writer versions 3 to 6, or 7 listing one), and every commit with
+//!    `krishiv.experimental.delta.ownCommit`, takes Krishiv's own path (`own`) instead: the same
+//!    actions, built without a kernel transaction; an unclear put is sent again, not raised.
 //! 3. A lost race (`Conflicted`) reads every newer commit ([`winner`]): one carrying this write's
 //!    id means the commit landed; otherwise each is checked in order ([`conflict`]), and the
 //!    transaction is built again on the snapshot **at the last checked version**, never at the
@@ -40,10 +43,14 @@ pub mod column_mapping;
 mod committer;
 pub mod conflict;
 pub(crate) mod metadata;
+mod own;
+pub(crate) use own::{check_writable, in_use, kernel_refuses, plannable};
+pub(crate) mod prepared;
 pub(crate) mod protocol;
 pub(crate) mod replace;
 mod run;
 pub mod winner;
+pub mod writer;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -54,8 +61,8 @@ use delta_kernel::expressions::PredicateRef;
 
 pub use self::run::commit;
 pub(crate) use self::run::{
-    commit_info, commit_info_schema, latest_snapshot, map_row, replace_lost, write_id_row,
-    write_id_schema,
+    CommitFailure, WINNERS_PER_READ, commit_info, commit_info_schema, commit_known,
+    latest_snapshot, map_row, replace_lost, write_id_row, write_id_schema,
 };
 use self::winner::FileAction;
 
@@ -192,6 +199,9 @@ pub struct SinkTxn {
     pub version: i64,
     /// Extra `commitInfo.tags`, after the write id's.
     pub tags: Vec<(String, String)>,
+    /// The writer's `txn` ([`writer`]). Every attempt is refused when the sink's newest commit
+    /// is of a run outside its lineage, before the epoch is compared. Its tag is in `tags`.
+    pub writer: Option<writer::WriterTxn>,
 }
 
 /// The bounds of the commit loop.
@@ -206,6 +216,10 @@ pub struct RetryLimits {
     pub backoff_min: Duration,
     /// The longest wait.
     pub backoff_max: Duration,
+    /// Commit with Krishiv's own commit path also where the kernel's transaction could
+    /// (`krishiv.experimental.delta.ownCommit`). A commit that changes the table's columns
+    /// still goes through the kernel.
+    pub own_commit: bool,
 }
 
 /// Delta's default `maxCommitAttempts`.
@@ -218,17 +232,20 @@ impl Default for RetryLimits {
             timeout: Duration::from_secs(30 * 60),
             backoff_min: Duration::from_millis(100),
             backoff_max: Duration::from_secs(60),
+            own_commit: false,
         }
     }
 }
 
 impl RetryLimits {
     /// The limits `config` sets: `krishiv.delta.maxCommitAttempts` (Spark's
-    /// `spark.databricks.delta.maxCommitAttempts`) and `krishiv.write.commitRetryTimeout`; the
-    /// backoff keeps its defaults.
+    /// `spark.databricks.delta.maxCommitAttempts`) and `krishiv.write.commitRetryTimeout`, and
+    /// the commit path (`krishiv.experimental.delta.ownCommit`); the backoff keeps its defaults.
     #[must_use]
     pub fn from_config(config: &krishiv_common::config::Config) -> Self {
-        use krishiv_common::config::{DELTA_MAX_COMMIT_ATTEMPTS, WRITE_COMMIT_RETRY_TIMEOUT};
+        use krishiv_common::config::{
+            DELTA_MAX_COMMIT_ATTEMPTS, DELTA_OWN_COMMIT, WRITE_COMMIT_RETRY_TIMEOUT,
+        };
         let d = Self::default();
         Self {
             max_attempts: config
@@ -240,6 +257,10 @@ impl RetryLimits {
                 .get(&WRITE_COMMIT_RETRY_TIMEOUT)
                 .and_then(krishiv_common::config::ConfigValue::as_duration)
                 .unwrap_or(d.timeout),
+            own_commit: config
+                .get(&DELTA_OWN_COMMIT)
+                .and_then(krishiv_common::config::ConfigValue::as_bool)
+                .unwrap_or(d.own_commit),
             ..d
         }
     }

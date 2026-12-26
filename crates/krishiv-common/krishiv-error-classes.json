@@ -151,6 +151,12 @@
     ],
     "sqlState" : "22003"
   },
+  "KRISHIV_DELTA_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the \"commitInfo\" of version <version> in \"_delta_log\". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear."
+    ],
+    "sqlState" : "40003"
+  },
   "KRISHIV_EXPERIMENTAL_FEATURE_DISABLED" : {
     "message" : [
       "The feature <feature> is experimental and off. Set \"<key>\" to \"true\" to use it."
@@ -557,6 +563,13 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_PREPARED_COMMIT_CORRUPT" : {
+    "message" : [
+      "A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
       "The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smaller or a well-formed artifact (zip, jar, tar, tar.gz or tgz archives), or raise the server's artifact limit."
@@ -727,6 +740,13 @@
       "This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_SINK_WRITER_CONFLICT" : {
+    "message" : [
+      "Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
   },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
