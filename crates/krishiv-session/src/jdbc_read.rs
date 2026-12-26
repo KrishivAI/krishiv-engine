@@ -43,7 +43,7 @@ pub(crate) struct JdbcReads {
     /// The runtime's egress policy.
     pub(crate) egress: Arc<EgressPolicy>,
     /// The memory root of the runtime.
-    pub(crate) memory: Arc<MemoryPool>,
+    pub(crate) memory: Arc<dyn MemoryPool>,
     /// The Spark version the session follows.
     pub(crate) profile: SparkProfile,
     /// The configuration of the session.
@@ -57,7 +57,7 @@ impl JdbcReads {
     pub(crate) fn new(
         io: tokio::runtime::Handle,
         egress: Arc<EgressPolicy>,
-        memory: Arc<MemoryPool>,
+        memory: Arc<dyn MemoryPool>,
         profile: SparkProfile,
         config: Config,
     ) -> Self {
@@ -98,12 +98,15 @@ impl JdbcReads {
             .ok_or_else(|| invalid("url", "it names no server"))?;
         let given = reveal(options)?;
         let release = release(self.profile);
-        let parsed = Options::parse(given.iter().map(|(k, v)| (k.as_str(), v.expose())), release)
-            .map_err(|e| invalid("url", &e.to_string()))?;
+        let parsed = Options::parse(
+            given.iter().map(|(k, v)| (k.as_str(), v.expose_secret())),
+            release,
+        )
+        .map_err(|e| invalid("url", &e.to_string()))?;
         if parsed.partition_column.is_some() {
             return Err(unsupported("partitionColumn on a JDBC read"));
         }
-        if parsed.hint.is_some() {
+        if !parsed.hint.is_empty() {
             return Err(unsupported("the JDBC option hint"));
         }
 
@@ -221,7 +224,7 @@ impl JdbcReads {
         let given = reveal(options)?;
         let properties: url::Properties = given
             .iter()
-            .map(|(k, v)| (k.clone(), v.expose().to_owned()))
+            .map(|(k, v)| (k.clone(), v.expose_secret().to_owned()))
             .collect();
         let address = properties
             .get("url")
