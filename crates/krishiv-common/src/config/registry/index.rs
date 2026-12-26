@@ -142,6 +142,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.advisor.spill.minBytes", &ADVISOR_SPILL_MIN_BYTES),
     ("krishiv.catalog.requestTimeout", &CATALOG_REQUEST_TIMEOUT),
     ("krishiv.connect.keepAlive.time", &CONNECT_KEEPALIVE_TIME),
+    (
+        "krishiv.connect.maxConcurrentAnalysesPerPrincipal",
+        &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
+    ),
     ("krishiv.connect.maxConnections", &CONNECT_MAX_CONNECTIONS),
     ("krishiv.exec.lateFetch.maxRows", &LATE_FETCH_MAX_ROWS),
     ("krishiv.flightSql.maxBatchRows", &FLIGHT_SQL_MAX_BATCH_ROWS),

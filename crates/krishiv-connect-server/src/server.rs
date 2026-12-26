@@ -27,8 +27,9 @@ use krishiv_common::config::{
     CONNECT_HANDSHAKE_TIMEOUT, CONNECT_HTTP2_MAX_CONCURRENT_STREAMS,
     CONNECT_HTTP2_MAX_HEADER_LIST_BYTES, CONNECT_HTTP2_MAX_PENDING_ACCEPT_RESETS,
     CONNECT_KEEPALIVE_ENABLED, CONNECT_KEEPALIVE_TIME, CONNECT_KEEPALIVE_TIMEOUT,
-    CONNECT_MAX_CONNECTIONS, CONNECT_MAX_INBOUND_MESSAGE_SIZE,
-    CONNECT_SESSION_MAINTENANCE_INTERVAL, Config, ConfigValue, SERVER_SHUTDOWN_TIMEOUT,
+    CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL, CONNECT_MAX_CONNECTIONS,
+    CONNECT_MAX_INBOUND_MESSAGE_SIZE, CONNECT_SESSION_MAINTENANCE_INTERVAL, Config, ConfigValue,
+    SERVER_SHUTDOWN_TIMEOUT,
 };
 use krishiv_common::error::KrishivError;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
@@ -76,6 +77,9 @@ pub struct ConnectServerConfig {
     /// Open connections (`krishiv.connect.maxConnections`, 1024); past it
     /// the accept loop waits for one to close.
     pub max_connections: usize,
+    /// `AnalyzePlan` requests of one principal that run at once
+    /// (`krishiv.connect.maxConcurrentAnalysesPerPrincipal`, 8); further ones wait.
+    pub max_concurrent_analyses_per_principal: usize,
     /// A new connection that has not finished its handshake (TLS, if any,
     /// then the first 24 bytes, the length of the HTTP/2 client preface) within this long is closed
     /// (`krishiv.connect.handshakeTimeout`, 10 s; zero: no deadline).
@@ -102,6 +106,7 @@ impl Default for ConnectServerConfig {
             max_pending_accept_resets: 20,
             max_local_error_resets: 1024,
             max_connections: 1024,
+            max_concurrent_analyses_per_principal: 8,
             handshake_timeout: Duration::from_secs(10),
             maintenance_interval: Duration::from_secs(30),
             shutdown_timeout: Duration::from_secs(30),
@@ -153,6 +158,10 @@ impl ConnectServerConfig {
                 .unwrap_or(d.max_pending_accept_resets),
             max_local_error_resets: d.max_local_error_resets,
             max_connections: count(&CONNECT_MAX_CONNECTIONS).unwrap_or(d.max_connections),
+            max_concurrent_analyses_per_principal: count(
+                &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
+            )
+            .unwrap_or(d.max_concurrent_analyses_per_principal),
             handshake_timeout: duration(&CONNECT_HANDSHAKE_TIMEOUT).unwrap_or(d.handshake_timeout),
             maintenance_interval: duration(&CONNECT_SESSION_MAINTENANCE_INTERVAL)
                 .unwrap_or(d.maintenance_interval),
@@ -328,6 +337,7 @@ impl ConnectServer {
         let service = ConnectService::new(Arc::clone(&manager), Arc::clone(&draining))
             .with_auth(Arc::clone(&auth))
             .with_limits(config.execute.clone())
+            .with_analysis_limit(config.max_concurrent_analyses_per_principal)
             .with_budget(budget)
             .with_artifacts(config.artifacts.clone());
         let artifacts = Arc::clone(service.artifacts());

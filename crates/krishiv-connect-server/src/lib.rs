@@ -15,6 +15,7 @@
 // Requests decode only through `krishiv_connect::wire` (the codec here).
 #![deny(clippy::disallowed_methods)]
 
+mod analysis_gate;
 pub mod analyze;
 pub mod artifacts;
 pub mod auth;

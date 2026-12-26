@@ -296,6 +296,15 @@ pub static CONNECT_MAX_CONNECTIONS: ConfigEntry = startup(
     None,
 );
 
+/// Concurrent `AnalyzePlan` requests of one principal.
+pub static CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL: ConfigEntry = startup(
+    "krishiv.connect.maxConcurrentAnalysesPerPrincipal",
+    ValueType::PositiveInt,
+    ConfigValue::Int(8),
+    "Most Spark Connect AnalyzePlan requests of one principal that run at once; further ones wait.",
+    None,
+);
+
 /// Deadline for a new connection's handshake.
 pub static CONNECT_HANDSHAKE_TIMEOUT: ConfigEntry = startup(
     "krishiv.connect.handshakeTimeout",
