@@ -997,7 +997,7 @@ impl Warehouse {
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
         let own = own.get_or_insert_with(OwnDir::named);
         if !own.made {
-            std::fs::create_dir_all(&own.dir)?;
+            create_private(&own.dir)?;
             own.made = true;
         }
         Ok(own.dir.clone())
@@ -1012,6 +1012,18 @@ impl Warehouse {
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
         own.get_or_insert_with(OwnDir::named).dir.clone()
     }
+}
+
+/// Makes the runtime's own directory `dir`, open to its owner only. A directory that is already
+/// there is refused: another user of the temporary directory could have made it.
+fn create_private(dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 /// `spark.sql.warehouse.dir` as a path, when set and not empty.
@@ -1343,5 +1355,20 @@ mod tests {
         assert!(named.is_dir());
         drop(w);
         assert!(!named.exists());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod warehouse_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::Warehouse;
+
+    #[test]
+    fn the_runtimes_own_warehouse_is_private() {
+        let warehouse = Warehouse::default();
+        let dir = warehouse.root(None).unwrap();
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 }

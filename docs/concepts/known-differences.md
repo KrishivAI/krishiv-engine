@@ -80,7 +80,8 @@ release, as Spark does. Spark computes the warehouse directory's default from it
 directory); unset, Krishiv answers no value for it (`<undefined>` in `SET`) and keeps managed tables in its own
 default warehouse. That default warehouse is temporary: it is deleted when the runtime ends, so managed table
 files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
-static key) to keep them, and to read it back.
+static key) to keep them, and to read it back. Only the user running Krishiv can open the default
+warehouse directory (mode 0700 on Unix).
 
 ## Zstandard text files under the Spark 3.5 and 4.0 profiles
 
