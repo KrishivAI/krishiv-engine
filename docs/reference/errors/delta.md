@@ -9,6 +9,22 @@ hide: true
 
 [All error class pages](index.md)
 
+## DELTA_ALTER_TABLE_CLUSTER_BY_NOT_ALLOWED
+
+SQLSTATE `42000`.
+
+~~~text
+ALTER TABLE CLUSTER BY is supported only for Delta table with clustering.
+~~~
+
+## DELTA_ALTER_TABLE_CLUSTER_BY_ON_PARTITIONED_TABLE_NOT_ALLOWED
+
+SQLSTATE `42000`.
+
+~~~text
+ALTER TABLE CLUSTER BY cannot be applied to a partitioned table.
+~~~
+
 ## DELTA_CANNOT_MODIFY_APPEND_ONLY
 
 SQLSTATE `42809`.
@@ -57,6 +73,56 @@ SQLSTATE `22003`.
 
 ~~~text
 Start version <start> for change data feed exceeds the latest table version <latest>.
+~~~
+
+## DELTA_CLUSTERING_COLUMNS_DATATYPE_NOT_SUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+CLUSTER BY is not supported because the following column(s): <columnsWithDataTypes> don't support data skipping.
+~~~
+
+## DELTA_CLUSTERING_COLUMN_MISSING_STATS
+
+SQLSTATE `22000`.
+
+~~~text
+Clustering requires clustering columns to have stats. Couldn't find clustering column(s) '<columns>' in stats schema:
+<schema>
+~~~
+
+## DELTA_CLUSTERING_WITH_PARTITION_PREDICATE
+
+SQLSTATE `0A000`.
+
+~~~text
+OPTIMIZE command for Delta table with clustering doesn't support partition predicates. Please remove the predicates: <predicates>.
+~~~
+
+## DELTA_CLUSTERING_WITH_ZORDER_BY
+
+SQLSTATE `42613`.
+
+~~~text
+OPTIMIZE command for Delta table with clustering cannot specify ZORDER BY. Please remove ZORDER BY (<zOrderBy>).
+~~~
+
+## DELTA_CLUSTER_BY_INVALID_NUM_COLUMNS
+
+SQLSTATE `54000`.
+
+~~~text
+CLUSTER BY supports up to <numColumnsLimit> clustering columns, but the table has <actualNumColumns> clustering columns. Please remove the extra clustering columns.
+~~~
+
+## DELTA_COLUMN_NOT_FOUND_IN_SCHEMA
+
+SQLSTATE `42703`.
+
+~~~text
+Couldn't find column <columnName> in:
+<tableSchema>
 ~~~
 
 ## DELTA_CONCURRENT_APPEND
@@ -169,6 +235,20 @@ schema from the create table command. Otherwise please ensure that
 the schema matches.
 ~~~
 
+## DELTA_CREATE_TABLE_WITH_DIFFERENT_CLUSTERING
+
+SQLSTATE `42KD7`.
+
+~~~text
+The specified clustering columns do not match the existing clustering columns at <path>.
+
+== Specified ==
+<specifiedColumns>
+
+== Existing ==
+<existingColumns>
+~~~
+
 ## DELTA_CREATE_TABLE_WITH_DIFFERENT_PARTITIONING
 
 SQLSTATE `42KD7`.
@@ -189,6 +269,110 @@ SQLSTATE `42601`.
 
 ~~~text
 Cannot create table ('<tableId>'). The associated location ('<tableLocation>') is not empty and also not a Delta table.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.ADDING_COLUMNS
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found while adding columns.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.CLUSTER_BY
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found in CLUSTER BY.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.CONVERT_TO_DELTA
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found during conversion to Delta.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.DATA
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found in the data being saved.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.EXISTING_SCHEMA
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found in the existing table schema.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.METADATA_UPDATE
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found in the metadata update.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.PARTITION_COLUMNS
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found in the partition columns.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.PARTITION_SCHEMA
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found in the partition schema.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.READ_SCHEMA
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found in the schema of the data being read.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.REPLACING_COLUMNS
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found while replacing columns.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.SPECIFIED_COLUMNS
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found in the specified columns.
+~~~
+
+## DELTA_DUPLICATE_COLUMNS_FOUND.TABLE_SCHEMA
+
+SQLSTATE `42711`.
+
+~~~text
+Found duplicate column(s): <duplicateCols>. The duplicate was found in the table schema.
 ~~~
 
 ## DELTA_DUPLICATE_COLUMNS_ON_INSERT
@@ -353,6 +537,14 @@ Otherwise, to start recording change data, use `ALTER TABLE table_name SET TBLPR
 (<key>=true)`.
 ~~~
 
+## DELTA_MISSING_DELTA_TABLE
+
+SQLSTATE `42P01`.
+
+~~~text
+<tableName> is not a Delta table.
+~~~
+
 ## DELTA_MULTIPLE_CDC_BOUNDARY
 
 SQLSTATE `42614`.
@@ -383,6 +575,14 @@ SQLSTATE `0AKDC`.
 Non-deterministic functions are not supported in the <operation> <expression>
 ~~~
 
+## DELTA_NON_PARTITION_COLUMN_REFERENCE
+
+SQLSTATE `42P10`.
+
+~~~text
+Predicate references non-partition column '<columnName>'. Only the partition columns may be referenced: [<columnList>]
+~~~
+
 ## DELTA_NOT_A_DELTA_TABLE
 
 SQLSTATE `0AKDD`.
@@ -407,12 +607,28 @@ SQLSTATE `42601`.
 No startingVersion or startingTimestamp provided for CDC read.
 ~~~
 
+## DELTA_ONLY_OPERATION
+
+SQLSTATE `0AKDD`.
+
+~~~text
+<operation> is only supported for Delta tables.
+~~~
+
 ## DELTA_OPERATION_NOT_ALLOWED
 
 SQLSTATE `0AKDC`.
 
 ~~~text
 Operation not allowed: `<operation>` is not supported for Delta tables
+~~~
+
+## DELTA_OPTIMIZE_FULL_NOT_SUPPORTED
+
+SQLSTATE `42601`.
+
+~~~text
+OPTIMIZE FULL is only supported for clustered tables with non-empty clustering columns.
 ~~~
 
 ## DELTA_PATH_EXISTS
@@ -480,6 +696,14 @@ SQLSTATE `42816`.
 
 ~~~text
 The provided timestamp (<expr>) cannot be converted to a valid timestamp.
+~~~
+
+## DELTA_UNSUPPORTED_DROP_CLUSTERING_COLUMN
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Dropping clustering columns (<columnList>) is not allowed.
 ~~~
 
 ## DELTA_UNSUPPORTED_DROP_COLUMN
@@ -565,4 +789,29 @@ SQLSTATE `22003`.
 
 ~~~text
 Cannot time travel Delta table to version <userVersion>. Available versions: [<earliest>, <latest>].
+~~~
+
+## DELTA_ZORDERING_COLUMN_DOES_NOT_EXIST
+
+SQLSTATE `42703`.
+
+~~~text
+Z-Ordering column <columnName> does not exist in data schema.
+~~~
+
+## DELTA_ZORDERING_ON_COLUMN_WITHOUT_STATS
+
+SQLSTATE `KD00D`.
+
+~~~text
+Z-Ordering on <cols> will be ineffective, because we currently do not collect stats for these columns. You can disable this check by setting
+ SET <zorderColStatKey> = false
+~~~
+
+## DELTA_ZORDERING_ON_PARTITION_COLUMN
+
+SQLSTATE `42P10`.
+
+~~~text
+<colName> is a partition column. Z-Ordering can only be performed on data columns
 ~~~

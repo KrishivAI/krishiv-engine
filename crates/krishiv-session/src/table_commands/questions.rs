@@ -64,6 +64,7 @@ impl Session {
         let layout = LayoutRequest {
             partition_by: &partition_names,
             bucket: t.bucket.as_ref(),
+            cluster_by: &[],
         };
         let case_sensitive = env.analysis.conf.case_sensitive;
         let Some(_) = &t.as_query else {

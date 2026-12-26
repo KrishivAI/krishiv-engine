@@ -61,11 +61,14 @@
 
 pub mod alter;
 pub mod cdf;
+pub(crate) mod clustering;
 pub mod commit;
 pub mod engine;
 pub mod error;
 pub mod features;
 pub mod mv;
+pub mod optimize;
+mod properties;
 pub mod table;
 pub mod vacuum;
 pub mod write;

@@ -41,6 +41,7 @@ use crate::engine::relabel::relabel_batch;
 use crate::engine::schema::scalar_at;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
+use crate::optimize::zorder::ZOrder;
 
 /// The target size of a data file (delta-spark leaves it to Spark's task output; 128 MiB is
 /// the `delta.targetFileSize` default of its optimized writes). A `krishiv.delta.*` key for it
@@ -87,6 +88,8 @@ pub(crate) struct Plan {
     /// `replaceWhere`'s constraint: every row's partition values satisfy the predicate (its
     /// text for the message), with the table's logical schema.
     pub(crate) check: Option<(PredicateRef, String, Arc<StructType>)>,
+    /// `OPTIMIZE .. ZORDER BY`: the file each row of a partition goes to.
+    pub(crate) order: Option<Arc<ZOrder>>,
 }
 
 /// What one write produced: its add rows (in the kernel's `add_files_schema`, `stats` holding
@@ -253,7 +256,7 @@ impl DriverWriter {
             let batch = conform(batch, &plan.logical)?;
             let batch = null_empty_partition_values(batch, &plan.partition_columns)?;
             if let Some((pred, text, schema)) = &plan.check {
-                super::sink::check_filter(
+                super::exact::check_filter(
                     &self.engine,
                     schema,
                     &plan.partition_columns,
@@ -264,7 +267,16 @@ impl DriverWriter {
                 )?;
             }
             for (key, values, rows) in self.groups(plan, batch)? {
-                self.write_group(plan, key, values, &rows).await?;
+                let Some(order) = &plan.order else {
+                    self.write_group(plan, key, values, &rows).await?;
+                    continue;
+                };
+                // A file of its own, kept open, for each range of the curve.
+                for (file, rows) in order.split(rows)? {
+                    let mut key = key.clone();
+                    key.extend(file.to_be_bytes());
+                    self.write_group(plan, key, values.clone(), &rows).await?;
+                }
             }
         }
         self.settle().await
@@ -487,10 +499,10 @@ impl DriverWriter {
         // the commit still deletes them through `abort`.
         self.done.paths.clone_from(&written.paths);
         for part in self.partitions.values() {
-            if !plan.partition_columns.is_empty() {
-                written
-                    .partitions
-                    .push(part.ctx.physical_partition_values().clone());
+            let physical = part.ctx.physical_partition_values();
+            // A z-order has an entry per file, so a partition may come several times.
+            if !plan.partition_columns.is_empty() && written.seen.insert(partition_key(physical)) {
+                written.partitions.push(physical.clone());
                 written.partition_values.push(part.values.clone());
             }
         }

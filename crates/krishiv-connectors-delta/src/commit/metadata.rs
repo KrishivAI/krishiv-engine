@@ -36,11 +36,14 @@ pub(crate) struct MetadataCommit {
     pub(crate) operation: String,
     /// `commitInfo.operationParameters`.
     pub(crate) parameters: Map<String, Value>,
-    /// The body of the `metaData` action.
-    pub(crate) metadata: Value,
+    /// The body of the `metaData` action; `None` when the change leaves the metadata alone
+    /// (`CLUSTER BY` on a table that supports clustering writes its domain only).
+    pub(crate) metadata: Option<Value>,
     /// The body of a `protocol` action the commit also writes (a feature added by
     /// `SET TBLPROPERTIES ('delta.feature.<name>' = 'supported')`).
     pub(crate) protocol: Option<Value>,
+    /// The body of a `domainMetadata` action the commit also writes (the clustering columns).
+    pub(crate) domain: Option<Value>,
     /// `commitInfo.userMetadata`.
     pub(crate) user_metadata: Option<String>,
 }
@@ -88,10 +91,12 @@ fn commit_file(
     tags.insert(WRITE_ID_TAG.to_owned(), Value::from(write_id));
     info.insert("tags".to_owned(), Value::Object(tags));
     let mut lines = Vec::new();
-    // delta-spark's order: commitInfo, protocol, metaData (design note 0.4-delta-actions 3.2).
+    // delta-spark's order: commitInfo, protocol, metaData (design note 0.4-delta-actions 3.2),
+    // then the domain.
     let actions = std::iter::once(("commitInfo", Value::Object(info)))
         .chain(c.protocol.clone().map(|p| ("protocol", p)))
-        .chain(std::iter::once(("metaData", c.metadata.clone())));
+        .chain(c.metadata.clone().map(|m| ("metaData", m)))
+        .chain(c.domain.clone().map(|d| ("domainMetadata", d)));
     for (kind, body) in actions {
         let mut action = Map::new();
         action.insert(kind.to_owned(), body);
@@ -125,10 +130,15 @@ pub(crate) async fn commit_metadata(
         partition_columns: partition_columns(snapshot, &table)?,
         read_set: ReadSet::default(),
         removes: Vec::new(),
-        changes_metadata: true,
+        changes_metadata: change.metadata.is_some(),
         changes_protocol: change.protocol.is_some(),
-        domains: Vec::new(),
+        domains: change
+            .domain
+            .iter()
+            .filter_map(|d| d["domain"].as_str().map(str::to_owned))
+            .collect(),
         blind_append: true,
+        snapshot_isolation: false,
         limits: *engine.limits(),
         sink_app_id: None,
     }));
@@ -175,7 +185,11 @@ pub(crate) async fn commit_metadata(
                             num_attempts: attempts.to_string(),
                             start_version: (read_version + 1).to_string(),
                             fail_version: last.to_string(),
-                            num_actions: (2 + usize::from(change.protocol.is_some())).to_string(),
+                            num_actions: (1
+                                + usize::from(change.protocol.is_some())
+                                + usize::from(change.metadata.is_some())
+                                + usize::from(change.domain.is_some()))
+                            .to_string(),
                             time_spent: started.elapsed().as_millis().to_string(),
                         }
                         .into());

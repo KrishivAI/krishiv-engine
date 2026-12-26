@@ -1,4 +1,16 @@
 {
+  "DELTA_ALTER_TABLE_CLUSTER_BY_NOT_ALLOWED" : {
+    "message" : [
+      "ALTER TABLE CLUSTER BY is supported only for Delta table with clustering."
+    ],
+    "sqlState" : "42000"
+  },
+  "DELTA_ALTER_TABLE_CLUSTER_BY_ON_PARTITIONED_TABLE_NOT_ALLOWED" : {
+    "message" : [
+      "ALTER TABLE CLUSTER BY cannot be applied to a partitioned table."
+    ],
+    "sqlState" : "42000"
+  },
   "DELTA_CANNOT_MODIFY_APPEND_ONLY" : {
     "message" : [
       "This table is configured to only allow appends. If you would like to permit updates or deletes, use 'ALTER TABLE <table_name> SET TBLPROPERTIES (<config>=false)'."
@@ -36,6 +48,42 @@
       "Start version <start> for change data feed exceeds the latest table version <latest>."
     ],
     "sqlState" : "22003"
+  },
+  "DELTA_CLUSTERING_COLUMNS_DATATYPE_NOT_SUPPORTED" : {
+    "message" : [
+      "CLUSTER BY is not supported because the following column(s): <columnsWithDataTypes> don't support data skipping."
+    ],
+    "sqlState" : "0A000"
+  },
+  "DELTA_CLUSTERING_COLUMN_MISSING_STATS" : {
+    "message" : [
+      "Clustering requires clustering columns to have stats. Couldn't find clustering column(s) '<columns>' in stats schema:\n<schema>"
+    ],
+    "sqlState" : "22000"
+  },
+  "DELTA_CLUSTERING_WITH_PARTITION_PREDICATE" : {
+    "message" : [
+      "OPTIMIZE command for Delta table with clustering doesn't support partition predicates. Please remove the predicates: <predicates>."
+    ],
+    "sqlState" : "0A000"
+  },
+  "DELTA_CLUSTERING_WITH_ZORDER_BY" : {
+    "message" : [
+      "OPTIMIZE command for Delta table with clustering cannot specify ZORDER BY. Please remove ZORDER BY (<zOrderBy>)."
+    ],
+    "sqlState" : "42613"
+  },
+  "DELTA_CLUSTER_BY_INVALID_NUM_COLUMNS" : {
+    "message" : [
+      "CLUSTER BY supports up to <numColumnsLimit> clustering columns, but the table has <actualNumColumns> clustering columns. Please remove the extra clustering columns."
+    ],
+    "sqlState" : "54000"
+  },
+  "DELTA_COLUMN_NOT_FOUND_IN_SCHEMA" : {
+    "message" : [
+      "Couldn't find column <columnName> in:\n<tableSchema>"
+    ],
+    "sqlState" : "42703"
   },
   "DELTA_CONCURRENT_APPEND" : {
     "message" : [
@@ -122,6 +170,19 @@
     ],
     "sqlState" : "42KD7"
   },
+  "DELTA_CREATE_TABLE_WITH_DIFFERENT_CLUSTERING" : {
+    "message" : [
+      "The specified clustering columns do not match the existing clustering columns at <path>.",
+      "",
+      "== Specified ==",
+      "<specifiedColumns>",
+      "",
+      "== Existing ==",
+      "<existingColumns>",
+      ""
+    ],
+    "sqlState" : "42KD7"
+  },
   "DELTA_CREATE_TABLE_WITH_DIFFERENT_PARTITIONING" : {
     "message" : [
       "The specified partitioning does not match the existing partitioning at <path>.",
@@ -140,6 +201,74 @@
       "Cannot create table ('<tableId>'). The associated location ('<tableLocation>') is not empty and also not a Delta table."
     ],
     "sqlState" : "42601"
+  },
+  "DELTA_DUPLICATE_COLUMNS_FOUND" : {
+    "message" : [
+      "Found duplicate column(s): <duplicateCols>."
+    ],
+    "subClass" : {
+      "ADDING_COLUMNS" : {
+        "message" : [
+          "The duplicate was found while adding columns."
+        ]
+      },
+      "CLUSTER_BY" : {
+        "message" : [
+          "The duplicate was found in CLUSTER BY."
+        ]
+      },
+      "CONVERT_TO_DELTA" : {
+        "message" : [
+          "The duplicate was found during conversion to Delta."
+        ]
+      },
+      "DATA" : {
+        "message" : [
+          "The duplicate was found in the data being saved."
+        ]
+      },
+      "EXISTING_SCHEMA" : {
+        "message" : [
+          "The duplicate was found in the existing table schema."
+        ]
+      },
+      "METADATA_UPDATE" : {
+        "message" : [
+          "The duplicate was found in the metadata update."
+        ]
+      },
+      "PARTITION_COLUMNS" : {
+        "message" : [
+          "The duplicate was found in the partition columns."
+        ]
+      },
+      "PARTITION_SCHEMA" : {
+        "message" : [
+          "The duplicate was found in the partition schema."
+        ]
+      },
+      "READ_SCHEMA" : {
+        "message" : [
+          "The duplicate was found in the schema of the data being read."
+        ]
+      },
+      "REPLACING_COLUMNS" : {
+        "message" : [
+          "The duplicate was found while replacing columns."
+        ]
+      },
+      "SPECIFIED_COLUMNS" : {
+        "message" : [
+          "The duplicate was found in the specified columns."
+        ]
+      },
+      "TABLE_SCHEMA" : {
+        "message" : [
+          "The duplicate was found in the table schema."
+        ]
+      }
+    },
+    "sqlState" : "42711"
   },
   "DELTA_DUPLICATE_COLUMNS_ON_INSERT" : {
     "message" : [
@@ -269,6 +398,12 @@
     ],
     "sqlState" : "KD002"
   },
+  "DELTA_MISSING_DELTA_TABLE" : {
+    "message" : [
+      "<tableName> is not a Delta table."
+    ],
+    "sqlState" : "42P01"
+  },
   "DELTA_MULTIPLE_CDC_BOUNDARY" : {
     "message" : [
       "Multiple <startingOrEnding> arguments provided for CDC read. Please provide one of either <startingOrEnding>Timestamp or <startingOrEnding>Version."
@@ -293,6 +428,12 @@
     ],
     "sqlState" : "0AKDC"
   },
+  "DELTA_NON_PARTITION_COLUMN_REFERENCE" : {
+    "message" : [
+      "Predicate references non-partition column '<columnName>'. Only the partition columns may be referenced: [<columnList>]"
+    ],
+    "sqlState" : "42P10"
+  },
   "DELTA_NOT_A_DELTA_TABLE" : {
     "message" : [
       "<tableName> is not a Delta table. Please drop this table first if you would like to recreate it with Delta Lake."
@@ -312,11 +453,23 @@
     ],
     "sqlState" : "42601"
   },
+  "DELTA_ONLY_OPERATION" : {
+    "message" : [
+      "<operation> is only supported for Delta tables."
+    ],
+    "sqlState" : "0AKDD"
+  },
   "DELTA_OPERATION_NOT_ALLOWED" : {
     "message" : [
       "Operation not allowed: `<operation>` is not supported for Delta tables"
     ],
     "sqlState" : "0AKDC"
+  },
+  "DELTA_OPTIMIZE_FULL_NOT_SUPPORTED" : {
+    "message" : [
+      "OPTIMIZE FULL is only supported for clustered tables with non-empty clustering columns."
+    ],
+    "sqlState" : "42601"
   },
   "DELTA_PATH_EXISTS" : {
     "message" : [
@@ -367,6 +520,19 @@
       "The provided timestamp (<expr>) cannot be converted to a valid timestamp."
     ],
     "sqlState" : "42816"
+  },
+  "DELTA_UNKNOWN_CONFIGURATION" : {
+    "message" : [
+      "Unknown configuration was specified: <config>",
+      "To disable this check, set <disableCheckConfig>=true in the Spark session configuration."
+    ],
+    "sqlState" : "F0000"
+  },
+  "DELTA_UNSUPPORTED_DROP_CLUSTERING_COLUMN" : {
+    "message" : [
+      "Dropping clustering columns (<columnList>) is not allowed."
+    ],
+    "sqlState" : "0AKDC"
   },
   "DELTA_UNSUPPORTED_DROP_COLUMN" : {
     "message" : [
@@ -432,6 +598,25 @@
       "Cannot time travel Delta table to version <userVersion>. Available versions: [<earliest>, <latest>]."
     ],
     "sqlState" : "22003"
+  },
+  "DELTA_ZORDERING_COLUMN_DOES_NOT_EXIST" : {
+    "message" : [
+      "Z-Ordering column <columnName> does not exist in data schema."
+    ],
+    "sqlState" : "42703"
+  },
+  "DELTA_ZORDERING_ON_COLUMN_WITHOUT_STATS" : {
+    "message" : [
+      "Z-Ordering on <cols> will be ineffective, because we currently do not collect stats for these columns. You can disable this check by setting",
+      " SET <zorderColStatKey> = false"
+    ],
+    "sqlState" : "KD00D"
+  },
+  "DELTA_ZORDERING_ON_PARTITION_COLUMN" : {
+    "message" : [
+      "<colName> is a partition column. Z-Ordering can only be performed on data columns"
+    ],
+    "sqlState" : "42P10"
   },
   "WRONG_COLUMN_DEFAULTS_FOR_DELTA_ALTER_TABLE_ADD_COLUMN_NOT_SUPPORTED" : {
     "message" : [

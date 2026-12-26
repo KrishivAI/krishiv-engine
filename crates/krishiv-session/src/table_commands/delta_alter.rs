@@ -62,6 +62,7 @@ fn column_type(
 pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
     match action {
         AlterTableAction::AddColumns(..)
+        | AlterTableAction::ClusterBy(_)
         | AlterTableAction::SetComment(_)
         | AlterTableAction::SetTblProperties(_)
         | AlterTableAction::UnsetTblProperties { .. } => true,
@@ -119,6 +120,25 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
         let refused = |what: &str| delta_write_refused(name.quoted(), what);
+        if let AlterTableAction::ClusterBy(columns) = &a.action {
+            let columns = columns.iter().map(path_of).collect::<Result<Vec<_>, _>>()?;
+            let source = crate::catalog::table_source(table);
+            let label = Some(format!("{}.{}", table.namespace, table.name));
+            let user = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
+            env.catalog
+                .delta
+                .open(&source, label)
+                .await?
+                .cluster_by(
+                    &name.quoted(),
+                    &columns,
+                    env.analysis.conf.case_sensitive,
+                    user,
+                )
+                .await?;
+            self.refresh_files();
+            return self.empty_frame().await;
+        }
         let ask = match &a.action {
             AlterTableAction::SetComment(comment) => {
                 // `COMMENT ON TABLE .. IS NULL` writes an empty description.

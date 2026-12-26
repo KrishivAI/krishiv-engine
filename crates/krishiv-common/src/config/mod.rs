@@ -358,6 +358,16 @@ const DURATION_UNITS_US: &[(&str, u64)] = &[
     ("d", 86_400_000_000),
 ];
 
+/// Parses a byte count as Spark's `byteFromString` does for a [`ValueType::Size`] conf that has no
+/// registry entry: digits and an optional unit (`1g`, `512mb`), bytes without one.
+#[must_use]
+pub fn parse_byte_size(raw: &str) -> Option<u64> {
+    match ValueType::Size.parse(raw.trim()) {
+        Ok(ConfigValue::Size(n)) => Some(n),
+        _ => None,
+    }
+}
+
 /// Parses `<digits><unit>?` (unit ASCII case-insensitive), checking overflow.
 fn parse_with_unit(s: &str, units: &[(&str, u64)], default_unit: &str) -> Option<u64> {
     let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());

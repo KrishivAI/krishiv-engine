@@ -104,6 +104,9 @@ pub struct CurrentTxn {
     pub domains: Vec<String>,
     /// Whether it is a blind append (only adds, no read of the table).
     pub blind_append: bool,
+    /// Whether it commits at `SnapshotIsolation` (it changes no data: `OPTIMIZE`, `REORG`): a
+    /// winner's added files never conflict with it.
+    pub snapshot_isolation: bool,
     /// A streaming sink's `txn` app id: its winners are checked by the sink's rule (module
     /// docs) instead of the append and delete-read steps.
     pub sink_app_id: Option<String>,
@@ -283,7 +286,7 @@ impl Checker {
 
     fn check_appends(&self, winner: &WinningCommit) -> Result<(), KrishivError> {
         let txn = &self.txn;
-        if txn.blind_append || winner.adds.is_empty() {
+        if txn.blind_append || txn.snapshot_isolation || winner.adds.is_empty() {
             return Ok(());
         }
         let conflicting = if txn.read_set.whole_table || txn.partition_columns.is_empty() {

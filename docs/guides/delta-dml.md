@@ -1,5 +1,5 @@
 ---
-description: "UPDATE, DELETE and MERGE INTO on Delta tables: how to run them, what they cost, and what is refused."
+description: "UPDATE, DELETE, MERGE INTO, OPTIMIZE and liquid clustering on Delta tables: how to run them, what they cost, and what is refused."
 ---
 
 # Changing rows in a Delta table
@@ -71,6 +71,72 @@ correctly, but a change rewrites the whole file.
 
 Writers commit with optimistic concurrency and retry after losing a race; `krishiv.write.commitRetryTimeout` bounds
 all the attempts of one commit.
+
+## Compact small files
+
+`OPTIMIZE` rewrites the small files of a table into larger ones, partition by partition. The rows stay the same.
+
+<!-- no-run: needs the table above -->
+```sql
+OPTIMIZE trips;                              -- the whole table
+OPTIMIZE trips WHERE region = 'east';        -- some partitions
+OPTIMIZE trips ZORDER BY (rider, day);       -- and keep near values in the same files
+OPTIMIZE delta.`/data/trips`;                -- a table addressed by path
+REORG TABLE trips APPLY (PURGE);             -- drop deleted rows and dropped columns from the files
+```
+
+Each statement returns the table's `path` and a `metrics` struct (`numFilesAdded`, `numFilesRemoved`, the sizes, and more).
+A table with nothing to compact gets no commit, so a second `OPTIMIZE` changes nothing. The old files stay on storage
+for time travel and for queries that are reading them.
+
+The `WHERE` condition may name partition columns only; any other column is `DELTA_NON_PARTITION_COLUMN_REFERENCE`.
+
+An append that commits while `OPTIMIZE` runs does not disturb it. If another statement removes or changes a file being
+compacted, `OPTIMIZE` fails with `DELTA_CONCURRENT_DELETE_READ` and that batch changes nothing: run it again.
+
+| Session setting | Default | Meaning |
+|---|---|---|
+| `spark.databricks.delta.optimize.minFileSize` | 1 GiB, in bytes | files smaller than this are compacted |
+| `spark.databricks.delta.optimize.maxFileSize` | 1 GiB, in bytes | the input size gathered into one new file |
+| `spark.databricks.delta.optimize.maxDeletedRowsRatio` | `0.05` | a larger file is rewritten too when more than this share of its rows is deleted |
+| `spark.databricks.delta.optimize.batchSize` | not set | commit after about this much input (such as `10g`), so that a failure keeps the batches already committed |
+
+`ZORDER BY` places rows with near values of the named columns in the same files, so that a query filtering on any of
+them can skip more files. It rewrites every file of the chosen partitions each time it runs, even when nothing changed.
+A partition column cannot be named (`DELTA_ZORDERING_ON_PARTITION_COLUMN`), nor can a column without file statistics
+(`DELTA_ZORDERING_ON_COLUMN_WITHOUT_STATS`) while `spark.databricks.delta.optimize.zorder.checkStatsCollection.enabled`
+is on, the default. It helps only when the data fills several files: one file per `maxFileSize` of input.
+
+Tables with row tracking are refused.
+
+## Liquid clustering
+
+A clustered table names up to four columns to keep near values together. Unlike `ZORDER BY`, the columns belong to the
+table, and `OPTIMIZE` clusters only the files that need it.
+
+<!-- no-run: writes a table outside the example's folder -->
+```sql
+CREATE TABLE rides (rider BIGINT, day DATE, fare DOUBLE) USING delta CLUSTER BY (rider, day);
+OPTIMIZE rides;                              -- cluster the new files
+ALTER TABLE rides CLUSTER BY (day);          -- other columns, for files clustered from now on
+OPTIMIZE rides FULL;                         -- rewrite the older files with them too
+ALTER TABLE rides CLUSTER BY NONE;           -- stop clustering
+```
+
+`INSERT` does not cluster: the rows are clustered by the next `OPTIMIZE`. `CREATE TABLE ... AS SELECT` and
+`CREATE OR REPLACE TABLE` take `CLUSTER BY` too; a replace without it gives a table that is not clustered.
+
+- A table is partitioned or clustered, not both.
+- Each column needs file statistics (`DELTA_CLUSTERING_COLUMN_MISSING_STATS`) and a type that has them
+  (`DELTA_CLUSTERING_COLUMNS_DATATYPE_NOT_SUPPORTED`). A field of a struct can be named, such as `address.city`.
+- `CREATE TABLE` matches the column names case-sensitively, as Delta Lake does.
+- `ZORDER BY` and `WHERE` are refused on a clustered table (`DELTA_CLUSTERING_WITH_ZORDER_BY`,
+  `DELTA_CLUSTERING_WITH_PARTITION_PREDICATE`), and `FULL` on a table that is not
+  (`DELTA_OPTIMIZE_FULL_NOT_SUPPORTED`).
+
+Two more settings, in bytes, start with `spark.databricks.delta.optimize.clustering.mergeStrategy.minCubeSize`:
+`.threshold` (100 GiB; a group of files clustered together is left alone once it is this large) and `.targetCubeSize`
+(150 GiB; the input gathered into one group).
 
 ## What is refused
 

@@ -266,7 +266,6 @@ fn delta_write_refusals() {
     for no in [
         "rowTracking",
         "icebergCompatV2",
-        "clustering",
         "materializePartitionColumns",
         "variantShredding-preview",
         "checkConstraints",
@@ -288,14 +287,14 @@ fn delta_write_refusals() {
     // Every refused feature, in the protocol's order.
     let e = check_write(
         "db.t",
-        &writer(7, &["rowTracking", "appendOnly", "clustering"]),
+        &writer(7, &["rowTracking", "appendOnly", "icebergCompatV2"]),
     )
     .unwrap_err();
     let m = e.to_string();
     assert!(
         m.contains(&format!(
             "table \"db.t\" requires writer table feature(s) that are unsupported by Delta Lake \
-             \"{}\": rowTracking, clustering.",
+             \"{}\": rowTracking, icebergCompatV2.",
             crate::error::delta_version()
         )),
         "{m}"

@@ -1247,8 +1247,9 @@ fn describe(snapshot: &SnapshotRef, description: &str) -> metadata::MetadataComm
         table: "delta.`t`".to_owned(),
         operation: "SET TBLPROPERTIES".to_owned(),
         parameters,
-        metadata: body,
+        metadata: Some(body),
         protocol: None,
+        domain: None,
         user_metadata: Some("um".to_owned()),
     }
 }
@@ -1385,3 +1386,5 @@ fn a_metadata_commit_the_reader_would_refuse_is_never_written() {
 }
 
 mod sink;
+
+mod rearrange;

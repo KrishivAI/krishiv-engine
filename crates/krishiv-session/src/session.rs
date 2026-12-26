@@ -653,6 +653,8 @@ impl Session {
                     )
                 }),
             Statement::Truncate(t) => self.exec_truncate(&t, query).await,
+            Statement::Optimize(o) => Box::pin(self.exec_optimize(&o, query)).await,
+            Statement::Reorg(r) => Box::pin(self.exec_reorg(&r, query)).await,
             Statement::Script(c) => {
                 let off =
                     crate::conf::get(&self.state.conf.snapshot(), "spark.sql.scripting.enabled")

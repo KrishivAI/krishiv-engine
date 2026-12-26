@@ -196,9 +196,10 @@ impl Session {
         if t.bucket.is_some() {
             return Err(delta_write_refused(quoted, "CREATE TABLE ... CLUSTERED BY"));
         }
+        let cluster_by = super::create::cluster_columns(t);
         if !located {
             return self
-                .create_new_delta_table(table, specified, name, partition_names, mode)
+                .create_new_delta_table(table, specified, name, partition_names, &cluster_by, mode)
                 .await;
         }
         // The location is read before it is registered.
@@ -221,7 +222,7 @@ impl Session {
             .await?;
         if !shape.existing {
             return self
-                .create_new_delta_table(table, specified, name, partition_names, mode)
+                .create_new_delta_table(table, specified, name, partition_names, &cluster_by, mode)
                 .await;
         }
         if !specified.is_empty() {
@@ -260,6 +261,29 @@ impl Session {
                 }
                 .into(),
             );
+        }
+        // With a schema the clustering must match too, also when it is not given (delta-spark's
+        // `verifyTableMetadata`): a table whose clustering was set to `NONE` differs from one
+        // that never had any.
+        if !specified.is_empty() {
+            let given: Option<Vec<String>> =
+                (!cluster_by.is_empty()).then(|| cluster_by.iter().map(|c| c.join(".")).collect());
+            if given != shape.clustering_columns {
+                let list = |names: Option<Vec<String>>| names.unwrap_or_default().join(", ");
+                return Err(
+                    krishiv_common::error::DeltaCreateTableWithDifferentClustering {
+                        path: shape.path.clone(),
+                        specified_columns: list(given),
+                        existing_columns: list(shape.clustering_columns),
+                    }
+                    .into(),
+                );
+            }
+        } else if !cluster_by.is_empty() {
+            return Err(delta_write_refused(
+                quoted,
+                "CREATE TABLE ... CLUSTER BY without columns over an existing Delta table",
+            ));
         }
         // delta-spark compares given properties with the log's configuration; until a probe
         // pins its rule (and class), they are refused rather than stored unchecked (ADR 0008).
@@ -326,6 +350,7 @@ impl Session {
         specified: &[StoreColumn],
         name: &TableName,
         partition_names: &[String],
+        cluster_by: &[Vec<String>],
         mode: CreateMode,
     ) -> Result<(), KrishivError> {
         // A table whose name already exists is the store's error, before anything is written.
@@ -369,7 +394,7 @@ impl Session {
         let source =
             super::delta_source(&self.qualify_path(&table.location.display().to_string())?);
         let env = self.query_env();
-        let new = env
+        let mut new = env
             .catalog
             .delta
             .new_table(
@@ -381,6 +406,9 @@ impl Session {
             )?
             // delta-spark writes the comment as the log's `description`.
             .with_description(table.comment.clone());
+        if !cluster_by.is_empty() {
+            new = new.with_clustering(cluster_by)?;
+        }
         super::delta_writes::create_local_root(&source).await?;
         let user_metadata = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
         new.create_empty(&crate::session::job_uuid(), user_metadata.as_deref())
@@ -476,7 +504,7 @@ impl Session {
         let env = self.query_env();
         let label = Some(format!("{}.{}", name.namespace, name.name));
         let old = env.catalog.delta.open(&source, label.clone()).await?;
-        let new = env
+        let mut new = env
             .catalog
             .delta
             .new_table(
@@ -486,8 +514,12 @@ impl Session {
                 table.properties.clone(),
                 label,
             )?
-            .with_description(table.comment.clone())
-            .replacing((*old).clone(), replaced.or_create, table.managed);
+            .with_description(table.comment.clone());
+        let cluster_by = super::create::cluster_columns(t);
+        if !cluster_by.is_empty() {
+            new = new.with_clustering(&cluster_by)?;
+        }
+        let new = new.replacing((*old).clone(), replaced.or_create, table.managed);
         let user_metadata = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
         new.create_empty(&crate::session::job_uuid(), user_metadata.as_deref())
             .await?;
@@ -569,9 +601,10 @@ impl Session {
         if t.as_query.is_some() {
             return refused("CREATE TABLE ... AS SELECT by path");
         }
-        if t.bucket.is_some() || t.skew.is_some() || !t.cluster_by.is_empty() {
+        if t.bucket.is_some() || t.skew.is_some() {
             return refused("CREATE TABLE ... CLUSTERED BY");
         }
+        super::create::refuse_partitioned_clustering(t)?;
         if !t.options.is_empty() {
             return refused("CREATE TABLE ... OPTIONS by path");
         }
@@ -636,13 +669,17 @@ impl Session {
         // The declared order, partition columns where they were written (delta-spark keeps it).
         let fields: Vec<_> = declared.iter().map(log_field).collect();
         let schema = std::sync::Arc::new(arrow_schema::Schema::new(fields));
-        let new = env.catalog.delta.new_table(
+        let mut new = env.catalog.delta.new_table(
             &source,
             &schema,
             partition_names,
             options_of(&t.tblproperties, original),
             None,
         )?;
+        let cluster_by = super::create::cluster_columns(t);
+        if !cluster_by.is_empty() {
+            new = new.with_clustering(&cluster_by)?;
+        }
         if let Some(dir) = &checked {
             self.create_checked_dir(
                 &dir.path,

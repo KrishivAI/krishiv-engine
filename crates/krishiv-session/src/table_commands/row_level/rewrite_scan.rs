@@ -71,9 +71,9 @@ impl TableProvider for GroupTarget {
 }
 
 /// `inner`, whose sources run at most `tasks` drivers.
-struct CappedScan {
-    inner: Arc<dyn ScanPushdown>,
-    tasks: usize,
+pub(in crate::table_commands) struct CappedScan {
+    pub(in crate::table_commands) inner: Arc<dyn ScanPushdown>,
+    pub(in crate::table_commands) tasks: usize,
 }
 
 impl ScanPushdown for CappedScan {

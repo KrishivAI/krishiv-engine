@@ -1865,10 +1865,16 @@ fn from_source(source: &krishiv_sql::ast::FromClause, c: &InsertClause) -> Inser
     }
 }
 
-/// The `PARTITIONED BY` column names and `CLUSTERED BY` of a new table.
+/// The `PARTITIONED BY` column names, `CLUSTERED BY` and `CLUSTER BY` of a new table.
 struct LayoutRequest<'a> {
     partition_by: &'a [String],
     bucket: Option<&'a krishiv_sql::ast::BucketSpec>,
+    /// The `CLUSTER BY` columns (name parts), Delta tables only.
+    #[cfg_attr(
+        not(feature = "delta"),
+        expect(dead_code, reason = "read by the Delta write path only")
+    )]
+    cluster_by: &'a [Vec<String>],
 }
 
 /// What [`Session::exec_write_v2`] writes: the table name as written and
@@ -1959,12 +1965,16 @@ pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
 mod metric_view;
+#[cfg(not(feature = "delta"))]
+mod optimize_off;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
 #[cfg(feature = "delta")]
 mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
+#[cfg(feature = "delta")]
+mod delta_optimize;
 #[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]
