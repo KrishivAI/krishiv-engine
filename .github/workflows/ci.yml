@@ -721,8 +721,8 @@ jobs:
             cargo nextest run -p krishiv-session --test it -E 'test(/^delta_disabled::/)' --locked
             cargo nextest run -p krishiv-session --features telemetry-otlp --test otlp_collector --locked
             # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
-            # and the JWT verifier against keys generated per run.
-            cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/)' --locked
+            # the JWT verifier against keys generated per run, and the MCP tokens (`auth::mcp*`).
+            cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/) | test(/auth::mcp/)' --locked
           fi
           # The admin listener's authentication (P3-T002) is feature-gated, so default-feature runs skip it.
           if in_scope krishiv-server; then
@@ -731,6 +731,8 @@ jobs:
           if in_scope krishiv-cli; then
             cargo nextest run -p krishiv-cli --features server,ui --test server --test doctor --locked
             cargo nextest run -p krishiv-cli --features server,ui --bin krishiv -E 'test(/^doctor::/)' --locked
+            # `krishiv auth mcp-token` and `mcp-revoke` (`mcp-http`, off by default).
+            cargo nextest run -p krishiv-cli --features mcp-http --bin krishiv --test mcp_auth -E 'binary(mcp_auth) | test(/^mcp_auth::/)' --locked
             # A build without the default feature `platform` has no login, whoami or logout command.
             cargo nextest run -p krishiv-cli --no-default-features --test platform --locked
           fi
