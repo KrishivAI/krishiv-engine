@@ -15,6 +15,7 @@ use futures::stream::BoxStream;
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use krishiv_arrow_bridge::record_batch_59_to_60;
 use krishiv_exec::Result;
+use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_stream::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
@@ -504,6 +505,7 @@ impl Inner {
             batches,
             pending: None,
             described: None,
+            memory: None,
             from: unit.from,
             source: self,
         })
@@ -529,6 +531,7 @@ pub struct LanceStreamSource {
     id: SourceId,
     split: SplitId,
     inner: Arc<Inner>,
+    memory: Option<Arc<ConsumerHandle>>,
 }
 
 impl fmt::Debug for LanceStreamSource {
@@ -542,6 +545,14 @@ impl fmt::Debug for LanceStreamSource {
 }
 
 impl LanceStreamSource {
+    /// Charges the blobs a reader loads to `consumer`. Without it, a row whose blobs are larger
+    /// than one block is refused.
+    #[must_use]
+    pub fn with_memory(mut self, consumer: Arc<ConsumerHandle>) -> Self {
+        self.memory = Some(consumer);
+        self
+    }
+
     /// The source `id` of a query, over the table at `location`.
     ///
     /// # Errors
@@ -556,6 +567,7 @@ impl LanceStreamSource {
         Ok(Self {
             id,
             split: SplitId::new("0"),
+            memory: None,
             inner: Arc::new(Inner {
                 options,
                 opened: table.version_id(),
@@ -653,7 +665,8 @@ impl StreamSource for LanceStreamSource {
     fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>> {
         async move {
             let unit = Unit::decode(&unit)?;
-            let reader = Arc::clone(&self.inner).reader(unit).await?;
+            let mut reader = Arc::clone(&self.inner).reader(unit).await?;
+            reader.memory = self.memory.as_ref().map(ConsumerHandle::reservation);
             Ok(Box::new(reader) as Box<dyn SplitReader>)
         }
         .boxed()
@@ -693,6 +706,8 @@ struct LanceReader {
     /// Rows read but not yet returned.
     described: Option<arrow_array_59::RecordBatch>,
     from: Offset,
+    /// Holds the blobs of the last block returned.
+    memory: Option<Reservation>,
 }
 
 impl LanceReader {
@@ -716,8 +731,15 @@ impl LanceReader {
         let mut batch = described.clone();
         if self.schemas.blobs && batch.num_rows() > 0 {
             let view = &self.schemas.view;
-            let (rows, _) =
+            let (rows, bytes) =
                 rows_within(view, &batch, BLOB_BATCH_BYTES).map_err(|e| from_lance(&e, name))?;
+            if let Some(memory) = &mut self.memory {
+                memory.shrink(memory.size());
+                memory.try_grow(usize::try_from(bytes).unwrap_or(usize::MAX))?;
+            } else if bytes > BLOB_BATCH_BYTES {
+                let what = format!("streaming a row with {bytes} bytes of blobs without memory");
+                return Err(unsupported(name, what));
+            }
             batch = batch.slice(0, rows);
             batch = materialize_blob_v2_binary_batch(&self.table, view, batch)
                 .await

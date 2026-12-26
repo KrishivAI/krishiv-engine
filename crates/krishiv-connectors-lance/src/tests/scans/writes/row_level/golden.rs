@@ -64,6 +64,10 @@ fn updated(old: &Stored, new: Row) -> Sent {
 }
 
 /// `sql`, with `T` for the name of the table, as a change of the rows `all`.
+#[expect(
+    clippy::panic,
+    reason = "a golden case the test does not know fails it"
+)]
 fn statement(sql: &str, all: &[Stored]) -> Statement {
     let delete = |wanted: &dyn Fn(&Row) -> bool| {
         let rows = all.iter().filter(|old| wanted(&old.row)).map(deleted);
@@ -281,6 +285,10 @@ async fn check_rows(table: &LanceTable, step: &Value, stable: bool, merge: bool,
 }
 
 /// Runs the steps of one case.
+#[expect(
+    clippy::panic,
+    reason = "a golden case the test does not know fails it"
+)]
 async fn replay(name: &str, steps: &[Value]) {
     let (kind, ids) = name.split_once(", ").unwrap();
     let (stable, suffix) = match ids {

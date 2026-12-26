@@ -2,6 +2,7 @@
 //! Streams over a table: the source's versions, limits and refusals, and the sink's epochs.
 
 use krishiv_exec::testing::standalone_task_context;
+use krishiv_memory::{ConsumerHandle, MemoryConfig, TreePool};
 use krishiv_stream::sink::{PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink as _};
 use krishiv_stream::{ReadLimit, SplitEvent, StreamSource as _, StreamTaskContext};
 use krishiv_types::stream::{EpochId, QueryId, SinkId, SourceId, SourceOffset, SplitId, TaskId};
@@ -87,6 +88,45 @@ async fn replay(
         }
     }
     Ok(all)
+}
+
+#[tokio::test]
+async fn a_blob_over_the_block_bound_needs_a_memory_consumer() {
+    let dir = tempfile::tempdir().unwrap();
+    let marked = Field::new("data", DataType::LargeBinary, true)
+        .with_metadata([("lance-encoding:blob".to_owned(), "true".to_owned())].into());
+    let value = [7_u8; 200];
+    let blobs: a59::LargeBinaryArray = [Some(&value[..])].into_iter().collect();
+    let schema = Arc::new(Schema::new(vec![marked]));
+    let row = RecordBatch::try_new(schema, vec![Arc::new(blobs)]).unwrap();
+    write_as(dir.path(), row, LanceFileVersion::V2_1).await;
+
+    let options = from(LanceStreamStart::Snapshot);
+    let stream = source(dir.path(), options).await;
+    let error = stream_blobs(&stream).await.unwrap_err();
+    assert!(error.to_string().contains("200 bytes of blobs"), "{error}");
+
+    let pool = TreePool::new(&MemoryConfig::default());
+    let consumer = ConsumerHandle::register(pool, "lance-stream", None);
+    let stream = source(dir.path(), options).await.with_memory(consumer);
+    assert_eq!(stream_blobs(&stream).await.unwrap(), 1);
+}
+
+/// Reads every row of the first range, returning how many there were.
+async fn stream_blobs(source: &LanceStreamSource) -> krishiv_exec::Result<usize> {
+    let from = start(source).await;
+    let split = SplitId::new("0");
+    let starts = [(split.clone(), from.clone())].into();
+    let ends = source.latest_offset(&starts, &ReadLimit::All).await?;
+    let to = ends[&split].clone();
+    let mut rows = 0;
+    for unit in source.read_units(split, from, Some(to)).await? {
+        let mut reader = source.reader(unit).await?;
+        while let SplitEvent::Data(batch) = reader.next().await? {
+            rows += batch.data().num_rows();
+        }
+    }
+    Ok(rows)
 }
 
 #[tokio::test]
