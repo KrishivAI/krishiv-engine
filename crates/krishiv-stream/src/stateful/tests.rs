@@ -33,6 +33,8 @@ use super::{
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
 
+mod golden;
+
 const LATE_FREE: i64 = i64::MIN;
 
 fn int(name: &str) -> Field {
