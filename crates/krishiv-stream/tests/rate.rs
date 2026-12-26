@@ -100,7 +100,7 @@ fn refusals_are_sparks() -> TestResult {
             .iter()
             .find(|c| c["id"] == id)
             .ok_or("no such golden case")?;
-        let message = case["expected"]["error"]["message"]
+        let message = case["observed"]["error"]["message"]
             .as_str()
             .ok_or("no message")?;
         let error = RateSource::try_new(SourceId(0), &options(&[pairs]))
