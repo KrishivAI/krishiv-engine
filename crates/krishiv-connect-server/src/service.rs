@@ -351,7 +351,8 @@ impl SparkConnectService for ConnectService {
         let request = request.into_inner();
         // Held until the response is built; before the session is touched, so that a waiting
         // request neither creates a session nor keeps one from being released.
-        let _slot = self.analyses.admit(principal_id(&caller)).await;
+        let tenant = caller.principal.tenant.as_deref();
+        let _slot = self.analyses.admit(tenant, principal_id(&caller)).await;
         let entry = self
             .session_for_work(
                 &caller,
@@ -768,7 +769,8 @@ mod tests {
         let caller = service
             .caller(&analysis(), Rpc::AnalyzePlan)
             .expect("caller");
-        let held = service.analyses.admit(principal_id(&caller)).await;
+        let tenant = caller.principal.tenant.as_deref();
+        let held = service.analyses.admit(tenant, principal_id(&caller)).await;
         let mut waiting = Box::pin(service.analyze_plan(analysis()));
         assert!(
             tokio::time::timeout(Duration::from_millis(100), &mut waiting)

@@ -10,11 +10,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+/// Tenant and principal.
+type PrincipalKey = (Option<String>, String);
+
 #[derive(Debug)]
 pub(crate) struct AnalysisGate {
     limit: usize,
-    /// One semaphore per principal that has a request running or waiting.
-    principals: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// One semaphore per tenant and principal that has a request running or waiting.
+    principals: Mutex<HashMap<PrincipalKey, Arc<Semaphore>>>,
 }
 
 impl AnalysisGate {
@@ -26,7 +29,12 @@ impl AnalysisGate {
     }
 
     /// Waits for one of `principal`'s slots. Dropping the future or the permit gives it up.
-    pub(crate) async fn admit(&self, principal: String) -> Option<OwnedSemaphorePermit> {
+    /// One name in two tenants is two principals.
+    pub(crate) async fn admit(
+        &self,
+        tenant: Option<&str>,
+        principal: String,
+    ) -> Option<OwnedSemaphorePermit> {
         let slots = {
             let mut principals = self
                 .principals
@@ -36,7 +44,7 @@ impl AnalysisGate {
             principals.retain(|_, s| Arc::strong_count(s) > 1);
             Arc::clone(
                 principals
-                    .entry(principal)
+                    .entry((tenant.map(str::to_owned), principal))
                     .or_insert_with(|| Arc::new(Semaphore::new(self.limit))),
             )
         };
@@ -63,19 +71,36 @@ mod tests {
     #[test]
     fn a_principal_waits_over_its_cap_and_others_do_not() {
         let gate = AnalysisGate::new(2);
-        let first = ready(gate.admit("a".into())).expect("free");
-        let _second = ready(gate.admit("a".into())).expect("free");
-        assert!(ready(gate.admit("a".into())).is_none(), "over the cap");
-        assert!(ready(gate.admit("b".into())).is_some(), "another principal");
+        let first = ready(gate.admit(None, "a".into())).expect("free");
+        let _second = ready(gate.admit(None, "a".into())).expect("free");
+        assert!(
+            ready(gate.admit(None, "a".into())).is_none(),
+            "over the cap"
+        );
+        assert!(
+            ready(gate.admit(None, "b".into())).is_some(),
+            "another principal"
+        );
         drop(first);
-        assert!(ready(gate.admit("a".into())).is_some(), "a slot came back");
+        assert!(
+            ready(gate.admit(None, "a".into())).is_some(),
+            "a slot came back"
+        );
+    }
+
+    #[test]
+    fn one_name_in_two_tenants_has_two_caps() {
+        let gate = AnalysisGate::new(1);
+        let _held = ready(gate.admit(Some("x"), "a".into())).expect("free");
+        assert!(ready(gate.admit(Some("y"), "a".into())).is_some());
+        assert!(ready(gate.admit(None, "a".into())).is_some());
     }
 
     #[test]
     fn idle_principals_are_forgotten() {
         let gate = AnalysisGate::new(1);
         for i in 0..100 {
-            drop(ready(gate.admit(format!("p{i}"))).expect("free"));
+            drop(ready(gate.admit(None, format!("p{i}"))).expect("free"));
         }
         assert_eq!(gate.principals.lock().expect("lock").len(), 1);
     }
