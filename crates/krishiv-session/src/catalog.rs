@@ -58,6 +58,7 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+mod source_reads;
 pub(crate) use session_catalog::key_of;
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
@@ -74,6 +75,7 @@ pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
 pub(crate) use self::session_catalog::TempRename;
+pub(crate) use self::source_reads::{file_metadata, table_source};
 
 /// The session catalog's name, as Spark names it.
 pub(crate) const CATALOG: &str = "spark_catalog";
@@ -1226,37 +1228,6 @@ impl QueryCatalog {
                 .collect(),
         })
     }
-}
-
-/// The `_metadata` column of a table read through the file source
-/// `provider` (Spark: file sources; row positions only from Parquet).
-pub(crate) fn file_metadata(provider: &str) -> FileMetadata {
-    match provider.to_ascii_lowercase().as_str() {
-        "parquet" => FileMetadata::WithRowIndex,
-        "orc" | "csv" | "json" | "text" | "avro" | "xml" | "binaryfile" => FileMetadata::Basic,
-        _ => FileMetadata::None,
-    }
-}
-
-/// The read of a table's files.
-pub(crate) fn table_source(table: &crate::store::CatalogTable) -> ReadSource {
-    ReadSource::files(
-        table.provider.clone(),
-        vec![krishiv_common::secret::OptionValue::from_user(
-            "path",
-            table.location.display().to_string(),
-        )],
-        table
-            .options
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    krishiv_common::secret::OptionValue::from_user(k, v),
-                )
-            })
-            .collect(),
-    )
 }
 
 pub(super) fn unsupported(feature: &str) -> KrishivError {
