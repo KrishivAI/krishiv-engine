@@ -32,6 +32,7 @@ use super::oidc::unix_now;
 use super::program::ProgramClass;
 use super::revocations::{Revocations, Revoke, RevokeError};
 use super::secret_ref::invalid;
+use super::server::timeless;
 use super::{AuthConfig, MtlsConfig, Role, ServerAuth};
 
 /// What one principal may use through the endpoint (`krishiv.mcp.limits.*`).
@@ -354,7 +355,12 @@ impl McpAuth {
                 });
             }
         };
-        if self.revocations.is_revoked(&caller) {
+        // The certificate is a credential of its own, without an issue time: a token issued after its principal's
+        // revocation does not bring it back.
+        let revoked_certificate = principal
+            .as_deref()
+            .is_some_and(|name| self.revocations.refuses(timeless(name), unix_now()));
+        if revoked_certificate || self.revocations.is_revoked(&caller) {
             audit_refusal(
                 Some(&caller.principal),
                 Some(&caller.token_id),

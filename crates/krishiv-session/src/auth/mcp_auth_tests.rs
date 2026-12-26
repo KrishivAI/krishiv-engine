@@ -517,3 +517,35 @@ async fn the_logs_name_the_reason_and_never_the_token() {
         assert!(!logged.contains(token.as_str()), "{logged}");
     }
 }
+
+#[tokio::test]
+async fn a_newer_token_does_not_bring_a_revoked_certificate_back() {
+    let setup = Setup::new();
+    let ca = format!(
+        "file:{}/tests/fixtures/tls/ca.pem",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let auth = setup
+        .try_auth(
+            &[],
+            &[
+                ("krishiv.auth.clientCertificates", "optional"),
+                ("krishiv.auth.clientCa", &ca),
+                ("krishiv.auth.mtls.principalFrom", "san-uri"),
+                ("krishiv.auth.oidc.clockSkew", "0s"),
+            ],
+        )
+        .unwrap();
+    auth.revoke("root", Revoke::Principal(ETL)).unwrap();
+    // A token issued after the revocation's second is accepted again; the certificate is not.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let minted = auth.mint("root", ETL, Role::Operator, None).unwrap();
+    let bearer = format!("Bearer {}", minted.token);
+    let headers: &[&[u8]] = &[bearer.as_bytes()];
+    assert!(auth.authenticate(peer(), headers, None).await.is_ok());
+    assert!(
+        auth.authenticate(peer(), headers, Some(CLIENT))
+            .await
+            .is_err()
+    );
+}

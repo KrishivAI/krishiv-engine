@@ -1031,7 +1031,7 @@ fn revocation_list_of(config: &AuthConfig) -> Revocations {
 }
 
 /// A credential of `principal` that carries no issue time and no id.
-fn timeless(principal: &str) -> Presented<'_> {
+pub(super) fn timeless(principal: &str) -> Presented<'_> {
     Presented {
         principal,
         token_id: None,

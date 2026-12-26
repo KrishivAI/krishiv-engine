@@ -983,10 +983,12 @@ impl Session {
                 let queued_ns = permit
                     .slot::<crate::resource_groups::GroupSlot>()
                     .map_or(0, crate::resource_groups::GroupSlot::queued_ns);
-                self.state.runtime.metrics.observe_queue_wait(
-                    permit.class().unwrap_or(request.class),
-                    waited.as_secs_f64(),
-                );
+                if crate::session::env::metrics_enabled(&env.config) {
+                    self.state.runtime.metrics.observe_queue_wait(
+                        permit.class().unwrap_or(request.class),
+                        waited.as_secs_f64(),
+                    );
+                }
                 self.state
                     .queries
                     .mark_started(log_id, permit.group(), queued_ns);
