@@ -356,13 +356,19 @@ pub(super) fn number(e: &Expr) -> Option<Number> {
 }
 
 /// The value of an integer constant: a literal, or `+`, `-` and `*` over such constants.
+/// A step that overflows its SQL integer type is not a constant.
 pub(super) fn integer(e: &Expr) -> Option<i64> {
+    sized_integer(e).map(|(value, _)| value)
+}
+
+/// [`integer`] with the bit width of the SQL type of `e`.
+fn sized_integer(e: &Expr) -> Option<(i64, u32)> {
     if let ExprNode::Function(f) = &e.node
         && let [a, b] = f.args.as_slice()
     {
         let name = f.unqualified()?;
-        let (a, b) = (integer(a)?, integer(b)?);
-        return if name == Builtin::Add.name() {
+        let ((a, left), (b, right)) = (sized_integer(a)?, sized_integer(b)?);
+        let value = if name == Builtin::Add.name() {
             a.checked_add(b)
         } else if name == Builtin::Subtract.name() {
             a.checked_sub(b)
@@ -370,12 +376,38 @@ pub(super) fn integer(e: &Expr) -> Option<i64> {
             a.checked_mul(b)
         } else {
             None
-        };
+        }?;
+        let width = left.max(right);
+        return fits(value, width).then_some((value, width));
     }
     match number(e)? {
-        Number::Integer(v) => Some(v),
+        Number::Integer(v) => {
+            let width = width(e);
+            fits(v, width).then_some((v, width))
+        }
         Number::Float(_) | Number::Double(_) => None,
     }
+}
+
+/// The bit width of the type of an integer literal, or of a negated or cast one.
+fn width(e: &Expr) -> u32 {
+    match &e.node {
+        ExprNode::Literal(Literal::Byte(_)) => i8::BITS,
+        ExprNode::Literal(Literal::Short(_)) => i16::BITS,
+        ExprNode::Literal(Literal::Integer(_))
+        | ExprNode::Cast {
+            to: DataType::Integer,
+            ..
+        } => i32::BITS,
+        ExprNode::Function(f) => f.args.first().map_or(i64::BITS, |a| width(a)),
+        _ => i64::BITS,
+    }
+}
+
+/// Whether `value` is in the range of a signed integer of `width` bits.
+fn fits(value: i64, width: u32) -> bool {
+    let unused = i64::BITS - width;
+    (value << unused) >> unused == value
 }
 
 /// `e` in an error message.
