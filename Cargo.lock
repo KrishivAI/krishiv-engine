@@ -3264,6 +3264,7 @@ dependencies = [
  "mimalloc",
  "rcgen",
  "reedline",
+ "reqwest 0.13.5",
  "rustls",
  "serde_json",
  "tempfile",
@@ -3623,6 +3624,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
+ "http",
  "krishiv-common",
  "krishiv-functions",
  "krishiv-plan",
@@ -3806,14 +3808,17 @@ dependencies = [
  "krishiv-common",
  "krishiv-connect-server",
  "krishiv-exec",
+ "krishiv-mcp",
  "krishiv-plan",
  "krishiv-server",
  "krishiv-session",
+ "krishiv-sql",
  "krishiv-ui-assets",
  "prost",
  "prost-reflect",
  "prost-types",
  "reqwest 0.13.5",
+ "rmcp",
  "serde_json",
  "sha2",
  "tempfile",
@@ -3823,6 +3828,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
 ]
 
@@ -5571,6 +5577,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -5605,19 +5613,30 @@ version = "3.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d24a7e92f4bcaa36b97fa93c4fa7ca8f3e669eced949345b3462dba333c7f909"
 dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
  "chrono",
  "futures",
+ "http",
+ "http-body",
+ "http-body-util",
  "indexmap 2.14.2",
  "libc",
  "pastey",
  "pin-project-lite",
+ "rand 0.10.3",
+ "reqwest 0.13.5",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "sha2",
+ "sse-stream",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-stream",
  "tokio-util",
+ "tower-service",
  "tracing",
  "uuid",
 ]
@@ -6349,6 +6368,19 @@ name = "spin"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
+
+[[package]]
+name = "sse-stream"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
+]
 
 [[package]]
 name = "stable_deref_trait"
