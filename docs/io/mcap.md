@@ -67,7 +67,6 @@ definition must be the same, and a file that defines one id two ways fails with 
 `channels` and `schemas` tables list their rows in order of id, whatever order the file defines them in; the
 `attachments` and `metadata` tables list theirs in the order the file holds them.
 
-
 ## Writing
 
 A write takes message rows, the columns of the `messages` table, and copies each `payload` into the file unchanged:
