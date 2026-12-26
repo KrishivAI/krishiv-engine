@@ -778,6 +778,8 @@ class PySparkBoxPlotBase:
             stats_scols.append(lfence.alias(f"lfence_{i}"))
             stats_scols.append(ufence.alias(f"ufence_{i}"))
 
+        source = sdf
+
         # compute all stats with a scalar subquery
         stats_col = "__pyspark_plotting_box_plot_stats__"
         sdf = sdf.select("*", sdf.select(F.struct(*stats_scols)).scalar().alias(stats_col))
@@ -799,19 +801,6 @@ class PySparkBoxPlotBase:
             upper_whisker = F.max(F.when(~outlier, value).otherwise(F.lit(None)))
             lower_whisker = F.min(F.when(~outlier, value).otherwise(F.lit(None)))
 
-            # If it shows fliers, take the top 1k with the highest absolute values
-            # Here we normalize the values by subtracting the median.
-            if showfliers:
-                pair = F.when(
-                    outlier,
-                    F.struct(F.abs(value - med), value.alias("val")),
-                ).otherwise(F.lit(None))
-                # Spark's internal `collect_top_k(pair, 1001, false)`: the largest, in descending order.
-                topk = F.slice(F.sort_array(F.collect_list(pair), False), 1, 1001)
-                fliers = F.when(F.size(topk) > 0, topk["val"]).otherwise(F.lit(None))
-            else:
-                fliers = F.lit(None)
-
             result_scols.append(
                 F.struct(
                     F.first(mean).alias("mean"),
@@ -820,8 +809,31 @@ class PySparkBoxPlotBase:
                     F.first(q3).alias("q3"),
                     upper_whisker.alias("upper_whisker"),
                     lower_whisker.alias("lower_whisker"),
-                    fliers.alias("fliers"),
+                    F.first(lfence).alias("lfence"),
+                    F.first(ufence).alias("ufence"),
                 ).alias(f"_box_plot_results_{i}")
             )
 
-        return sdf.select(*result_scols).first()
+        row = sdf.select(*result_scols).first()
+
+        # If it shows fliers, take the top 1k furthest from the median. Spark does this inside the
+        # aggregation with `collect_top_k`; a query per column with a limit is as bounded.
+        from krishiv.sql import Row
+
+        results = {}
+        for i, colname in enumerate(formatted_colnames):
+            stats = row[f"_box_plot_results_{i}"].asDict()
+            lfence, ufence = stats.pop("lfence"), stats.pop("ufence")
+            fliers = None
+            if showfliers and lfence is not None:
+                value = F.col(colname)
+                top = (
+                    source.where(~value.between(F.lit(lfence), F.lit(ufence)))
+                    .select(value.alias("val"), F.abs(value - F.lit(stats["med"])).alias("dev"))
+                    .orderBy(F.desc("dev"), F.desc("val"))
+                    .limit(1001)
+                )
+                fliers = [r["val"] for r in top.collect()] or None
+            results[f"_box_plot_results_{i}"] = Row(**stats, fliers=fliers)
+
+        return Row(**results)

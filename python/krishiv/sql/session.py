@@ -1191,7 +1191,7 @@ class Catalog:
         if properties:
             props = (
                 " WITH DBPROPERTIES ("
-                + ", ".join(f"{_sql_str(k)} = {_sql_str(v)}" for k, v in properties.items())
+                + ", ".join(f"{self._literal(k)} = {self._literal(v)}" for k, v in properties.items())
                 + ")"
             )
         self._session.sql(f"CREATE NAMESPACE{' IF NOT EXISTS' if ifNotExists else ''} {dbName}{props}")
@@ -1208,6 +1208,14 @@ class Catalog:
             TablePartition(partition=str(r[0])) for r in self._session.sql(f"SHOW PARTITIONS {tableName}").collect()
         ]
 
+    def _literal(self, text: str) -> str:
+        """``text`` as a SQL literal under the session's string-escaping mode."""
+        escaped = self._session.conf.get("spark.sql.parser.escapedStringLiterals", "false") or ""
+        if escaped.strip().lower() == "true" and ("\\" in text or "'" in text):
+            what = "A catalog value holding a quote or backslash under spark.sql.parser.escapedStringLiterals"
+            raise PySparkValueError(errorClass="UNSUPPORTED_OPERATION", messageParameters={"operation": what})
+        return _sql_str(text)
+
     def listViews(self, dbName: str | None = None, pattern: str | None = None) -> list[Table]:
         """The views of ``dbName`` (default: the current database), filtered by the ``LIKE`` ``pattern``."""
         if dbName is not None:
@@ -1217,9 +1225,10 @@ class Catalog:
         if pattern is not None and dbName is None:
             dbName = self.currentDatabase()
         clause = f" IN {dbName}" if dbName is not None else ""
-        like = f" LIKE {_sql_str(pattern)}" if pattern is not None else ""
+        like = f" LIKE {self._literal(pattern)}" if pattern is not None else ""
         names = {str(r["viewName"]) for r in self._session.sql(f"SHOW VIEWS{clause}{like}").collect()}
-        return [t for t in self.listTables(dbName) if t.name in names]
+        # A table may share its name with a temporary view, so the type is checked as well.
+        return [t for t in self.listTables(dbName) if t.name in names and t.tableType in ("VIEW", "METRIC_VIEW", "TEMPORARY")]
 
     def getTableProperties(self, tableName: str) -> dict[str, str]:
         """The properties of the table or view (``SHOW TBLPROPERTIES``)."""

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from krishiv.errors import AnalysisException
+from krishiv.errors import AnalysisException, PySparkValueError
 from krishiv.sql import SparkSession
 from krishiv.sql.catalog import TablePartition
 
@@ -61,3 +61,20 @@ def test_truncate_analyze_partitions(spark: SparkSession) -> None:
     spark.catalog.analyzeTable("t_i4b", noScan=True)
     spark.catalog.truncateTable("t_i4b")
     assert spark.table("t_i4b").count() == 0
+
+
+def test_list_views_skips_a_table_named_like_a_temp_view(spark: SparkSession) -> None:
+    spark.sql("CREATE TABLE same_i4b (id INT) USING parquet")
+    spark.range(1).createOrReplaceTempView("same_i4b")
+    assert [v.tableType for v in spark.catalog.listViews(pattern="same_i4b")] == ["TEMPORARY"]
+    spark.catalog.dropTempView("same_i4b")
+    spark.catalog.dropTable("same_i4b")
+
+
+def test_catalog_literals_refuse_quotes_when_strings_are_escaped(spark: SparkSession) -> None:
+    spark.conf.set("spark.sql.parser.escapedStringLiterals", "true")
+    try:
+        with pytest.raises(PySparkValueError):
+            spark.catalog.listViews(pattern="a'b")
+    finally:
+        spark.conf.unset("spark.sql.parser.escapedStringLiterals")
