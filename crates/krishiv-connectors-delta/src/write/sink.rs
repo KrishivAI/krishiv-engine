@@ -284,6 +284,8 @@ impl NewDeltaTable {
         new.engine
             .clone()
             .delta_blocking(move |e| -> Result<(), KrishivError> {
+                #[cfg(test)]
+                super::test_hooks::parked(&write_id);
                 match plan_create(
                     e,
                     &new,
