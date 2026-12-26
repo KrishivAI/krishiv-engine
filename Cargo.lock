@@ -2622,9 +2622,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.12.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -3369,6 +3369,7 @@ dependencies = [
  "mimalloc",
  "rcgen",
  "reedline",
+ "reqwest 0.13.5",
  "rustls",
  "serde_json",
  "tempfile",
@@ -3442,9 +3443,11 @@ dependencies = [
  "krishiv-memory",
  "krishiv-plan",
  "krishiv-session",
+ "krishiv-store",
  "krishiv-types",
  "krishiv-udf-pool",
  "krishiv-udf-sandbox",
+ "object_store",
  "prost",
  "prost-types",
  "rustix",
@@ -3728,6 +3731,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
+ "http",
  "krishiv-common",
  "krishiv-functions",
  "krishiv-plan",
@@ -3911,14 +3915,17 @@ dependencies = [
  "krishiv-common",
  "krishiv-connect-server",
  "krishiv-exec",
+ "krishiv-mcp",
  "krishiv-plan",
  "krishiv-server",
  "krishiv-session",
+ "krishiv-sql",
  "krishiv-ui-assets",
  "prost",
  "prost-reflect",
  "prost-types",
  "reqwest 0.13.5",
+ "rmcp",
  "serde_json",
  "sha2",
  "tempfile",
@@ -3928,6 +3935,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
 ]
 
@@ -5731,6 +5739,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -5765,19 +5775,30 @@ version = "3.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d24a7e92f4bcaa36b97fa93c4fa7ca8f3e669eced949345b3462dba333c7f909"
 dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
  "chrono",
  "futures",
+ "http",
+ "http-body",
+ "http-body-util",
  "indexmap 2.14.2",
  "libc",
  "pastey",
  "pin-project-lite",
+ "rand 0.10.3",
+ "reqwest 0.13.5",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "sha2",
+ "sse-stream",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-stream",
  "tokio-util",
+ "tower-service",
  "tracing",
  "uuid",
 ]
@@ -6536,6 +6557,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sse-stream"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7008,9 +7042,9 @@ checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
 name = "tonic"
-version = "0.14.8"
+version = "0.14.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd1fa9b1a51188f3266a823208078315811269d06d272c3a61be0b9a194194ff"
+checksum = "1dfb7aff91a5e87d127cd57d64b28c318ecce73f8c494cdfa3dede165eaa5064"
 dependencies = [
  "async-trait",
  "axum",
