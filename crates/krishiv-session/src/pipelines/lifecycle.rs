@@ -365,7 +365,7 @@ fn status_of(catalog: &PipelineCatalog, id: &str) -> Option<PipelineStatus> {
         members: current.members.len(),
         updated_at: current.deployed_at,
         last_run: runs.last().map(RunRecord::from),
-        last_epoch: runs.iter().rev().find_map(|run| run.epoch),
+        last_epoch: catalog.last_epoch(id),
         stale_members: current
             .members
             .iter()

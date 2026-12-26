@@ -317,13 +317,9 @@ async fn one_run_at_a_time_coalesces() {
     let waiting: Vec<_> = (0..3)
         .map(|_| spawn(&f.session, everything(&key), &recorder))
         .collect();
-    let queued = || async {
-        let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
-        runs.iter()
-            .filter(|r| r.status == RunStatus::Queued)
-            .count()
-    };
-    while queued().await == 0 {
+    // Every caller waits for the one queued run.
+    let locks = &f.session.state.runtime.pipeline_runs;
+    while !locks.waiters().values().any(|callers| *callers == 3) {
         tokio::task::yield_now().await;
     }
     assert_eq!(recorder.jobs.lock().unwrap().len(), 1, "the lock is held");
@@ -335,20 +331,12 @@ async fn one_run_at_a_time_coalesces() {
         assert_eq!(run.status, RunStatus::Succeeded);
         ids.push(run.run_id);
     }
+    ids.dedup();
+    assert_eq!(ids.len(), 1, "the waiting triggers share one run");
     assert!(!ids.contains(&ran.run_id));
     let recorded = f.session.pipelines().runs(&key, 10).await.unwrap();
-    ids.sort();
-    ids.dedup();
-    assert_eq!(
-        recorded.len(),
-        1 + ids.len(),
-        "joined triggers have one record"
-    );
-    assert_eq!(
-        recorder.take().len(),
-        recorded.len(),
-        "and do the work once"
-    );
+    assert_eq!(recorded.len(), 2, "joined triggers have one record");
+    assert_eq!(recorder.take().len(), 2, "and do the work once");
 }
 
 #[tokio::test]
@@ -438,7 +426,7 @@ async fn a_pipeline_of_another_user_looks_like_a_missing_one() {
     let class = "KRISHIV_PIPELINE_NOT_FOUND";
     let seen = fails_with(start(&other, everything(&key), &recorder).await, class);
     let none = fails_with(start(&other, everything(&missing), &recorder).await, class);
-    assert_eq!(seen.replace("`p`", "`missing`"), none);
+    assert_eq!(seen.replace("pipeline p ", "pipeline missing "), none);
     let pipelines = other.pipelines();
     fails_with(pipelines.status(&key).await, class);
     fails_with(pipelines.runs(&key, 5).await, class);

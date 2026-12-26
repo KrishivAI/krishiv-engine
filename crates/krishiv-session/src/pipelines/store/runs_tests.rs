@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use super::super::super::record::Fp128;
 use super::super::super::record::tests::{ann, name, sample, view};
 use super::super::super::run_record::tests::finished;
 use super::super::{DeployWrite, Retention};
@@ -97,14 +98,19 @@ fn status(catalog: &PipelineCatalog, id: &str) -> RunStatus {
 
 /// Queues and starts run `id`.
 fn running(catalog: &mut PipelineCatalog, id: &str) -> RunRecord {
-    catalog.queue_run(request(id, &[]), 100).unwrap();
+    catalog.queue_run(request(id, &[]), 100, |_| false).unwrap();
     catalog.start_run("p", id, 5).unwrap().unwrap()
 }
 
 #[test]
 fn a_run_takes_the_version_and_owner_of_its_start() {
     let mut catalog = deployed();
-    assert_eq!(catalog.queue_run(request("r1", &[]), 100).unwrap(), "r1");
+    assert_eq!(
+        catalog
+            .queue_run(request("r1", &[]), 100, |_| false)
+            .unwrap(),
+        "r1"
+    );
     let queued = catalog.run("p", "r1").unwrap();
     assert_eq!(
         (queued.status, queued.version, &queued.run_as),
@@ -125,11 +131,15 @@ fn a_second_trigger_joins_the_waiting_run_and_not_the_running_one() {
     let mut catalog = deployed();
     running(&mut catalog, "r1");
     assert_eq!(
-        catalog.queue_run(request("r2", &["c.s.a"]), 100).unwrap(),
+        catalog
+            .queue_run(request("r2", &["c.s.a"]), 100, |_| false)
+            .unwrap(),
         "r2"
     );
     assert_eq!(
-        catalog.queue_run(request("r3", &["c.s.b"]), 100).unwrap(),
+        catalog
+            .queue_run(request("r3", &["c.s.b"]), 100, |_| false)
+            .unwrap(),
         "r2"
     );
     assert!(catalog.run("p", "r3").is_none());
@@ -202,7 +212,7 @@ fn history_drops_the_oldest_ended_runs_and_never_an_open_one() {
         running(&mut catalog, id);
         catalog.finish_run("p", id, end(RunStatus::Succeeded));
     }
-    catalog.queue_run(request("r4", &[]), 2).unwrap();
+    catalog.queue_run(request("r4", &[]), 2, |_| false).unwrap();
     let kept: Vec<_> = catalog.runs["p"].iter().map(|run| &run.run_id).collect();
     assert_eq!(kept, ["open", "r4"]);
 }
@@ -217,7 +227,7 @@ fn only_the_open_runs_of_a_gone_instance_are_abandoned() {
         instance: "i-2".to_owned(),
         ..request("live", &[])
     };
-    catalog.queue_run(elsewhere, 100).unwrap();
+    catalog.queue_run(elsewhere, 100, |_| false).unwrap();
     catalog.start_run("p", "live", 5).unwrap().unwrap();
 
     assert_eq!(catalog.abandon_runs("i-1", |_| abandoned(), 8), 1);
@@ -234,25 +244,33 @@ fn only_the_open_runs_of_a_gone_instance_are_abandoned() {
 fn a_pause_refuses_new_runs_and_lets_the_running_one_finish() {
     let mut catalog = deployed();
     let run = running(&mut catalog, "r1");
-    catalog.queue_run(request("r2", &[]), 100).unwrap();
+    catalog
+        .queue_run(request("r2", &[]), 100, |_| false)
+        .unwrap();
     change(&mut catalog, &ann(), StateChange::Pause).unwrap();
     let paused = LifecycleRefused::NotActive(PipelineState::Paused);
     assert!(catalog.run_may_continue(&run));
     assert_eq!(
-        catalog.queue_run(request("r3", &[]), 100),
+        catalog.queue_run(request("r3", &[]), 100, |_| false),
         Err(paused.clone())
     );
     assert_eq!(catalog.start_run("p", "r2", 6), Err(paused));
     assert_eq!(status(&catalog, "r2"), RunStatus::Cancelled);
     change(&mut catalog, &ann(), StateChange::Resume).unwrap();
-    assert!(catalog.queue_run(request("r4", &[]), 100).is_ok());
+    assert!(
+        catalog
+            .queue_run(request("r4", &[]), 100, |_| false)
+            .is_ok()
+    );
 }
 
 #[test]
 fn a_stop_cancels_the_waiting_run_and_ends_the_running_one() {
     let mut catalog = deployed();
     let run = running(&mut catalog, "r1");
-    catalog.queue_run(request("r2", &[]), 100).unwrap();
+    catalog
+        .queue_run(request("r2", &[]), 100, |_| false)
+        .unwrap();
     change(&mut catalog, &ann(), StateChange::Stop).unwrap();
     assert!(!catalog.run_may_continue(&run));
     assert_eq!(status(&catalog, "r1"), RunStatus::Running);
@@ -272,7 +290,7 @@ fn after_a_transfer_only_the_new_owner_resumes() {
     row.awaiting_owner = Some(bob());
     assert!(!catalog.run_may_continue(&run));
     assert_eq!(
-        catalog.queue_run(request("r2", &[]), 100),
+        catalog.queue_run(request("r2", &[]), 100, |_| false),
         Err(LifecycleRefused::AwaitingOwner)
     );
     assert_eq!(
@@ -293,7 +311,9 @@ fn after_a_transfer_only_the_new_owner_resumes() {
     assert_eq!(catalog.row("p").unwrap().awaiting_owner, Some(bob()));
     change(&mut catalog, &bob(), StateChange::Resume).unwrap();
     assert_eq!(catalog.row("p").unwrap().awaiting_owner, None);
-    catalog.queue_run(request("r2", &[]), 100).unwrap();
+    catalog
+        .queue_run(request("r2", &[]), 100, |_| false)
+        .unwrap();
     assert_eq!(catalog.run("p", "r2").unwrap().run_as, bob());
 }
 
@@ -311,9 +331,14 @@ fn a_deploy_keeps_the_version_a_run_reads() {
 #[test]
 fn a_member_keeps_the_version_of_its_last_refresh() {
     let mut catalog = deployed();
+    let def = DefFp {
+        version: 1,
+        plan_fp: Fp128([0; 16]),
+        key_fp: Fp128([0; 16]),
+    };
     assert!(catalog.refreshed_versions("p").is_empty());
-    catalog.mark_refreshed("p", &name("c.s.a"), 1);
-    catalog.mark_refreshed("p", &name("c.s.a"), 2);
+    catalog.mark_refreshed("p", &name("c.s.a"), 1, def);
+    catalog.mark_refreshed("p", &name("c.s.a"), 2, def);
     assert_eq!(
         catalog.refreshed_versions("p"),
         BTreeMap::from([(name("c.s.a"), 2)])
@@ -324,7 +349,7 @@ fn a_member_keeps_the_version_of_its_last_refresh() {
 fn an_unknown_pipeline_is_not_found() {
     let mut catalog = PipelineCatalog::default();
     assert_eq!(
-        catalog.queue_run(request("r1", &[]), 100),
+        catalog.queue_run(request("r1", &[]), 100, |_| false),
         Err(LifecycleRefused::NotFound)
     );
     assert_eq!(

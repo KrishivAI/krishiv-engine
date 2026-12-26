@@ -10,7 +10,7 @@ use krishiv_types::StructType;
 use super::diff::Diff;
 use super::record::{
     ArtifactRef, ClientCode, DefFp, Fp128, Member, MemberOptions, OperatorState, OwnerIdentity,
-    PipelineDeployment, StoredFlow, StoredFormat, StoredLocation,
+    PipelineDeployment, StoredFlow, StoredFormat, StoredKind, StoredLocation,
 };
 use super::{
     DatasetName, Decision, DeployPlan, DeployRequest, MemberClass, MemberPlan, MemberSpec,
@@ -131,6 +131,10 @@ fn member(spec: &MemberSpec, found: &Analysed) -> Member {
             comment: spec.comment.clone(),
         },
         format: found.format,
+        sink_format: match StoredKind::from(spec.kind) {
+            StoredKind::Sink => spec.format.as_deref().map(str::to_ascii_lowercase),
+            _ => None,
+        },
         artifacts: found.artifacts.clone(),
         // The diff sets both.
         decision: None,

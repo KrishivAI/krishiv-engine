@@ -189,6 +189,7 @@ impl Session {
             deadline: None,
             query_start: None,
             drain_exempt: false,
+            keep_stored_views: false,
             write_open: false,
             request_tags: Arc::from([]),
             inbound_trace: None,
@@ -521,7 +522,9 @@ impl Session {
             managed: state.managed.clone(),
         };
         let config = runtime.current_config();
-        inherit_denials(self, Self::on_store(runtime, store, config, parts))
+        let mut session = inherit_denials(self, Self::on_store(runtime, store, config, parts));
+        session.keep_stored_views = self.keep_stored_views;
+        session
     }
 
     /// A new session on the same runtime that starts as a copy of this one
@@ -1000,6 +1003,7 @@ impl Session {
             deadline: options.deadline.or(self.deadline),
             query_start: options.query_start_micros.or(self.query_start),
             drain_exempt: options.drain_exempt || self.drain_exempt,
+            keep_stored_views: self.keep_stored_views,
             write_open: self.write_open,
             request_tags: options.request_tags.into(),
             inbound_trace,
