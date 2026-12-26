@@ -5,6 +5,13 @@
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &STATE_MAX_INSTANCES_PER_WORKER,
+    &STATE_PUT_BUFFER_BYTES,
+    &STATE_BLOCK_CACHE_BYTES,
+];
+
 const fn startup(
     key: &'static str,
     value_type: ValueType,

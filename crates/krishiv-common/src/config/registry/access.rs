@@ -5,6 +5,21 @@
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &ACCESS_PROVIDER,
+    &ACCESS_EXTERNAL_ENDPOINT,
+    &ACCESS_EXTERNAL_TIMEOUT,
+    &ACCESS_EXTERNAL_TOKEN,
+    &ACCESS_EXTERNAL_SECURABLES,
+    &IO_EGRESS_PRIVATE_ADDRESSES,
+    &IO_EGRESS_ALLOWED_CIDRS,
+    &IO_EGRESS_PROXY,
+    &PLATFORM_ACCESS_CHECK_URL,
+    &PLATFORM_ACCESS_CHECK_TOKEN_FILE,
+    &PLATFORM_ACCESS_CHECK_CA_FILE,
+];
+
 /// `krishiv.access.provider`.
 pub static ACCESS_PROVIDER: ConfigEntry = ConfigEntry {
     key: "krishiv.access.provider",

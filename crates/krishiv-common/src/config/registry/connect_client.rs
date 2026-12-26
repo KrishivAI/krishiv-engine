@@ -6,6 +6,28 @@ use std::borrow::Cow;
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &SQL_TIMESTAMP_TYPE,
+    &LOCAL_RELATION_CACHE_THRESHOLD,
+    &LOCAL_RELATION_SIZE_LIMIT,
+    &LOCAL_RELATION_CHUNK_SIZE_ROWS,
+    &LOCAL_RELATION_CHUNK_SIZE_BYTES,
+    &LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
+    &PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY,
+    &PANDAS_INFER_DICT_AS_MAP,
+    &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
+    &PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
+    &PYSPARK_LEGACY_INFER_MAP_FROM_FIRST,
+    &ARROW_USE_LARGE_VAR_TYPES,
+    &ARROW_PYSPARK_SELF_DESTRUCT_ENABLED,
+    &PANDAS_STRUCT_HANDLING_MODE,
+    &REPL_EAGER_EVAL_ENABLED,
+    &REPL_EAGER_EVAL_MAX_NUM_ROWS,
+    &REPL_EAGER_EVAL_TRUNCATE,
+    &PYSPARK_PLOTTING_MAX_ROWS,
+];
+
 /// `spark.sql.timestampType`.
 pub static SQL_TIMESTAMP_TYPE: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.timestampType",

@@ -6,6 +6,15 @@ use std::borrow::Cow;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &SPILL_DIR,
+    &SPILL_MAX_BYTES,
+    &SPILL_COMPRESSION,
+    &SPILL_ZSTD_LEVEL,
+    &SPILL_DROP_BEHIND_BYTES,
+];
+
 /// Directory for spill files.
 pub static SPILL_DIR: ConfigEntry = ConfigEntry {
     key: "krishiv.spill.dir",

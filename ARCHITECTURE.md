@@ -81,7 +81,7 @@ Several crates are placeholders with a short `lib.rs` and no implementation yet:
 | Scalar function execution | `crates/krishiv-functions/src/scalar/` (`bind_scalar`, one module per family) over `krishiv-kernels` |
 | Type coercion | `crates/krishiv-plan/src/analyzer/coerce.rs`; cast kernels in `crates/krishiv-kernels/src/cast/` |
 | Data types and the Arrow mapping | `crates/krishiv-types/src/data_type.rs`, `arrow.rs`, `ddl.rs` |
-| Config keys | `crates/krishiv-common/src/config/registry.rs` (`REGISTRY` and the sorted `INDEX`); lookup and parsing in `config/mod.rs`; per-session values in `crates/krishiv-session/src/conf.rs` |
+| Config keys | one topic file per key family in `crates/krishiv-common/src/config/registry/`; `registry.rs` (`REGISTRY` and the sorted `INDEX`, computed from them); lookup and parsing in `config/mod.rs`; per-session values in `crates/krishiv-session/src/conf.rs` |
 | Error classes | `crates/krishiv-common/vendored/spark-error-conditions.json` (Spark 4.3.0), `spark-error-conditions-4.2.1.json` (vendored; the classes are their union, `ErrorClass::message_template_for(SparkRelease)` gives each release's text) and `krishiv-error-classes.json` (`KRISHIV_*`), compiled by `crates/krishiv-common/build.rs` into typed constructors |
 | Spark-version profiles | `SparkProfile` (3.5, 4.0, 4.1, 4.2) in `crates/krishiv-functions/src/signature.rs`; set with `SessionBuilder::profile`; kernel version in `crates/krishiv-kernels/src/version.rs` |
 | Plan codec and its feature flags | `crates/krishiv-plan-codec/src/features.rs` (registry, `feature_of`), `proto/krishiv/plan/v1/plan.proto`, `tools/plan-protogen/`; goldens in `crates/krishiv-plan-codec/tests/golden/` |

@@ -9,6 +9,65 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &CONNECT_PORT,
+    &CONNECT_ADDRESS,
+    &CONNECT_MAX_INBOUND_MESSAGE_SIZE,
+    &CONNECT_KEEPALIVE_ENABLED,
+    &CONNECT_KEEPALIVE_TIME,
+    &CONNECT_KEEPALIVE_TIMEOUT,
+    &CONNECT_SESSION_IDLE_TIMEOUT,
+    &CONNECT_SESSION_MAINTENANCE_INTERVAL,
+    &CONNECT_SESSION_TOMBSTONES,
+    &CONNECT_SPARK_PROFILE,
+    &CONNECT_MAX_SESSIONS,
+    &CONNECT_MAX_SESSIONS_PER_PRINCIPAL,
+    &CONNECT_MAX_OPERATIONS_PER_SESSION,
+    &CONNECT_EXECUTE_AHEAD_BYTES,
+    &CONNECT_EXECUTE_RETRY_BUFFER_SIZE,
+    &CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION,
+    &CONNECT_EXECUTE_SENDER_MAX_STREAM_SIZE,
+    &CONNECT_EXECUTE_DETACHED_TIMEOUT,
+    &CONNECT_EXECUTE_MAINTENANCE_INTERVAL,
+    &CONNECT_EXECUTE_ABANDONED_TOMBSTONES,
+    &CONNECT_MAX_RESPONSE_BYTES,
+    &CONNECT_ARTIFACTS_MAX_BYTES,
+    &CONNECT_ARTIFACTS_MAX_ARTIFACT_BYTES,
+    &CONNECT_ARTIFACTS_MAX_TOTAL_BYTES,
+    &CONNECT_MAX_CONNECTIONS,
+    &CONNECT_HANDSHAKE_TIMEOUT,
+    &CONNECT_HTTP2_MAX_CONCURRENT_STREAMS,
+    &CONNECT_HTTP2_MAX_HEADER_LIST_BYTES,
+    &CONNECT_HTTP2_MAX_PENDING_ACCEPT_RESETS,
+    &SERVER_SHUTDOWN_TIMEOUT,
+    &SERVER_SQL_SUBSTITUTE_ENVIRONMENT,
+    &SERVER_READINESS_INTERVAL,
+    &SERVER_READINESS_TIMEOUT,
+    &SERVER_READINESS_FAILURE_THRESHOLD,
+    &SERVER_READINESS_REQUIRED,
+    &SERVER_ALLOW_CORE_DUMPS,
+    &SERVER_METRICS_PUBLIC,
+    &SERVER_ALLOWED_HOSTS,
+    &SERVER_ROLE,
+    &WORKLOAD_RESOURCE_GROUPS_FILE,
+    &FLIGHT_SQL_ENABLED,
+    &FLIGHT_SQL_HANDLE_TTL,
+    &FLIGHT_SQL_MAX_HANDLES_PER_SESSION,
+    &FLIGHT_SQL_MAX_HANDLES_PER_PRINCIPAL,
+    &FLIGHT_SQL_MAX_BATCH_ROWS,
+    &FLIGHT_SQL_MAX_SCHEMA_TABLES,
+    &FLIGHT_SQL_METADATA_TIMEOUT,
+    &FLIGHT_SQL_PROVISIONAL_TTL,
+    &FLIGHT_SQL_FETCH_IDLE_TIMEOUT,
+    &FLIGHT_SQL_MAX_STATEMENT_BYTES,
+    &FLIGHT_SQL_MAX_COMMAND_RESULT_BYTES,
+    &FLIGHT_SQL_MAX_HANDLE_BYTES_PER_PRINCIPAL,
+    &CONNECT_PYTHON_FUNCTIONS_CATALOG,
+    &STATEMENT_ALLOWED_ORIGINS_FILE,
+    &CONNECT_MAX_PLAN_DEPTH,
+];
+
 const fn startup(
     key: &'static str,
     value_type: ValueType,
@@ -610,5 +669,21 @@ pub static STATEMENT_ALLOWED_ORIGINS_FILE: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.connect.maxPlanDepth`.
+pub static CONNECT_MAX_PLAN_DEPTH: ConfigEntry = ConfigEntry {
+    key: "krishiv.connect.maxPlanDepth",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(1024)),
+    doc: "Deepest message nesting a Spark Connect plan may have: a plan nested deeper is rejected \
+          while it is decoded, before anything recurses into it (Spark's default for \
+          `spark.connect.grpc.marshallerRecursionLimit` is also 1024). A relation or expression \
+          costs two levels, so the default allows about 500 chained operators. Values above 4096 are \
+          lowered to 4096, the most the decode stack is sized for.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.0",
     spark_alias: None,
 };

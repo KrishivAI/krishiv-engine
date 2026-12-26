@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.exec.agg.directKeys` entry (kept out of `registry.rs`, which is at its size cap).
+//! The `krishiv.exec.agg.directKeys` entry.
 
 use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[&EXEC_AGG_DIRECT_KEYS];
 
 /// Grouped aggregations address the groups of a batch with single-byte keys
 /// directly (study 32 D1).

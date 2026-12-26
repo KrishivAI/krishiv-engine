@@ -6,6 +6,13 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &RESULT_CACHE_ENABLED,
+    &RESULT_CACHE_TTL,
+    &RESULT_CACHE_MAX_BYTES,
+];
+
 /// Whether the process-wide result cache serves and stores query results.
 pub static RESULT_CACHE_ENABLED: ConfigEntry = ConfigEntry {
     key: "krishiv.resultCache.enabled",

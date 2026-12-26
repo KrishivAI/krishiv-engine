@@ -12,6 +12,22 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &STREAM_MIN_INPUT_BYTES,
+    &STREAM_RECEIVER_BYTES,
+    &STREAM_MAX_FRAME_BYTES,
+    &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    &STREAM_MAX_EPOCH_INTERVAL,
+    &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
+    &STREAM_MIN_EPOCHS_TO_RETAIN,
+    &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
+    &STREAM_RECOVERY_VERIFY_STATE,
+    &STREAM_RECOVERY_MAX_FAILED_STARTS,
+    &STREAM_RECOVERY_MAX_ANCESTORS,
+    &STREAM_RECOVERY_CLOSE_TIMEOUT,
+];
+
 /// The credit floor each input of a stream receiver keeps (S0 §1.3).
 pub static STREAM_MIN_INPUT_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.minInputBytes",

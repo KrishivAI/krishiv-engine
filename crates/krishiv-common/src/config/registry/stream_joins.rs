@@ -4,6 +4,10 @@
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] =
+    &[&EXPERIMENTAL_TEMPORAL_JOIN, &EXPERIMENTAL_LOOKUP_JOIN];
+
 /// `krishiv.experimental.streaming.temporalJoin.enabled`.
 pub static EXPERIMENTAL_TEMPORAL_JOIN: ConfigEntry = ConfigEntry {
     key: "krishiv.experimental.streaming.temporalJoin.enabled",

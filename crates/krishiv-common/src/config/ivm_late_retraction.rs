@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.ivm.lateRetraction` entry (kept out of `registry.rs`, which is at its size cap): what an
+//! The `krishiv.ivm.lateRetraction` entry: what an
 //! incremental refresh does with a retraction its state does not hold (design `0.4-M1-incrementalization.md` §3,
 //! r5 F13; ADR 0017 contract-split item 1, whose value names it uses).
 
 use std::borrow::Cow;
 
 use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[&IVM_LATE_RETRACTION];
 
 /// `krishiv.ivm.lateRetraction`.
 pub static IVM_LATE_RETRACTION: ConfigEntry = ConfigEntry {
