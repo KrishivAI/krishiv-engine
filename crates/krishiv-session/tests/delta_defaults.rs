@@ -263,10 +263,6 @@ fn krishiv_expectation(case: &str, sql: &str) -> Option<Krishiv> {
         _ if sql.contains("CHANGE COLUMN") && sql.contains("INT DEFAULT") => {
             Some(Krishiv::Fails("_LEGACY_ERROR_TEMP_0035"))
         }
-        // Renaming a column of a Delta table is D4's (DF-6); refused by name until then.
-        _ if sql.starts_with("ALTER TABLE") && sql.contains("RENAME COLUMN") => Some(
-            Krishiv::FailsAndStops("UNSUPPORTED_FEATURE.TABLE_OPERATION"),
-        ),
         "update_and_merge" if sql.starts_with("MERGE") && sql.contains("DEFAULT") => {
             Some(Krishiv::Fails("UNSUPPORTED_FEATURE.TABLE_OPERATION"))
         }

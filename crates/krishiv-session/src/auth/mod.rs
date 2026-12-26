@@ -23,6 +23,7 @@
 //!   strict, fuzzed parser (`jose.rs`), signatures checked on aws-lc-rs with the algorithm pinned
 //!   by construction (no `none`, no HMAC), keys from a cached JWK set fetched on a thread of its
 //!   own, the role from the groups claim through the role lists.
+//! - `McpAuth` (feature `oidc`): the sign-in of the MCP HTTP endpoint, which takes short-lived signed tokens only.
 //! - [`ServerAuth`]: the chain (throttle, client certificate, bearer token), its failure log record (target `krishiv::auth`, never the
 //!   credential) and its failure counters.
 
@@ -40,6 +41,14 @@ mod impersonation;
     )
 )]
 mod jose;
+#[cfg(feature = "oidc")]
+mod mcp;
+#[cfg(feature = "oidc")]
+mod mcp_auth;
+#[cfg(feature = "oidc")]
+mod mcp_issuer;
+#[cfg(feature = "oidc")]
+mod mcp_revoke;
 mod mtls;
 #[cfg(feature = "oidc")]
 mod oidc;
@@ -62,6 +71,18 @@ mod assertion_tests;
 mod impersonation_tests;
 #[cfg(test)]
 mod jose_tests;
+#[cfg(test)]
+#[cfg(feature = "oidc")]
+mod mcp_auth_tests;
+#[cfg(test)]
+#[cfg(feature = "oidc")]
+mod mcp_issuer_tests;
+#[cfg(test)]
+#[cfg(feature = "oidc")]
+mod mcp_revoke_tests;
+#[cfg(test)]
+#[cfg(feature = "oidc")]
+mod mcp_tests;
 #[cfg(test)]
 mod mtls_tests;
 #[cfg(test)]
@@ -86,6 +107,14 @@ pub use denials::{DeniedCount, DeniedCounts};
 pub use der::{CertNames, DerError};
 pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig, is_name};
 pub use jose::Alg;
+#[cfg(feature = "oidc")]
+pub use mcp::{McpCaller, McpIssuer};
+#[cfg(feature = "oidc")]
+pub use mcp_auth::{McpAuth, McpHttpConfig, McpIssuerConfig, McpLimits, McpUnauthorized};
+#[cfg(feature = "oidc")]
+pub use mcp_issuer::{MintError, MintedToken, create_key_file};
+#[cfg(feature = "oidc")]
+pub use mcp_revoke::{Revoke, RevokeError};
 pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};

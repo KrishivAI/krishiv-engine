@@ -321,7 +321,7 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
-            mode: SessionMode::ReadOnly,
+            mode: self.read_only_mode(),
             data_only: state.data_only,
             managed: None,
         };
@@ -367,6 +367,38 @@ impl Session {
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
         self.session_as(principal, policy, profile, SessionMode::ReadOnly, false)
+    }
+
+    /// [`Self::new_read_only_session_as_with_profile`] for a caller whose statements may run
+    /// built-in functions only (the MCP HTTP route): a statement that reaches a user function,
+    /// written by the caller or inside a view, a row filter or a mask, is refused with
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` before any of its code runs. `${...}` in a statement is
+    /// left as written, whatever `spark.sql.variable.substitute` and
+    /// `krishiv.server.sql.substituteEnvironment` say.
+    #[must_use]
+    pub fn new_built_ins_only_session_as_with_profile(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        self.session_as(
+            principal,
+            policy,
+            profile,
+            SessionMode::ReadOnlyBuiltins,
+            false,
+        )
+    }
+
+    /// The mode of a read-only session made from this one: a session that runs built-in functions
+    /// only never makes one that runs more.
+    fn read_only_mode(&self) -> SessionMode {
+        if self.state.mode == SessionMode::ReadOnlyBuiltins {
+            SessionMode::ReadOnlyBuiltins
+        } else {
+            SessionMode::ReadOnly
+        }
     }
 
     /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
@@ -524,7 +556,12 @@ impl Session {
         let (mode, policy, managed): (_, Arc<dyn krishiv_plan::analyzer::AccessPolicy>, _) =
             if asked.reads_only() || state.mode.reads_only() {
                 let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
-                (SessionMode::ReadOnly, policy, None)
+                let mode = if asked == SessionMode::ReadOnlyBuiltins {
+                    asked
+                } else {
+                    self.read_only_mode()
+                };
+                (mode, policy, None)
             } else if asked.restricted() || state.mode.restricted() {
                 let managed = Arc::new(crate::grants::ManagedDirs);
                 let policy = Arc::new(crate::ReadOnlyPolicy::for_no_paths_session(

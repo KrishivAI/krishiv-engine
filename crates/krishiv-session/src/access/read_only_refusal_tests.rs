@@ -290,3 +290,37 @@ fn sessions_derived_from_a_data_only_session_stay_data_only() {
     }
     assert!(!base.is_data_only());
 }
+
+#[test]
+fn a_session_derived_from_a_built_ins_only_one_stays_built_ins_only() {
+    use crate::session::SessionMode;
+    use krishiv_common::principal::{Principal, PrincipalKind};
+    let base = Session::new().unwrap();
+    let user = || Principal::new("grace", PrincipalKind::User);
+    let policy = || std::sync::Arc::clone(&base.state.policy);
+    let profile = base.spark_profile();
+    let s = base.new_built_ins_only_session_as_with_profile(user(), policy(), profile);
+    let data_only = s.new_data_only_session_with_profile(profile);
+    for (how, d, is_data_only) in [
+        ("as", s.new_session_as(user(), policy()), false),
+        (
+            "read-only as",
+            s.new_read_only_session_as_with_profile(user(), policy(), profile),
+            false,
+        ),
+        (
+            "no-paths as",
+            s.new_no_paths_session_as_with_profile(user(), policy(), profile),
+            false,
+        ),
+        (
+            "data-only as",
+            data_only.new_session_as(user(), policy()),
+            true,
+        ),
+        ("data-only", data_only, true),
+    ] {
+        assert_eq!(d.state.mode, SessionMode::ReadOnlyBuiltins, "{how}");
+        assert_eq!(d.is_data_only(), is_data_only, "{how}");
+    }
+}

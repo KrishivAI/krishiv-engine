@@ -177,17 +177,16 @@ pub(super) fn pretty_node(
             format!("{}.{}", k[0], name)
         }
         // As written (`update_fields(base, ...)`): the `shown` form of an
-        // update, before the analyzer rewrites it.
+        // update, before the analyzer rewrites it. Spark names neither field.
         ExprNode::UpdateFields { ops, .. } => {
             let mut values = k[1..].iter();
             let rendered: Vec<String> = ops
                 .iter()
                 .map(|op| match op {
-                    FieldOp::With { name, .. } => format!(
-                        "WithField({name}, {})",
-                        values.next().copied().unwrap_or("?")
-                    ),
-                    FieldOp::Drop { name } => format!("DropField({name})"),
+                    FieldOp::With { .. } => {
+                        format!("WithField({})", values.next().copied().unwrap_or("?"))
+                    }
+                    FieldOp::Drop { .. } => "dropfield()".to_owned(),
                 })
                 .collect();
             format!("update_fields({}, {})", k[0], rendered.join(", "))
@@ -407,7 +406,16 @@ pub(super) fn pretty_node(
             // 4.2.0 lines 621-631 show `stringLengthString(test)`); built-ins
             // print lower case.
             let text = if let FunctionId::PythonUdf { name, .. } = &f.id {
-                format!("{name}({})", kids.join(", "))
+                // A named argument prints its name as written, unquoted (`f(b => v)`).
+                let args: Vec<String> = kids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, kid)| match f.id.arg_names().get(i) {
+                        Some(Some(arg)) => format!("{arg} => {kid}"),
+                        _ => kid.to_string(),
+                    })
+                    .collect();
+                format!("{name}({})", args.join(", "))
             } else if matches!(f.id, FunctionId::Udf { .. })
                 && f.id.name().eq_ignore_ascii_case("spark_partition_id")
             {
@@ -416,9 +424,10 @@ pub(super) fn pretty_node(
                 format!("{}({})", f.id.name().to_lowercase(), kids.join(", "))
             } else {
                 // `window_time` runs as the internal registry scalar `__window_time`; a name shows Spark's.
-                // `random` prints as `rand`. A session UDF keeps its own name in both cases.
+                // `random` prints as `rand` and the DataFrame `__product` as `product`. A session UDF keeps its own name.
                 let name = match f.id.name() {
                     "__window_time" if matches!(f.id, FunctionId::Registry { .. }) => "window_time",
+                    "__product" if matches!(f.id, FunctionId::Registry { .. }) => "product",
                     "random" if !matches!(f.id, FunctionId::Udf { .. }) => "rand",
                     name => name,
                 };
