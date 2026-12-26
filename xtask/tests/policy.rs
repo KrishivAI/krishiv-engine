@@ -394,10 +394,10 @@ fn ci_policy_wiring() {
             && !shard.contains("stage $select --lib"),
         "the scoped run builds its whole selection in one stage"
     );
-    // The `hack` cache is saved by the nightly run (the job no longer runs on a pull request).
+    // The `hack` cache is saved on main only, by one shard (the job no longer runs on a pull request).
     assert!(
         job(&ci, "hack-shard").contains(
-            "          save-if: ${{ github.event_name == 'schedule' && matrix.shard == 1 }}\n"
+            "          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}\n"
         ),
         "hack-shard never saves its cache"
     );
@@ -588,6 +588,23 @@ fn ci_policy_wiring() {
             "{name} must run in the merge queue"
         );
     }
+    // The image and npm builds run on every queue entry, and `test`, a required check, waits for both.
+    assert!(
+        job(&ci, "test")
+            .contains("    needs: [changes, test-shard, test-extra, docker, js-packages]\n"),
+        "test waits for docker and js-packages"
+    );
+    for name in ["docker", "js-packages"] {
+        assert!(
+            job(&ci, name).contains("    if: github.event_name == 'merge_group'\n"),
+            "{name} runs in the merge queue"
+        );
+    }
+    // GitHub refuses to start a run whose called workflow asks for more than the caller job grants.
+    assert!(
+        job(&ci, "js-packages").contains("      id-token: write\n"),
+        "js-packages grants what the npm release job asks for"
+    );
     let wheels_if = job(&ci, "wheels")
         .lines()
         .find(|l| l.starts_with("    if: "))
@@ -1246,16 +1263,55 @@ fn security_workflows_are_wired() {
     // A sixth: test-only packages of the PyIceberg interop suite, which ship in no artifact
     // (the owner allowed mmh3 by name, 2026-12-14). Exact, and each must be in the suite's lock.
     const INTEROP_PYPI: [&str; 1] = ["mmh3"];
-    let pypi: Vec<&str> = purls
+    // A seventh: what the Airflow, Dagster and Prefect lock files pull in (the owner allowed
+    // these nine per package, 2026-12-22).
+    const INTEGRATIONS_PYPI: [&str; 9] = [
+        "email-validator",
+        "exceptiongroup",
+        "greenlet",
+        "libcst",
+        "pathlib-abc",
+        "pywin32",
+        "regex",
+        "watchdog",
+        "wirerope",
+    ];
+    let mut pypi: Vec<&str> = purls
         .iter()
         .filter_map(|p| p.strip_prefix("pkg:pypi/"))
         .collect();
-    let mut allowed = [&EXAMPLE_PYPI[..], &DBT_PYPI[..], &INTEROP_PYPI[..]].concat();
+    pypi.sort_unstable();
+    let mut allowed = [
+        &EXAMPLE_PYPI[..],
+        &DBT_PYPI[..],
+        &INTEROP_PYPI[..],
+        &INTEGRATIONS_PYPI[..],
+    ]
+    .concat();
     allowed.sort_unstable();
     assert_eq!(
         pypi, allowed,
-        "pkg:pypi purls must be the Jupyter example's, dbt's and the Iceberg interop suite's"
+        "pkg:pypi purls must be the Jupyter example's, dbt's, the Iceberg interop suite's and \
+         the integrations'"
     );
+    // Once all three lock files exist, each of the nine must still be locked by one of them.
+    let integration_locks: Vec<&str> = [
+        "integrations/airflow-provider-krishiv/uv.lock",
+        "integrations/dagster-krishiv/uv.lock",
+        "integrations/prefect-krishiv/uv.lock",
+    ]
+    .into_iter()
+    .filter(|path| root().join(path).exists())
+    .collect();
+    if integration_locks.len() == 3 {
+        let locked: String = integration_locks.iter().copied().map(read).collect();
+        for name in INTEGRATIONS_PYPI {
+            assert!(
+                locked.contains(&format!("\nname = \"{name}\"\n")),
+                "{name} is a license exception but no integration locks it"
+            );
+        }
+    }
     let interop_lock = read("tests/iceberg-interop/uv.lock");
     for name in INTEROP_PYPI {
         assert!(
@@ -1344,6 +1400,8 @@ const PUBLISH_MARKERS: [&str; 11] = [
 /// publishing (no token), crates.io with the `crates-io` environment's token. Nothing publishes on
 /// push, merge, tag or schedule; release-plz stays a dry run; exactly the crates listed in
 /// `.github/scripts/publish-crates.txt` are publishable.
+/// npm (owner 2026-12-07, RR-12) is the one path a `v*` tag may start: `npm-release.sh`, sent only by the npm
+/// workflow's `release` job, which waits for the owner's approval in the `npm` environment (trusted publishing).
 /// Local ruff, ty and Python runs leave these beside the scripts; they are untracked and hold no code.
 fn is_tool_cache(path: &std::path::Path) -> bool {
     path.components().any(|c| {
@@ -1416,13 +1474,38 @@ fn release_publishing_is_manual_and_gated() {
     assert_eq!(
         publishers,
         [
+            "npm-release.sh",
             "publish-crates.yml",
             "publish-docker.yml",
             "publish-pypi.yml",
             "publish-release-assets.yml",
             "publish-testpypi.yml"
         ],
-        "only the five gated publishing workflows may publish"
+        "only the five gated publishing workflows and the npm release script may publish"
+    );
+
+    let npm = read(".github/workflows/publish-js.yml");
+    let release = job(&npm, "release");
+    assert_eq!(
+        npm.matches("npm-release.sh npm-in send").count(),
+        1,
+        "one step sends to npm"
+    );
+    for needed in [
+        "npm-release.sh npm-in send",
+        "    environment: npm\n",
+        "github.event_name != 'pull_request' && !inputs.dry_run",
+        "contains(github.workflow_ref, '.github/workflows/publish-js.yml@')",
+        "    needs: [plan, smoke-linux-x64-gnu, smoke-linux-x64-musl, smoke-linux-arm64-gnu, smoke-darwin-arm64]\n",
+    ] {
+        assert!(
+            release.contains(needed),
+            "the npm release job has `{needed}`"
+        );
+    }
+    assert!(
+        !npm.contains("secrets."),
+        "npm: trusted publishing, no token"
     );
 
     for (file, env) in [
