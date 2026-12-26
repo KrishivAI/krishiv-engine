@@ -106,6 +106,8 @@ pub struct EngineRuntime {
     pub(crate) streams: Arc<crate::streams::StreamRegistry>,
     /// The session actions running now, cancellable before their query exists.
     pub(crate) actions: Arc<crate::action::Actions>,
+    /// When the runtime last had work, and the queries waiting for admission.
+    pub(crate) work: Arc<crate::work_clock::WorkClock>,
     /// The I/O scheduler: pacing, the file-metadata and block caches and
     /// the local store, one for every session (design P2-E1 R3). Stores built
     /// from a session's `fs.*` settings carry a fingerprint of them in their
@@ -476,6 +478,7 @@ impl EngineRuntime {
         let admission = resource_groups
             .clone()
             .map(|g| g as Arc<dyn crate::admission::AdmissionController>);
+        let work = Arc::new(crate::work_clock::WorkClock::default());
         let runtime = Self {
             pairs,
             config: Arc::new(config),
@@ -499,10 +502,13 @@ impl EngineRuntime {
             admin_defaults: RwLock::default(),
             global_views: crate::catalog::GlobalViewSets::default(),
             sessions: Arc::default(),
-            streams: Arc::default(),
+            streams: Arc::new(crate::streams::StreamRegistry::with_clock(Arc::clone(
+                &work,
+            ))),
             admission,
             resource_groups,
-            actions: Arc::default(),
+            actions: Arc::new(crate::action::Actions::with_clock(Arc::clone(&work))),
+            work,
             io,
             egress,
             catalogs,
@@ -961,6 +967,34 @@ impl EngineRuntime {
     /// `INVALID_HANDLE.SESSION_CLOSED` for it, `SESSION_NOT_FOUND` otherwise).
     pub fn session_ended(&self, session_id: &str) -> bool {
         self.sessions.ended(session_id)
+    }
+
+    /// Counts one piece of work a server holds for a client (an unfetched result) until the
+    /// guard drops: [`Self::idle_since_ms`] is `None` meanwhile. Queries, actions and live
+    /// streams count by themselves.
+    pub fn begin_work(&self) -> crate::WorkGuard {
+        self.work.begin()
+    }
+
+    /// Since when the runtime has had no work (Unix milliseconds), taken when the last work
+    /// ended (the runtime's start when there never was any); `None` while there is some. A query
+    /// of the `system` tables is work too, so a client that polls them keeps moving it.
+    #[must_use]
+    pub fn idle_since_ms(&self) -> Option<i64> {
+        self.work.idle_since_ms()
+    }
+
+    /// The admitted queries of `class` that have not ended, of every session, whether or not
+    /// `krishiv.metrics.enabled` is set.
+    #[must_use]
+    pub fn running_queries(&self, class: WorkloadClass) -> usize {
+        self.work.running_in(class)
+    }
+
+    /// The queries waiting for admission, of every session.
+    #[must_use]
+    pub fn queued_queries(&self) -> usize {
+        self.work.queued_total()
     }
 
     /// The number of running queries of session `session`: reserved, or

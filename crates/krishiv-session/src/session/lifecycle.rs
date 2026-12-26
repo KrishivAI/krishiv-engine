@@ -357,6 +357,9 @@ impl Session {
             SessionMode::NoPaths => {
                 self.new_no_paths_session_as_with_profile(principal, policy, profile)
             }
+            SessionMode::NoPathsBuiltins => {
+                self.new_built_ins_only_no_paths_session_as_with_profile(principal, policy, profile)
+            }
             SessionMode::Full => {
                 self.session_as(principal, policy, profile, SessionMode::Full, None)
             }
@@ -403,7 +406,7 @@ impl Session {
     /// The mode of a read-only session made from this one: a session that runs built-in functions
     /// only never makes one that runs more.
     fn read_only_mode(&self) -> SessionMode {
-        if self.state.mode == SessionMode::ReadOnlyBuiltins {
+        if self.state.mode.builtins_only() {
             SessionMode::ReadOnlyBuiltins
         } else {
             SessionMode::ReadOnly
@@ -444,7 +447,7 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
-            mode: SessionMode::NoPaths,
+            mode: self.no_paths_mode(),
             managed: Some(managed),
         };
         let config = runtime.current_config();
@@ -461,6 +464,42 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
+        self.no_paths_session_as(principal, policy, profile, self.no_paths_mode())
+    }
+
+    /// [`Self::new_no_paths_session_as_with_profile`] for a caller whose statements may also run
+    /// built-in functions only (a write tool of the MCP HTTP route), as
+    /// [`Self::new_built_ins_only_session_as_with_profile`] does for reads: no user function runs, whoever
+    /// named it, and `${...}` in a statement is left as written.
+    #[must_use]
+    pub fn new_built_ins_only_no_paths_session_as_with_profile(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        if self.state.mode.reads_only() {
+            return self.new_built_ins_only_session_as_with_profile(principal, policy, profile);
+        }
+        self.no_paths_session_as(principal, policy, profile, SessionMode::NoPathsBuiltins)
+    }
+
+    /// The mode of a no-paths session made from this one: see [`Self::read_only_mode`].
+    fn no_paths_mode(&self) -> SessionMode {
+        if self.state.mode.builtins_only() {
+            SessionMode::NoPathsBuiltins
+        } else {
+            SessionMode::NoPaths
+        }
+    }
+
+    fn no_paths_session_as(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+        mode: SessionMode,
+    ) -> Self {
         if self.state.mode.reads_only() {
             return self.new_read_only_session_as_with_profile(principal, policy, profile);
         }
@@ -469,13 +508,7 @@ impl Session {
             policy,
             Arc::clone(&managed),
         ));
-        self.session_as(
-            principal,
-            policy,
-            profile,
-            SessionMode::NoPaths,
-            Some(managed),
-        )
+        self.session_as(principal, policy, profile, mode, Some(managed))
     }
 
     /// Whether this session is a no-paths one (WR-1): built by
@@ -483,7 +516,7 @@ impl Session {
     /// or derived from such a session as [`Self::is_read_only`]'s are.
     #[must_use]
     pub fn is_no_paths(&self) -> bool {
-        self.state.mode == SessionMode::NoPaths
+        self.state.mode.no_paths()
     }
 
     /// Whether this session is read-only or no-paths: the sessions whose own state, client code and
@@ -715,6 +748,12 @@ impl Session {
     #[must_use]
     pub fn running_queries(&self) -> usize {
         self.state.runtime.running_in_session(self.state.number)
+    }
+
+    /// The number of this session's queries that wait for admission.
+    #[must_use]
+    pub fn queued_queries(&self) -> usize {
+        self.state.runtime.work.queued_in(self.state.number)
     }
 
     /// The error a closed session answers with.

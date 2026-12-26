@@ -371,6 +371,63 @@ fn a_session_with_a_live_operation_is_busy_and_never_swept() {
     assert_eq!(m.sweep(), 1);
 }
 
+/// A query that waits for admission is held, so a drain waits for it; `busy` does not have it.
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime; the group file is written before any query runs"
+)]
+async fn a_queued_query_is_held_and_not_busy() {
+    const ONE_SLOT: &str = r#"{
+  "rootGroups": [{"name": "root", "hardConcurrencyLimit": 1, "maxQueued": 10}],
+  "defaultGroup": "root"
+}"#;
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("resource-groups.json");
+    std::fs::write(&path, ONE_SLOT).expect("groups file");
+    let runtime = krishiv_session::EngineRuntime::builder()
+        .config(
+            "krishiv.workload.resourceGroups.file",
+            path.to_str().expect("path"),
+        )
+        .build()
+        .expect("runtime");
+    let base = Session::builder()
+        .runtime(runtime)
+        .build()
+        .expect("session");
+    let m = SessionManager::from_base(base.clone(), SessionLimits::default());
+    // Outside the manager, so only the queued query is the manager's.
+    let running = base
+        .sql("SELECT id FROM range(100000000)")
+        .await
+        .expect("sql")
+        .execute_stream()
+        .await
+        .expect("stream");
+    let entry = m.get_or_create(&alice(), ID, None, "u").expect("create");
+    assert_eq!(m.held(), 0);
+    let session = entry.session().clone();
+    let waiting = tokio::spawn(async move { session.sql("SELECT 1").await?.collect().await });
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while m.held() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the queued query is held");
+    assert_eq!((m.held(), m.busy()), (1, 0));
+    drop(running);
+    waiting.await.expect("task").expect("admitted");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while m.held() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("nothing is held once the query is done");
+}
+
 fn with_groups(mut caller: Authenticated, groups: &[&str]) -> Authenticated {
     caller.principal.groups = groups.iter().map(|g| (*g).to_owned()).collect();
     caller

@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use super::jose::{self, Alg};
 use super::oidc::{JwksCache, KeySource, Lookup, ON_DEMAND_EVERY, unix_now};
 use super::{
-    AuthConfig, AuthFailure, Authenticated, Authenticator, Credentials, Method, Role, ServerAuth,
-    Surface,
+    AuthConfig, AuthFailure, Authenticated, Authenticator, Credentials, Method, Revoke, Role,
+    ServerAuth, Surface,
 };
 
 pub(super) const ISSUER: &str = "https://idp.example.test/";
@@ -826,4 +826,93 @@ fn a_compute_audience_is_never_configured() {
     let config = AuthConfig::from_settings([("krishiv.compute.id", "ws1/c1")]).expect("valid");
     assert!(!config.oidc.is_on());
     assert_eq!(config.oidc.compute_audience(), Some("krishiv:cmp:ws1/c1"));
+}
+
+/// A token of `sub` with the id `jti`, issued `iat` (none: the token does not say).
+fn issued(sub: &str, jti: &str, iat: Option<u64>) -> String {
+    let mut c = claims();
+    c["sub"] = json!(sub);
+    c["jti"] = json!(jti);
+    if let Some(iat) = iat {
+        c["iat"] = json!(iat);
+    }
+    token(&rs_header("k1"), &c, rs256(rsa()))
+}
+
+#[test]
+fn a_revoked_token_id_is_refused_without_counting_as_a_guess() {
+    let source = Source::new(vec![Ok(jwks(&[rsa_jwk(rsa(), "k1")]))]);
+    let server = server(
+        &source,
+        &[("krishiv.auth.failureThrottle.maxFailures", "2")],
+    );
+    let (a, b) = (
+        issued("alice", "a", Some(unix_now())),
+        issued("alice", "b", Some(unix_now())),
+    );
+    assert!(auth(&server, &a).is_ok());
+    server.revoke(&[Revoke::Token("a")], None).unwrap();
+    for _ in 0..5 {
+        assert_eq!(auth(&server, &a).unwrap_err(), AuthFailure::Invalid);
+    }
+    // The same principal's other token, from the same address.
+    assert!(auth(&server, &b).is_ok());
+    assert_eq!(server.lift(&[Revoke::Token("a")]), Ok(1));
+    assert!(auth(&server, &a).is_ok());
+}
+
+#[test]
+fn a_revoked_principal_can_sign_in_again_with_a_newer_token() {
+    let source = Source::new(vec![Ok(jwks(&[rsa_jwk(rsa(), "k1")]))]);
+    let server = server(&source, &[]);
+    let old = issued("alice", "old", Some(unix_now() - 5));
+    let undated = issued("alice", "undated", None);
+    let bob = issued("bob", "bob", Some(unix_now() - 5));
+    for t in [&old, &undated, &bob] {
+        assert!(auth(&server, t).is_ok());
+    }
+    server.revoke(&[Revoke::Principal("alice")], None).unwrap();
+    for t in [&old, &undated] {
+        assert_eq!(auth(&server, t).unwrap_err(), AuthFailure::Invalid);
+    }
+    assert!(auth(&server, &bob).is_ok());
+    // Accepted once `iat` is past the second of the revocation by more than the clock skew (60 s by default).
+    let revoked_by = unix_now();
+    let edge = issued("alice", "edge", Some(revoked_by));
+    assert_eq!(auth(&server, &edge).unwrap_err(), AuthFailure::Invalid);
+    while unix_now() <= revoked_by {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let new = issued("alice", "new", Some(unix_now() + 60));
+    assert!(auth(&server, &new).is_ok());
+}
+
+#[test]
+fn a_revoked_token_beside_a_certificate_is_refused() {
+    const ETL: &str = "spiffe://krishiv.test/etl";
+    const CLIENT: &[u8] = include_bytes!("../../tests/fixtures/tls/client.der");
+    let ca = format!(
+        "file:{}/tests/fixtures/tls/ca.pem",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = Source::new(vec![Ok(jwks(&[rsa_jwk(rsa(), "k1")]))]);
+    let server = server(
+        &source,
+        &[
+            ("krishiv.auth.clientCertificates", "optional"),
+            ("krishiv.auth.clientCa", ca.as_str()),
+        ],
+    );
+    let run = |jti: &str| {
+        let bearer = issued(ETL, jti, Some(unix_now()));
+        let mut creds = Credentials::new(peer(), Surface::Connect).with_bearer(&bearer);
+        creds.peer_leaf = Some(CLIENT);
+        server
+            .authenticate_at(&creds, Instant::now())
+            .map(|a| a.method)
+    };
+    assert_eq!(run("a"), Ok(Method::Mtls));
+    server.revoke(&[Revoke::Token("a")], None).unwrap();
+    assert_eq!(run("a"), Err(AuthFailure::Invalid));
+    assert_eq!(run("b"), Ok(Method::Mtls));
 }

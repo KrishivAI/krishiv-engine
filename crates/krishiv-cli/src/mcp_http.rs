@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use krishiv_common::config::Config;
-use krishiv_connect_server::mcp_sessions;
+use krishiv_connect_server::{mcp_sessions, mcp_write_sessions};
 use krishiv_server::guard::Guard;
 use krishiv_server::mcp_http::{MCP_PATH, McpRoutes, SessionTools, router};
 use krishiv_session::Session;
@@ -36,13 +36,24 @@ impl Endpoint {
         denials: &Arc<DeniedCounts>,
     ) -> Result<Self, String> {
         let template = base.id().to_owned();
+        let streams = Arc::clone(base.runtime().streams());
         let extra = extra_provider(base.runtime(), config)?;
+        // Where the role matrix decides data, only its admins may change a table that lasts.
+        let admin_only = extra.as_ref().is_none_or(|e| e.roles_decide_data);
+        let writes = (mcp.run_write)
+            .then(|| mcp_write_sessions(base.clone(), config, Arc::clone(denials), extra.clone()))
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let sessions =
             mcp_sessions(base, config, Arc::clone(denials), extra).map_err(|e| e.to_string())?;
+        let mut tools = SessionTools::new(sessions, &mcp.limits).with_streams(streams);
+        if let Some(writes) = writes {
+            tools = tools.with_writes(writes, admin_only);
+        }
         let auth = McpAuth::new(&mcp, auth_config, Arc::clone(auth)).map_err(|e| e.to_string())?;
         Ok(Self {
             auth: Arc::new(auth),
-            tools: Arc::new(SessionTools::new(sessions, &mcp.limits)),
+            tools: Arc::new(tools),
             limits: mcp.limits,
             template,
         })

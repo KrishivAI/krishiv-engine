@@ -54,7 +54,7 @@ const LINGER: Duration = Duration::from_millis(500);
 const PREFIX: &str = "history-";
 const SUFFIX: &str = ".parquet";
 /// The segment schema's major version and the Parquet metadata key that carries it.
-const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 1;
 const VERSION_KEY: &str = "krishiv.history.schema_version";
 /// The most bytes of statement text one row keeps.
 const SQL_MAX: usize = 4096;

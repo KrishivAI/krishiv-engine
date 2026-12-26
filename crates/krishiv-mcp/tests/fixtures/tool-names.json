@@ -4,12 +4,15 @@
  "explain_analyze",
  "get_query_profile",
  "list_catalogs",
+ "list_connections",
  "list_tables",
  "mv_status",
  "query_history",
  "run_query",
+ "sample_dataset",
  "search_tables",
  "server_status",
  "sql_reference",
- "stream_status"
+ "stream_status",
+ "test_connection"
 ]

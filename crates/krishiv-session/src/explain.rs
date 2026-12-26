@@ -279,7 +279,8 @@ pub struct Estimate {
 
 impl Session {
     /// The estimate of what the SQL `query` would scan, before it runs anything (ADR 0041): for a query, the
-    /// query; for `INSERT ... SELECT`, the source query (the write itself is not planned, so nothing is written).
+    /// query; for `INSERT ... SELECT` and `CREATE TABLE ... AS`, the source query (the write itself is not planned, so
+    /// nothing is written).
     /// For `EXECUTE IMMEDIATE` of a literal text, the statement in that text. `None` for any other statement
     /// (DDL, commands, other writes): there is nothing to estimate.
     ///
@@ -324,6 +325,7 @@ impl Session {
                 Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
                     (&i.clauses[0].query, false)
                 }
+                Statement::CreateTable(t) if let Some(q) = &t.as_query => (q, false),
                 // Its text runs without variable substitution and without the script's variables.
                 Statement::ExecuteImmediate(e) if e.using.is_empty() => {
                     let Some(inner) = krishiv_sql::immediate_text(e) else {
@@ -638,7 +640,7 @@ impl Session {
     /// Whether `e` refuses a query of a built-ins-only session. `EXPLAIN` gives it as the error,
     /// as running the query does, not as a line of the plan text.
     fn refused_user_code(&self, e: &KrishivError) -> bool {
-        self.state.mode == crate::session::SessionMode::ReadOnlyBuiltins
+        self.state.mode.builtins_only()
             && matches!(e.error_class(), ErrorClass::KrishivMcpStatementNotAllowed)
     }
 }

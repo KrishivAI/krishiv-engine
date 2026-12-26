@@ -338,6 +338,16 @@ pub const CATALOGUE: &[MetricDef] = &[
         source: MetricSource::QueryFold,
     },
     MetricDef {
+        name: "krishiv.query.queue.wait",
+        kind: MetricKind::Histogram,
+        unit: "s",
+        labels: &[CLASS_LABEL],
+        description: "Time an admitted query waited for a slot of its resource group, in \
+                      seconds (0 when it ran at once), by workload class.",
+        since: "0.4.0",
+        source: MetricSource::QueryFold,
+    },
+    MetricDef {
         name: "krishiv.query.active",
         kind: MetricKind::Gauge,
         unit: "{query}",
@@ -1000,6 +1010,13 @@ impl MetricsRegistry {
         let mut counters = lock(&self.counters);
         let cell = counters.entry(key).or_default();
         add_f64(&cell.value, delta);
+    }
+
+    /// Records how long an admitted query of `class` waited for admission
+    /// (`krishiv.query.queue.wait`).
+    pub fn observe_queue_wait(&self, class: WorkloadClass, secs: f64) {
+        let labels = [("class".to_owned(), class.as_str().to_owned())];
+        self.observe("krishiv.query.queue.wait", &labels, secs.max(0.0));
     }
 
     /// Observes `value` in the histogram `metric` (a definition with a

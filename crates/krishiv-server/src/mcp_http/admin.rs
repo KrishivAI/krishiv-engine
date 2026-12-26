@@ -131,15 +131,7 @@ fn mint_token(
     };
     let minted = (shared.auth.mint(admin, principal, role, ttl)).map_err(|error| match error {
         MintError::Signing => AdminError::internal(error.to_string()),
-        MintError::Revoked { .. } => AdminError::new(
-            ErrorKind::FailedPrecondition,
-            "KRISHIV_ADMIN_PRECONDITION_FAILED",
-            "55000",
-            format!(
-                "The change was refused because the object is not in the state the request expects ({error})."
-            ),
-        )
-        .with_parameter("reason", error.to_string()),
+        MintError::Revoked { .. } => precondition(&error),
         _ => AdminError::invalid_argument(error.to_string()),
     })?;
     Ok(json!({
@@ -168,10 +160,24 @@ fn revoke_access(
     };
     (shared.auth.revoke(admin, what)).map_err(|error| match error {
         RevokeError::Name(_) => AdminError::invalid_argument(error.to_string()),
+        RevokeError::Full => precondition(&error),
         // Active in memory only: the admin has to know, so this is not a success.
         _ => AdminError::internal(error.to_string()),
     })?;
     Ok(json!({"revoked": true}))
+}
+
+/// The refusal of a call the current state does not allow.
+fn precondition(error: &dyn std::fmt::Display) -> AdminError {
+    AdminError::new(
+        ErrorKind::FailedPrecondition,
+        "KRISHIV_ADMIN_PRECONDITION_FAILED",
+        "55000",
+        format!(
+            "The change was refused because the object is not in the state the request expects ({error})."
+        ),
+    )
+    .with_parameter("reason", error.to_string())
 }
 
 /// Refuses a field that is not one of `known`: a misspelled `ttlSeconds` must not mint a longer token.

@@ -1292,7 +1292,7 @@ impl Session {
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),
         );
-        let refused = (self.state.mode == SessionMode::ReadOnlyBuiltins).then(Arc::default);
+        let refused = self.state.mode.builtins_only().then(Arc::default);
         let functions = builtins_only::functions(refused.as_ref(), Arc::clone(&sql_functions) as _);
         let functions_version = functions.version();
         let udtfs = self.table_functions_over(defined);
@@ -1804,6 +1804,7 @@ impl Session {
                 start: QueryStart::capture(&self.state, &env.io, &env.planning),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
+                _running: self.state.runtime.work.run(query.class()),
                 log_id,
                 _permit: permit,
                 _operation: self.operation.clone(),

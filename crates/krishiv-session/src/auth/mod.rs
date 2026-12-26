@@ -37,7 +37,7 @@ mod impersonation;
     all(not(feature = "oidc"), not(test)),
     expect(
         dead_code,
-        reason = "only the router's shape test and `Alg` are used without the `oidc` verifier"
+        reason = "only the router's shape test, `Alg` and `is_name` are used without the `oidc` verifier"
     )
 )]
 mod jose;
@@ -47,14 +47,13 @@ mod mcp;
 mod mcp_auth;
 #[cfg(feature = "oidc")]
 mod mcp_issuer;
-#[cfg(feature = "oidc")]
-mod mcp_revoke;
 mod mtls;
 #[cfg(feature = "oidc")]
 mod oidc;
 mod oidc_config;
 mod principals;
 mod program;
+mod revocations;
 mod roles;
 mod secret_ref;
 mod server;
@@ -79,9 +78,6 @@ mod mcp_auth_tests;
 mod mcp_issuer_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
-mod mcp_revoke_tests;
-#[cfg(test)]
-#[cfg(feature = "oidc")]
 mod mcp_tests;
 #[cfg(test)]
 mod mtls_tests;
@@ -91,6 +87,9 @@ mod oidc_http_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
 mod oidc_tests;
+#[cfg(test)]
+#[cfg(feature = "oidc")]
+mod revocations_tests;
 #[cfg(test)]
 mod tests;
 
@@ -113,12 +112,11 @@ pub use mcp::{McpCaller, McpIssuer};
 pub use mcp_auth::{McpAuth, McpHttpConfig, McpIssuerConfig, McpLimits, McpUnauthorized};
 #[cfg(feature = "oidc")]
 pub use mcp_issuer::{MintError, MintedToken, create_key_file};
-#[cfg(feature = "oidc")]
-pub use mcp_revoke::{Revoke, RevokeError};
 pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
 pub use program::{ConfirmedProgram, ProgramRoles};
+pub use revocations::{Revoke, RevokeError, RevokedEntry, RevokedKind};
 pub use roles::RolePolicy;
 pub(crate) use roles::SYSTEM_UDF;
 pub use secret_ref::SecretRef;

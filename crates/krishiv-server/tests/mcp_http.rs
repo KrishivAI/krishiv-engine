@@ -19,7 +19,7 @@ use axum::Router;
 use futures::future::BoxFuture;
 use krishiv_common::config::Config;
 use krishiv_common::error::{KrishivCatalogFailure, KrishivError};
-use krishiv_connect_server::mcp_sessions;
+use krishiv_connect_server::{mcp_sessions, mcp_write_sessions};
 use krishiv_mcp::tools::Answer;
 use krishiv_server::admin::{HttpLimits, serve_capped, with_limits};
 use krishiv_server::guard::Guard;
@@ -30,8 +30,10 @@ use krishiv_session::auth::{
 };
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
-use krishiv_session::{EngineRuntime, Session};
-use rmcp::model::{CallToolRequestParams, ProtocolVersion};
+use krishiv_session::{
+    DeliveryGuarantee, EngineRuntime, Principal, PrincipalKind, Session, StreamInfo,
+};
+use rmcp::model::{CallToolRequestParams, ProtocolVersion, ReadResourceRequestParams};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ClientLifecycleMode, ClientServiceExt};
@@ -183,13 +185,29 @@ impl Server {
 
     /// The engine's own tools, over sessions made from `base` as `krishiv server` makes them.
     async fn over(base: &Session, change: &[(&str, &str)]) -> Self {
+        Self::over_for(base, change, true).await
+    }
+
+    /// With `admin_only`, only administrators have the write tool, if `change` turns it on.
+    async fn over_for(base: &Session, change: &[(&str, &str)], admin_only: bool) -> Self {
         let mut pairs = vec![("krishiv.server.sql.substituteEnvironment", "true")];
+        // The folder above the warehouse, so that a path in it is not refused for being outside.
+        let warehouse = base.conf().get("spark.sql.warehouse.dir");
+        let roots = (warehouse.as_deref()).and_then(|w| w.strip_suffix("/wh"));
+        pairs.extend(roots.map(|root| ("krishiv.io.local.allowedRoots", root)));
         pairs.extend_from_slice(change);
         let (config, _) = Config::from_pairs(pairs).expect("config");
         let denials = Arc::new(DeniedCounts::default());
+        let streams = Arc::clone(base.runtime().streams());
+        let writes = mcp_write_sessions(base.clone(), &config, Arc::clone(&denials), None);
         let sessions = mcp_sessions(base.clone(), &config, denials, None).expect("sessions");
         Self::start_with(change, |mcp| {
-            Arc::new(SessionTools::new(sessions, &mcp.limits))
+            let tools = SessionTools::new(sessions, &mcp.limits).with_streams(streams);
+            Arc::new(if mcp.run_write {
+                tools.with_writes(writes.expect("write sessions"), admin_only)
+            } else {
+                tools
+            })
         })
         .await
     }
@@ -492,7 +510,7 @@ async fn every_token_problem_gets_the_same_bytes() {
 }
 
 #[tokio::test]
-async fn method_origin_body_and_host_are_checked_after_the_token() {
+async fn method_origin_body_and_host_are_checked() {
     let server = Server::start(&[]).await;
     let token = server.token("ann");
     let bearer = format!("Bearer {token}");
@@ -516,6 +534,9 @@ async fn method_origin_body_and_host_are_checked_after_the_token() {
     assert_eq!(reply.status, 413, "{reply:?}");
 
     let rebound = ("Host", "evil.example");
+    // Before the token: no answer says whether a token was good to a page that rebinds a name.
+    let reply = server.send("POST", "/mcp", &[rebound], "").await;
+    assert_eq!(reply.status, 421, "{reply:?}");
     assert_eq!(
         server
             .mcp(&token, "tools/list", "", &[rebound])
@@ -970,6 +991,94 @@ async fn a_call_that_names_no_tool_leaves_a_record_in(log: Log) {
     assert!(!calls[0].contains("drop_everything"), "{calls:?}");
 }
 
+/// rmcp's own client over the engine's tables, as a viewer, who may see a table but not its rows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_lists_and_reads_tables_as_resources() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[]).await;
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", server.addr))
+            .auth_header(server.token_as("vic", Role::Viewer));
+    let mode = ClientLifecycleMode::Discover {
+        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+    };
+    let client =
+        ().serve_with_lifecycle(StreamableHttpClientTransport::from_config(config), mode)
+            .await
+            .expect("connect");
+
+    let resources = client.list_all_resources().await.expect("resources");
+    let uri = "krishiv://tables/default/t";
+    assert!(resources.iter().any(|r| r.uri == uri), "{resources:?}");
+    let templates = client.list_all_resource_templates().await;
+    assert_eq!(templates.expect("templates").len(), 3);
+
+    let read = client
+        .read_resource(ReadResourceRequestParams::new(uri))
+        .await
+        .expect("read");
+    let read = serde_json::to_value(&read).expect("json");
+    let contents = &read["contents"][0];
+    let text = contents["text"].as_str().expect("text");
+    assert!(text.contains("id"), "{text}");
+    assert_eq!(contents["_meta"]["x-untrusted"], true);
+
+    // A missing table and a URI of no table get the same answer.
+    for uri in ["krishiv://tables/default/none", "krishiv://tables/"] {
+        let read = client
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await;
+        let error = read.expect_err(uri).to_string();
+        assert!(error.contains("resource not found"), "{error}");
+    }
+    client.cancel().await.expect("close");
+}
+
+#[tokio::test]
+async fn resources_need_a_token() {
+    let server = Server::start(&[]).await;
+    for method in [
+        "resources/list",
+        "resources/templates/list",
+        "resources/read",
+    ] {
+        let reply = server.rpc("not-a-token", method, "", &json!({}), &[]).await;
+        assert_eq!(reply.status, 401, "{method}: {reply:?}");
+    }
+}
+
+#[test]
+fn resource_requests_leave_records() {
+    Log::run(resource_requests_leave_records_in);
+}
+
+async fn resource_requests_leave_records_in(log: Log) {
+    let server = Server::start(&[]).await;
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", server.addr))
+            .auth_header(server.token("ann"));
+    let mode = ClientLifecycleMode::Discover {
+        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+    };
+    let client =
+        ().serve_with_lifecycle(StreamableHttpClientTransport::from_config(config), mode)
+            .await
+            .expect("connect");
+    let _ = client.list_all_resources().await;
+    for uri in ["krishiv://tables/t", "file:///etc/passwd"] {
+        let _ = client
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await;
+    }
+    client.cancel().await.expect("close");
+    let calls = log.records("MCP tool call");
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(calls[0].contains("list_tables"), "{calls:?}");
+    assert!(calls[1].contains("describe_table"), "{calls:?}");
+    assert!(calls[2].contains("outcome=\"unknown_tool\""), "{calls:?}");
+    assert!(!calls[2].contains("passwd"), "{calls:?}");
+}
+
 /// As documented: a plan without an estimate has no cost to compare, so only the other limits hold.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_query_without_an_estimate_runs_under_a_cost_limit() {
@@ -1081,4 +1190,230 @@ async fn a_query_history_is_its_callers_own() {
     let refused = server.tool(&bob, "get_query_profile", id).await;
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(!refused.to_string().contains("4711"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_sees_only_its_own_streams() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[]).await;
+    let (ann, bob) = (server.token("ann"), server.token("bob"));
+    let ids = async |token: &str| {
+        let result = server.tool(token, "stream_status", json!({})).await;
+        assert_eq!(result["structuredContent"]["status"], "ok", "{result}");
+        let streams = result["structuredContent"]["streams"].as_array();
+        let streams = streams.expect("streams").iter();
+        streams.map(|s| s["stream_id"].clone()).collect::<Vec<_>>()
+    };
+    assert!(ids(&ann).await.is_empty());
+
+    // Streams that start after a caller's first call are seen by its next one.
+    for (id, owner) in [("s-ann", "ann"), ("s-bob", "bob")] {
+        let owner = Principal::new(owner, PrincipalKind::User);
+        let stream = StreamInfo::new(id, &owner, 1_000, DeliveryGuarantee::AtLeastOnce);
+        base.runtime().streams().upsert(stream);
+    }
+    assert_eq!(ids(&ann).await, ["s-ann"]);
+    assert_eq!(ids(&bob).await, ["s-bob"]);
+    let admin = server.token_as("root", Role::Admin);
+    assert!(ids(&admin).await.is_empty());
+
+    // Another caller's stream is answered as one that does not exist.
+    let mut refusals = Vec::new();
+    for id in ["s-bob", "s-none"] {
+        let refused = server.tool(&ann, "stream_status", json!({"dataset": id}));
+        let refused = refused.await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        refusals.push(refused.to_string().replace(id, "ID"));
+    }
+    assert_eq!(refusals[0], refusals[1]);
+
+    let views = server.tool(&ann, "mv_status", json!({})).await;
+    assert_eq!(
+        views["structuredContent"]["status"], "materialized_views_not_served",
+        "{views}"
+    );
+}
+
+const WRITES: (&str, &str) = ("krishiv.mcp.http.writeTools", "run_write");
+
+/// The hints of `run_write` in the tool list of `token`, if it is listed.
+async fn write_hints(server: &Server, token: &str) -> Option<Value> {
+    let list = server.mcp(token, "tools/list", "", &[]).await.json();
+    let tools = list["result"]["tools"].as_array().expect("tools").clone();
+    let tool = tools.into_iter().find(|tool| tool["name"] == "run_write");
+    tool.map(|tool| tool["annotations"].clone())
+}
+
+/// The confirmation token of a plan of `sql`.
+async fn plan(server: &Server, token: &str, sql: &str) -> String {
+    let result = server.tool(token, "run_write", json!({"sql": sql})).await;
+    assert_ne!(result["isError"], true, "{sql}: {result}");
+    let plan = &result["structuredContent"];
+    assert_ne!(plan["plan"], "", "{sql}");
+    plan["confirm_token"].as_str().expect("a token").to_owned()
+}
+
+/// Whether a confirmed call wrote, and its text.
+async fn confirm(server: &Server, token: &str, sql: &str, confirm: &str) -> (bool, String) {
+    let args = json!({"sql": sql, "confirm_token": confirm});
+    let result = server.tool(token, "run_write", args).await;
+    let text = result["content"][0]["text"].as_str().expect("text");
+    (result["isError"] != true, text.to_owned())
+}
+
+/// The text that refuses `sql`: what its plan does not refuse, the confirmed run must.
+async fn write_refusal(server: &Server, token: &str, sql: &str) -> String {
+    let result = server.tool(token, "run_write", json!({"sql": sql})).await;
+    let Some(plan) = result["structuredContent"]["confirm_token"].as_str() else {
+        assert_eq!(result["isError"], true, "{sql}: {result}");
+        let text = result["content"][0]["text"].as_str();
+        return text.expect("text").to_owned();
+    };
+    let (wrote, text) = confirm(server, token, sql, plan).await;
+    assert!(!wrote, "{sql}: {text}");
+    text
+}
+
+/// `count(*)` of a table, as its text.
+async fn count(server: &Server, token: &str, table: &str) -> Value {
+    let sql = format!("SELECT count(*) AS n FROM {table}");
+    server.query(token, &sql).await["structuredContent"]["rows"][0][0].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_write_tool_exists_only_when_turned_on_and_for_an_administrator() {
+    let (base, _dir) = engine().await;
+    let args = json!({"sql": "INSERT INTO t SELECT 1"});
+
+    let off = Server::over(&base, &[]).await;
+    let root = off.token_as("root", Role::Admin);
+    assert_eq!(write_hints(&off, &root).await, None);
+    let reply = off.rpc(&root, "tools/call", "run_write", &args, &[]).await;
+    assert_eq!(reply.json()["error"]["message"], "tool not found");
+
+    let on = Server::over(&base, &[WRITES]).await;
+    let hints = write_hints(&on, &on.token_as("root", Role::Admin)).await;
+    let hints = hints.expect("listed");
+    assert_eq!(hints["readOnlyHint"], false);
+    assert_eq!(hints["destructiveHint"], true);
+    for role in [Role::Viewer, Role::Operator] {
+        let token = on.token_as("ann", role);
+        assert_eq!(write_hints(&on, &token).await, None, "{role:?}");
+        let reply = on.rpc(&token, "tools/call", "run_write", &args, &[]).await;
+        assert_eq!(
+            reply.json()["error"]["message"],
+            "tool not found",
+            "{role:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_runs_once_and_only_after_its_plan_is_confirmed() {
+    let (base, _dir) = engine().await;
+    let server = Server::over(&base, &[WRITES]).await;
+    let root = server.token_as("root", Role::Admin);
+
+    let insert = "INSERT INTO t SELECT id FROM range(5)";
+    let token = plan(&server, &root, insert).await;
+    assert_eq!(
+        count(&server, &root, "t").await,
+        "100",
+        "a plan writes nothing"
+    );
+    let (wrote, text) = confirm(&server, &root, insert, &token).await;
+    assert!(wrote, "{text}");
+    assert_eq!(count(&server, &root, "t").await, "105");
+    let (wrote, text) = confirm(&server, &root, insert, &token).await;
+    assert!(!wrote && text.contains("confirm_token"), "{text}");
+
+    let ctas = "CREATE TABLE u AS SELECT id FROM t WHERE id < 5";
+    let token = plan(&server, &root, ctas).await;
+    let tables = server.tool(&root, "list_tables", json!({})).await;
+    assert!(!tables.to_string().contains("default.u"), "{tables}");
+    let (wrote, text) = confirm(&server, &root, ctas, &token).await;
+    assert!(wrote, "{text}");
+    assert_eq!(count(&server, &root, "u").await, "10");
+
+    // Another statement, another caller and a made-up token.
+    let token = plan(&server, &root, insert).await;
+    assert!(
+        !confirm(&server, &root, "INSERT INTO t SELECT 7", &token)
+            .await
+            .0
+    );
+    let token = plan(&server, &root, insert).await;
+    let other = server.token_as("eve", Role::Admin);
+    assert!(!confirm(&server, &other, insert, &token).await.0);
+    assert!(!confirm(&server, &root, insert, "0123").await.0);
+    assert_eq!(count(&server, &root, "t").await, "105");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_write_tool_takes_no_other_statement_path_or_user_function() {
+    let (base, dir) = engine().await;
+    let server = Server::over(&base, &[WRITES]).await;
+    let root = server.token_as("root", Role::Admin);
+    let path = dir.path().join("out").display().to_string();
+    for sql in [
+        "SELECT 1",
+        "DROP TABLE t",
+        "DELETE FROM t",
+        "INSERT OVERWRITE t SELECT 1",
+        "CREATE OR REPLACE TABLE t AS SELECT 1 AS id",
+        "MERGE INTO t USING t s ON t.id = s.id WHEN MATCHED THEN DELETE",
+    ] {
+        let result = server.tool(&root, "run_write", json!({"sql": sql})).await;
+        assert_eq!(result["isError"], true, "{sql}: {result}");
+        let text = result.to_string();
+        assert!(text.contains("run_write takes one INSERT"), "{sql}: {text}");
+    }
+    let no_paths = "KRISHIV_SESSION_MODE_NOT_ALLOWED";
+    for (sql, class) in [
+        (
+            format!("INSERT INTO parquet.`{path}` SELECT 1"),
+            "TABLE_OR_VIEW_NOT_FOUND",
+        ),
+        (
+            format!("CREATE TABLE v USING parquet OPTIONS (path '{path}') AS SELECT 1 AS id"),
+            no_paths,
+        ),
+        (
+            format!("INSERT INTO t SELECT id FROM parquet.`{path}`"),
+            no_paths,
+        ),
+        (
+            "INSERT INTO t SELECT plus_one(id) FROM t".to_owned(),
+            "calls the user function plus_one",
+        ),
+    ] {
+        let text = write_refusal(&server, &root, &sql).await;
+        assert!(text.contains(class), "{sql}: {text}");
+    }
+    assert_eq!(count(&server, &root, "t").await, "100");
+    assert!(!dir.path().join("out").exists());
+    // The read tool stays one.
+    let text = server.refusal(&root, "INSERT INTO t SELECT 1").await;
+    assert!(text.contains("KRISHIV_MCP_STATEMENT_NOT_ALLOWED"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_without_the_privilege_writes_nothing() {
+    let (base, _dir) = engine().await;
+    // Everyone sees the tool here, so the caller's access policy is what refuses.
+    let server = Server::over_for(&base, &[WRITES], false).await;
+    let viewer = server.token_as("vic", Role::Viewer);
+    assert!(write_hints(&server, &viewer).await.is_some());
+    for sql in [
+        "INSERT INTO t VALUES (1)",
+        "CREATE TABLE w AS SELECT 1 AS id",
+    ] {
+        let text = write_refusal(&server, &viewer, sql).await;
+        assert!(
+            text.contains("KRISHIV_INSUFFICIENT_PERMISSIONS"),
+            "{sql}: {text}"
+        );
+    }
+    let root = server.token_as("root", Role::Admin);
+    assert_eq!(count(&server, &root, "t").await, "100");
 }

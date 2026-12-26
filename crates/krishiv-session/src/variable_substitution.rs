@@ -122,7 +122,7 @@ impl crate::Session {
     }
 
     fn substitutes_with(&self, config: &krishiv_common::config::Config) -> bool {
-        self.state.mode != crate::session::SessionMode::ReadOnlyBuiltins
+        !self.state.mode.builtins_only()
             && crate::conf::get(config, "spark.sql.variable.substitute")
                 .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
     }

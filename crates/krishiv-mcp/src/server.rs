@@ -19,13 +19,15 @@ use std::sync::Arc;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ProgressNotificationParam, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
     ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer, RunningService, ServerInitializeError};
 use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt};
 
 use crate::protocol::{PINNED_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
+use crate::resources;
 use crate::tools::{McpConfig, Tools, definitions};
 
 /// Name this server reports in `initialize` results.
@@ -128,15 +130,26 @@ pub fn dispatch_tool(name: &str) -> Result<CallToolResponse, McpError> {
     Ok(result.into())
 }
 
+/// What a server with `capabilities` says about itself.
+pub(crate) fn info(capabilities: ServerCapabilities) -> ServerConfig {
+    ServerConfig::new(capabilities)
+        .with_protocol_version(PINNED_PROTOCOL_VERSION.clone())
+        .with_server_info(Implementation::new(SERVER_NAME, SERVER_VERSION))
+        .with_instructions(
+            "Read-only Krishiv adapter. Tools hold no session state: identity, \
+             caps and audit come from the request or the transport.",
+        )
+}
+
 impl ServerHandler for KrishivMcpServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_protocol_version(PINNED_PROTOCOL_VERSION.clone())
-            .with_server_info(Implementation::new(SERVER_NAME, SERVER_VERSION))
-            .with_instructions(
-                "Read-only Krishiv adapter. Tools hold no session state: identity, \
-                 caps and audit come from the request or the transport.",
-            )
+        let capabilities = ServerCapabilities::builder().enable_tools();
+        // Resources are the tables, and without the query tools there are none.
+        info(if self.tools.is_some() {
+            capabilities.enable_resources().build()
+        } else {
+            capabilities.build()
+        })
     }
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
@@ -196,6 +209,42 @@ impl ServerHandler for KrishivMcpServer {
         };
         result.structured_content = answer.structured;
         Ok(result.into())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        let Some(tools) = &self.tools else {
+            return Ok(ListResourcesResult::default());
+        };
+        let args = serde_json::Map::new();
+        resources::list(&Box::pin(tools.call(resources::LIST_TOOL, &args)).await)
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        Ok(if self.tools.is_some() {
+            resources::templates()
+        } else {
+            ListResourceTemplatesResult::default()
+        })
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        let (Some(tools), Some(args)) = (&self.tools, resources::read_args(&request.uri)) else {
+            return Err(resources::not_found());
+        };
+        let answer = Box::pin(tools.call(resources::READ_TOOL, &args)).await;
+        Ok(resources::read(&request.uri, answer)?.into())
     }
 }
 
@@ -267,6 +316,10 @@ mod tests {
             info.capabilities.tools.is_some(),
             "tools/list must be advertised"
         );
+        // Tables need the query tools.
+        assert!(info.capabilities.resources.is_none());
+        let info = KrishivMcpServer::with_tools(McpConfig::new(".")).get_info();
+        assert!(info.capabilities.resources.is_some());
     }
 
     #[test]
@@ -354,24 +407,20 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_slow_query_sends_progress_before_its_result() {
-        use serde_json::json;
-
-        let dir = tempfile::tempdir().unwrap();
-        let server = KrishivMcpServer::with_tools(McpConfig::new(dir.path()));
-        let tools = Arc::clone(server.tools.as_ref().unwrap());
+    /// Serves `server` in a task and returns the client's end, after the handshake.
+    async fn connect(server: KrishivMcpServer) -> tokio::io::BufReader<tokio::io::DuplexStream> {
         let (near, far) = tokio::io::duplex(1 << 16);
-        let serving = tokio::spawn(async move {
+        tokio::spawn(async move {
             server
                 .serve(tokio::io::split(far))
                 .await
                 .unwrap()
                 .waiting()
                 .await
+                .unwrap()
         });
         let mut client = tokio::io::BufReader::new(near);
-        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        let init = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-11-25", "capabilities": {},
             "clientInfo": {"name": "t", "version": "0"}}});
         exchange(&mut client, init, 1).await;
@@ -380,6 +429,63 @@ mod tests {
             .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
             .await
             .unwrap();
+        client
+    }
+
+    #[tokio::test]
+    async fn tables_are_listed_and_read_as_resources() {
+        use serde_json::{Value, json};
+
+        async fn ask(
+            client: &mut tokio::io::BufReader<tokio::io::DuplexStream>,
+            method: &str,
+            params: Value,
+        ) -> Value {
+            let message = json!({"jsonrpc": "2.0", "id": 9, "method": method, "params": params});
+            exchange(client, message, 9).await.pop().unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let session = krishiv_session::Session::new().unwrap();
+        let rows = session.sql("SELECT 1 AS id, 'secret' AS word").await;
+        let nums = dir.path().join("nums");
+        (rows.unwrap().write().format("parquet"))
+            .save(nums.to_str().unwrap())
+            .await
+            .unwrap();
+        let mut client = connect(KrishivMcpServer::with_tools(McpConfig::new(dir.path()))).await;
+        let listed = ask(&mut client, "resources/list", json!({})).await;
+        let resources = listed["result"]["resources"].as_array().unwrap();
+        assert_eq!(resources.len(), 1, "{listed}");
+        assert_eq!(resources[0]["uri"], "krishiv://tables/nums");
+        assert_eq!(resources[0]["_meta"]["x-untrusted"], true);
+
+        let templates = ask(&mut client, "resources/templates/list", json!({})).await;
+        let templates = templates["result"]["resourceTemplates"].as_array().unwrap();
+        assert_eq!(templates.len(), 3);
+
+        let uri = json!({"uri": "krishiv://tables/nums"});
+        let read = ask(&mut client, "resources/read", uri).await;
+        let contents = &read["result"]["contents"][0];
+        let text = contents["text"].as_str().unwrap();
+        assert!(text.contains("word"), "{text}");
+        assert!(!text.contains("secret"), "a row was shown: {text}");
+        assert_eq!(contents["_meta"]["x-untrusted"], true);
+
+        for uri in ["krishiv://tables/none", "krishiv://tables/", "file:///etc"] {
+            let read = ask(&mut client, "resources/read", json!({"uri": uri})).await;
+            assert_eq!(read["error"]["message"], "resource not found", "{read}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_query_sends_progress_before_its_result() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let server = KrishivMcpServer::with_tools(McpConfig::new(dir.path()));
+        let tools = Arc::clone(server.tools.as_ref().unwrap());
+        let mut client = connect(server).await;
 
         // The query waits for its turn for longer than two seconds.
         let slot = tools.occupy().await.unwrap();
@@ -411,7 +517,5 @@ mod tests {
 
         // Without a token nothing but the result comes back.
         assert_eq!(exchange(&mut client, call(3, json!({})), 3).await.len(), 1);
-        drop(client);
-        serving.await.unwrap().unwrap();
     }
 }

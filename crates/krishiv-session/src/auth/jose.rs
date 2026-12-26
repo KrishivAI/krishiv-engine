@@ -329,15 +329,15 @@ pub(crate) struct ClaimRules<'a> {
 }
 
 /// Who a valid token names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub(crate) struct Identity {
     /// The principal claim's value.
     pub(crate) principal: String,
     /// The role claim's values.
     pub(crate) groups: Vec<String>,
-    /// The `jti` claim, for the audit record (never enforced: bearer tokens are bearer; the
-    /// lifetime cap is the replay control, P3-T061 §2).
+    /// The `jti` claim, for the audit record and the revocation list. A repeated `jti` is not refused: bearer
+    /// tokens are bearer, and the lifetime cap is the replay control (P3-T061 §2).
     pub(crate) token_id: Option<String>,
     /// The RFC 8693 `act` claim, when present: who acts for the principal. Read only for
     /// signed act-as assertions (P3-T061 I3).
@@ -346,6 +346,8 @@ pub(crate) struct Identity {
     pub(crate) claims: ExchangeClaims,
     /// `exp`, whole seconds since the Unix epoch.
     pub(crate) exp: u64,
+    /// `iat`, when the token has one: a revocation of the principal refuses the tokens issued up to it.
+    pub(crate) iat: Option<f64>,
 }
 
 /// An RFC 8693 §4.1 `act` claim.
@@ -399,7 +401,8 @@ pub(crate) fn check_claims(
     }
     // The lifetime cap (P3-T061 §2, Q4): from `iat` when the token has one (and `iat` may not
     // be in the future), else from now, so leaving `iat` out cannot stretch a token's life.
-    match date("iat")? {
+    let iat = date("iat")?;
+    match iat {
         Some(iat) if iat > now + skew => return Err(JoseError::Invalid("issued in the future")),
         Some(iat) if exp - iat > max_lifetime => return Err(JoseError::Invalid("lifetime")),
         None if exp - now > max_lifetime + skew => return Err(JoseError::Invalid("lifetime")),
@@ -489,6 +492,7 @@ pub(crate) fn check_claims(
         act,
         claims: exchange,
         exp,
+        iat,
     })
 }
 

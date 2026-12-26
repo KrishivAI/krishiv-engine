@@ -11419,6 +11419,12 @@ pub use system::capabilities;
 pub use system::register_build_features;
 ```
 
+### Re-export `register_format`
+
+```rust
+pub use system::register_format;
+```
+
 ### Re-export `register_surface`
 
 ```rust

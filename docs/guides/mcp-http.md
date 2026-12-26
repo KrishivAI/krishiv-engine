@@ -8,8 +8,8 @@ description: "Serve the read-only MCP tools of krishiv server over HTTP: the tok
 (port 8080 by default). An agent then queries the tables of the server under its own principal, with that principal's
 grants. It is off until you turn it on.
 
-`stream_status` and `mv_status` do not see the server's streams and materialized views over HTTP yet: they answer empty
-with `status` `no_runtime`.
+`stream_status` lists the streaming queries of the server that the token's principal started; an administrator also sees
+only its own. `mv_status` answers empty until the server serves materialized view status.
 
 Every request needs a signed bearer token that is valid for 15 minutes at most. The static tokens and client
 certificates of the other surfaces are not accepted at `/mcp`.
@@ -47,6 +47,10 @@ krishiv.mcp.http.enabled      true
 krishiv.mcp.audience          krishiv:engine:<name>:mcp
 krishiv.mcp.revocation.file   /var/lib/krishiv/mcp-revoked.json
 ```
+
+Keep the revocation file in a directory that belongs to the account the server runs as and that no other account can
+write to. The server checks the file's own permissions, not its directory's: someone who can write to the directory can
+replace the file and so undo a revocation.
 
 Choose an audience that nothing else uses. The server refuses to start if it equals `krishiv.auth.oidc.audience`.
 
@@ -119,6 +123,18 @@ token; `mcp-token` prints its `jti` on standard error. A revoked `jti` is refuse
 next request on. A call that is already running is not stopped: it ends normally, at the latest 30 seconds after the
 time limit of a call (`krishiv.mcp.limits.timeout`).
 
+The server has one list for all its endpoints. `--principal` therefore also refuses the principal's static token, client
+certificate and older OpenID Connect tokens on Spark Connect, Flight SQL and the HTTP endpoints. See
+[Revoke a credential](single-node-server-security.md#revoke-a-credential).
+
+**An `mcp-revoke --principal` entry ends by itself**, after the longest time a token can live plus twice the allowance
+for clock differences. From then on the principal's static token and client certificate work again. If one of those
+leaked, use `POST /api/admin/v1/revocations` without `until`, which holds until you lift it, and remove the static
+token or the certificate from the server's configuration.
+
+The commands do not stop you from revoking the `jti` of the token you are using yourself. The file's format is named
+`krishiv-mcp-revocations`, also when `krishiv.auth.revocation.file` names it.
+
 After `--principal`, a new token for the same principal works only once the allowance for clock differences has passed.
 Until then `mcp-token` refuses to mint one, with `KRISHIV_ADMIN_PRECONDITION_FAILED` and the time to wait.
 
@@ -128,7 +144,7 @@ revocation made before the token's `iat` is sure to cover it: a `jti` entry can 
 `--principal` entry covers only tokens issued up to then. Run `--principal` once that `iat` has passed, or stop the
 account at the provider.
 
-If the command fails because the file could not be written, the revocation is active but a restart would lose it. Fix
+If the command fails because the file could not be written, the revocation is active but a restart may lose it. Fix
 the file and run the command again.
 
 ## Replace the key
@@ -143,12 +159,50 @@ once.
 ## What a call may do
 
 - **Read, and nothing else.** The statement must be a single read. It runs in a new session for the token's principal
-  that allows no write, whatever the principal's grants are.
+  that allows no write, whatever the principal's grants are. The one exception is the [write tool](#let-callers-write),
+  which is off unless you turn it on.
 - **Built-in functions only.** A statement that calls a user-defined function, directly or through a view, is refused.
   So is one that reads a table of a Python data source. None of that code runs.
 - **Tables, not paths.** A read of a file by its path (``SELECT * FROM csv.`/data/a.csv` ``) is refused, also under
   `krishiv.io.local.allowedRoots`.
+- **Resources follow the tools.** [Listing the resources](mcp.md#resources) and reading one run as `list_tables` and
+  `describe_table`, with the same checks and limits. A resource holds columns and no rows.
 - **No environment variables.** `${env:NAME}` in a statement stays as written.
+- **Connections are read, not made.** `list_connections` and `test_connection` cover the catalogs the administrator
+  declared, as far as the caller may see them. No tool creates a connection, and SDK connectors are not listed yet.
+
+## Let callers write
+
+The endpoint has one write tool, `run_write`, and leaves it out unless you name it:
+
+```toml
+"krishiv.mcp.http.writeTools" = "run_write"
+```
+
+It runs one `INSERT INTO`, or one `CREATE TABLE ... AS SELECT` that makes a new table, and nothing else: no `MERGE`,
+`UPDATE`, `DELETE` or `DROP`, no `INSERT OVERWRITE` or `REPLACE WHERE`, no `CREATE OR REPLACE TABLE`, and no table with
+a `LOCATION`. A write takes two calls:
+
+1. With `sql` alone, the tool writes nothing. It answers with the plan of the query whose rows would be
+   written, with the estimated rows and bytes, and a `confirm_token`. Whether the caller may write to the table is
+   checked in step 2, when the statement runs.
+2. With the same `sql` and that `confirm_token`, it runs the statement.
+
+A token works once, for five minutes, for that statement and that caller. The server keeps it in memory: after a
+restart, or behind a load balancer when another server answers, the caller asks for the plan again. The two calls let a
+person read the plan first, but the server cannot tell whether one did: a client can confirm on its own. Leave the
+client's own approval for this tool on; the tool list marks it as one that changes data.
+
+- **Who may write.** The statement runs as the token's principal, under the same access policy as on Spark Connect.
+  Where the server's roles decide access to data, only a token with the role `admin` gets the tool, and other callers
+  do not see it. Where a catalog's grants decide, every caller sees it and the grants are checked when the statement runs.
+- **Where tables are stored.** As on Spark Connect, the folder or bucket of the tables must be under
+  `krishiv.io.local.allowedRoots` or `krishiv.io.objectStore.allowedPrefixes`, for administrators too. Otherwise the
+  write is refused with `KRISHIV_INSUFFICIENT_PERMISSIONS` on a path.
+- **The other rules hold.** Built-in functions only, tables and no paths, no environment variables, and the same
+  limits. `run_query` still only reads.
+- **A write over the time limit** may or may not have been committed. The answer says so; read the table before you try
+  again.
 
 ## Limits
 
@@ -179,5 +233,7 @@ not lift this limit.
 The server logs one record to `krishiv::audit` for each tool call, refused ones included, and for each token minted or
 revoked. A record holds no token and none of the literal values in the statement. A request over a rate limit is
 recorded with the tool `-`, because its body is not read; so is a call that names no tool, with the outcome
-`unknown_tool`. A statement that a limit stopped before it ran has the outcome `not_run`. A mint or revoke that the
-caller may not do leaves a record as well.
+`unknown_tool`. A statement that a limit stopped before it ran has the outcome `not_run`, and so has a `run_write` call
+that wrote nothing: a plan, or a token that did not match. A mint or revoke that the
+caller may not do leaves a record as well. Listing the resources is recorded as `list_tables`, reading one as
+`describe_table`, and a resource URI that cannot name a table as a call that names no tool.

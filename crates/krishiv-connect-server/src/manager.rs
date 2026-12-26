@@ -1290,6 +1290,23 @@ impl SessionManager {
             .sum()
     }
 
+    /// The work this manager's sessions hold: [`Self::busy`] plus their queries that wait for
+    /// admission. A queued query of an operation already counts as that operation, so per session
+    /// the larger of the two counts is taken. Like `busy`, a running Connect query counts as a
+    /// query and as its operation: only zero is exact.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        let entries: Vec<Arc<SessionEntry>> = self.lock().live.values().map(Arc::clone).collect();
+        entries
+            .iter()
+            .map(|e| {
+                // Queued before running: a query admitted in between is counted, never missed.
+                let queued = e.session.queued_queries();
+                e.operations.active().max(queued) + e.session.running_queries()
+            })
+            .sum()
+    }
+
     /// The running queries of all live sessions.
     #[must_use]
     pub fn running_queries(&self) -> usize {

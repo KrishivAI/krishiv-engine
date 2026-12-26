@@ -20,7 +20,7 @@
 use std::io::Read as _;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use krishiv_common::error::KrishivError;
@@ -29,6 +29,7 @@ use tokio::sync::oneshot;
 use super::AuthFailure;
 use super::jose::{self, Alg, ClaimRules, Identity, JoseError, Jwk, Jws, KeyMaterial};
 use super::oidc_config::OidcConfig;
+pub(crate) use super::revocations::unix_now;
 use super::secret_ref::invalid;
 
 /// The least time between two fetches asked for by unknown key ids (design §3.3 ⚗).
@@ -403,14 +404,6 @@ fn refused(e: JoseError) -> Verified {
         JoseError::Expired => AuthFailure::Expired,
         JoseError::Invalid(_) => AuthFailure::Invalid,
     })
-}
-
-/// Seconds since the Unix epoch now (0 before 1970, which no token is valid at).
-#[must_use]
-pub(crate) fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// The fetch thread: once at start, then every `every` and on request, until the verifier is

@@ -157,6 +157,8 @@ pub(crate) struct Marks {
     _fetch: FetchGuard,
     _budget: OwnedSemaphorePermit,
     _call: CallSession,
+    /// The fetch as work of the runtime (`GetLoad`'s `idle_since`).
+    _work: krishiv_session::WorkGuard,
 }
 
 /// What the sweep shares with a `DoGet` stream (design §4.2, M3 of v3): since when tonic owes the
@@ -434,6 +436,9 @@ impl FlightSqlServer {
             kind: Kind::Pending,
             live: Arc::default(),
             fetched: Arc::default(),
+            work: Arc::new(Mutex::new(Some(
+                call.entry.session().runtime().begin_work(),
+            ))),
         };
         // 1. The slot (count and text bytes, with eviction); a refusal here runs nothing.
         let inserted = inner
@@ -641,6 +646,15 @@ impl FlightSqlServer {
         payload
             .fetched
             .store(true, std::sync::atomic::Ordering::Release);
+        // The fetch starts before the ticket ends, so the runtime is never idle in between.
+        let work = call.entry.session().runtime().begin_work();
+        drop(
+            payload
+                .work
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
         let fetch = FetchGuard {
             server: self.clone(),
             id,
@@ -716,6 +730,7 @@ impl FlightSqlServer {
                 _fetch: fetch,
                 _budget: budget,
                 _call: call,
+                _work: work,
             },
         ));
         self.watch_fetch(&cell);

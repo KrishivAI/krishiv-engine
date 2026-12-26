@@ -123,6 +123,18 @@ fn off_unless_enabled_and_the_defaults_are_the_documented_ones() {
 }
 
 #[test]
+fn the_write_tool_is_off_unless_named_and_an_unknown_name_is_refused() {
+    let setup = Setup::new();
+    let with = |value| setup.config(&[("krishiv.mcp.http.writeTools", value)]);
+    assert!(!setup.config(&[]).unwrap().unwrap().run_write);
+    assert!(!with("").unwrap().unwrap().run_write);
+    assert!(with("run_write").unwrap().unwrap().run_write);
+    let refused = with("run_write, drop_table").unwrap_err();
+    assert!(refused.contains("krishiv.mcp.http.writeTools"), "{refused}");
+    assert!(refused.contains("drop_table"), "{refused}");
+}
+
+#[test]
 fn an_incomplete_or_platform_setup_is_refused_by_the_key_at_fault() {
     let setup = Setup::new();
     for key in [
@@ -504,4 +516,36 @@ async fn the_logs_name_the_reason_and_never_the_token() {
     for token in [&minted.token, &elsewhere, &no_id] {
         assert!(!logged.contains(token.as_str()), "{logged}");
     }
+}
+
+#[tokio::test]
+async fn a_newer_token_does_not_bring_a_revoked_certificate_back() {
+    let setup = Setup::new();
+    let ca = format!(
+        "file:{}/tests/fixtures/tls/ca.pem",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let auth = setup
+        .try_auth(
+            &[],
+            &[
+                ("krishiv.auth.clientCertificates", "optional"),
+                ("krishiv.auth.clientCa", &ca),
+                ("krishiv.auth.mtls.principalFrom", "san-uri"),
+                ("krishiv.auth.oidc.clockSkew", "0s"),
+            ],
+        )
+        .unwrap();
+    auth.revoke("root", Revoke::Principal(ETL)).unwrap();
+    // A token issued after the revocation's second is accepted again; the certificate is not.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let minted = auth.mint("root", ETL, Role::Operator, None).unwrap();
+    let bearer = format!("Bearer {}", minted.token);
+    let headers: &[&[u8]] = &[bearer.as_bytes()];
+    assert!(auth.authenticate(peer(), headers, None).await.is_ok());
+    assert!(
+        auth.authenticate(peer(), headers, Some(CLIENT))
+            .await
+            .is_err()
+    );
 }

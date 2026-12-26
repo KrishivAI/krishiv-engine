@@ -957,9 +957,12 @@ impl Session {
             id: log_id,
             open: true,
         };
+        let mut waited = std::time::Duration::ZERO;
         let admitted = match std::future::poll_fn(|cx| Poll::Ready(admit.as_mut().poll(cx))).await {
             Poll::Ready(done) => done,
             Poll::Pending => {
+                let since = std::time::Instant::now();
+                let _queued = self.state.runtime.work.enter_queue(self.state.number);
                 // The group first: a reader that sees the row `queued` also sees its group
                 // (`resource_group_infos` shows a queued caller its group from the row).
                 if let Some(group) = controller.queued_group(&request) {
@@ -967,6 +970,7 @@ impl Session {
                 }
                 self.state.queries.set_state(log_id, "queued");
                 let done = admit.await;
+                waited = since.elapsed();
                 if done.is_ok() {
                     self.state.queries.set_state(log_id, "running");
                 }
@@ -979,6 +983,12 @@ impl Session {
                 let queued_ns = permit
                     .slot::<crate::resource_groups::GroupSlot>()
                     .map_or(0, crate::resource_groups::GroupSlot::queued_ns);
+                if crate::session::env::metrics_enabled(&env.config) {
+                    self.state.runtime.metrics.observe_queue_wait(
+                        permit.class().unwrap_or(request.class),
+                        waited.as_secs_f64(),
+                    );
+                }
                 self.state
                     .queries
                     .mark_started(log_id, permit.group(), queued_ns);
@@ -1027,10 +1037,13 @@ impl Session {
         if let Some(row) = command.as_ref().and_then(|c| c.row.as_ref()) {
             *row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());
         }
+        // Before the wait, so a queued query is work too.
+        let work = self.state.runtime.begin_work();
         let permit = self
             .admit(&log_id, env, exempt, fallback)
             .await?
-            .with_run(krishiv_exec::query_run(&self.state.runtime.executor));
+            .with_run(krishiv_exec::query_run(&self.state.runtime.executor))
+            .with_work(work);
         Ok(Admitted::new(Arc::clone(&self.state), log_id, permit))
     }
 }

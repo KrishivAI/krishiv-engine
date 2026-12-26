@@ -63,6 +63,12 @@ pub trait PrincipalTools: Send + Sync + 'static {
         name: &'a str,
         args: &'a Map<String, Value>,
     ) -> BoxFuture<'a, Answer>;
+
+    /// Whether `caller` has the write tool.
+    fn can_write(&self, caller: &McpCaller) -> bool {
+        let _ = caller;
+        false
+    }
 }
 
 /// What the MCP routes need.

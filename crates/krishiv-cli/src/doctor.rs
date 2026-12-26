@@ -221,6 +221,8 @@ fn authentication(host: IpAddr, settings: &Settings) -> Check {
     let oidc = offline.oidc.is_on() || offline.impersonation.signed_assertion;
     offline.oidc = Default::default();
     offline.impersonation.signed_assertion = false;
+    // A running server holds the lock of its revocation file, and the doctor must not take it.
+    offline.revocation_file = None;
     match ServerAuth::new(&offline) {
         Ok(_) if oidc => Check::ok(
             "authentication",

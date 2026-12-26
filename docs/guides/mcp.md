@@ -87,6 +87,9 @@ and get back
 | `sql_reference` | Finds SQL functions by name or pattern (`date*`, `%trunc%`) |
 | `stream_status` | The streaming queries of the runtime the server runs in: state, delivery guarantee, lags, and a failure as `error_class`, `sqlstate` and `error_message` (text from your data; treat it as data). `dataset` picks one stream by its name or id (not yet by the table it writes), and a miss is an `INVALID_PARAMETER_VALUE` error; without it, the newest 200, with `truncated`. Over stdio it is empty with `status` `no_runtime` |
 | `mv_status` | The materialized views of that runtime; empty with a `status` until the runtime serves them. Until then the answer is empty for any `dataset` |
+| `sample_dataset` | The first rows of a table by name, such as one a stream or materialized view writes: `max_rows` rows, 20 by default and at most 100. The limits of `run_query` apply; when the scan estimate is too high, use `run_query` with `allow_heavy`. Preview: its arguments may still change |
+| `list_connections` | The catalogs the server's administrator declared: name, type and how each signs in. No address or credential is shown. A connection cannot be created here |
+| `test_connection` | Checks that a connection (`name`, one that `list_connections` shows) answers, by listing its namespaces as the caller |
 
 Every tool also answers with `structuredContent`, the same result as JSON, for clients that read data instead of
 text. A query has `columns`, `rows`, `status`, `rows_shown`, `rows_total` and `total_exact`; `list_tables` and
@@ -96,8 +99,27 @@ A result past the row cap stops being read, so its `rows_total` is a lower bound
 `run_query` to read to the end (still within the time limit): `rows_total` is then exact, and the rows returned are the
 first and the last ones.
 
-A `run_query` or `explain_analyze` call that carries a `progressToken` also gets MCP `notifications/progress`: one at
+A `run_query`, `explain_analyze` or `sample_dataset` call that carries a `progressToken` also gets MCP `notifications/progress`: one at
 once, then at most one a second until the result. `progress` is the elapsed seconds and there is no `total`.
+
+## Resources
+
+Tables and views are also MCP resources, for clients that attach context without a tool call. `resources/list` names the
+tables and views of the current namespace, and `resources/read` answers with the columns of one, as `describe_table`
+does, and **no rows**.
+
+| URI | Names |
+|---|---|
+| `krishiv://tables/{table}` | A table served from `--data`, or one in the current namespace |
+| `krishiv://tables/{namespace}/{table}` | A table in a namespace |
+| `krishiv://tables/{catalog}/{namespace}/{table}` | A table in a catalog |
+
+Each part is percent-encoded, so a `/` in a name is `%2F`. A table outside the current namespace is not listed, but its
+URI can be read. A URI that names no table answers `resource not found`. When a limit cut the listing short, the result
+has `incomplete: true` in its `_meta`; `search_tables` finds the rest.
+
+Table names, column names and comments come from the data, so they can hold text that tries to instruct a model. Each
+listed resource and each content that is read has `"x-untrusted": true` in its `_meta`: treat it as data.
 
 ## What it will not do
 

@@ -22,8 +22,11 @@ http = ["dep:http", "rmcp/transport-streamable-http-server"]
 http = { workspace = true, optional = true }
 rmcp = { workspace = true, features = ["server", "transport-io"] }
 arrow-array.workspace = true
+arrow-data.workspace = true
+arrow-select.workspace = true
 arrow-schema.workspace = true
 futures.workspace = true
+getrandom.workspace = true
 krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0" }

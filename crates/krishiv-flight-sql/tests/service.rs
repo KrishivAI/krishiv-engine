@@ -47,6 +47,8 @@ mod metadata;
 mod prepared;
 #[path = "service/read_only.rs"]
 mod read_only;
+#[path = "service/revocation.rs"]
+mod revocation;
 #[path = "service/served_environment.rs"]
 mod served_environment;
 #[path = "service/session_open.rs"]
@@ -1262,6 +1264,37 @@ async fn long_doget_outlives_handle_ttl() {
     wait_busy(&h, 0).await;
     h.flight.sweep_at(Instant::now() + Duration::from_secs(5));
     assert_eq!(h.flight.handle_count(), 0, "idle past its TTL: gone");
+}
+
+/// Waits until the runtime says it has no work.
+async fn wait_idle(h: &Harness) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.runtime.idle_since_ms().is_none() {
+        assert!(Instant::now() < deadline, "the runtime still has work");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// An unfetched ticket is work of the runtime until it is fetched or its handle TTL ends
+/// (design 0.4-revocation-and-load, section C).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unfetched_ticket_keeps_the_runtime_busy() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    wait_idle(&h).await;
+    let (i, cookie) = info(&mut h, OPS, None, LONG).await.expect("info");
+    assert_eq!(h.runtime.idle_since_ms(), None, "a ticket was issued");
+    let s = open_fetch(&mut h, cookie.as_deref(), ticket(&i)).await;
+    assert_eq!(h.runtime.idle_since_ms(), None, "the fetch is running");
+    drop(s);
+    wait_idle(&h).await;
+
+    let (_expires, _) = info(&mut h, OPS, cookie.as_deref(), "SELECT 1")
+        .await
+        .expect("info");
+    assert_eq!(h.runtime.idle_since_ms(), None, "a second ticket");
+    h.flight
+        .sweep_at(Instant::now() + krishiv_flight_sql::HandleLimits::default().ttl * 2);
+    wait_idle(&h).await;
 }
 
 /// An idle ticket past the handle TTL is gone (§4.1).

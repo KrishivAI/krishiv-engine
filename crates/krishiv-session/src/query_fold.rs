@@ -259,6 +259,8 @@ pub(crate) struct QueryFold {
     pub(crate) _io_memory: Option<krishiv_io::QueryIoMemory>,
     /// `krishiv.metrics.enabled` as the query started.
     pub(crate) metrics_on: bool,
+    /// Counts the query as running until the fold is consumed.
+    pub(crate) _running: crate::work_clock::RunningGuard,
     /// The query's id in `system.queries`.
     pub(crate) log_id: String,
     /// The admission slot, given back when the fold is consumed (the

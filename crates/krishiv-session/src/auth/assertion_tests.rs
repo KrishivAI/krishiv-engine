@@ -14,8 +14,8 @@ use super::oidc_tests::{
     Source, jwks, rs_header, rs256, rsa, rsa_jwk, rsa_other, token, wait_until,
 };
 use super::{
-    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Role, ServerAuth,
-    Surface,
+    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Revoke, Role,
+    ServerAuth, Surface,
 };
 
 const ISSUER: &str = "https://portal.example.test/";
@@ -441,4 +441,25 @@ fn delegated_signed_assertion_is_subject_token() {
     let own = signed(&own);
     let (_, same) = present(&auth, &caller("portal"), &own).expect("itself");
     assert!(same.credential.is_none());
+}
+
+/// A signed assertion is refused by its own id, and by its end user's entry even when it was
+/// signed after the revocation: the caller vouches for the end user, not a new sign-in.
+#[test]
+fn a_revoked_assertion_or_end_user_is_refused() {
+    let (auth, _) = server();
+    let act = |jti: &str| {
+        let mut c = claims("alice", &json!({"sub": "portal"}));
+        c["jti"] = json!(jti);
+        c["iat"] = json!(unix_now() + 2);
+        present(&auth, &caller("portal"), &signed(&c))
+    };
+    assert!(act("a").is_ok());
+    auth.revoke(&[Revoke::Token("a")], None).unwrap();
+    assert!(denied(act("a")));
+    assert!(act("b").is_ok());
+    auth.revoke(&[Revoke::Principal("alice")], None).unwrap();
+    assert!(denied(act("b")));
+    assert_eq!(auth.lift(&[Revoke::Principal("alice")]), Ok(1));
+    assert!(act("b").is_ok());
 }

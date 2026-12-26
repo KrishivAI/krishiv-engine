@@ -60,6 +60,11 @@ fn secret(dir: &Path, name: &str, token: &str) -> String {
 /// sessions are built by the factory `krishiv server` uses (`role_sessions`), with local paths
 /// confined to `<dir>/data`.
 async fn start() -> Running {
+    start_revocable().await.0
+}
+
+/// [`start`], with the server's own authentication, to revoke through.
+async fn start_revocable() -> (Running, Arc<ServerAuth>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let v = secret(dir.path(), "v", VIEWER);
     let o = secret(dir.path(), "o", OPERATOR);
@@ -77,7 +82,7 @@ async fn start() -> Running {
     ])
     .expect("auth config");
     let auth = Arc::new(ServerAuth::new(&config).expect("auth"));
-    start_with(auth, dir).await
+    (start_with(Arc::clone(&auth) as _, dir).await, auth)
 }
 
 async fn start_with(auth: Arc<dyn Authenticator>, dir: tempfile::TempDir) -> Running {
@@ -1335,4 +1340,34 @@ fn sql_command(text: &str) -> pb::Plan {
         sql: text.to_owned(),
         ..Default::default()
     })))
+}
+
+/// A revoked principal's token is refused on Connect until the entry is lifted; the answer does not
+/// say why, and nobody else is affected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_principal_is_refused_until_the_entry_is_lifted() {
+    let (run, auth) = start_revocable().await;
+    let carol = [krishiv_session::auth::Revoke::Principal("carol")];
+    execute(&run.channel, range(3), Some(VIEWER))
+        .await
+        .expect("before the revocation");
+    auth.revoke(&carol, None).expect("revoke");
+    let e = execute(&run.channel, range(3), Some(VIEWER))
+        .await
+        .expect_err("revoked");
+    assert_eq!(e.code(), Code::Unauthenticated, "{e:?}");
+    assert!(!e.message().contains("revoked"), "{e:?}");
+    // A session id belongs to one user: olga opens her own.
+    execute_as(
+        &run.channel,
+        "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d14",
+        range(3),
+        OPERATOR,
+    )
+    .await
+    .expect("another principal");
+    assert_eq!(auth.lift(&carol).expect("lift"), 1);
+    execute(&run.channel, range(3), Some(VIEWER))
+        .await
+        .expect("after the lift");
 }
