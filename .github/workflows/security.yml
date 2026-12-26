@@ -78,11 +78,20 @@ jobs:
           # Python-2.0; greenlet MIT AND PSF-2.0; regex Apache-2.0 AND CNRI-Python;
           # email-validator Unlicense; libcst Apache-2.0 AND MIT AND Python-2.0; wirerope
           # BSD-2-Clause AND BSD-2-Clause-Views. Per package: allow-licenses is unchanged.
+          # integrations/llama-index-{readers,tools}-krishiv/uv.lock (owner-approved 2026-12-25,
+          # those two lock files only): transitive packages of llama-index-core, which pip fetches
+          # from PyPI and no Krishiv artifact contains. pillow (MIT-CMU), aiohappyeyeballs,
+          # dirtyjson (MIT, AFL-3.0); it also locks greenlet and regex, excepted below.
+          # The action cannot scope by file; xtask/tests/policy.rs fails if another Python lock
+          # file locks one of them.
           allow-dependencies-licenses: >-
+            pkg:pypi/aiohappyeyeballs,
             pkg:pypi/cffi,
             pkg:pypi/defusedxml,
+            pkg:pypi/dirtyjson,
             pkg:pypi/mmh3,
             pkg:pypi/parso,
+            pkg:pypi/pillow,
             pkg:pypi/protobuf,
             pkg:pypi/sqlparse,
             pkg:pypi/text-unidecode,

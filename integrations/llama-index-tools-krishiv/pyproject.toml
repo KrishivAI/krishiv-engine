@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+[project]
+name = "llama-index-tools-krishiv"
+version = "0.1.0a1"
+description = "LlamaIndex SQL tool spec for Krishiv"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "The Krishiv Authors" }]
+keywords = ["llama-index", "krishiv", "spark-sql", "arrow-flight-sql"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+]
+requires-python = ">=3.11,<3.14"
+dependencies = ["krishiv[dbapi]", "llama-index-core>=0.14,<0.15"]
+
+[project.urls]
+Homepage = "https://krishiv.ai"
+Documentation = "https://github.com/KrishivAI/krishiv-engine/blob/main/docs/guides/langchain-llamaindex.md"
+Repository = "https://github.com/KrishivAI/krishiv-engine"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff==0.17.1", "ty==0.0.89"]
+
+# `krishiv.dbapi` is not in a released wheel yet: the source is this checkout. Its metadata is given here so
+# that locking does not build it; CI installs a wheel it builds.
+[tool.uv.sources]
+krishiv = { path = "../../python" }
+
+[[tool.uv.dependency-metadata]]
+name = "krishiv"
+requires-dist = ["pyarrow>=18", "tzdata; sys_platform == 'win32'", "adbc-driver-flightsql>=1.13; extra == 'dbapi'"]
+provides-extra = ["dbapi"]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
+
+[tool.ty.environment]
+python-version = "3.11"
+extra-paths = ["../../python"]

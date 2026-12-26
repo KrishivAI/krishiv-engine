@@ -10,6 +10,8 @@ on:
       - "docs/**"
       - "xtask/src/docs_*.rs"
       - "crates/krishiv-io/**"
+      - "xtask/src/compat*.rs"
+      - "tests/spark-golden/profiles/**"
       - "tests/scripts/gen_python_docs.py"
       - "tests/scripts/gen_compat_matrix.py"
       - "crates/krishiv-cli/src/check_compat/functions.json"
@@ -108,6 +110,7 @@ jobs:
           cargo xtask docs-analyze --check --base "${BASE:-origin/main}"
           cargo xtask docs-sql --check
           cargo xtask docs-io --check
+          cargo xtask docs-compat --versions --check
           cargo xtask connect-coverage --check
           python3 tests/scripts/gen_compat_matrix.py --check
           cargo xtask docs-examples --check

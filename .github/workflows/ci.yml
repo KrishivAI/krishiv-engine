@@ -433,6 +433,30 @@ jobs:
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
       # Installed, unlike the others: dbt finds the adapter as a package, and its unit tests need no server.
+      - name: integrations/langchain-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/langchain-krishiv
+        run: |
+          uv sync --frozen --no-install-package krishiv
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
+      - name: integrations/llama-index-readers-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/llama-index-readers-krishiv
+        run: |
+          uv sync --frozen --no-install-package krishiv
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
+      - name: integrations/llama-index-tools-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/llama-index-tools-krishiv
+        run: |
+          uv sync --frozen --no-install-package krishiv
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
       - name: integrations/dbt-krishiv/ (ruff, ty, unit tests)
         working-directory: integrations/dbt-krishiv
         run: |

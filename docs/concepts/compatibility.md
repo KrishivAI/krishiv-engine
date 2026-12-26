@@ -116,3 +116,5 @@ The same three checks, summed per directory of Spark's test files (`general` is 
 A statement that does not pass is one of three things: a Spark feature Krishiv does not run yet (the "not yet" rows above), a deliberate difference (each is written down with its reason on [Known differences from Spark](known-differences.md)), or a bug. Krishiv records every failing statement of the suite in a checked-in list and a test fails when a statement leaves it or joins it, so the rates above cannot drift from what runs. The error-class and result-row checks compare against the output Spark itself wrote for each file, not a hand-made expectation.
 
 Python UDFs: the `@udf` and `pandas_udf` forms are in the User-defined functions table above; how they run in a server is on [the sandbox page](../guides/python-udf-sandbox.md). Delta tables: see Lakehouse tables above.
+
+Measured per Spark version: [3.5](spark-3.5.md), [4.0](spark-4.0.md), [4.1](spark-4.1.md), [4.2](spark-4.2.md), [4.3](spark-4.3.md).

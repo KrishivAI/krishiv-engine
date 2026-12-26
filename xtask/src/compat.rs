@@ -102,7 +102,7 @@ or a bug. Krishiv records every failing statement of the suite in a checked-in l
 leaves it or joins it, so the rates above cannot drift from what runs. The error-class and result-row checks compare \
 against the output Spark itself wrote for each file, not a hand-made expectation.\n\n\
 Python UDFs: the `@udf` and `pandas_udf` forms are in the User-defined functions table above; how they run in a server is \
-on [the sandbox page](../guides/python-udf-sandbox.md). Delta tables: see Lakehouse tables above.\n";
+on [the sandbox page](../guides/python-udf-sandbox.md). Delta tables: see Lakehouse tables above.\n\nMeasured per Spark version: [3.5](spark-3.5.md), [4.0](spark-4.0.md), [4.1](spark-4.1.md), [4.2](spark-4.2.md), [4.3](spark-4.3.md).\n";
 
 /// The area of a golden file: its first directory under `inputs/`, or `general` for a file
 /// at the top.
