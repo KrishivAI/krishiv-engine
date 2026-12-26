@@ -151,7 +151,7 @@ pub async fn commit(
         read_version,
         staged,
     });
-    let start_version = read_version + 1;
+    let start_version = read_version.saturating_add(1);
     if let Some(version) = keyed_version(engine, &snapshot, &prepared).await? {
         return Ok(deduplicated(version));
     }
@@ -283,7 +283,12 @@ fn check_winners(
     }
     if let Some(missing) = missing {
         return Ok(
-            match search(e, last + 1, &p.staged.table, &p.staged.write_id)? {
+            match search(
+                e,
+                last.saturating_add(1),
+                &p.staged.table,
+                &p.staged.write_id,
+            )? {
                 Search::Found(v) => Round::Landed(v),
                 Search::Absent | Search::Gap(_) => Round::Gap(missing),
             },
@@ -488,7 +493,9 @@ fn search(e: &DeltaEngine, from: u64, table: &str, write_id: &str) -> Result<Sea
         }
         gap = gap.or(missing);
         match commits.last() {
-            Some(last) if commits.len() == WINNERS_PER_READ => from = last.version + 1,
+            Some(last) if commits.len() == WINNERS_PER_READ => {
+                from = last.version.saturating_add(1);
+            }
             _ => return Ok(gap.map_or(Search::Absent, Search::Gap)),
         }
     }
@@ -725,7 +732,7 @@ pub(crate) fn replace_lost(
         return Ok(None);
     }
     if let (Some(missing), Some(last)) = (missing, winners.last()) {
-        return match search(e, last.version + 1, table, write_id)? {
+        return match search(e, last.version.saturating_add(1), table, write_id)? {
             Search::Found(_) => Ok(None),
             Search::Absent | Search::Gap(_) => {
                 Err(state_unknown(write_id, table, version, missing, None))

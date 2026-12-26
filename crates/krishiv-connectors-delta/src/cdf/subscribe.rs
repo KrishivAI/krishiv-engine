@@ -168,6 +168,9 @@ impl Subscription {
         while version < head.version {
             version += 1;
             let batches = self.read(version).await?;
+            // The read resolves the path again: the table may have been replaced since `head`.
+            let after = self::head(&self.engine).await?;
+            self.check(&after)?;
             let position = Position {
                 table_id: self.at.table_id.clone(),
                 version,
@@ -223,9 +226,12 @@ impl Subscription {
         Ok(out)
     }
 
-    /// Log cleanup removed a commit the consumer has not read.
+    /// Log cleanup or `VACUUM` removed a file of a commit the consumer has not read.
     fn expired_if_gone(&self, e: KrishivError) -> KrishivError {
-        if e.error_class() == ErrorClass::DeltaLogFileNotFound {
+        if matches!(
+            e.error_class(),
+            ErrorClass::DeltaLogFileNotFound | ErrorClass::FailedReadFileFileNotExist
+        ) {
             return refused(&self.name, "the log no longer holds the next commit");
         }
         e

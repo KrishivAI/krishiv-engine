@@ -265,7 +265,13 @@ pub async fn vacuum(
         Ok(())
     };
     let deleted = listing
-        .delete(engine, &set, request.delete_concurrency, before_delete)
+        .delete(
+            engine,
+            sorter,
+            &set,
+            request.delete_concurrency,
+            before_delete,
+        )
         .await;
     if logs {
         let done = deleted.as_ref().ok().map(|n| (*n, set.directories));
@@ -487,13 +493,19 @@ impl Listing {
     async fn delete(
         &self,
         engine: &DeltaEngine,
+        sorter: Option<&Sorter>,
         set: &DeleteSet,
         concurrency: usize,
         before: impl Fn(&Doomed) -> Result<(), KrishivError>,
     ) -> Result<u64, KrishivError> {
         let before = &before;
         let cancel = engine.kernel_cancellation();
+        // A statement deadline cancels only the query's context, not the engine's token.
+        let query = sorter.map(Sorter::query);
         let check = move || {
+            if let Some(query) = query {
+                query.check_cancelled()?;
+            }
             if cancel.is_cancelled() {
                 Err(OperationCanceled {}.into())
             } else {
