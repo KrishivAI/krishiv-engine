@@ -168,6 +168,7 @@ pub struct krishiv_jose::Object(_)
 impl krishiv_jose::Object
 pub fn krishiv_jose::Object::get(&self, &str) -> core::option::Option<&serde_json::value::Value>
 pub fn krishiv_jose::Object::members(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &serde_json::value::Value)>
+pub fn krishiv_jose::Object::opt_str(&self, &str) -> core::result::Result<core::option::Option<&str>, krishiv_jose::JoseError>
 impl core::clone::Clone for krishiv_jose::Object
 pub fn krishiv_jose::Object::clone(&self) -> krishiv_jose::Object
 impl core::cmp::PartialEq for krishiv_jose::Object
@@ -184,10 +185,12 @@ pub const krishiv_jose::MAX_GROUPS: usize
 pub const krishiv_jose::MAX_JWKS_KEYS: usize
 pub const krishiv_jose::MAX_PRINCIPAL_BYTES: usize
 pub const krishiv_jose::MAX_TOKEN_BYTES: usize
+pub fn krishiv_jose::b64url_decode(&str) -> core::result::Result<alloc::vec::Vec<u8>, krishiv_jose::JoseError>
 pub fn krishiv_jose::check_claims(&krishiv_jose::Object, &krishiv_jose::ClaimRules<'_>, u64) -> core::result::Result<krishiv_jose::Identity, krishiv_jose::JoseError>
 pub fn krishiv_jose::discovered_jwks_uri(&[u8], &str) -> core::result::Result<alloc::string::String, krishiv_jose::JoseError>
 pub fn krishiv_jose::ecdsa_der_to_fixed(krishiv_jose::Curve, &[u8]) -> core::result::Result<alloc::vec::Vec<u8>, krishiv_jose::JoseError>
 pub fn krishiv_jose::is_format_char(char) -> bool
+pub fn krishiv_jose::is_name(&str) -> bool
 pub fn krishiv_jose::looks_like_jws(&str) -> bool
 pub fn krishiv_jose::parse_jwks(&[u8]) -> core::result::Result<alloc::vec::Vec<krishiv_jose::Jwk>, krishiv_jose::JoseError>
 pub fn krishiv_jose::parse_jws(&str) -> core::result::Result<krishiv_jose::Jws<'_>, krishiv_jose::JoseError>

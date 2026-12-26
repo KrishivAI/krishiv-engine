@@ -200,7 +200,10 @@ impl Object {
     }
 
     /// The string member `name`; `Ok(None)` when absent, an error when not a string.
-    fn opt_str(&self, name: &str) -> Result<Option<&str>, JoseError> {
+    ///
+    /// # Errors
+    /// [`JoseError::Invalid`] when the member is not a string.
+    pub fn opt_str(&self, name: &str) -> Result<Option<&str>, JoseError> {
         match self.0.get(name) {
             None => Ok(None),
             Some(Value::String(s)) => Ok(Some(s)),
@@ -303,7 +306,7 @@ pub fn parse_jws(token: &str) -> Result<Jws<'_>, JoseError> {
 /// # Errors
 /// [`JoseError::Invalid`] for padding, a character outside the alphabet, a length of 1 mod 4,
 /// or non-zero trailing bits.
-pub(crate) fn b64url_decode(s: &str) -> Result<Vec<u8>, JoseError> {
+pub fn b64url_decode(s: &str) -> Result<Vec<u8>, JoseError> {
     const BAD: JoseError = JoseError::Invalid("not base64url");
     fn value(c: u8) -> Option<u32> {
         let v = match c {
@@ -528,7 +531,8 @@ pub fn check_claims(
 
 /// A usable principal name: non-empty, at most [`MAX_PRINCIPAL_BYTES`], no control or format
 /// characters (it is logged and shown in `system.queries`).
-fn is_name(s: &str) -> bool {
+#[must_use]
+pub fn is_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_PRINCIPAL_BYTES
         && !s.chars().any(|c| c.is_control() || is_format_char(c))

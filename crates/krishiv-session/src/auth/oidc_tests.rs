@@ -22,8 +22,8 @@ use super::{
     Surface,
 };
 
-const ISSUER: &str = "https://idp.example.test/";
-const AUDIENCE: &str = "krishiv";
+pub(super) const ISSUER: &str = "https://idp.example.test/";
+pub(super) const AUDIENCE: &str = "krishiv";
 
 pub(super) fn rsa() -> &'static RsaKeyPair {
     static KEY: OnceLock<RsaKeyPair> = OnceLock::new();
@@ -39,14 +39,14 @@ pub(super) fn rsa_other() -> &'static RsaKeyPair {
     })
 }
 
-fn ec() -> &'static EcdsaKeyPair {
+pub(super) fn ec() -> &'static EcdsaKeyPair {
     static KEY: OnceLock<EcdsaKeyPair> = OnceLock::new();
     KEY.get_or_init(|| {
         EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("generate a P-256 key")
     })
 }
 
-fn b64(bytes: &[u8]) -> String {
+pub(super) fn b64(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
@@ -89,7 +89,7 @@ pub(super) fn rsa_jwk(key: &RsaKeyPair, kid: &str) -> Value {
     json!({"kty": "RSA", "kid": kid, "use": "sig", "alg": "RS256", "n": b64(&n), "e": b64(&e)})
 }
 
-fn ec_jwk(key: &EcdsaKeyPair, kid: &str) -> Value {
+pub(super) fn ec_jwk(key: &EcdsaKeyPair, kid: &str) -> Value {
     let point = key.public_key().as_ref();
     json!({"kty": "EC", "kid": kid, "crv": "P-256", "x": b64(&point[1..33]), "y": b64(&point[33..65])})
 }
@@ -118,14 +118,14 @@ pub(super) fn rs256(key: &'static RsaKeyPair) -> impl Fn(&[u8]) -> Vec<u8> {
     }
 }
 
-fn es256(msg: &[u8]) -> Vec<u8> {
+pub(super) fn es256(msg: &[u8]) -> Vec<u8> {
     ec().sign(&SystemRandom::new(), msg)
         .expect("sign")
         .as_ref()
         .to_vec()
 }
 
-fn claims() -> Value {
+pub(super) fn claims() -> Value {
     let now = unix_now();
     json!({
         "iss": ISSUER, "aud": [AUDIENCE, "other"], "sub": "alice",
@@ -175,7 +175,7 @@ impl KeySource for Source {
     }
 }
 
-fn settings(extra: &[(&str, &str)]) -> AuthConfig {
+pub(super) fn settings(extra: &[(&str, &str)]) -> AuthConfig {
     let mut all = vec![
         ("krishiv.auth.oidc.issuer", ISSUER),
         ("krishiv.auth.oidc.audience", AUDIENCE),
@@ -187,7 +187,7 @@ fn settings(extra: &[(&str, &str)]) -> AuthConfig {
     AuthConfig::from_settings(all).expect("settings")
 }
 
-fn server(source: &Source, extra: &[(&str, &str)]) -> ServerAuth {
+pub(super) fn server(source: &Source, extra: &[(&str, &str)]) -> ServerAuth {
     let auth = ServerAuth::with_key_source(&settings(extra), Box::new(source.clone()))
         .expect("server auth");
     // Wait for the first fetch to land: keys installed, or the fetch done and failed.
