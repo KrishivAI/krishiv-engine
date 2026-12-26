@@ -613,10 +613,16 @@ def render(record: dict, engines: list[str] | None = None) -> str:
 
 
 def latest_result(size: str | None = None) -> Path:
-    """The newest ``reproduce`` result of the micro suite (of one size set when given)."""
+    """The newest finished ``reproduce`` result of the micro suite (of one size set when given).
+
+    A run that was cut or is still running leaves a file with ``complete: false`` and no summary:
+    it is skipped. Files from before that key have none and count as finished.
+    """
     found = []
     for f in sorted(results_dir().glob("*_reproduce_micro_*.json")):
         rec = json.loads(f.read_text())
+        if rec.get("complete") is False:
+            continue
         if rec.get("suite") == SUITE and (size is None or rec.get("micro", {}).get("size") == size):
             found.append(f)
     if not found:

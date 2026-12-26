@@ -913,3 +913,68 @@ fn a_value_equal_to_the_key_stays() {
         [("confValue", "x".to_owned()), ("confName", key.to_owned())]
     );
 }
+
+#[test]
+fn an_ordinal_parameter_index_becomes_a_number() {
+    let e: KrishivError = DatatypeMismatchUnexpectedInputType {
+        sql_expr: "\"f(a, b)\"".to_owned(),
+        param_index: "second".to_owned(),
+        required_type: "\"INT\"".to_owned(),
+        input_sql: "\"b\"".to_owned(),
+        input_type: "\"STRING\"".to_owned(),
+    }
+    .into();
+    assert!(
+        e.to_string().contains("The second parameter requires"),
+        "{e}"
+    );
+    let e = e.with_numeric_param_index();
+    assert!(e.to_string().contains("The 2 parameter requires"), "{e}");
+    assert!(
+        e.message_parameters()
+            .contains(&("paramIndex", "2".to_owned())),
+        "{:?}",
+        e.message_parameters()
+    );
+}
+
+#[test]
+fn an_error_without_a_parameter_index_is_unchanged() {
+    let error = || -> KrishivError {
+        InvalidConfValueTimeZone {
+            conf_name: "second".to_owned(),
+            conf_value: "x".to_owned(),
+        }
+        .into()
+    };
+    let (before, after) = (error(), error().with_numeric_param_index());
+    assert_eq!(after.to_string(), before.to_string());
+    assert_eq!(after.message_parameters(), before.message_parameters());
+}
+
+#[test]
+fn a_missing_table_names_no_search_path_before_spark_4_2() {
+    let e = KrishivError::from(TableOrViewNotFound {
+        relation_name: "`t`".to_owned(),
+        search_path: "[`spark_catalog`.`default`]".to_owned(),
+    });
+    assert!(e.to_string().contains("Search path: [`spark_catalog`"));
+    let old = e.without_search_path();
+    assert_eq!(
+        old.message_parameters(),
+        &[("relationName", "`t`".to_owned())]
+    );
+    let text = old.to_string();
+    assert!(text.contains("`t` cannot be found"), "{text}");
+    assert!(!text.contains("earch path"), "{text}");
+    assert!(text.ends_with("SQLSTATE: 42P01"), "{text}");
+    // Another class keeps its parameters.
+    let other = KrishivError::from(UnsupportedExprForOperator {
+        operator: "Sort".to_owned(),
+        invalid_expr_sqls: "x".to_owned(),
+    });
+    assert_eq!(
+        other.clone().without_search_path().to_string(),
+        other.to_string()
+    );
+}

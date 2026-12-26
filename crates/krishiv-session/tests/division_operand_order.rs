@@ -357,3 +357,68 @@ fn operators_over_constants_stay_constant() {
         }
     }
 }
+
+/// QA3-17: when both operands would raise, the divisor's error wins, with the operands from a `VALUES` row
+/// (Spark 4.3.0: `DIVIDE_BY_ZERO` / `REMAINDER_BY_ZERO` for the first four, `CAST_INVALID_INPUT` for the last).
+#[test]
+fn a_raising_divisor_goes_before_a_raising_left_operand() {
+    let s = Session::new().unwrap();
+    let cases = [
+        ("CAST(s AS INT) % (a / b)", "DIVIDE_BY_ZERO"),
+        ("CAST(s AS INT) / (a % b)", "REMAINDER_BY_ZERO"),
+        ("CAST(s AS INT) div (a % b)", "REMAINDER_BY_ZERO"),
+        ("mod(CAST(s AS INT), a / b)", "DIVIDE_BY_ZERO"),
+        ("(a / b) % CAST(s AS INT)", "CAST_INVALID_INPUT"),
+    ];
+    for (expr, class) in cases {
+        let sql = format!("SELECT {expr} FROM VALUES ('a', 1, 0) v(s, a, b)");
+        let got = match futures::executor::block_on(async { s.sql(&sql).await?.collect().await }) {
+            Ok(_) => "OK".to_owned(),
+            Err(e) => e.error_class().name().to_owned(),
+        };
+        assert_eq!(got, class, "{expr}");
+    }
+}
+
+/// The same order over constants, where the divisor's error wins as well, and `mod` as `%` (Spark 4.2.0, ANSI on; every
+/// one is NULL with ANSI off). Spark 3.5.9 and 4.0.0 use the same order, but `1 % 0` is their `DIVIDE_BY_ZERO`.
+#[test]
+fn a_raising_constant_divisor_goes_before_a_raising_left_operand() {
+    let cases = [
+        ("CAST('a' AS INT) % (1 / 0)", "DIVIDE_BY_ZERO"),
+        ("mod(CAST('a' AS INT), 1 / 0)", "DIVIDE_BY_ZERO"),
+        ("pmod(CAST('a' AS INT), 1 / 0)", "DIVIDE_BY_ZERO"),
+        ("CAST('a' AS INT) / (1 % 0)", "REMAINDER_BY_ZERO"),
+        ("CAST('a' AS INT) div (1 % 0)", "REMAINDER_BY_ZERO"),
+        ("(1 / 0) % CAST('a' AS INT)", "CAST_INVALID_INPUT"),
+        ("CAST('a' AS INT) / CAST(NULL AS INT)", "NULL"),
+        // A plain zero is no error of its own: the left value is read first (the same on 3.5.9 and 4.0.0).
+        ("CAST('a' AS INT) / 0", "CAST_INVALID_INPUT"),
+        ("CAST('a' AS INT) % 0", "CAST_INVALID_INPUT"),
+        ("CAST('a' AS INT) div 0", "CAST_INVALID_INPUT"),
+        ("pmod(CAST('a' AS INT), 0)", "CAST_INVALID_INPUT"),
+        ("try_divide(CAST('a' AS INT), NULL)", "NULL"),
+        ("try_divide(CAST('a' AS INT), 0)", "NULL"),
+        ("try_divide(CAST('a' AS INT), 1)", "CAST_INVALID_INPUT"),
+        ("mod(CAST(s AS INT), z)", "NULL"),
+    ];
+    for ansi in [true, false] {
+        let s = Session::new().unwrap();
+        s.conf()
+            .set(
+                "spark.sql.ansi.enabled",
+                if ansi { "true" } else { "false" },
+            )
+            .unwrap();
+        for (expr, class) in cases {
+            let sql = format!("SELECT {expr} FROM VALUES ('a', CAST(NULL AS INT)) v(s, z)");
+            let got =
+                match futures::executor::block_on(async { s.sql(&sql).await?.collect().await }) {
+                    Ok(b) if b[0].column(0).is_null(0) => "NULL".to_owned(),
+                    Ok(_) => "a value".to_owned(),
+                    Err(e) => e.error_class().name().to_owned(),
+                };
+            assert_eq!(got, if ansi { class } else { "NULL" }, "ansi={ansi} {expr}");
+        }
+    }
+}

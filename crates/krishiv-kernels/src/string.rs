@@ -40,6 +40,7 @@ mod chars;
 mod charsets;
 pub(crate) mod codec;
 mod collation_key;
+mod java_utf8;
 mod lcase;
 mod like;
 mod mask_table;
@@ -627,8 +628,10 @@ fn in_runs(runs: &[(u32, u32, u32)], cp: u32) -> bool {
 ///
 /// Characters are classified as Spark 4.2 does (`Lu`, `Ll`, `Nd`; the table
 /// is generated from the Spark oracle by `tests/scripts/gen_mask_table.py`).
-/// Spark works on UTF-16 units: a character outside the basic multilingual
-/// plane is two other characters, so `otherChar` is emitted twice for it.
+/// Before 4.3 Spark works on UTF-16 units: a character outside the basic
+/// multilingual plane is two other characters, so `otherChar` is emitted
+/// twice for it. 4.3 works on code points and emits it once (run on 3.5.9 to
+/// 4.3.0).
 /// A replacement is the first scalar of its string; Spark takes its first
 /// UTF-16 unit, so a replacement outside the basic multilingual plane (a lone
 /// surrogate in Spark) is not representable here.
@@ -642,7 +645,9 @@ pub fn mask<O: OffsetSizeTrait>(
     lower: StrOperand<'_, O>,
     digit: StrOperand<'_, O>,
     other: StrOperand<'_, O>,
+    version: SparkVersion,
 ) -> Result<GenericStringArray<O>, KernelError> {
+    let supplementary = if version < SparkVersion::V4_3 { 2 } else { 1 };
     let slots: [&dyn Slot; 5] = [&input, &upper, &lower, &digit, &other];
     let rows = row_count(&slots)?;
     let mut sink = StrSink::new(rows, 0);
@@ -663,7 +668,7 @@ pub fn mask<O: OffsetSizeTrait>(
         scratch.clear();
         for c in input.at(i).chars() {
             let (replacement, units) = if u32::from(c) > 0xFFFF {
-                (o, 2)
+                (o, supplementary)
             } else {
                 match mask_class(c) {
                     MaskClass::Upper => (u, 1),

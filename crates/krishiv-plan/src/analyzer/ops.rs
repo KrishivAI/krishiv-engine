@@ -8,12 +8,13 @@ use std::sync::Arc;
 use krishiv_common::error::{
     AssignmentArityMismatch, DatatypeMismatchFilterNotBoolean, DatatypeMismatchInvalidOrderingType,
     FailedToParseTooComplex, GroupByAggregate, GroupByPosAggregate, GroupByPosOutOfRange,
-    InvalidLimitLikeExpressionDataType, InvalidNonDeterministicExpressions, InvalidWhereCondition,
-    JoinConditionIsNotBooleanType, MissingAggregation, MissingGroupBy,
-    NumTableValueAliasesMismatch, OrderByPosOutOfRange, QualifyAggregateNotAllowed,
-    QualifyRequiresWindowFunction, StarGroupByPos, SumOfLimitAndOffsetExceedsMaxInt,
-    TableOrViewNotFound, UdtfAliasNumberMismatch, UnresolvedUsingColumnForJoin,
-    UnsupportedExprForOperator, UnsupportedFeatureLateralColumnAliasInAggregateFunc,
+    GroupExpressionTypeIsNotOrderable, InvalidLimitLikeExpressionDataType,
+    InvalidNonDeterministicExpressions, InvalidWhereCondition, JoinConditionIsNotBooleanType,
+    MissingAggregation, MissingGroupBy, NumTableValueAliasesMismatch, OrderByPosOutOfRange,
+    QualifyAggregateNotAllowed, QualifyRequiresWindowFunction, StarGroupByPos,
+    SumOfLimitAndOffsetExceedsMaxInt, TableOrViewNotFound, UdtfAliasNumberMismatch,
+    UnresolvedUsingColumnForJoin, UnsupportedExprForOperator,
+    UnsupportedFeatureLateralColumnAliasInAggregateFunc,
     UnsupportedFeatureLateralColumnAliasInGroupBy, UnsupportedGeneratorNestedInExpressions,
     UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences,
     UnsupportedSubqueryExpressionCategoryLateralJoinConditionNonDeterministic,
@@ -22,7 +23,7 @@ use krishiv_common::error::{
 };
 
 use super::analytics::Analytics;
-use super::bind::{BoundTable, same, unsupported};
+use super::bind::{BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{
@@ -30,6 +31,7 @@ use super::exprs::{
     synth_call_of, unresolved,
 };
 use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
+use super::setops::holds_variant;
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
 use crate::{
     AsOfMatch, AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,
@@ -148,7 +150,15 @@ impl Resolver<'_> {
         if !matches!(meta.kind, TableKind::Table) {
             return Err(unsupported("views", p.origin));
         }
-        let parts = meta.ident.parts();
+        let mut parts = meta.ident.parts();
+        // Under `spark.sql.caseSensitive` two temporary views can differ only in case, and the
+        // catalog's identifier folds them: the scan keeps the spelling written.
+        if cs
+            && let (Some(part), Some(written)) = (parts.last_mut(), name.last())
+            && *part == written.to_lowercase()
+        {
+            part.clone_from(written);
+        }
         // The table behind a local Arrow DataFrame has a generated name that means nothing to
         // the user: its columns are bare, as Spark's local relation's are.
         let local = parts
@@ -975,7 +985,7 @@ impl Resolver<'_> {
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
                 pretty_with(
-                    &lateral_refs(&b.expr, &b.lateral),
+                    &lateral_refs(&with_field_reads(&b.expr, &shown), &b.lateral),
                     zone,
                     self.ctx.profile.name_rule(),
                 )
@@ -1185,7 +1195,7 @@ impl Resolver<'_> {
                 UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences {
                     function: super::having_subquery::mixed_sql(&x, &wide.out, env),
                 },
-                p.origin,
+                x.origin,
             ));
         }
         if b.agg.is_some() && !super::having_subquery::outer_aggregates_only(&b.expr, env) {

@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, Int32Array, RecordBatch, StringArray};
+use arrow_array::types::{DurationMicrosecondType, IntervalYearMonthType};
+use arrow_array::{Array, ArrayRef, Int32Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_session::Session;
@@ -689,4 +690,81 @@ fn a_dataframe_read_of_an_empty_location_is_refused() {
     let s = Session::new().unwrap();
     let e = block_on(async { s.read().parquet([""]).collect().await }).unwrap_err();
     assert_eq!(e.error_class().name(), "INVALID_EMPTY_LOCATION", "{e}");
+}
+
+/// Spark 4.2.0, 4.3.0 and 3.5.9: `mergeSchema` over interval columns of different ranges reads
+/// them as the range covering both, whichever file comes first.
+#[test]
+fn merge_schema_widens_interval_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let written = |name: &str, format: &str, parts: [&str; 2]| {
+        let root = dir.path().join(format!("{format}-{name}"));
+        let root = root.to_str().unwrap().to_owned();
+        for (i, part) in parts.into_iter().enumerate() {
+            let df = block_on(s.sql(&format!("SELECT {part} AS c"))).unwrap();
+            block_on(df.write().format(format).save(&format!("{root}/d={i}"))).unwrap();
+        }
+        root
+    };
+    let format = "parquet";
+    {
+        for (name, parts, want, values) in [
+            (
+                "ym",
+                ["INTERVAL '1' YEAR", "INTERVAL '2' MONTH"],
+                "INTERVAL YEAR TO MONTH",
+                [2, 12],
+            ),
+            (
+                "dt",
+                ["INTERVAL '2' SECOND", "INTERVAL '1' DAY"],
+                "INTERVAL DAY TO SECOND",
+                [2_000_000, 86_400_000_000],
+            ),
+            (
+                "nested",
+                [
+                    "named_struct('x', INTERVAL '1:02' HOUR TO MINUTE)",
+                    "named_struct('x', INTERVAL '3' DAY)",
+                ],
+                "STRUCT<x: INTERVAL DAY TO MINUTE>",
+                [3_720_000_000, 259_200_000_000],
+            ),
+        ] {
+            let root = written(name, format, parts);
+            let df = s
+                .read()
+                .option("mergeSchema", "true")
+                .format(format)
+                .load([root.as_str()]);
+            let schema = block_on(df.schema()).unwrap();
+            let got = krishiv_types::DataType::from_arrow_field(schema.field(0)).unwrap();
+            assert_eq!(got.sql(), want, "{format} {name}");
+            let mut read: Vec<i64> = block_on(df.collect())
+                .unwrap()
+                .iter()
+                .flat_map(|b| interval_values(b.column(0)))
+                .collect();
+            read.sort_unstable();
+            assert_eq!(read, values, "{format} {name}");
+        }
+    }
+}
+
+/// The months or microseconds of an interval column, or of the one field of a struct of one.
+fn interval_values(column: &ArrayRef) -> Vec<i64> {
+    match column.data_type() {
+        DataType::Struct(_) => interval_values(column.as_struct().column(0)),
+        DataType::Interval(_) => column
+            .as_primitive::<IntervalYearMonthType>()
+            .values()
+            .iter()
+            .map(|v| i64::from(*v))
+            .collect(),
+        _ => column
+            .as_primitive::<DurationMicrosecondType>()
+            .values()
+            .to_vec(),
+    }
 }

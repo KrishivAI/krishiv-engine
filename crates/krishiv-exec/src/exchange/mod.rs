@@ -32,7 +32,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use arrow_array::{RecordBatch, UInt32Array};
+use arrow_array::{RecordBatch, RecordBatchOptions, UInt32Array};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_memory::{Reservation, SpillSignal};
@@ -46,6 +46,7 @@ use crate::physical::{ExchangeFilterPlan, ExchangeId, HashScheme, Partitioning, 
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::sync::{Mutex, lock};
 use crate::values::{Partial, Producer, Value, ValueService};
+use crate::views::{compact_views, has_views};
 use krishiv_io::{DisabledReason, FilterSnapshot, KeyFilterBuilder};
 
 /// Rows buffered per reduce partition before they go out as one frame.
@@ -616,13 +617,14 @@ fn write(global: &GlobalState, p: usize, batch: &RecordBatch) -> Result<()> {
 /// each partition: `(partition, rows)` for each partition that has rows.
 /// Each partition's rows are copied into buffers of their own, so what one
 /// holds is what it is charged (a slice would report the whole batch's
-/// buffers once per partition).
+/// buffers once per partition), and its frame carries its own string bytes
+/// only (`take` keeps every data buffer of a view column).
 fn split(batch: &RecordBatch, routes: &[u32]) -> Result<Vec<(usize, RecordBatch)>> {
     let Some(&first) = routes.first() else {
         return Ok(Vec::new());
     };
     if routes.iter().all(|&r| r == first) {
-        return Ok(vec![(first as usize, batch.clone())]);
+        return Ok(vec![(first as usize, owned_views(batch)?)]);
     }
     let parts = routes.iter().map(|&r| r as usize).max().unwrap_or(0) + 1;
     let mut rows: Vec<Vec<u32>> = vec![Vec::new(); parts];
@@ -638,9 +640,22 @@ fn split(batch: &RecordBatch, routes: &[u32]) -> Result<Vec<(usize, RecordBatch)
         .map(|(p, r)| {
             let taken = arrow_select::take::take_record_batch(batch, &UInt32Array::from(r))
                 .map_err(|e| internal(e.to_string()))?;
-            Ok((p, taken))
+            Ok((p, owned_views(&taken)?))
         })
         .collect()
+}
+
+/// `batch` with its view columns' strings copied out of the buffers they
+/// share with other rows ([`compact_views`]).
+fn owned_views(batch: &RecordBatch) -> Result<RecordBatch> {
+    let schema = batch.schema();
+    if !schema.fields().iter().any(|f| has_views(f.data_type())) {
+        return Ok(batch.clone());
+    }
+    let columns = batch.columns().iter().cloned().map(compact_views).collect();
+    let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+    RecordBatch::try_new_with_options(schema, columns, &options)
+        .map_err(|e| internal(format!("exchange batch compaction: {e}")))
 }
 
 impl Source for ExchangeSink {

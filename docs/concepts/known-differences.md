@@ -214,6 +214,27 @@ The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as
 errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
 column with an alias to read it by name.
 
+## Literal arguments that Spark's interpreter answers differently
+
+Spark folds a call with literal arguments through its interpreted path, which differs from its generated code for two
+functions. Krishiv gives the generated-code answer, the one Spark returns for the same values read from a column.
+
+- `slice(a, start, length)` with `start + length` past the `INT` range: Spark's folded literal is `[]`; Krishiv returns
+  the elements from `start` to the end.
+- `levenshtein(a, b, NULL)`: Spark's folded literal is `-1`; Krishiv returns NULL.
+
+## Results that follow 4.0 under the Spark 3.5 profile
+
+- With ANSI off, `smallint(<timestamp>)` and `tinyint(<timestamp>)` are NULL when the epoch seconds do not fit; Spark 3.5
+  wraps them (`smallint(TIMESTAMP '2024-01-02 03:04:05')` is `32037`). Spark 4.0 and later return NULL.
+- A `DECIMAL(38,0)` value outside the range of the common type, compared with a decimal such as `0.1` (`>=`, `BETWEEN`),
+  gives `false`; Spark 3.5 gives NULL with ANSI off and `NUMERIC_VALUE_OUT_OF_RANGE` with ANSI on. Spark 4.0 and later give `false`.
+
+## `version()` has no build hash
+
+`version()` returns the first release of the profile's line (`4.0.0` for every 4.0.x client). Spark returns the running
+release and its git hash (`4.0.5 <hash>`).
+
 ## Errors without Spark's position or class
 
 - `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
@@ -221,6 +242,10 @@ column with an alias to read it by name.
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
   zone that does not exist give NULL; Spark refuses the zone.
+- A timestamp arithmetic overflow carries SQLSTATE `22008`; Spark 4.2.0 and 4.3.0 let a Java exception through, with
+  no error class or SQLSTATE.
+- With ANSI on, a cast of binary that is not UTF-8 to string fails with `INVALID_UTF8_STRING`; Spark returns the
+  bytes. Arrow strings, which Krishiv's columns are, must be UTF-8.
 
 ## Spark internal errors, reproduced by class
 
@@ -513,6 +538,12 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
 
+## A padded Parquet `BYTE_ARRAY` decimal read as `binary`
+
+A decimal stored as a Parquet `BYTE_ARRAY` in a non-minimal form (extra leading sign bytes) and read as `binary` loses
+those padding bytes: Krishiv returns the minimal form, Spark keeps the stored bytes, and neither raises. Minimally
+encoded `BYTE_ARRAY` decimals and `FIXED_LEN_BYTE_ARRAY` decimals read as their stored bytes, as in Spark.
+
 ## Parquet `VARIANT` annotation settings
 
 Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group
@@ -563,12 +594,6 @@ join follows Spark's dynamic partition pruning, with these differences:
   different rows, Spark raises the first failing row's error; Krishiv evaluates one expression over a batch at a time
   and raises the first failing expression's, so the error class is the same and the value it names can differ. With
   the setting on, both raise the first failing variant column's error.
-
-## Temporary views whose names differ only in case
-
-With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads
-both through `register_batches`, a bulk load or a `USING` view fails with `KRISHIV_CATALOG_FAILURE`; Spark
-answers it. Read each in its own query.
 
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 

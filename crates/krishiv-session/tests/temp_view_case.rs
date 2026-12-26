@@ -326,23 +326,101 @@ fn register(s: &Session, name: &str, value: i32) {
         .expect("register");
 }
 
+async fn sorted(s: &Session, sql: &str) -> Vec<i32> {
+    let mut out = ints(s, sql).await;
+    out.sort_unstable();
+    out
+}
+
 #[tokio::test]
-async fn one_query_never_reads_one_of_two_views_that_differ_in_case_for_both() {
+async fn one_query_reads_both_views_that_differ_in_case() {
     let s = Session::builder().build().expect("session");
     case_sensitive(&s, true).await;
     register(&s, "Foo", 1);
     register(&s, "foo", 2);
     assert_eq!(ints(&s, "SELECT * FROM Foo").await, [1]);
     assert_eq!(ints(&s, "SELECT * FROM foo").await, [2]);
-    for sql in [
-        "SELECT * FROM Foo UNION ALL SELECT * FROM foo",
-        "SELECT a.a + b.a * 10 FROM foo a, Foo b",
-    ] {
-        assert_eq!(fails(&s, sql).await, "KRISHIV_CATALOG_FAILURE", "{sql}");
-    }
+    assert_eq!(
+        sorted(&s, "SELECT * FROM Foo UNION ALL SELECT * FROM foo").await,
+        [1, 2]
+    );
+    assert_eq!(
+        ints(&s, "SELECT a.a + b.a * 10 FROM foo a, Foo b").await,
+        [12]
+    );
     assert_eq!(
         ints(&s, "SELECT * FROM foo UNION ALL SELECT * FROM foo").await,
         [2, 2]
+    );
+    // The spelling is kept beyond ASCII.
+    register(&s, "\u{c4}", 3);
+    register(&s, "\u{e4}", 4);
+    assert_eq!(ints(&s, "SELECT * FROM `\u{c4}`").await, [3]);
+    assert_eq!(ints(&s, "SELECT * FROM `\u{e4}`").await, [4]);
+    // A view over both keeps each.
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW both_views AS SELECT a.a + b.a * 10 AS x FROM foo a, Foo b",
+    )
+    .await;
+    assert_eq!(ints(&s, "SELECT * FROM both_views").await, [12]);
+}
+
+#[tokio::test]
+async fn one_query_reads_a_table_and_a_temporary_view_that_differ_in_case() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = Session::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().to_str().expect("utf8"),
+        )
+        .build()
+        .expect("session");
+    case_sensitive(&s, true).await;
+    run(&s, "CREATE TABLE t(a INT) USING parquet").await;
+    run(&s, "INSERT INTO t VALUES (7)").await;
+    register(&s, "T", 3);
+    for sql in [
+        "SELECT * FROM t UNION ALL SELECT * FROM T",
+        "SELECT * FROM T UNION ALL SELECT * FROM t",
+    ] {
+        assert_eq!(sorted(&s, sql).await, [3, 7], "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn replacing_a_cached_view_by_a_file_view_uncaches_it() {
+    let s = Session::builder().build().expect("session");
+    case_sensitive(&s, true).await;
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("f.csv");
+    std::fs::write(&path, "5\n").expect("write");
+    run(&s, "CREATE TEMPORARY VIEW low AS SELECT 2 a").await;
+    run(&s, "CACHE TABLE low").await;
+    run(
+        &s,
+        &format!(
+            "CREATE OR REPLACE TEMPORARY VIEW low (a INT) USING csv OPTIONS (path '{}')",
+            path.display()
+        ),
+    )
+    .await;
+    assert!(!s.catalog().is_cached("low").await.expect("isCached"));
+    assert_eq!(ints(&s, "SELECT * FROM low").await, [5]);
+    // A second file view that differs only in case is its own entry.
+    let upper = dir.path().join("g.csv");
+    std::fs::write(&upper, "6\n").expect("write");
+    run(
+        &s,
+        &format!(
+            "CREATE TEMPORARY VIEW LOW (a INT) USING csv OPTIONS (path '{}')",
+            upper.display()
+        ),
+    )
+    .await;
+    assert_eq!(
+        ints(&s, "SELECT a.a + b.a * 10 FROM low a, LOW b").await,
+        [65]
     );
 }
 
@@ -383,4 +461,103 @@ async fn replacing_a_file_view_keeps_the_cache_of_one_that_differs_in_case() {
     run(&s, &view).await;
     assert!(s.catalog().is_cached("low").await.expect("isCached"));
     assert_eq!(ints(&s, "SELECT * FROM LOW").await, [3]);
+}
+
+// Spark 4.2.0: a bare name reads the temporary table, `default.<name>` the table of the database.
+#[tokio::test]
+async fn a_temporary_table_and_the_default_table_of_its_name_are_two_reads() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.path().display().to_string())
+        .build()
+        .expect("session");
+    let (schema, batch) = one_int(7);
+    s.register_batches("t", schema, vec![batch])
+        .expect("register");
+    run(&s, "CREATE TABLE t (a INT) USING parquet").await;
+    run(&s, "INSERT INTO default.t VALUES (8)").await;
+    for sql in [
+        "SELECT * FROM t UNION ALL SELECT * FROM default.t",
+        "SELECT * FROM default.t UNION ALL SELECT * FROM t",
+        "WITH c AS (SELECT * FROM t) SELECT * FROM c UNION ALL SELECT * FROM default.t",
+    ] {
+        let mut got = ints(&s, sql).await;
+        got.sort_unstable();
+        assert_eq!(got, [7, 8], "{sql}");
+    }
+    assert_eq!(ints(&s, "SELECT t.a FROM t").await, [7]);
+    assert_eq!(ints(&s, "SELECT a FROM default.t").await, [8]);
+
+    // A temporary view over the temporary table, a cached one, and a frame analyzed again.
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT * FROM t").await;
+    let both = "SELECT * FROM v UNION ALL SELECT * FROM default.t ORDER BY a";
+    assert_eq!(ints(&s, both).await, [7, 8]);
+    run(&s, "CACHE TABLE t").await;
+    assert_eq!(ints(&s, both).await, [7, 8]);
+    let frame = s.sql("SELECT * FROM t").await.expect("t");
+    let other = s.sql("SELECT * FROM default.t").await.expect("default.t");
+    let batches = frame.union(&other).collect().await.expect("collect");
+    let mut got: Vec<i32> = batches
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int32Type>().values().to_vec())
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, [7, 8]);
+
+    run(&s, "INSERT INTO default.t SELECT * FROM t").await;
+    assert_eq!(ints(&s, "SELECT a FROM default.t ORDER BY a").await, [7, 8]);
+    assert_eq!(ints(&s, "SELECT * FROM t").await, [7]);
+}
+
+#[tokio::test]
+async fn a_frame_view_over_the_default_table_keeps_reading_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = Session::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().to_str().expect("utf8"),
+        )
+        .build()
+        .expect("session");
+    run(&s, "CREATE TABLE t(a INT) USING parquet").await;
+    run(&s, "INSERT INTO t VALUES (8)").await;
+    register(&s, "t", 7);
+    for (view, sql) in [
+        ("one", "SELECT * FROM default.t"),
+        ("both", "SELECT * FROM t UNION ALL SELECT * FROM default.t"),
+    ] {
+        s.sql(sql)
+            .await
+            .expect(sql)
+            .create_or_replace_temp_view(view)
+            .await
+            .expect(view);
+    }
+    assert_eq!(ints(&s, "SELECT * FROM one").await, [8]);
+    assert_eq!(sorted(&s, "SELECT * FROM both").await, [7, 8]);
+}
+
+#[tokio::test]
+async fn a_temporary_table_beside_a_stored_table_of_a_mixed_case_name() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = Session::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().to_str().expect("utf8"),
+        )
+        .build()
+        .expect("session");
+    case_sensitive(&s, true).await;
+    run(&s, "CREATE TABLE Mixed(a INT) USING parquet").await;
+    run(&s, "INSERT INTO Mixed VALUES (8)").await;
+    register(&s, "Mixed", 7);
+    let union = "SELECT * FROM Mixed UNION ALL SELECT * FROM default.Mixed";
+    assert_eq!(sorted(&s, union).await, [7, 8]);
+    s.sql("SELECT * FROM default.Mixed")
+        .await
+        .expect("frame")
+        .create_or_replace_temp_view("w")
+        .await
+        .expect("view");
+    assert_eq!(ints(&s, "SELECT * FROM w").await, [8]);
 }

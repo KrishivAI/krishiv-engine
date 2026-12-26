@@ -103,7 +103,7 @@ impl Parser<'_> {
         let keyword = self.keyword_ident();
         let single = self.interval_value_len(0) == Some(1) && self.single_string_at(0);
         if single && !self.any_kw_at(1, INTERVAL_UNITS) {
-            let value = unescape_string(self.text(0), !self.opts.escaped_string_literals, false);
+            let value = unescape_string(self.text(0), true, false);
             self.bump();
             return Ok(Literal::Typed {
                 type_name: keyword,

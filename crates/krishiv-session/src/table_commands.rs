@@ -1444,20 +1444,7 @@ impl Session {
                 action,
                 ..
             } => {
-                let change = match action {
-                    ChangeColumnAction::Type(t) => {
-                        let (ty, declared) = t.to_column_type()?;
-                        ColumnChange::Type(ty, declared)
-                    }
-                    ChangeColumnAction::Comment(c) => ColumnChange::Comment(Some(c.clone())),
-                    ChangeColumnAction::First | ChangeColumnAction::After(_) => {
-                        ColumnChange::Position
-                    }
-                    ChangeColumnAction::SetNotNull | ChangeColumnAction::DropNotNull => {
-                        ColumnChange::Nullability
-                    }
-                    _ => return Err(unsupported("this CHANGE COLUMN")),
-                };
+                let change = ColumnChange::of_change(action)?;
                 self.change_column(&mut changed, column, change, &env)?;
             }
             AlterTableAction::AlterColumn {
@@ -1471,9 +1458,27 @@ impl Session {
                         ColumnChange::Nullability
                     }
                     AlterColumnAction::DropDefault => ColumnChange::DropDefault,
-                    _ => return Err(unsupported("ALTER COLUMN ... SET DEFAULT")),
+                    AlterColumnAction::SetDefault(e) => {
+                        self.default_change(&changed, column, e, original, &env)
+                            .await?
+                    }
+                    _ => return Err(unsupported("this ALTER COLUMN")),
                 };
                 self.change_column(&mut changed, column, change, &env)?;
+            }
+            AlterTableAction::AlterColumns { changes, .. } => {
+                let columns = changes.iter().filter_map(|c| match c {
+                    AlterTableAction::ChangeColumn { name, .. }
+                    | AlterTableAction::AlterColumn { name, .. } => Some(name),
+                    _ => None,
+                });
+                return Err(bulk_refusal(&table, columns, &env));
+            }
+            AlterTableAction::AddConstraint(constraint) => {
+                return Err(self.add_constraint_refusal(&table, constraint, &env));
+            }
+            AlterTableAction::DropConstraint { .. } => {
+                return Err(self.constraint_refusal(&table, "DROP CONSTRAINT"));
             }
             AlterTableAction::CommentOnColumns { columns, .. } => {
                 // `AlterTableChangeColumnCommentsCommand`: every column is resolved first, then a column
@@ -1583,62 +1588,6 @@ impl Session {
         self.empty_frame().await
     }
 
-    /// `ALTER TABLE ... CHANGE | ALTER COLUMN` on a file-source table (`ResolveSessionCatalog` and
-    /// `AlterTableChangeColumnCommand`): only the comment changes, and the default can be dropped; the type
-    /// must stay the same, positions and nullability are refused, and partition columns cannot change.
-    fn change_column(
-        &self,
-        table: &mut CatalogTable,
-        column: &ColumnName,
-        change: ColumnChange,
-        env: &QueryEnv,
-    ) -> Result<(), KrishivError> {
-        let at = resolve_column(table, column, env)?;
-        let name = TableName {
-            namespace: table.namespace.clone(),
-            name: table.name.clone(),
-            written: String::new(),
-            bare: false,
-            session_view: false,
-        };
-        match change {
-            ColumnChange::Position => {
-                return Err(table_operation(&name, "ALTER COLUMN ... FIRST | AFTER"));
-            }
-            ColumnChange::Nullability => {
-                return Err(table_operation(&name, "ALTER COLUMN ... SET NOT NULL"));
-            }
-            _ => {}
-        }
-        let written = match column {
-            ColumnName::Ident(i) => i.value.clone(),
-            _ => table.columns[at].name.clone(),
-        };
-        if table
-            .layout
-            .partition_columns
-            .contains(&table.columns[at].name)
-        {
-            return Err(krishiv_common::error::CannotAlterPartitionColumn {
-                table_name: name.quoted(),
-                column_name: format!("`{}`", written.replace('`', "``")),
-            }
-            .into());
-        }
-        let current = &mut table.columns[at];
-        match change {
-            ColumnChange::Type(t, declared)
-                if t != current.data_type || declared != current.char_varchar =>
-            {
-                return Err(current.change_type_error(name.quoted(), &t, declared.as_deref()));
-            }
-            ColumnChange::Comment(c) => current.comment = c,
-            ColumnChange::DropDefault => current.default = None,
-            _ => {}
-        }
-        Ok(())
-    }
-
     /// The table an `ALTER TABLE` changes, and its name: a view is refused (`ALTER VIEW` changes it), as
     /// is a temporary view or a missing table (`table_for_write`). The run's first step, and analyze's.
     pub(super) fn altered_table(
@@ -1690,7 +1639,7 @@ impl Session {
                     Some("ALTER TABLE ... SET LOCATION ...")
                 }
                 AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
-                _ => None,
+                _ => view_operation(&a.action),
             };
             // Spark 4.2.0 refuses these on a plain view the same way (goldens `view_partition_actions`).
             if let Some(operation) = partition_operation {
@@ -1743,7 +1692,11 @@ impl Session {
         } else if matches!(a.action, AlterTableAction::SetComment(_)) {
             "COMMENT ON TABLE"
         } else {
-            "ALTER TABLE"
+            let stored = self.state.catalog.store.table(&name.namespace, &name.name);
+            // A temporary view and a missing table are refused by the action; a stored table is not.
+            view_operation(&a.action)
+                .filter(|_| stored.is_none())
+                .unwrap_or("ALTER TABLE")
         };
         #[cfg(feature = "delta")]
         if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
@@ -1791,17 +1744,6 @@ impl Session {
         }
         Ok(to)
     }
-}
-
-/// What an `ALTER TABLE ... CHANGE | ALTER COLUMN` asks for.
-enum ColumnChange {
-    /// The type and the `CHAR(n)` / `VARCHAR(n)` string the new type was written with.
-    Type(DataType, Option<String>),
-    /// The new comment; `None` removes it.
-    Comment(Option<String>),
-    Position,
-    Nullability,
-    DropDefault,
 }
 
 fn explicit_key<'a, V: 'a>(
@@ -1910,10 +1852,13 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+mod alter_columns;
+mod column_default;
 mod partition_fields;
 mod rename;
 mod resolve_column;
 use crate::catalog::TempRename;
+use alter_columns::{ColumnChange, bulk_refusal, view_operation};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};

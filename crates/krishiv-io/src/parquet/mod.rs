@@ -39,6 +39,7 @@
 
 mod bloom_probe;
 mod calendar;
+mod carrier;
 mod collation;
 mod decode;
 mod dict_probe;
@@ -648,3 +649,5 @@ mod page_size_tests;
 mod store_reads_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod type_matrix_tests;

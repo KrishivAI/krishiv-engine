@@ -920,21 +920,6 @@ fn a_multi_name_alias_needs_a_generator() {
 }
 
 #[test]
-fn an_ambiguous_generator_column_prints_without_the_internal_qualifier() {
-    let s = Session::new().unwrap();
-    for sql in [
-        "select explode(arr), col from values (array(1), 2) t(arr, col)",
-        "select col, explode(arr) from values (array(1), 2) t(arr, col)",
-    ] {
-        let e = error_of(&s, sql);
-        assert_eq!(e.error_class(), ErrorClass::AmbiguousReference, "{sql}");
-        let text = e.to_string();
-        assert!(text.contains("[`col`, `t`.`col`]"), "{text}");
-        assert!(!text.contains("__krishiv"), "{text}");
-    }
-}
-
-#[test]
 fn a_stack_with_an_alias_list_runs_beside_group_by() {
     let s = Session::new().unwrap();
     assert_eq!(
@@ -943,6 +928,134 @@ fn a_stack_with_an_alias_list_runs_beside_group_by() {
             "select stack(2, k, k + 1) as (v) from values (1), (2) t(k) group by k order by v"
         ),
         table(&[&["1"], &["2"], &["2"], &["3"]])
+    );
+}
+
+// Spark 4.2 prints no qualifier for a subquery without an alias or for a
+// generator's columns in AMBIGUOUS_REFERENCE.
+#[test]
+fn an_ambiguous_generator_column_prints_without_internal_qualifiers() {
+    let s = Session::new().unwrap();
+    for (q, want) in [
+        (
+            "select col from (select 1 as col, explode(array(1,2)))",
+            "Reference `col` is ambiguous, could be: [`col`, `col`]",
+        ),
+        (
+            "select col from (select explode(array(1,2)), explode_outer(array(3)))",
+            "Reference `col` is ambiguous, could be: [`col`, `col`]",
+        ),
+        (
+            "select t.k from (select 1 as k, explode(array(1,2)) as k) t",
+            "Reference `t`.`k` is ambiguous, could be: [`t`.`k`, `t`.`k`]",
+        ),
+    ] {
+        let err = error_of(&s, q);
+        assert_eq!(err.error_class(), ErrorClass::AmbiguousReference, "{q}");
+        assert!(err.to_string().contains(want), "{q}: {err}");
+    }
+}
+
+// Spark names the function in lower case in WRONG_NUM_ARGS.
+#[test]
+fn a_generator_arity_error_names_the_function_in_lower_case() {
+    let s = Session::new().unwrap();
+    let q = "select Posexplode(1, 2)";
+    let err = error_of(&s, q);
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::WrongNumArgsWithoutSuggestion,
+        "{q}"
+    );
+    assert!(
+        err.to_string().contains("The `posexplode` requires"),
+        "{q}: {err}"
+    );
+}
+
+// Spark 4.2: generators beside a USING join read the merged-away column of
+// either side (golden generators-resolution-edge-cases).
+#[test]
+fn generators_read_the_columns_a_using_join_merged_away() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        rows(
+            &s,
+            "select explode(array(t1.c1, t2.c1)) as x1, explode(array(t1.c1)) as x2 \
+             from (values (1), (2), (3)) as t1(c1) \
+             full outer join (values (2), (3), (4)) as t2(c1) using (c1) order by x1 nulls last, x2 nulls last"
+        ),
+        table(&[
+            &["1", "1"],
+            &["2", "2"],
+            &["2", "2"],
+            &["3", "3"],
+            &["3", "3"],
+            &["4", "NULL"],
+            &["NULL", "1"],
+            &["NULL", "NULL"]
+        ])
+    );
+}
+
+// Spark 4.2 (golden generators-resolution-edge-cases): the other items of a
+// select list read the input's columns, not the generator's.
+#[test]
+fn a_bare_name_beside_a_generator_reads_the_input_column() {
+    let s = Session::new().unwrap();
+    assert_eq!(
+        rows(
+            &s,
+            "select explode(array(10, 20)) as col, col from (values (42)) as t(col) order by 1"
+        ),
+        table(&[&["10", "42"], &["20", "42"]])
+    );
+    // Spark 4.2: the generator's default column name `col` does not clash either.
+    for sql in [
+        "select explode(arr), col from values (array(1), 2) t(arr, col)",
+        "select col, explode(arr) from values (array(1), 2) t(arr, col)",
+    ] {
+        assert_eq!(rows(&s, sql).len(), 1, "{sql}");
+    }
+    assert_eq!(
+        rows(
+            &s,
+            "select posexplode(array('x', 'y')) as (pos, val), pos, val from (values (42)) as t(pos) order by 1"
+        ),
+        table(&[&["0", "x", "42", "x"], &["1", "y", "42", "y"]])
+    );
+}
+
+// A bare join column inside a generator's argument is the merged column of
+// a `USING` join, not ambiguous (Spark 4.2 returns the rows).
+#[test]
+fn a_generator_argument_reads_the_merged_using_column() {
+    let s = Session::new().unwrap();
+    let t = "(values (1), (2), (3)) as t1(c1) {j} join (values (2), (3), (4)) as t2(c1) using (c1)";
+    for (j, want) in [
+        ("inner", table(&[&["2"], &["3"]])),
+        ("left", table(&[&["1"], &["2"], &["3"]])),
+        ("full", table(&[&["1"], &["2"], &["3"], &["4"]])),
+    ] {
+        let from = t.replace("{j}", j);
+        assert_eq!(
+            rows(
+                &s,
+                &format!("select explode(array(c1)) as x from {from} order by x")
+            ),
+            want,
+            "{j}"
+        );
+    }
+    assert_eq!(
+        rows(
+            &s,
+            &format!(
+                "select explode(array(c1)) as x from {} where c1 > 2 order by x",
+                t.replace("{j}", "inner")
+            )
+        ),
+        table(&[&["3"]])
     );
 }
 

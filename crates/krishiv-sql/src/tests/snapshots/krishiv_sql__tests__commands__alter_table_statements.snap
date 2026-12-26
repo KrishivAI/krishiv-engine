@@ -279,6 +279,7 @@ AlterTable(
             },
         ),
         action: ChangeColumn {
+            change: true,
             name: Ident(
                 Ident {
                     value: "a",
@@ -318,6 +319,7 @@ AlterTable(
             },
         ),
         action: ChangeColumn {
+            change: true,
             name: Ident(
                 Ident {
                     value: "a",
@@ -349,6 +351,7 @@ AlterTable(
             },
         ),
         action: ChangeColumn {
+            change: true,
             name: Ident(
                 Ident {
                     value: "a",
@@ -378,6 +381,7 @@ AlterTable(
             },
         ),
         action: ChangeColumn {
+            change: true,
             name: Ident(
                 Ident {
                     value: "a",
@@ -415,6 +419,7 @@ AlterTable(
             },
         ),
         action: ChangeColumn {
+            change: true,
             name: Ident(
                 Ident {
                     value: "a",
@@ -444,6 +449,7 @@ AlterTable(
             },
         ),
         action: ChangeColumn {
+            change: true,
             name: Ident(
                 Ident {
                     value: "a",
@@ -473,6 +479,7 @@ AlterTable(
             },
         ),
         action: AlterColumn {
+            change: false,
             name: Ident(
                 Ident {
                     value: "a",
@@ -504,6 +511,7 @@ AlterTable(
             },
         ),
         action: AlterColumn {
+            change: false,
             name: Ident(
                 Ident {
                     value: "a",
@@ -533,6 +541,7 @@ AlterTable(
             },
         ),
         action: AlterColumn {
+            change: false,
             name: Ident(
                 Ident {
                     value: "a",
@@ -562,6 +571,7 @@ AlterTable(
             },
         ),
         action: AlterColumn {
+            change: false,
             name: Ident(
                 Ident {
                     value: "a",
@@ -601,6 +611,7 @@ AlterTable(
             },
         ),
         action: AlterColumn {
+            change: false,
             name: Ident(
                 Ident {
                     value: "a",

@@ -462,6 +462,26 @@ fn corr_of_a_constant_column_follows_ansi() -> R {
     Ok(())
 }
 
+/// The window forms of the same rule (these statements on real 4.2.0 and 4.3.0 runs).
+#[test]
+fn corr_over_a_constant_column_in_a_window() -> R {
+    for window in ["PARTITION BY id % 2", "ORDER BY id"] {
+        let q = format!("SELECT corr(CAST(id AS DOUBLE), 5D) OVER ({window}) FROM range(4)");
+        let s = session_on(SparkProfile::V4_2)?;
+        s.conf().set("spark.sql.ansi.enabled", "true")?;
+        let e = run(&s, &q).expect_err("DIVIDE_BY_ZERO under ANSI");
+        assert_eq!(e.error_class(), ErrorClass::DivideByZero, "{window}");
+        s.conf().set("spark.sql.ansi.enabled", "false")?;
+        let (schema, batches) = run(&s, &q)?;
+        assert_eq!(render(&schema, &batches).1, ["NULL"; 4], "{window}");
+        let s = session_on(SparkProfile::V4_3)?;
+        s.conf().set("spark.sql.ansi.enabled", "true")?;
+        let (schema, batches) = run(&s, &q)?;
+        assert_eq!(render(&schema, &batches).1, ["NULL"; 4], "{window}");
+    }
+    Ok(())
+}
+
 /// Moments past `f64::MAX` (an infinite `m2`, or `m3` and `m4`): Spark 4.3.0 still evaluates its whole
 /// merge with an empty side (`n1 * m2.right` is `0 * Infinity`), so `skewness` and `kurtosis` are NaN
 /// while `var_pop` stays infinite (real runs of 4.3.0: one partition, two with one empty, grouped).

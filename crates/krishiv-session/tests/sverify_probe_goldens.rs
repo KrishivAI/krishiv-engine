@@ -68,10 +68,10 @@ const GAPS: &[&str] = &[
     "var-types|ansi=false",
     // #1274: Spark folds `try_divide(1, 0) + (1 div 0)` to NULL; Krishiv raises.
     "try-still-raises|ansi=true",
-    // #1275: Spark has no SQLSTATE for a timestamp overflow.
+    // #1275, kept (known-differences.md): Spark has no SQLSTATE for a timestamp overflow.
     "timestamp-overflow|ansi=true",
     "timestamp-overflow|ansi=false",
-    // #1276: ANSI on only: Krishiv raises INVALID_UTF8_STRING where Spark returns the non-UTF-8 bytes.
+    // #1276, kept (known-differences.md), ANSI on only: Spark returns the non-UTF-8 bytes; Krishiv raises.
     "cast-to-string|ansi=true",
     // Krishiv gives the driver-side (folded) result; on a real table Spark's executor raises a bare Java
     // PatternSyntaxException with no error class or SQLSTATE.
@@ -79,10 +79,8 @@ const GAPS: &[&str] = &[
     "string-regex-invalid|ansi=false",
 ];
 
-/// Under the 4.2 profile only (#1272): `variance` over an overflowing double sum is NaN in 4.2.0, 0.0 in 4.3.0.
+/// Gaps under the 4.2 profile only.
 const GAPS_4_2: &[&str] = &[
-    "sum-double-overflow|ansi=true",
-    "sum-double-overflow|ansi=false",
     // Spark 4.2.0 on a real table returns NULL for an out-of-range array subscript even under ANSI (the folded
     // path raises INVALID_ARRAY_INDEX, as 4.3.0 does on both); Krishiv raises.
     "array-subscript-out|ansi=true",
@@ -128,14 +126,6 @@ const PINNED: &[(&str, &str)] = &[
     (
         "string-regex-invalid|ansi=false",
         "SQLSTATE Some(\"22023\"), Spark None",
-    ),
-    (
-        "sum-double-overflow|ansi=true",
-        "String(\"Infinity\"), String(\"0.0\")]]",
-    ),
-    (
-        "sum-double-overflow|ansi=false",
-        "String(\"Infinity\"), String(\"0.0\")]]",
     ),
     (
         "array-subscript-out|ansi=true",

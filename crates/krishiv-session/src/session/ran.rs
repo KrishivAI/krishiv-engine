@@ -308,8 +308,7 @@ impl Session {
             row: Arc::clone(&env.row),
             of_script: false,
         });
-        // Boxed, as `sql_here_marked`'s future is: the scope is one more nested future level.
-        let run = Box::pin(self.run_statement(statement, env, query, redacted));
+        let run = self.run_statement(statement, env, query, redacted);
         let df = COMMAND.scope(Arc::clone(&running), run).await?;
         // A command that ran no query (`CREATE TABLE`, `SET`, `SHOW`) is listed when its result frame is
         // read, with the statement's text and class. One that ran a query has its row already: a read of

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use arrow_array::{Array, ArrayRef, StringArray};
 use arrow_schema::{DataType, Field, FieldRef};
 use krishiv_common::error::KrishivError;
+use krishiv_kernels::SparkVersion;
 use krishiv_kernels::map::{self as kh, DedupPolicy};
 use krishiv_types::{DataType as SparkType, MapType};
 
@@ -103,7 +104,11 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             from_arrays_bind(args, k, v, policy)
         }
         ("map_from_entries", [e]) if kh::supports_value(e) => from_entries_bind(args, e, policy),
-        ("str_to_map", [t] | [t, _] | [t, _, _]) if is_string(t) => str_to_map_bind(args, policy),
+        ("str_to_map", [t] | [t, _] | [t, _, _]) if is_string(t) => {
+            // Spark 3.5 and 4.0 both run the V4_0 kernels.
+            let truncate = opts.kernel.spark_version() == SparkVersion::V4_0;
+            str_to_map_bind(args, policy, truncate)
+        }
         _ => Err(bad_types(listed, args)),
     };
     Some((listed, binding))
@@ -255,12 +260,16 @@ fn from_entries_bind(
 
 /// `str_to_map(text[, pairDelim[, keyValueDelim]])`: splits every row's
 /// text and assembles the pairs.
-fn str_to_map_bind(args: &[BindArg], policy: DedupPolicy) -> Result<Binding, KrishivError> {
+fn str_to_map_bind(
+    args: &[BindArg],
+    policy: DedupPolicy,
+    truncate: bool,
+) -> Result<Binding, KrishivError> {
     let out = map_type(&SparkType::String, &SparkType::String, true);
     let entries = map_entries_of(&out).ok_or_else(|| bad_types("str_to_map", args))?;
     let n = args.len();
     Ok(Binding::new(out, move |x: &Inputs<'_>| {
-        str_to_map(x, n, &entries, policy)
+        str_to_map(x, n, &entries, policy, truncate)
     }))
 }
 
@@ -333,6 +342,7 @@ fn str_to_map(
     n: usize,
     entries: &FieldRef,
     policy: DedupPolicy,
+    truncate: bool,
 ) -> Result<ArrayRef, KrishivError> {
     let rows = x.rows();
     let text = to_utf8(x.column(0)?.as_ref())?;
@@ -355,9 +365,10 @@ fn str_to_map(
     fn splitter<'a>(
         cache: &'a mut HashMap<String, Splitter>,
         d: &str,
+        truncate: bool,
     ) -> Result<&'a Splitter, KrishivError> {
         if !cache.contains_key(d) {
-            cache.insert(d.to_owned(), Splitter::new(d)?);
+            cache.insert(d.to_owned(), Splitter::new(d, truncate)?);
         }
         cache
             .get(d)
@@ -375,8 +386,8 @@ fn str_to_map(
         let (Some(pair), Some(kv)) = (pair, kv) else {
             continue;
         };
-        let pair_split = splitter(&mut pair_splitters, pair)?;
-        let kv_split = splitter(&mut kv_splitters, kv)?;
+        let pair_split = splitter(&mut pair_splitters, pair, truncate)?;
+        let kv_split = splitter(&mut kv_splitters, kv, truncate)?;
         for piece in pair_split.split(t, -1)? {
             let kvp = kv_split.split(&piece, 2)?;
             let mut kvp = kvp.into_iter();

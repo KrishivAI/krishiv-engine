@@ -258,6 +258,46 @@ impl KrishivError {
         self
     }
 
+    /// This error with its `paramIndex` parameter as a number (`2`), as Spark 3.5 gives it where
+    /// 4.0 and later write the ordinal word (`second`). Unchanged without such a parameter.
+    #[must_use]
+    pub fn with_numeric_param_index(mut self) -> Self {
+        const ORDINALS: [&str; 10] = [
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+            "tenth",
+        ];
+        let number = self
+            .parameters
+            .iter_mut()
+            .find(|(name, _)| *name == "paramIndex")
+            .and_then(|(_, value)| {
+                let at = ORDINALS.iter().position(|word| word == value)?;
+                *value = (at + 1).to_string();
+                Some(())
+            });
+        if number.is_some() {
+            self.message = template::render(self.class.message_template(), &self.parameters);
+        }
+        self
+    }
+
+    /// This error as Spark before 4.2 words it: `TABLE_OR_VIEW_NOT_FOUND` names no search path
+    /// there. Every other class is unchanged.
+    #[must_use]
+    pub fn without_search_path(mut self) -> Self {
+        if self.class == ErrorClass::TableOrViewNotFound {
+            self.parameters.retain(|(name, _)| *name != "searchPath");
+            let template: Vec<&str> = self
+                .class
+                .message_template()
+                .lines()
+                .filter(|line| !line.contains("<searchPath>"))
+                .collect();
+            self.message = template::render(&template.join("\n"), &self.parameters);
+        }
+        self
+    }
+
     /// Who may see this error's details: its class's [`Audience`], except that a Spark internal
     /// error Krishiv reproduces ([`Self::is_spark_internal_reproduced`]) is the user's, as in Spark:
     /// its text is made from the user's own statement, never from engine state.

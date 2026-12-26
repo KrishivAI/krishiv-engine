@@ -492,14 +492,58 @@ impl Lexer<'_> {
     }
 }
 
+/// `toks` with each string literal cut at its doubled quotes into the adjacent literals Spark
+/// before 4.1 reads there: `'it''s'` is `'it'` `'s'`. Raw literals (`r'..'`) are left whole, and
+/// so are double-quoted names (`double_quoted_identifiers`).
+pub(crate) fn split_doubled_quotes(
+    src: &str,
+    toks: &[Token],
+    double_quoted_identifiers: bool,
+) -> Vec<Token> {
+    let mut out = Vec::with_capacity(toks.len());
+    for &tok in toks {
+        let literal = tok.kind == TokenKind::String
+            || (tok.kind == TokenKind::DoubleQuoted && !double_quoted_identifiers);
+        let text = src.get(tok.span.start..tok.span.end).unwrap_or_default();
+        let bytes = text.as_bytes();
+        let quote = bytes.first().copied().filter(|q| matches!(q, b'\'' | b'"'));
+        let mut start = 0;
+        if let (true, Some(quote)) = (literal, quote) {
+            let last = bytes.len().saturating_sub(1);
+            let mut i = 1;
+            while i + 1 < last {
+                if bytes.get(i) == Some(&b'\\') {
+                    i += 2;
+                } else if bytes.get(i) == Some(&quote) && bytes.get(i + 1) == Some(&quote) {
+                    out.push(Token {
+                        kind: tok.kind,
+                        span: Span::new(tok.span.start + start, tok.span.start + i + 1),
+                    });
+                    start = i + 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        out.push(Token {
+            kind: tok.kind,
+            span: Span::new(tok.span.start + start, tok.span.end),
+        });
+    }
+    out
+}
+
 /// Decodes a [`TokenKind::String`] or [`TokenKind::DoubleQuoted`] token the
-/// way Spark's `unescapeSQLString` does (`escapes` false keeps backslashes,
-/// as with `spark.sql.parser.escapedStringLiterals`, where the body is taken
-/// verbatim; `consecutive` drops doubled quotes instead of collapsing them,
-/// as with `spark.sql.legacy.consecutiveStringLiterals.enabled`).
+/// way Spark's `unescapeSQLString` does. `escapes` false takes what is between
+/// the token's first and last character verbatim, as with
+/// `spark.sql.parser.escapedStringLiterals` (so `r'a'` reads `'a`, as in
+/// Spark). `consecutive` drops doubled quotes instead of collapsing or keeping
+/// them, as with `spark.sql.legacy.consecutiveStringLiterals.enabled`.
 pub(crate) fn unescape_string(raw: &str, escapes: bool, consecutive: bool) -> String {
-    if let Some(body) = raw
-        .strip_prefix(['r', 'R'])
+    let unprefixed = raw.strip_prefix(['r', 'R']);
+    if let Some(body) = unprefixed
+        .filter(|_| escapes)
         .and_then(|r| r.get(1..r.len().saturating_sub(1)))
     {
         return body.to_owned();
@@ -511,7 +555,21 @@ pub(crate) fn unescape_string(raw: &str, escapes: bool, consecutive: bool) -> St
         .chars()
         .collect();
     if !escapes {
-        return body.iter().collect();
+        if !consecutive || unprefixed.is_some() {
+            return body.iter().collect();
+        }
+        let mut out = String::with_capacity(raw.len());
+        let mut chars = body.iter().copied().peekable();
+        while let Some(c) = chars.next() {
+            if c == quote && chars.next_if_eq(&quote).is_some() {
+                continue;
+            }
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next());
+            }
+        }
+        return out;
     }
     let mut out: Vec<u16> = Vec::with_capacity(body.len());
     let mut buf = [0_u16; 2];
