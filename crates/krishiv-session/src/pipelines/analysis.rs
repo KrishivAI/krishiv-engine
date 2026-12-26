@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use krishiv_common::config::{lookup, resolve_alternative};
 use krishiv_common::error::{KrishivError, KrishivPipelineGraphInvalid};
 use krishiv_common::principal::Principal;
 use krishiv_common::redact::RedactedSql;
@@ -34,13 +35,34 @@ pub(super) fn graph_invalid(reason: impl Into<String>) -> KrishivError {
     .into()
 }
 
+/// The registered name of a configuration key, so that a Spark alias and its `krishiv.*` key are one.
+fn registered(key: &str) -> &str {
+    lookup(resolve_alternative(key)).map_or(key, |entry| entry.key)
+}
+
+/// Whether `conf` says that names are case sensitive, if it says.
+pub(super) fn case_sensitivity(conf: &BTreeMap<String, String>) -> Option<bool> {
+    let wanted = registered(CASE_SENSITIVE);
+    conf.iter()
+        .find(|(key, _)| registered(key) == wanted || key.eq_ignore_ascii_case(CASE_SENSITIVE))
+        .map(|(_, value)| value.trim().eq_ignore_ascii_case("true"))
+}
+
+const CASE_SENSITIVE: &str = "spark.sql.caseSensitive";
+
 /// The inputs a definition with inputs of its own (`own`) is analysed with: what it leaves out
 /// comes from the request.
 pub(super) fn effective_inputs(
     request: &AnalysisInputs,
     own: Option<&AnalysisInputs>,
 ) -> AnalysisInputs {
+    let renamed = |conf: &BTreeMap<String, String>| {
+        conf.iter()
+            .map(|(k, v)| (registered(k).to_owned(), v.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
     let mut inputs = request.clone();
+    inputs.conf = renamed(&request.conf);
     if let Some(own) = own {
         if own.default_catalog.is_some() {
             inputs.default_catalog.clone_from(&own.default_catalog);
@@ -48,9 +70,7 @@ pub(super) fn effective_inputs(
         if own.default_database.is_some() {
             inputs.default_database.clone_from(&own.default_database);
         }
-        inputs
-            .conf
-            .extend(own.conf.iter().map(|(k, v)| (k.clone(), v.clone())));
+        inputs.conf.extend(renamed(&own.conf));
     }
     inputs
 }
@@ -200,18 +220,27 @@ pub(super) async fn lower_graph(
             };
             check_plan(&quoted(&member.name), &plan, &nested)?;
             let found = names(&plan, &nested)?;
+            // A definition may name things by a case rule of its own.
+            let sensitive = case_sensitivity(&inputs.conf).unwrap_or(case_sensitive);
             let mut reads = BTreeSet::new();
             let mut unqualified = BTreeSet::new();
             for table in &found.tables {
-                let parts: Vec<String> = table.iter().map(|p| folded(p, case_sensitive)).collect();
+                let parts: Vec<String> = table.iter().map(|p| folded(p, sensitive)).collect();
                 if let [name] = parts.as_slice() {
-                    if views.contains(name.as_str()) {
-                        reads.insert(parts);
+                    let view = views.iter().find(|view| same(view, name, sensitive));
+                    if let Some(view) = view {
+                        reads.insert(vec![(*view).to_owned()]);
                         continue;
                     }
                     unqualified.insert(name.clone());
                 }
-                reads.insert(qualified(parts, &inputs, case_sensitive));
+                let name = qualified(parts, &inputs, sensitive);
+                // Cycles and order are found by the members' own spelling.
+                let member = members.iter().map(|m| &m.name).find(|member| {
+                    member.len() == name.len()
+                        && member.iter().zip(&name).all(|(a, b)| same(a, b, sensitive))
+                });
+                reads.insert(member.cloned().unwrap_or(name));
             }
             definitions.push(Lowered {
                 member: index,
@@ -239,6 +268,10 @@ pub(super) async fn lower_graph(
         ))
     })?;
     Ok(Graph { definitions, order })
+}
+
+fn same(a: &str, b: &str, case_sensitive: bool) -> bool {
+    folded(a, case_sensitive) == folded(b, case_sensitive)
 }
 
 fn member_definitions(

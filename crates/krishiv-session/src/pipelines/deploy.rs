@@ -24,8 +24,8 @@ use krishiv_plan::analyzer::{AccessDecision, Privilege, Securable, TableIdent};
 use krishiv_types::DataType;
 
 use super::analysis::{
-    Graph, GraphFound, MemberError, analyse_graph, folded, graph_invalid, hex, lower_graph,
-    schema_columns, text_fingerprint,
+    Graph, GraphFound, MemberError, analyse_graph, case_sensitivity, folded, graph_invalid, hex,
+    lower_graph, schema_columns, text_fingerprint,
 };
 use super::assemble::{Analysed, Stamp, deployment, display_name, duplicate_member, plan};
 use super::conf::{check_conf, check_options};
@@ -39,6 +39,7 @@ use super::{
     DatasetName, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey, Surface,
 };
 use crate::Session;
+use crate::access::GLOBAL_TEMP;
 use crate::store::CatalogStore as _;
 
 /// The object the first run writes under a pipeline's storage.
@@ -124,13 +125,8 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
     }
     let profile = session.state.profile;
     check_conf(&request.analysis.conf, profile)?;
-    let case_sensitive = match request
-        .analysis
-        .conf
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("spark.sql.caseSensitive"))
-    {
-        Some((_, value)) => value.trim().eq_ignore_ascii_case("true"),
+    let case_sensitive = match case_sensitivity(&request.analysis.conf) {
+        Some(value) => value,
         // The runtime's value, not this session's: it is what the members are analysed under.
         None => {
             clean_session(session)
@@ -549,10 +545,23 @@ fn check_references(
                     .iter()
                     .any(|m| m.name.last() == Some(*name) && definition.reads.contains(&m.name))
         });
+        let object = object.map(|name| crate::partitions::quote_identifier(name));
+        // Global temporary views belong to the running application, not to the pipeline.
+        let object = object.or_else(|| {
+            definition
+                .reads
+                .iter()
+                .find_map(|read| match read.as_slice() {
+                    [.., database, view] if database.eq_ignore_ascii_case(GLOBAL_TEMP) => {
+                        Some(quoted(&vec![database.clone(), view.clone()]))
+                    }
+                    _ => None,
+                })
+        });
         if let Some(object) = object {
             return Err(KrishivPipelineSessionScopedReference {
                 member: quoted(&member.name),
-                object: crate::partitions::quote_identifier(object),
+                object,
             }
             .into());
         }
@@ -866,6 +875,8 @@ fn check_force(
         .filter(|change| {
             change.effect == Effect::Full
                 && progress.refreshed.contains(&change.name)
+                // One already waiting for a run was accepted by the deploy that asked for it.
+                && !progress.pending_full.contains(&change.name)
                 && request
                     .graph
                     .members

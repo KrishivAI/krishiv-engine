@@ -332,8 +332,8 @@ fn history_retention(session: &Session, deployment: &PipelineDeployment) -> usiz
 }
 
 fn case_sensitive(session: &Session, deployment: &PipelineDeployment) -> bool {
-    match deployment.analysis.conf.get("spark.sql.caseSensitive") {
-        Some(value) => value.eq_ignore_ascii_case("true"),
+    match analysis::case_sensitivity(&deployment.analysis.conf) {
+        Some(value) => value,
         None => {
             deploy::clean_session(session)
                 .query_env()
