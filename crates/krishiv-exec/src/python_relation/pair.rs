@@ -152,47 +152,34 @@ fn yielded(lane: &RelationLane, state: &Lane) -> Result<usize> {
 }
 
 fn check_value(lane: &RelationLane, b: &RecordBatch) -> Result<()> {
-    let declared = lane.client.len();
-    if declared == 0 {
-        return Err(internal("an aggregate lane without a type".to_owned()));
-    }
-    if b.num_columns() != declared {
+    if b.num_columns() != 1 {
         return Err(mismatch(
             lane,
-            format!("{} columns where {declared} was declared", b.num_columns()),
+            format!("{} columns where 1 was declared", b.num_columns()),
         ));
     }
-    for (column, client) in b.columns().iter().zip(&lane.client) {
-        if column.data_type() != client {
-            return Err(mismatch(
-                lane,
-                format!("{} where {client} was declared", column.data_type()),
-            ));
-        }
+    match lane.client.first() {
+        Some(client) if b.column(0).data_type() == client => Ok(()),
+        Some(client) => Err(mismatch(
+            lane,
+            format!("{} where {client} was declared", b.column(0).data_type()),
+        )),
+        None => Err(internal("an aggregate lane without a type".to_owned())),
     }
-    Ok(())
 }
 
-/// The first `n` rows of a lane's results, one array per value column;
-/// batches used up are dropped from the queue, their reservations into
-/// `memory`.
-fn take_values(
-    state: &Lane,
-    columns: usize,
-    n: usize,
-    memory: &mut Vec<Reservation>,
-) -> Result<Vec<ArrayRef>> {
+/// The first `n` values of a lane's results; batches used up are dropped
+/// from the queue, their reservations into `memory`.
+fn take_values(state: &Lane, n: usize, memory: &mut Vec<Reservation>) -> Result<ArrayRef> {
     let mut q = lock(&state.io);
-    let mut parts: Vec<Vec<ArrayRef>> = vec![Vec::new(); columns];
+    let mut parts: Vec<ArrayRef> = Vec::new();
     let mut want = n;
     while want > 0 {
         let Some((front, _)) = q.outputs.front_mut() else {
             return Err(internal("aggregate values ran out".to_owned()));
         };
         let len = want.min(front.num_rows());
-        for (part, column) in parts.iter_mut().zip(front.columns()) {
-            part.push(column.slice(0, len));
-        }
+        parts.push(Arc::clone(front.column(0)).slice(0, len));
         want -= len;
         if len == front.num_rows() {
             if let Some((_, r)) = q.pop_output() {
@@ -203,18 +190,12 @@ fn take_values(
             q.took(len);
         }
     }
-    parts
-        .iter()
-        .map(|part| {
-            let refs: Vec<&dyn Array> = part.iter().map(AsRef::as_ref).collect();
-            arrow_select::concat::concat(&refs)
-                .map_err(|e| internal(format!("aggregate results: {e}")))
-        })
-        .collect()
+    let refs: Vec<&dyn Array> = parts.iter().map(AsRef::as_ref).collect();
+    arrow_select::concat::concat(&refs).map_err(|e| internal(format!("aggregate results: {e}")))
 }
 
 /// The output rows of every group whose values each lane has yielded: the
-/// keys, then each lane's values (canonical carriers), with the memory of the
+/// keys, then a value per lane (canonical carriers), with the memory of the
 /// results they came from; `None` when no group is complete. `unit` is what
 /// a group is, in errors ("group", or "row" for the aligned kinds).
 pub(super) fn joined(
@@ -237,20 +218,20 @@ pub(super) fn joined(
         return Ok(None);
     }
     let mut columns = pending.take_keys(n, key_schema)?;
+    let width = columns.len();
     let mut memory = Vec::new();
-    for (lane, state) in lanes.iter().zip(states) {
-        let values = take_values(state, lane.client.len(), n, &mut memory)?;
-        for (values, client) in values.iter().zip(&lane.client) {
-            let Some(field) = schema.fields().get(columns.len()) else {
-                return Err(internal("an aggregate result out of its schema".to_owned()));
-            };
-            columns.push(super::sink::recarried(
-                lane,
-                values,
-                client,
-                field.data_type(),
-            )?);
-        }
+    for (i, (lane, state)) in lanes.iter().zip(states).enumerate() {
+        let values = take_values(state, n, &mut memory)?;
+        let (Some(client), Some(field)) = (lane.client.first(), schema.fields().get(width + i))
+        else {
+            return Err(internal("an aggregate result out of its schema".to_owned()));
+        };
+        columns.push(super::sink::recarried(
+            lane,
+            &values,
+            client,
+            field.data_type(),
+        )?);
     }
     let options = RecordBatchOptions::new().with_row_count(Some(n));
     let out = RecordBatch::try_new_with_options(Arc::clone(schema), columns, &options)
