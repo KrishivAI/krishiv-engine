@@ -28,7 +28,7 @@ use krishiv_common::config::{
     CATALOG_MAX_COLUMNS, CATALOG_MAX_METADATA_BYTES, Config, ConfigValue,
 };
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::{CancellationToken, InFlight, QueryContext};
+use krishiv_exec::{CancellationToken, InFlight, Kept, QueryContext};
 use krishiv_io::{IoContext, StoreId};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use url::Url;
@@ -401,13 +401,15 @@ impl DeltaEngine {
             .await
     }
 
-    /// Counts work of the statement this engine is bound to until the guard drops: the statement
-    /// is not ended before then. `None` for an engine that no statement is bound to.
-    pub(crate) fn in_flight(&self) -> Option<InFlight> {
-        match &self.shared.cancel {
+    /// Counts work of the statement until the guard drops: the statement is not ended before
+    /// then. The count is of the query this engine is bound to, and of the caller's
+    /// [`krishiv_exec::keeping`] registration (a command that runs no query).
+    pub(crate) fn in_flight(&self) -> (Option<InFlight>, Option<Kept>) {
+        let query = match &self.shared.cancel {
             Cancel::Query(query) => Some(query.blocking_started()),
             Cancel::Token(_) => None,
-        }
+        };
+        (query, krishiv_exec::kept())
     }
 }
 
