@@ -217,6 +217,10 @@ impl ScalarUdf for Slow {
         }
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a failed step is the test's failure"
+    )]
     fn invoke(
         &self,
         _: &[UdfArg<'_>],

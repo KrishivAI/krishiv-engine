@@ -590,6 +590,10 @@ struct Relinking {
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 impl crate::location::LocationPolicy for Relinking {
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a failed step is the test's failure"
+    )]
     fn check(&self, location: &str) -> Result<(), crate::location::LocationRule> {
         let point_at = |target: &std::path::Path| {
             std::fs::remove_file(&self.link).unwrap();

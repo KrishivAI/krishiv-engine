@@ -189,7 +189,7 @@ impl RestCatalog {
         if let Some(version) = found
             .metadata
             .get("format-version")
-            .and_then(|v| v.as_u64())
+            .and_then(serde_json::Value::as_u64)
         {
             found.format_version = version;
         }

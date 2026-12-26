@@ -137,7 +137,7 @@ impl SqlCatalog {
             columns: info.columns,
             partition_columns: info.partition_columns,
             properties,
-            creator: Some(store.clone()),
+            creator: Some(Arc::clone(&store)),
             pointer: Some(store),
         })
     }

@@ -182,9 +182,8 @@ impl CatalogType {
                 "write",
                 "glue.skip-archive",
             ],
-            Self::Unity => &["write"],
+            Self::Unity | Self::Hadoop => &["write"],
             Self::Sqlite => &["catalogName", "write"],
-            Self::Hadoop => &["write"],
             Self::Memory => &[],
         }
     }
