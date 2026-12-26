@@ -849,6 +849,45 @@ impl RestClient {
         table: &str,
         body: &[u8],
     ) -> Result<CommitReply, CommitFailure> {
+        self.post_table(caller, namespace, table, body, |ns, name| {
+            vec!["namespaces".to_owned(), ns, "tables".to_owned(), name]
+        })
+    }
+
+    /// Registers `table` from the existing metadata file `metadata_location` (`registerTable`,
+    /// `POST /v1/{prefix}/namespaces/{ns}/register`), under the rules of
+    /// [`commit_table_as`](Self::commit_table_as): one deadline, no retry except once after a 401,
+    /// and a 200 that does not validate is a failure after sending.
+    ///
+    /// # Errors
+    /// As [`commit_table_as`](Self::commit_table_as).
+    pub fn register_table_as(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: &str,
+        metadata_location: &str,
+    ) -> Result<CommitReply, CommitFailure> {
+        let body = serde_json::json!({
+            "name": table,
+            "metadata-location": metadata_location,
+        })
+        .to_string();
+        self.post_table(caller, namespace, table, body.as_bytes(), |ns, _| {
+            vec!["namespaces".to_owned(), ns, "register".to_owned()]
+        })
+    }
+
+    /// One `POST` that answers with a `LoadTableResult`, to the path `segments` makes of the
+    /// encoded namespace and table name.
+    fn post_table(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+        table: &str,
+        body: &[u8],
+        segments: impl FnOnce(String, String) -> Vec<String>,
+    ) -> Result<CommitReply, CommitFailure> {
         let what = relation(namespace, Some(table));
         let unsent = |reason: String| CommitFailure {
             sent: false,
@@ -868,8 +907,9 @@ impl RestClient {
         let url = check_namespace(namespace, Some(table))
             .and_then(|()| {
                 let ns = namespace_path(namespace, &server.separator);
-                let name = path_segment(table);
-                self.url(&server, &["namespaces", &ns, "tables", &name])
+                let path = segments(ns, path_segment(table));
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                self.url(&server, &path)
             })
             .map_err(|e| unsent(e.detail()))?;
         let mut headers = self.delegation_headers();

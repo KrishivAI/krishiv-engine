@@ -389,6 +389,8 @@ mod metastore_test_tables;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+mod register_tests;
+#[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]

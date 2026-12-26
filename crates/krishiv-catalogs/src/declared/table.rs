@@ -31,6 +31,9 @@
 //!   through the same I/O and path placement as its reads. A time-travelled table never writes.
 //! - **Procedures.** `CALL cat.system.*` opens its table with the same committer; with `storage = vended` it asks for
 //!   a write credential first ([`VendedOp::ReadWrite`]) and reads, writes and deletes files with it alone.
+//!   `register_table` reads the metadata file through the catalog's declared paths, because no credential
+//!   exists before the table does (so `storage = vended` may refuse it), then sends one register request that is
+//!   never repeated: an answer that does not say whether it applied is a commit of unknown state.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,9 +42,11 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
+use krishiv_common::config::{CATALOG_MAX_METADATA_BYTES, ConfigValue};
 use krishiv_common::error::{
-    ErrorClass, KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergProcedureTableNotFound,
-    KrishivUnsupportedFeature,
+    ErrorClass, KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergCommitStateUnknown,
+    KrishivIcebergProcedureTableNotFound, KrishivUnsupportedFeature, SchemaNotFound,
+    TableOrViewAlreadyExists,
 };
 use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
@@ -64,7 +69,11 @@ use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity,
 };
 use super::{quoted, rest_caller};
-use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient, RestError, RestLimits, Snapshots};
+use crate::iceberg_rest::types::error_model;
+use crate::iceberg_rest::{
+    CommitFailure, CommitReply, LoadedTable, RestCaller, RestClient, RestError, RestLimits,
+    Snapshots,
+};
 use crate::location::{LocationPolicy, LocationRule, RemoteLocationPolicy, refused};
 
 /// Iceberg's metadata table names (`MetadataTableType` at apache-iceberg-1.12.0), lower case.
@@ -603,6 +612,84 @@ impl std::fmt::Debug for RestProcedureTables {
 }
 
 impl RestProcedureTables {
+    fn not_found(&self, name: &str) -> KrishivError {
+        KrishivIcebergProcedureTableNotFound {
+            table: format!("'{name}'"),
+            catalog: format!("'{}'", self.catalog.name),
+        }
+        .into()
+    }
+
+    /// `(namespace, table)` of the table a call names, which must have a namespace.
+    fn target(&self, name: &str) -> Result<(Vec<String>, String), KrishivError> {
+        self.split_name(name)?.ok_or_else(|| self.not_found(name))
+    }
+
+    /// Refuses a procedure on a catalog declared read-only.
+    fn check_writes(&self, namespace: &[String], table: &str) -> Result<(), KrishivError> {
+        if self.catalog.writes {
+            return Ok(());
+        }
+        Err(unsupported(format!(
+            "an Iceberg procedure on the table {} (the catalog is declared read-only: \
+             set option.write = true)",
+            self.catalog.relation(namespace, table)
+        )))
+    }
+
+    /// `loaded` as the table a procedure works on, committing through the catalog.
+    async fn built(
+        &self,
+        namespace: Vec<String>,
+        table: String,
+        loaded: &Loaded,
+    ) -> Result<IcebergTable, KrishivError> {
+        let catalog = &self.catalog;
+        let relation = catalog.relation(&namespace, &table);
+        if loaded.signing {
+            return Err(unsupported(format!(
+                "an Iceberg procedure on the REST table {relation} with remote signing"
+            )));
+        }
+        // `storage = vended`: a write credential, asked for before any file is read, so a caller who may not
+        // write the table is refused before the work, not after it.
+        let access = catalog.vended_access(
+            &self.caller,
+            &namespace,
+            &table,
+            loaded,
+            VendedOp::ReadWrite,
+        );
+        let paths = match &access {
+            Some(v) => vended_paths(v, loaded, &self.inputs, &relation).await?,
+            None => Arc::clone(&self.inputs.paths),
+        };
+        let committer = Arc::new(RestCommitter {
+            client: Arc::clone(&catalog.client),
+            caller: rest_caller(&self.caller),
+            namespace: namespace.clone(),
+            table: table.clone(),
+            relation,
+            cache: Arc::clone(&catalog.cache),
+            epoch: Arc::clone(&catalog.epoch),
+        });
+        let registration = StorageRegistration::new(self.inputs.io.clone(), paths);
+        let built = IcebergTable::from_metadata(
+            &registration,
+            &loaded.metadata,
+            &loaded.metadata_location,
+            &namespace,
+            &table,
+            &self.inputs.config,
+        )?
+        .with_rest_commit(committer as Arc<dyn RestCommitTransport>);
+        self.registrations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(registration);
+        Ok(built)
+    }
+
     /// `(namespace, table)` of a call's table argument; `None` for a bare name.
     ///
     /// # Errors
@@ -661,68 +748,105 @@ impl ProcedureTables for RestProcedureTables {
 
     fn open<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
         Box::pin(async move {
+            let (namespace, table) = self.target(name)?;
+            let Some(loaded) = self
+                .catalog
+                .loaded(&self.caller, &namespace, &table)
+                .await?
+            else {
+                return Err(self.not_found(name));
+            };
+            self.check_writes(&namespace, &table)?;
+            self.built(namespace, table, &loaded).await
+        })
+    }
+
+    fn register_storage(&self, name: &str) -> Result<(StorageRegistration, u64), KrishivError> {
+        let (namespace, table) = self.target(name)?;
+        self.check_writes(&namespace, &table)?;
+        let limit = self
+            .inputs
+            .config
+            .get(&CATALOG_MAX_METADATA_BYTES)
+            .and_then(ConfigValue::as_size)
+            .unwrap_or(256 << 20);
+        let paths = Arc::clone(&self.inputs.paths);
+        Ok((
+            StorageRegistration::new(self.inputs.io.clone(), paths),
+            limit,
+        ))
+    }
+
+    fn register<'a>(
+        &'a self,
+        name: &'a str,
+        metadata_file: &'a str,
+    ) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
+        Box::pin(async move {
+            let (namespace, table) = self.target(name)?;
+            self.check_writes(&namespace, &table)?;
             let catalog = &self.catalog;
-            let not_found = || -> KrishivError {
-                KrishivIcebergProcedureTableNotFound {
-                    table: format!("'{name}'"),
-                    catalog: format!("'{}'", catalog.name),
+            let relation = catalog.relation(&namespace, &table);
+            let unknown = |reason: String| -> KrishivError {
+                KrishivIcebergCommitStateUnknown {
+                    table: relation.clone(),
+                    snapshot_id: "of the registered metadata file".to_owned(),
+                    write_id: "register_table".to_owned(),
+                    reason,
                 }
                 .into()
             };
-            let (namespace, table) = self.split_name(name)?.ok_or_else(not_found)?;
+            let refusal = |e: RestError| {
+                e.into_error(catalog.client.name(), &relation, &RestLimits::default())
+            };
+            let client = Arc::clone(&catalog.client);
+            let (caller, ns, to) = (rest_caller(&self.caller), namespace.clone(), table.clone());
+            let (cache, epoch) = (Arc::clone(&catalog.cache), Arc::clone(&catalog.epoch));
+            let file = metadata_file.to_owned();
+            // Invalidated inside the blocking call, as `RestCommitter::post_commit` does, so a
+            // cancelled statement leaves no stale answer either.
+            let sent = off_workers(move || {
+                let out = client.register_table_as(&caller, &ns, &to, &file);
+                if may_have_landed(&out) {
+                    invalidate_table(&cache, &epoch, &ns, &to);
+                }
+                out
+            })
+            .await;
+            let reply = match sent {
+                Ok(Ok(reply)) => reply,
+                Ok(Err(f)) if f.sent => return Err(unknown(f.reason)),
+                Ok(Err(f)) => return Err(refusal(RestError::Transport(f.reason))),
+                Err(_) => {
+                    invalidate_table(&catalog.cache, &catalog.epoch, &namespace, &table);
+                    return Err(unknown("the register call did not finish".to_owned()));
+                }
+            };
+            if !(200..300).contains(&reply.status) {
+                let (kind, message) = error_model(&reply.body);
+                return Err(match (reply.status, kind.as_deref()) {
+                    (409, _) => TableOrViewAlreadyExists {
+                        relation_name: relation.clone(),
+                    }
+                    .into(),
+                    (404, Some("NoSuchNamespaceException")) => SchemaNotFound {
+                        schema_name: quoted(&namespace.join(".")),
+                    }
+                    .into(),
+                    (status, _) if status >= 500 => {
+                        unknown(format!("the catalog answered with HTTP status {status}"))
+                    }
+                    (status, _) => refusal(RestError::Status {
+                        status,
+                        kind,
+                        message,
+                    }),
+                });
+            }
             let Some(loaded) = catalog.loaded(&self.caller, &namespace, &table).await? else {
-                return Err(not_found());
+                return Err(self.not_found(name));
             };
-            if !catalog.writes {
-                return Err(unsupported(format!(
-                    "an Iceberg procedure on the table {} (the catalog is declared read-only: \
-                     set option.write = true)",
-                    catalog.relation(&namespace, &table)
-                )));
-            }
-            let relation = catalog.relation(&namespace, &table);
-            if loaded.signing {
-                return Err(unsupported(format!(
-                    "an Iceberg procedure on the REST table {relation} with remote signing"
-                )));
-            }
-            // `storage = vended`: a write credential, asked for before any file is read, so a caller who may not
-            // write the table is refused before the work, not after it.
-            let access = catalog.vended_access(
-                &self.caller,
-                &namespace,
-                &table,
-                &loaded,
-                VendedOp::ReadWrite,
-            );
-            let paths = match &access {
-                Some(v) => vended_paths(v, &loaded, &self.inputs, &relation).await?,
-                None => Arc::clone(&self.inputs.paths),
-            };
-            let committer = Arc::new(RestCommitter {
-                client: Arc::clone(&catalog.client),
-                caller: rest_caller(&self.caller),
-                namespace: namespace.clone(),
-                table: table.clone(),
-                relation,
-                cache: Arc::clone(&catalog.cache),
-                epoch: Arc::clone(&catalog.epoch),
-            });
-            let registration = StorageRegistration::new(self.inputs.io.clone(), paths);
-            let built = IcebergTable::from_metadata(
-                &registration,
-                &loaded.metadata,
-                &loaded.metadata_location,
-                &namespace,
-                &table,
-                &self.inputs.config,
-            )?
-            .with_rest_commit(committer as Arc<dyn RestCommitTransport>);
-            self.registrations
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(registration);
-            Ok(built)
+            self.built(namespace, table, &loaded).await
         })
     }
 }
@@ -950,6 +1074,14 @@ async fn off_workers<T: Send + 'static>(
     }
 }
 
+/// Whether a change request may have applied: a 2xx did; a 5xx or a sent-but-lost one may have.
+fn may_have_landed(out: &Result<CommitReply, CommitFailure>) -> bool {
+    match out {
+        Ok(r) => (200..300).contains(&r.status) || r.status >= 500,
+        Err(f) => f.sent,
+    }
+}
+
 /// Drops `namespace.table`'s cached `loadTable` answers and advances the catalog epoch, the
 /// epoch under the cache lock so a load that began before it cannot insert after it
 /// (`RestCatalog::loaded` compares the epoch under the same lock).
@@ -984,12 +1116,7 @@ impl RestCommitTransport for RestCommitter {
         // (which drops this future) still drops the stale entries once the commit has landed.
         let call = move || {
             let out = client.commit_table_as(&caller, &ns, &table, &body);
-            // 2xx applied the commit; 5xx or a sent-but-lost request may have applied it.
-            let may_have_landed = match &out {
-                Ok(r) => (200..300).contains(&r.status) || r.status >= 500,
-                Err(f) => f.sent,
-            };
-            if may_have_landed {
+            if may_have_landed(&out) {
                 invalidate_table(&cache, &epoch, &ns, &table);
             }
             out

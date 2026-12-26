@@ -127,8 +127,11 @@ impl Session {
         let ctx = ProcedureContext::new(
             catalog.clone(),
             Some(std::sync::Arc::clone(&self.state.memory)),
-        );
-        let privilege = if loaded.modifies_table() {
+        )
+        .with_confined(confines);
+        let privilege = if loaded.creates_table() {
+            Some(krishiv_plan::analyzer::Privilege::Create)
+        } else if loaded.modifies_table() {
             Some(krishiv_plan::analyzer::Privilege::Modify)
         } else if loaded.reads_table() {
             Some(krishiv_plan::analyzer::Privilege::Select)
@@ -144,17 +147,34 @@ impl Session {
             .transpose()?;
         // `CALL` itself needs `MANAGE` on the cluster (checked before dispatch); a procedure that
         // changes a table also needs the write privilege on it, and one that tells about a table
-        // the read privilege, asked before it opens the table.
+        // the read privilege, asked before it opens the table. One that creates its table needs
+        // the create privilege on the namespace, as `CREATE TABLE` does.
         if let (Some(id), Some(privilege)) = (&named, privilege) {
+            let securable = if loaded.creates_table() {
+                let mut parts = vec![id.catalog.clone()];
+                parts.extend(id.namespace.iter().cloned());
+                krishiv_plan::analyzer::Securable::Namespace(parts)
+            } else {
+                krishiv_plan::analyzer::Securable::Table(id.clone())
+            };
+            self.authorize_privilege(&securable, privilege, krishiv_sql::StatementClass::Admin)
+                .await?;
+        }
+        // A file the arguments name is read with the server's or the catalog's credentials, so it
+        // needs the read privilege on its path, in the qualified form a read by path asks.
+        if let Some(path) = loaded.read_path(&args) {
+            let qualified = self.qualify_path(&path)?;
             self.authorize_privilege(
-                &krishiv_plan::analyzer::Securable::Table(id.clone()),
-                privilege,
+                &krishiv_plan::analyzer::Securable::Path(
+                    krishiv_common::secret::OptionValue::from_user("path", qualified),
+                ),
+                krishiv_plan::analyzer::Privilege::Select,
                 krishiv_sql::StatementClass::Admin,
             )
             .await?;
         }
         // The table whose cached state the call makes stale.
-        let target = named.filter(|_| loaded.modifies_table());
+        let target = named.filter(|_| loaded.modifies_table() || loaded.creates_table());
         let result = if loaded.name() == "rewrite_data_files"
             && let Some(id) = &target
         {
