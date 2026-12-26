@@ -143,6 +143,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.catalog.requestTimeout", &CATALOG_REQUEST_TIMEOUT),
     ("krishiv.connect.keepAlive.time", &CONNECT_KEEPALIVE_TIME),
     (
+        "krishiv.connect.inflightDecodeBytes",
+        &CONNECT_INFLIGHT_DECODE_BYTES,
+    ),
+    (
         "krishiv.connect.maxConcurrentAnalysesPerPrincipal",
         &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
     ),

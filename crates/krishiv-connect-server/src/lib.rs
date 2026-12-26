@@ -23,6 +23,7 @@ mod cache;
 pub mod codec;
 pub mod config;
 pub mod cors;
+mod decode_budget;
 pub mod errors;
 pub mod execute;
 #[cfg(feature = "function-catalog")]

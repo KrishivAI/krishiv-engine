@@ -374,6 +374,7 @@ fn server_settings_come_from_the_config() {
     let d = ConnectServerConfig::from_config(&c);
     assert_eq!(d.max_inbound_message_size, 128 << 20);
     assert_eq!(d.max_concurrent_streams, 100);
+    assert_eq!(d.inflight_decode_bytes, 1 << 30);
     assert_eq!(
         d.keepalive,
         Some((Duration::from_secs(60), Duration::from_secs(20)))
