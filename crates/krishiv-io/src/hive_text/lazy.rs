@@ -77,6 +77,8 @@ pub(super) struct Group {
     parts: Vec<Option<(usize, Node)>>,
     /// The fields read.
     fields: Fields,
+    /// The last field takes the rest of the text: only the table's own columns, never a nested struct.
+    last_takes_rest: bool,
 }
 
 fn refused(f: &Field) -> KrishivError {
@@ -96,6 +98,17 @@ fn separator(lazy: &Lazy, level: usize) -> Result<u8> {
             "a Hive text table with columns nested past {LEVELS} separators"
         ))
     })
+}
+
+/// The cell of a scalar field, a map's key included.
+fn leaf_cell(field: &Field, lazy: &Lazy) -> Result<Cell> {
+    let cell = Cell::of(field)?;
+    if cell == Cell::Timestamp && lazy.timestamp_formats {
+        return Err(unsupported(
+            "a Hive text table with timestamp.formats and a timestamp column",
+        ));
+    }
+    Ok(cell)
 }
 
 impl Node {
@@ -125,7 +138,7 @@ impl Node {
                     return Err(refused(out));
                 };
                 // Hive has no other keys than scalars.
-                let cell = Cell::of(key)?;
+                let cell = leaf_cell(key, lazy)?;
                 Self::Map {
                     entries: Arc::clone(read),
                     sorted: *sorted,
@@ -138,12 +151,7 @@ impl Node {
                 }
             }
             _ => {
-                let cell = Cell::of(out)?;
-                if cell == Cell::Timestamp && lazy.timestamp_formats {
-                    return Err(unsupported(
-                        "a Hive text table with timestamp.formats and a timestamp column",
-                    ));
-                }
+                let cell = leaf_cell(out, lazy)?;
                 Self::Leaf(cell, Column::new(out.data_type())?)
             }
         })
@@ -346,6 +354,7 @@ impl Group {
             separator: separator(lazy, level)?,
             parts,
             fields: read.clone(),
+            last_takes_rest: level == 0 && lazy.last_takes_rest,
         })
     }
 
@@ -355,7 +364,7 @@ impl Group {
         let last = self.parts.len().saturating_sub(1);
         for (i, part) in self.parts.iter_mut().enumerate() {
             let field = rest.and_then(|now| {
-                let end = if lazy.last_takes_rest && i == last {
+                let end = if self.last_takes_rest && i == last {
                     None
                 } else {
                     find(now, self.separator, lazy.escape)

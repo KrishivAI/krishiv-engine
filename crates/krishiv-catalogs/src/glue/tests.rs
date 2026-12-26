@@ -374,6 +374,12 @@ fn formats_and_providers_krishiv_does_not_read_are_table_operation_refusals() {
             "org.apache.hadoop.mapred.SequenceFileInputFormat",
             "does not read",
         ),
+        // A serde is its whole class name, not a part of it.
+        (
+            "",
+            "org.apache.hadoop.mapred.TextInputFormat",
+            "does not read",
+        ),
         (r#""table_type": "ICEBERG""#, "x", "no metadata_location"),
         (
             r#""spark.sql.sources.provider": "parquet", "spark.sql.sources.schema.numParts": "1""#,
@@ -387,6 +393,11 @@ fn formats_and_providers_krishiv_does_not_read_are_table_operation_refusals() {
                 "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
                 "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
             )
+        } else if input.contains("TextInput") {
+            body.replace(
+                "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+                "com.example.MyLazySimpleSerDe",
+            )
         } else {
             body
         };
@@ -398,6 +409,16 @@ fn formats_and_providers_krishiv_does_not_read_are_table_operation_refusals() {
             "{params}"
         );
         assert!(e.to_string().contains(note), "{e}");
+    }
+}
+
+#[test]
+fn hive_and_class_name_providers_are_read() {
+    for provider in ["hive", "org.apache.spark.sql.parquet"] {
+        let params = format!(r#""spark.sql.sources.provider": "{provider}""#);
+        let body = table(&params, "s3://b/t", "x");
+        let server = serve(move |_| Reply::Json(200, body.clone()));
+        assert!(load(&catalog_of(&server)).is_ok(), "{provider}");
     }
 }
 

@@ -30,6 +30,7 @@ use super::client::{GlueClient, GlueColumn, GlueTableRaw};
 use super::config::GlueConfig;
 use super::error::{quoted, shortened};
 use crate::location::{LocationPolicy, check_location};
+use crate::partition::serde_of;
 #[cfg(feature = "session")]
 use crate::view::{
     MetastoreObject, MetastoreView, ViewProblem, metastore_view, spark_columns, spark_schema_json,
@@ -450,9 +451,11 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
             .flatten()
             .any(|t| t.to_ascii_lowercase().contains(needle))
     };
-    let format = match param("spark.sql.sources.provider").as_deref() {
+    // `hive` names no format: the Hive classes below say it.
+    let provider = param("spark.sql.sources.provider").filter(|p| p != "hive");
+    let format = match provider.as_deref() {
         Some("delta") => GlueFormat::Delta,
-        Some("parquet") => GlueFormat::Parquet,
+        Some("parquet" | "org.apache.spark.sql.parquet") => GlueFormat::Parquet,
         Some("orc" | "org.apache.spark.sql.hive.orc") => GlueFormat::Orc,
         Some("csv") => GlueFormat::Csv,
         Some(other) => {
@@ -463,7 +466,7 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
         }
         None if hive("parquet") => GlueFormat::Parquet,
         None if hive("orc") => GlueFormat::Orc,
-        None if hive(".textinputformat") && (hive("opencsvserde") || hive("lazysimpleserde")) => {
+        None if serde_of(raw.input_format.as_deref(), raw.serde.as_deref()).is_some() => {
             GlueFormat::Text
         }
         None => {

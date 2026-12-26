@@ -396,6 +396,20 @@ fn table(columns: &[(&str, &str)]) -> SchemaRef {
 }
 
 #[test]
+fn only_the_tables_last_column_takes_the_rest_of_the_line() {
+    let o = options(&[
+        ("field.delim", ","),
+        ("serialization.last.column.takes.rest", "true"),
+    ]);
+    let req = ScanRequest::all(table(&[("s", "STRUCT<x:INT,y:STRING>"), ("c", "STRING")]));
+    let out = read("f", b"1\x02p\x02extra,c,d\n", &o, &req, 100).unwrap();
+    assert_eq!(
+        rows(&out),
+        [[Some(r#"{"v":{"x":1,"y":"p"}}"#.into()), Some("c,d".into())]]
+    );
+}
+
+#[test]
 fn reads_only_the_columns_asked_for_and_the_row_index() {
     let o = options(&[("field.delim", ",")]);
     let schema = table(&[
@@ -432,6 +446,7 @@ fn refuses_what_it_cannot_read_as_hive_does() {
         (&[], &deep),
         (&[], "TIMESTAMP_NTZ"),
         (&time, "TIMESTAMP"),
+        (&time, "MAP<TIMESTAMP,INT>"),
         (&[("serialization.encoding", "GBK")], "INT"),
         (&[("serialization.encoding", "UTF-16")], "INT"),
         (&[("serde", "csv"), ("quoteChar", "")], "STRING"),

@@ -293,7 +293,14 @@ pub fn check_partition_location(
 /// `location` with a `-`, escaped so that it stays apart from every other name, for each escaped separator in a
 /// `key=value` folder.
 fn without_escaped_separators(location: &str) -> Result<String, LocationRule> {
-    let folders = location.split('/').map(|folder| {
+    // Only the path is rewritten: a query or a fragment keeps its escapes, and the policy refuses them.
+    let (head, tail) = location.split_at(location.find(['?', '#']).unwrap_or(location.len()));
+    let start = head
+        .find("://")
+        .and_then(|scheme| head[scheme + 3..].find('/').map(|at| scheme + 3 + at))
+        .unwrap_or(if head.contains("://") { head.len() } else { 0 });
+    let (root, path) = head.split_at(start);
+    let folders = path.split('/').map(|folder| {
         let Some((key, value)) = folder.split_once('=') else {
             return Ok(folder.to_owned());
         };
@@ -314,7 +321,8 @@ fn without_escaped_separators(location: &str) -> Result<String, LocationRule> {
         }
         Ok(format!("{key}={plain}"))
     });
-    Ok(folders.collect::<Result<Vec<_>, _>>()?.join("/"))
+    let path = folders.collect::<Result<Vec<_>, _>>()?.join("/");
+    Ok(format!("{root}{path}{tail}"))
 }
 
 /// As [`check_location`], for a bare scheme (an Iceberg storage-credential prefix such as `s3`;
@@ -391,6 +399,9 @@ mod tests {
             "s3://b/t/A%2FB",
             "s3://b/t%2F..%2Fx/p=1",
             "s3://b/../p=A%2FB",
+            "s3://b/t/p=a%2F..?x",
+            "s3://b/t/p=a%2F..#x",
+            "s3://b/t/p=1?..%2Fsecret",
             "file:///t/p=A%2FB",
         ] {
             let e = check(bad).unwrap_err();

@@ -12,7 +12,7 @@ use krishiv_plan::analyzer::{TableColumn, TableMeta};
 use krishiv_types::DataType;
 
 use super::file_scan::refused;
-use crate::partition::CatalogPartition;
+use crate::partition::{CatalogPartition, serde_of};
 
 /// The field metadata that names a `CHAR(n)` or `VARCHAR(n)` column to the reader.
 const CHAR_VARCHAR_KEY: &str = "__CHAR_VARCHAR_TYPE_STRING";
@@ -65,22 +65,6 @@ impl TextTable {
 /// Whether these reader's options are those of `OpenCSVSerde`.
 pub(super) fn is_csv(options: &BTreeMap<String, String>) -> bool {
     options.get("serde").is_some_and(|s| s == "csv")
-}
-
-/// The reader's name for the serde of text files, or `None` for another format or serde.
-fn serde_of(input_format: Option<&str>, serde: Option<&str>) -> Option<&'static str> {
-    let class = |c: Option<&str>| {
-        c.and_then(|c| c.rsplit('.').next())
-            .map(str::to_ascii_lowercase)
-    };
-    if class(input_format).as_deref() != Some("textinputformat") {
-        return None;
-    }
-    match class(serde)?.as_str() {
-        "lazysimpleserde" => Some("lazy"),
-        "opencsvserde" => Some("csv"),
-        _ => None,
-    }
 }
 
 /// The parameters a serde reads. Hive's names are case-sensitive, the reader's options are not: another

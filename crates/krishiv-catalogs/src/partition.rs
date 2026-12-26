@@ -34,3 +34,19 @@ pub(crate) fn over_limit(relation: &str, max: usize, found: &str) -> KrishivErro
     }
     .into()
 }
+
+/// The reader's name for the serde of text files, or `None` for another format or serde.
+pub(crate) fn serde_of(input_format: Option<&str>, serde: Option<&str>) -> Option<&'static str> {
+    let class = |c: Option<&str>| {
+        c.and_then(|c| c.rsplit('.').next())
+            .map(str::to_ascii_lowercase)
+    };
+    if class(input_format).as_deref() != Some("textinputformat") {
+        return None;
+    }
+    match class(serde)?.as_str() {
+        "lazysimpleserde" => Some("lazy"),
+        "opencsvserde" => Some("csv"),
+        _ => None,
+    }
+}
