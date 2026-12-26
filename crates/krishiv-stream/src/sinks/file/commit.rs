@@ -221,6 +221,9 @@ impl FileCommitter {
                             self.clean(&listing, &log_files, id, now_ms).await.err();
                         return Ok(done);
                     }
+                    // No reader needs the file: a newer compaction holds the log. Left behind, a late compaction file
+                    // misleads readers about the interval.
+                    self.store.delete(&listing.file_name(id)).await?;
                     missing = None;
                 }
             }
@@ -321,8 +324,12 @@ impl FileCommitter {
         }
         let mut stored = self.store.read(CONFIG_FILE).await?;
         if stored.is_none() {
+            // A log without the file, such as Spark's, already has an interval: the one its compaction files imply.
+            let files = self.store.list().await?;
+            let names = files.iter().map(|f| f.name.as_str());
+            let existing = LogListing::new(names, self.options.compact_interval)?.interval();
             let own = LogConfig {
-                compact_interval: self.options.compact_interval,
+                compact_interval: u32::try_from(existing).unwrap_or(u32::MAX),
             };
             let bytes = Bytes::from(own.serialize()?);
             stored = match self.store.create(CONFIG_FILE, bytes.clone()).await? {
@@ -394,7 +401,7 @@ impl FileCommitter {
 }
 
 fn listing_of(files: &[LogFile], interval: u32) -> Result<LogListing, FileLogError> {
-    LogListing::new(files.iter().map(|f| f.name.as_str()), interval)
+    LogListing::with_interval(files.iter().map(|f| f.name.as_str()), interval)
 }
 
 #[cfg(test)]

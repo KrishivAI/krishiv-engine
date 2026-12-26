@@ -74,13 +74,32 @@ fn compact_interval(compacted: &[u64], default: u64) -> u64 {
             if n <= default {
                 n
             } else if default < n / 2 {
-                (default..=n / 2).find(|i| n % i == 0).unwrap_or(n)
+                smallest_divisor_from(n, default.max(1)).unwrap_or(n)
             } else {
                 n
             }
         }
         [.., previous, last] => (last - previous).max(1),
     }
+}
+
+/// The largest batch count whose divisors are searched: at most about a million steps.
+const MAX_SEARCHED_BATCHES: u64 = 1 << 40;
+
+/// The smallest divisor of `n` in `min..=n / 2` (`min` at least 1), found by trial division up
+/// to the square root, so that a log with an absurd batch number cannot stall the read.
+fn smallest_divisor_from(n: u64, min: u64) -> Option<u64> {
+    if n > MAX_SEARCHED_BATCHES {
+        return None;
+    }
+    let root = n.isqrt();
+    (min..=root).find(|d| n % d == 0).or_else(|| {
+        // Divisors above the root are `n / d`, ascending as `d` descends.
+        (2..=root.min(n / min))
+            .rev()
+            .find(|d| n % d == 0)
+            .map(|d| n / d)
+    })
 }
 
 /// Adds the files one batch lists to `out`, as the percent-decoded paths the log names them by.
