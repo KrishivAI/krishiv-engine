@@ -466,6 +466,9 @@ async fn a_copy_and_the_stream_have_every_row_once() {
     }
     server.sql("insert into stop values (1)");
     writes.await.unwrap().unwrap();
+    // The writer may have committed nothing after the last copy: this row is after every copy. The row 0 ends the
+    // stream.
+    server.sql("insert into b values (-2001)");
     server.sql("insert into b values (0)");
 
     let oid = publish(&mut client, "p", "public", "b").await.unwrap().oid;
@@ -550,6 +553,11 @@ async fn a_table_that_cannot_be_copied_is_refused() {
 #[tokio::test]
 #[ignore = "needs Docker and, on a cold cache, the network (the postgres image): --run-ignored only"]
 async fn a_copy_has_what_the_publication_has() {
+    // Column lists and row filters are new in PostgreSQL 15.
+    let major = std::env::var("KRISHIV_TEST_POSTGRES_MAJOR").unwrap_or_else(|_| "16".into());
+    if major.parse::<u32>().unwrap() < 15 {
+        return;
+    }
     let server = Server::start().await;
     server.sql(
         "create table \"F f\" (id int primary key, hidden text, v text); \

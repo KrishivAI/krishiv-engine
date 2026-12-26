@@ -467,16 +467,22 @@ impl World {
         let copy = TableCopy::begin(other, &exported, "p", &table).await;
         let mut copy = copy.unwrap();
         release(&mut client, &exported).await.unwrap();
-        let first = copy.next(1).await.unwrap().unwrap();
+        // The table may have had no row at the snapshot.
+        let first = copy.next(1).await.unwrap();
         if last == 5 {
             return;
         }
         self.step_all(live).await;
-        let mut rows = first
-            .column(0)
-            .as_primitive::<Int32Type>()
-            .values()
-            .to_vec();
+        let mut rows: Vec<i32> = first
+            .iter()
+            .flat_map(|batch| {
+                batch
+                    .column(0)
+                    .as_primitive::<Int32Type>()
+                    .values()
+                    .to_vec()
+            })
+            .collect();
         rows.extend(copied(&mut copy).await);
         // The server may put new rows in the place of rows that were rolled back.
         rows.sort_unstable();
@@ -728,11 +734,11 @@ async fn tables_that_join_stop_and_are_copied_again_lose_and_repeat_nothing() {
 async fn a_soak_loses_and_repeats_nothing_and_keeps_little_log() {
     let minutes = std::env::var("KRISHIV_CDC_SOAK_MINUTES");
     let minutes: u64 = minutes.map_or(1, |minutes| minutes.parse().unwrap());
-    let since = Instant::now();
     let mut dice = Dice(RandomState::new().hash_one(minutes));
     println!("seed {}", dice.0);
     let mut world = World::new(Duration::from_millis(50)).await;
     let mut faults = 0;
+    let since = Instant::now();
     while since.elapsed() < Duration::from_secs(60 * minutes) {
         world.fault(&mut dice, faults).await;
         faults += 1;

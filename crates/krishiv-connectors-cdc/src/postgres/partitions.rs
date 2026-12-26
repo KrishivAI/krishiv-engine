@@ -13,13 +13,17 @@
 //! - A partition's **link** is its row in `pg_inherits`, written when it is made in place or attached. With partitions
 //!   of partitions it is the youngest of the links up to the root.
 //! - The row of the partition's own system column `ctid` in `pg_attribute` is written once, when the table is made. A
-//!   table made by the transaction of its link was made in place, or made, loaded and attached at once: then its
-//!   first block has rows of an earlier command than the link.
+//!   table made by the transaction of its link was made in place, or made, loaded and attached at once: then rows at
+//!   its start are of an earlier command than the link.
 //! - Any other partition was attached. A row older than the link was not sent.
 //!
 //! Whatever cannot be told counts as missed, and so does a row of the link's own transaction that a rolled-back change
 //! touched since, because its command is then lost. Two things are not found: a truncate of one partition, and rows
-//! that a savepoint of the attaching transaction loaded, which carry an id of their own.
+//! that a savepoint of the attaching transaction loaded, which carry an id of their own. Only the start of a partition
+//! is searched: an attached one that is larger counts as missed, one made in place does not.
+//!
+//! A user who may read the table only through its root is asked about a partition through the root. That reads the
+//! start of every partition.
 
 use std::collections::BTreeMap;
 
@@ -30,8 +34,8 @@ use super::client::{Client, ClientError, Row};
 use super::copy::quoted;
 use super::server::{ServerError, required, text, truth};
 
-/// How much of an attached partition is searched for a row from before. A larger one without such a row at its start
-/// counts as missed.
+/// How much of a partition is searched for a row from before. An attached one that is larger and has no such row at its
+/// start counts as missed.
 const SEARCHED_BLOCKS: u64 = 1024;
 
 /// The partitions of a table that hold rows themselves, by their id.
@@ -135,8 +139,9 @@ pub async fn read<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// Compares the partitions of the table with id `root` with those `known`. `client` is an ordinary connection outside
 /// a transaction, not the one that streams; its `row_security` is off afterwards, so that hidden rows are an error and
-/// not an empty partition. It reads at most the first blocks of each new partition. A partition that somebody has
-/// locked exclusively makes it wait: the caller sets the limit.
+/// not an empty partition. It reads at most the first blocks of each new partition, or of every partition for a user
+/// without the right to read a new one. A partition that somebody has locked exclusively makes it wait: the caller sets
+/// the limit.
 ///
 /// # Errors
 /// The server refused a query or gave no usable answer.
@@ -154,9 +159,24 @@ pub async fn compare<S: AsyncRead + AsyncWrite + Unpin>(
         let partition = now.partition();
         current.0.insert(now.id, partition.clone());
         let before = known.0.get(&now.id);
-        if before.is_some_and(|b| b.links == now.links) || !had_rows(client, now).await? {
-            settled.0.insert(now.id, partition);
-            continue;
+        let had = if before.is_some_and(|b| b.links == now.links) {
+            Some(false)
+        } else {
+            had_rows(client, root, now).await?
+        };
+        match had {
+            Some(false) => {
+                settled.0.insert(now.id, partition);
+                continue;
+            }
+            // Renamed or dropped since the list was read. Without links it is looked into again, or found gone.
+            None => {
+                let links = String::new();
+                let unread = Partition { links, ..partition };
+                settled.0.insert(now.id, before.cloned().unwrap_or(unread));
+                continue;
+            }
+            Some(true) => {}
         }
         let name = partition.name;
         missed.insert(now.id, Missed::Attached { name });
@@ -186,28 +206,53 @@ async fn list<S: AsyncRead + AsyncWrite + Unpin>(
     rows.iter().map(Found::read).collect()
 }
 
-/// Whether a new partition may have had rows before it belonged to the table.
+/// Whether a new partition may have had rows before it belonged to the table. `None` if it is no longer under the name
+/// that was listed, so that nothing can be told now.
 async fn had_rows<S: AsyncRead + AsyncWrite + Unpin>(
     client: &mut Client<S>,
+    root: u32,
     partition: &Found,
-) -> Result<bool, ServerError> {
+) -> Result<Option<bool>, ServerError> {
     if partition.blocks == 0 {
-        return Ok(false);
+        return Ok(Some(false));
     }
-    match client.query(&older_sql(partition)).await {
+    let from = format!("ONLY {}", quoted(&partition.schema, &partition.table));
+    let mut answer = client.query(&older_sql(partition, &from, "")).await;
+    // The user may read the table only through its root.
+    if matches!(&answer, Err(ClientError::Server { code, .. }) if code == "42501") {
+        let rows = client.query(&name_sql(root)).await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let from = quoted(
+            &text(row, 0, "table's schema")?,
+            &text(row, 1, "table's name")?,
+        );
+        let own = format!("tableoid = {}::pg_catalog.oid AND ", partition.id);
+        answer = client.query(&older_sql(partition, &from, &own)).await;
+    }
+    match answer {
         Ok(rows) => {
             let row = rows
                 .first()
                 .ok_or(ServerError::Answer("partition's rows"))?;
             let older = truth(row, 0, "partition's rows")?;
-            Ok(older || !partition.in_place && partition.blocks > SEARCHED_BLOCKS)
+            Ok(Some(
+                older || !partition.in_place && partition.blocks > SEARCHED_BLOCKS,
+            ))
         }
-        // Dropped or renamed since the list was read: the next comparison sees it.
-        Err(ClientError::Server { code, .. }) if ["42P01", "3F000"].contains(&&*code) => Ok(false),
-        // The user may read the table only through its root. One made in place is the normal case.
-        Err(ClientError::Server { code, .. }) if code == "42501" => Ok(!partition.in_place),
+        Err(ClientError::Server { code, .. }) if ["42P01", "3F000"].contains(&&*code) => Ok(None),
+        // Not to be read through the root either: it cannot be told.
+        Err(ClientError::Server { code, .. }) if code == "42501" => Ok(Some(true)),
         Err(e) => Err(e.into()),
     }
+}
+
+fn name_sql(table: u32) -> String {
+    format!(
+        "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = {table}"
+    )
 }
 
 /// `xmin` keeps the transaction's number when the row is frozen. Ages are compared only to find the youngest link: they
@@ -234,21 +279,19 @@ fn list_sql(root: u32) -> String {
     )
 }
 
-/// Whether the start of the partition has a row from before its youngest link.
-fn older_sql(partition: &Found) -> String {
+/// Whether the start of the partition has a row from before its youngest link. `from` is what to read it from, and
+/// `own` picks its rows out of that.
+fn older_sql(partition: &Found, from: &str, own: &str) -> String {
     let Found { link, command, .. } = partition;
-    let (blocks, earlier) = if partition.in_place {
-        // The table is as old as the link, so only the same transaction can have loaded it before.
-        (1, String::new())
+    // A table made in place is as old as the link, so only the same transaction can have loaded it before.
+    let earlier = if partition.in_place {
+        String::new()
     } else {
-        let earlier =
-            format!("pg_catalog.age(xmin) > pg_catalog.age('{link}'::pg_catalog.xid) OR ");
-        (SEARCHED_BLOCKS, earlier)
+        format!("pg_catalog.age(xmin) > pg_catalog.age('{link}'::pg_catalog.xid) OR ")
     };
     format!(
-        "SELECT EXISTS (SELECT FROM ONLY {} WHERE ctid < '({blocks},0)'::pg_catalog.tid AND ({earlier}\
-         xmin = '{link}'::pg_catalog.xid AND cmin::pg_catalog.text::pg_catalog.int8 < {command}))",
-        quoted(&partition.schema, &partition.table)
+        "SELECT EXISTS (SELECT FROM {from} WHERE {own}ctid < '({SEARCHED_BLOCKS},0)'::pg_catalog.tid AND ({earlier}\
+         xmin = '{link}'::pg_catalog.xid AND cmin::pg_catalog.text::pg_catalog.int8 < {command}))"
     )
 }
 

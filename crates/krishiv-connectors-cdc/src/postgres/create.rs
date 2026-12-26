@@ -179,7 +179,8 @@ pub fn copy_slot_name(pipeline: &str, table: u32) -> Result<String, CreateError>
 /// Making a slot waits until every transaction that writes at that moment has ended, so a long one holds it up.
 ///
 /// After an error of the connection the publication may be there without the slot, or both without the caller
-/// knowing: the next start needs [`Permission::ResumeCreation`].
+/// knowing: the next start needs [`Permission::ResumeCreation`]. A slot without its publication is refused even
+/// then: a publication made after the slot is not in the changes before it.
 ///
 /// # Errors
 /// Something is missing that must not be made, exists and must not, or is not as this pipeline's would be; another
@@ -228,10 +229,10 @@ pub async fn prepare<S: AsyncRead + AsyncWrite + Unpin>(
             if has_slot {
                 slot_status(client, &name).await?.check()?;
             }
+            if !has_publication && (has_slot || permission == Permission::Existing) {
+                return Err(ServerError::NoPublication(name).into());
+            }
             if permission == Permission::Existing {
-                if !has_publication {
-                    return Err(ServerError::NoPublication(name).into());
-                }
                 if !has_slot {
                     return Err(ServerError::NoSlot(name).into());
                 }

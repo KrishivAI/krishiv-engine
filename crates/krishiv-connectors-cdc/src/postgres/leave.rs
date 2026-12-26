@@ -153,25 +153,22 @@ pub async fn leave<S: AsyncRead + AsyncWrite + Unpin>(
         });
     }
 
-    let (publication_name, mut members, sets_list) = match choice {
+    // A resumed creation left the slot's record unsettled, whoever owns the publication.
+    let resumes = permission == Permission::ResumeCreation;
+    if leaving.is_empty() && !resumes {
+        return Ok(());
+    }
+    let (publication_name, mut members) = match choice {
+        PublicationChoice::Provided(name) if leaving.is_empty() => (name, Vec::new()),
         PublicationChoice::Provided(name) => {
-            if leaving.is_empty() {
-                return Ok(());
-            }
             let found = publication(client, name).await?;
             let tables = found.tables.into_iter().map(|t| TableName {
                 schema: t.schema,
                 name: t.name,
             });
-            (name, tables.collect(), false)
+            (name, tables.collect())
         }
-        PublicationChoice::Managed => {
-            let sets_list = permission == Permission::ResumeCreation;
-            if leaving.is_empty() && !sets_list {
-                return Ok(());
-            }
-            (&own, members(client, &own).await?, sets_list)
-        }
+        PublicationChoice::Managed => (&own, members(client, &own).await?),
     };
     let managed = *choice == PublicationChoice::Managed;
 
@@ -194,7 +191,7 @@ pub async fn leave<S: AsyncRead + AsyncWrite + Unpin>(
         });
     }
 
-    if sets_list {
+    if resumes {
         // The record names tables by source key and the server by name, so every key that is not read goes first.
         let strays: Vec<String> = slot
             .record()
@@ -206,7 +203,7 @@ pub async fn leave<S: AsyncRead + AsyncWrite + Unpin>(
         for key in &strays {
             detach(slot, key).await?;
         }
-        for member in members.iter().filter(|m| !reads_table(m)) {
+        for member in members.iter().filter(|m| managed && !reads_table(m)) {
             drop_table(client, publication_name, member).await?;
         }
     }

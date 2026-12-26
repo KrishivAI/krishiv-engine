@@ -315,6 +315,18 @@ async fn a_resumed_start_makes_what_is_absent() {
 }
 
 #[tokio::test]
+async fn a_publication_is_not_made_again_beside_its_slot() {
+    let managed = PublicationChoice::Managed;
+    let answers = [absent(), same(), state(None)];
+    let (made, sent) = start(Permission::ResumeCreation, &managed, &t(), &answers).await;
+    assert!(
+        matches!(made, Err(CreateError::Server(ServerError::NoPublication(ref name))) if name == NAME),
+        "{made:?}"
+    );
+    only_read(&sent);
+}
+
+#[tokio::test]
 async fn somebody_elses_object_is_refused_by_the_field_that_differs() {
     let managed = PublicationChoice::Managed;
     let answers = [differs_in("owner")];
