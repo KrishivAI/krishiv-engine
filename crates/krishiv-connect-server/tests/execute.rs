@@ -351,6 +351,43 @@ async fn an_empty_result_is_one_empty_batch_and_no_result_complete_unless_reatta
     );
 }
 
+/// A result with a `TIME` column, at any depth, is refused while
+/// `spark.sql.timeType.enabled` is off, and sent while it is on (Spark 4.2.0
+/// and 4.3.0 over Connect: `collect` raises `UNSUPPORTED_TIME_TYPE`; a cast
+/// to string is answered).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_time_result_needs_the_time_type_gate() {
+    let run = start().await;
+    let queries = [
+        "SELECT TIME '12:00:00' AS t",
+        "SELECT array(TIME '12:00:00') AS t",
+        "SELECT map(1, named_struct('a', TIME '12:00:00')) AS t",
+        "SELECT TIME '12:00:00' AS t WHERE false",
+    ];
+    for query in queries {
+        let status = collect(&run.channel, request(root(sql(query))))
+            .await
+            .expect_err(query);
+        assert_eq!(error_class(&status), "UNSUPPORTED_TIME_TYPE", "{query}");
+    }
+    let text = "SELECT CAST(TIME '12:00:00' AS STRING) AS s";
+    collect(&run.channel, request(root(sql(text))))
+        .await
+        .expect(text);
+    run.manager
+        .get_or_create(&local_caller(), SESSION, None, "u")
+        .expect("session")
+        .session()
+        .conf()
+        .set("spark.sql.timeType.enabled", "TRUE")
+        .expect("gate");
+    for query in queries {
+        collect(&run.channel, request(root(sql(query))))
+            .await
+            .expect(query);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn strings_are_utf8_and_chunks_reassemble() {
     let run = start().await;
@@ -2236,6 +2273,20 @@ fn ml_command(command: pb::ml_command::Command) -> pb::Plan {
     }
 }
 
+/// `ml_command_result { param { integer: 0 } }`, what Spark answers.
+fn assert_cleaned(response: &pb::ExecutePlanResponse) {
+    assert!(
+        matches!(
+            &response.response_type,
+            Some(ResponseType::MlCommandResult(pb::MlCommandResult {
+                result_type: Some(pb::ml_command_result::ResultType::Param(literal)),
+            })) if literal.literal_type == Some(pb::expression::literal::LiteralType::Integer(0))
+        ),
+        "not the integer 0: {:?}",
+        response.response_type
+    );
+}
+
 fn clean_cache() -> pb::Plan {
     ml_command(pb::ml_command::Command::CleanCache(
         pb::ml_command::CleanCache {},
@@ -2251,19 +2302,20 @@ async fn ml_clean_cache_succeeds_with_nothing_to_clean() {
         .manager
         .get_or_create(&local_caller(), SESSION, None, "u")
         .expect("session");
-    // Not reattachable: no response, the stream ends OK.
+    // Not reattachable: the result (Spark's integer 0), and the stream ends OK.
     let first = "00112233-4455-6677-8899-aabbccddee02";
     let responses = collect(&run.channel, with_id(request(clean_cache()), first))
         .await
         .expect("clean_cache");
-    assert!(responses.is_empty(), "{} responses", responses.len());
+    assert_eq!(responses.len(), 1, "only the result");
+    assert_cleaned(&responses[0]);
     eventually("the operation leaves", || entry.operations().is_empty()).await;
     assert_eq!(
         entry.operations().state_of(first),
         Some(OperationState::Succeeded)
     );
 
-    // Reattachable: only `ResultComplete`, then it reattaches and releases
+    // Reattachable: the result and `ResultComplete`, then it reattaches and releases
     // like any other operation.
     let id = "00112233-4455-6677-8899-aabbccddee01";
     let responses = collect(
@@ -2272,9 +2324,10 @@ async fn ml_clean_cache_succeeds_with_nothing_to_clean() {
     )
     .await
     .expect("clean_cache");
-    assert_eq!(responses.len(), 1, "only ResultComplete");
+    assert_eq!(responses.len(), 2, "the result and ResultComplete");
+    assert_cleaned(&responses[0]);
     assert!(matches!(
-        responses[0].response_type,
+        responses[1].response_type,
         Some(ResponseType::ResultComplete(_))
     ));
     assert_eq!(responses[0].operation_id, id);
@@ -2290,7 +2343,7 @@ async fn ml_clean_cache_succeeds_with_nothing_to_clean() {
         pb::ReattachExecuteRequest {
             session_id: SESSION.to_owned(),
             operation_id: id.to_owned(),
-            last_response_id: Some(responses[0].response_id.clone()),
+            last_response_id: Some(responses[1].response_id.clone()),
             ..Default::default()
         },
     )
@@ -2384,21 +2437,26 @@ async fn a_temp_view_made_by_spark_sql_can_be_read() {
 
 /// The `show_string` text a ROOT `ShowString` answers for `input`.
 async fn shown(input: pb::Relation, num_rows: i32, truncate: i32, vertical: bool) -> String {
-    let run = start().await;
-    let show = relation(RelType::ShowString(Box::new(pb::ShowString {
+    let show = RelType::ShowString(Box::new(pb::ShowString {
         input: Some(Box::new(input)),
         num_rows,
         truncate,
         vertical,
-    })));
-    let responses = collect(&run.channel, request(root(show)))
+    }));
+    shown_as(show, "show_string").await
+}
+
+/// The one string a ROOT `show` relation answers, in the column `name`.
+async fn shown_as(show: RelType, name: &str) -> String {
+    let run = start().await;
+    let responses = collect(&run.channel, request(root(relation(show))))
         .await
-        .expect("show_string");
+        .expect(name);
     let b = batches(&responses);
     assert_eq!(b.len(), 1, "one batch");
     let read = read_ipc(&b[0].data);
     assert_eq!(read[0].num_rows(), 1);
-    assert_eq!(read[0].schema().field(0).name(), "show_string");
+    assert_eq!(read[0].schema().field(0).name(), name);
     read[0]
         .column(0)
         .as_any()
@@ -2460,7 +2518,7 @@ async fn show_string_prints_spatial_values_as_spark_does() {
     }
 }
 
-/// Every case of the Spark 4.3.0 `show_string` fixture (`tests/scripts/gen_show_string_goldens.py`, a real
+/// Every case of the Spark 4.3.0 `show_string` / `html_string` fixture (`tests/scripts/gen_show_string_goldens.py`, a real
 /// Spark run) answers the same text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn show_string_matches_the_spark_430_fixture() {
@@ -2476,13 +2534,20 @@ async fn show_string_matches_the_spark_430_fixture() {
             // The fixture lists no refusals today; an oracle error is a regenerated-fixture surprise.
             panic!("fixture case without an expected text (oracle error?): {case}");
         };
-        let got = shown(
-            sql(case["sql"].as_str().expect("sql")),
-            i32::try_from(case["num_rows"].as_i64().expect("n")).expect("i32"),
-            i32::try_from(case["truncate"].as_i64().expect("t")).expect("i32"),
-            case["vertical"].as_bool().expect("v"),
-        )
-        .await;
+        let query = sql(case["sql"].as_str().expect("sql"));
+        let num_rows = i32::try_from(case["num_rows"].as_i64().expect("n")).expect("i32");
+        let truncate = i32::try_from(case["truncate"].as_i64().expect("t")).expect("i32");
+        let got = if case["html"] == true {
+            let html = RelType::HtmlString(Box::new(pb::HtmlString {
+                input: Some(Box::new(query)),
+                num_rows,
+                truncate,
+            }));
+            shown_as(html, "html_string").await
+        } else {
+            let vertical = case["vertical"].as_bool().expect("v");
+            shown(query, num_rows, truncate, vertical).await
+        };
         if got != expected {
             failures.push(format!(
                 "{}:\n--- spark\n{expected}\n--- krishiv\n{got}",
@@ -2535,20 +2600,6 @@ async fn show_string_binds_duplicate_named_columns_by_position() {
         text,
         "+---+---+\n|  x|  x|\n+---+---+\n|  1|  2|\n+---+---+\n"
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn html_string_is_refused_until_it_has_goldens() {
-    let run = start().await;
-    let html = relation(RelType::HtmlString(Box::new(pb::HtmlString {
-        input: Some(Box::new(sql("SELECT 1 AS x"))),
-        num_rows: 5,
-        truncate: 20,
-    })));
-    let err = collect(&run.channel, request(root(html)))
-        .await
-        .expect_err("html_string is refused");
-    assert!(err.to_string().contains("html_string"), "{err}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

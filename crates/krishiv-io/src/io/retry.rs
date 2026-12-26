@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use super::{FileRef, TransientError};
-use crate::error::{changed, not_found, store_failed};
+use crate::error::{changed, not_found, request_error, store_failed};
 
 /// The `If-Unmodified-Since` limit for a file seen as modified at `micros`
 /// (no ETag). The token is truncated to microseconds, so the rest of that
@@ -51,7 +51,7 @@ pub(super) fn classify(e: &object_store::Error, file: &FileRef) -> Attempt {
             Some(retry_after) => Attempt::Retry(retry_after),
             None => Attempt::Fail(store_failed(&path, 1, &store_reason(e))),
         },
-        other => Attempt::Fail(store_failed(&path, 1, &store_reason(other))),
+        other => Attempt::Fail(request_error(&path, 1, other, &store_reason(other))),
     }
 }
 

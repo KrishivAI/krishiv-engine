@@ -101,7 +101,9 @@ pub use self::stores::{
     query_registry, register, register_with_options,
 };
 pub use self::upload::Upload;
-use crate::error::{Result, cancelled, changed, internal, read_failed, store_failed, write_failed};
+use crate::error::{
+    Result, cancelled, changed, internal, read_failed, request_error, store_failed, write_failed,
+};
 use crate::format::{FileFormat, FileMetadata, MetadataNeeds, ReadAt};
 use crate::options::{FormatOptions, NoSecrets};
 pub use krishiv_store::StorePlace;
@@ -1706,7 +1708,12 @@ impl IoContext {
                         Ok(Some(Err(e))) => match transient(&e) {
                             Some(ra) => break (ra, store_reason(&e)),
                             None => {
-                                return Err(store_failed(&display, attempt + 1, &store_reason(&e)));
+                                return Err(request_error(
+                                    &display,
+                                    attempt + 1,
+                                    &e,
+                                    &store_reason(&e),
+                                ));
                             }
                         },
                         Err(_elapsed) => break (None, "the listing timed out".to_owned()),
@@ -1773,7 +1780,9 @@ impl IoContext {
                 Ok(Ok(v)) => return Ok(v),
                 Ok(Err(e)) => match transient(&e) {
                     Some(ra) => (ra, store_reason(&e)),
-                    None => return Err(store_failed(&display, attempt + 1, &store_reason(&e))),
+                    None => {
+                        return Err(request_error(&display, attempt + 1, &e, &store_reason(&e)));
+                    }
                 },
                 Err(_elapsed) => (None, "the request timed out".to_owned()),
             };

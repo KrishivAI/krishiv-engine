@@ -169,10 +169,55 @@ def test_as_nondeterministic_clears_deterministic(spark: SparkSession) -> None:
     assert sorted(_values(spark.range(2).select(g("id")).collect())) == [0, 1]
 
 
-def test_keyword_arguments_are_not_supported_yet(spark: SparkSession) -> None:
-    f = F.udf(lambda a: a, "bigint")
-    with pytest.raises(PySparkException, match="NOT_IMPLEMENTED"):
-        f(a="id")
+# Named arguments: column names and errors are from Spark 4.0.0, 4.1.0 and 4.2.0 runs.
+
+
+def test_keyword_arguments_reach_the_function_by_name(spark: SparkSession) -> None:
+    def minus(a: Any, b: Any = 0) -> Any:
+        return a - b
+
+    f = spark.udf.register("kw_minus", minus, "bigint")
+    df = spark.sql("SELECT 1L AS k, 10L AS v")
+    out = df.select(f("k", "v"), f(b="k", a="v"), f("k", b="v"), f(a="v"))
+    assert out.columns == ["kw_minus(k, v)", "kw_minus(b => k, a => v)", "kw_minus(k, b => v)", "kw_minus(a => v)"]
+    assert [tuple(r) for r in out.collect()] == [(-9, 9, -9, 10)]
+    out = spark.sql("SELECT kw_minus(b => k, a => v), kw_minus(k, b => v) FROM (SELECT 1L AS k, 10L AS v)")
+    assert [tuple(r) for r in out.collect()] == [(9, -9)]
+
+
+def test_kwargs_keep_the_call_order_and_the_case_of_names(spark: SparkSession) -> None:
+    f = F.udf(lambda *args, **kwargs: f"{args} {list(kwargs.items())}", "string")
+    df = spark.sql("SELECT 1 AS k, 2 AS v").select(f("k", Zz="v", b="k"))
+    assert _values(df.collect()) == ["(1,) [('Zz', 2), ('b', 1)]"]
+
+
+def test_keyword_arguments_of_an_arrow_udf(spark: SparkSession) -> None:
+    f = F.arrow_udf(lambda a, b: pc.subtract(a, b), "bigint", F.ArrowUDFType.SCALAR)  # ty: ignore[unresolved-attribute]
+    df = spark.sql("SELECT 1L AS k, 10L AS v").select(f(b="k", a="v"))
+    assert _values(df.collect()) == [9]
+
+
+@needs_pandas
+def test_keyword_arguments_of_pandas_udfs(spark: SparkSession) -> None:
+    df = spark.sql("SELECT * FROM VALUES (1L, 10L), (2L, 20L) AS t(k, v)")
+    scalar = F.pandas_udf(lambda a, b: a - b, "bigint", F.PandasUDFType.SCALAR)
+    assert sorted(_values(df.select(scalar(b="k", a="v")).collect())) == [9, 18]
+    total = F.pandas_udf(lambda a, b: int(a.sum() - b.sum()), "bigint", F.PandasUDFType.GROUPED_AGG)
+    assert _values(df.agg(total(b="k", a="v")).collect()) == [27]
+
+
+def test_wrong_keyword_arguments_fail_as_in_spark(spark: SparkSession) -> None:
+    f = F.udf(lambda a, b=0: a, "bigint")
+    df = spark.range(1)
+    with pytest.raises(PySparkException, match="unexpected keyword argument 'c'"):
+        df.select(f("id", c="id")).collect()
+    with pytest.raises(PySparkException, match="multiple values for argument 'a'"):
+        df.select(f("id", a="id")).collect()
+    spark.udf.register("kw_first", f)
+    with pytest.raises(PySparkException, match="DOUBLE_NAMED_ARGUMENT_REFERENCE"):
+        spark.sql("SELECT kw_first(a => id, a => id) FROM range(1)").collect()
+    with pytest.raises(PySparkException, match="UNEXPECTED_POSITIONAL_ARGUMENT"):
+        spark.sql("SELECT kw_first(a => id, id) FROM range(1)").collect()
 
 
 # --- spark.udf.register ---

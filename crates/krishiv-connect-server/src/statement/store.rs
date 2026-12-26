@@ -78,7 +78,7 @@ fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
 
 /// Whether `name` is a statement directory of a store (32 lowercase hex digits): the only entries
 /// the store removes from its root.
-fn is_statement_dir(name: &str) -> bool {
+pub(super) fn is_statement_dir(name: &str) -> bool {
     name.len() == 32
         && name
             .bytes()
@@ -156,11 +156,13 @@ impl ResultStore {
         Ok(closed)
     }
 
-    fn statement_dir(&self, id: &str) -> PathBuf {
+    /// The directory of statement `id`'s chunks.
+    pub(super) fn statement_dir(&self, id: &str) -> PathBuf {
         self.config.dir.join(id)
     }
 
-    fn chunk_path(&self, id: &str, index: usize) -> PathBuf {
+    /// The file of chunk `index` of statement `id`.
+    pub(super) fn chunk_path(&self, id: &str, index: usize) -> PathBuf {
         self.statement_dir(id).join(format!("chunk-{index}.arrows"))
     }
 
@@ -184,13 +186,35 @@ impl ResultStore {
         .into()
     }
 
-    fn release(&self, bytes: u64) {
+    /// Gives `bytes` back.
+    pub(super) fn release(&self, bytes: u64) {
         // Never below zero: a release matches an earlier reserve.
         let _ = self
             .used
             .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 Some(used.saturating_sub(bytes))
             });
+    }
+
+    /// Counts a result of `bytes` whose files are fetched later from the object store, and makes
+    /// its directory (blocking). Dropping the answer gives the bytes back, so a request that is
+    /// cancelled while this runs counts nothing; [`Adopted::keep`] leaves them counted until
+    /// [`Self::remove`].
+    ///
+    /// # Errors
+    /// `KRISHIV_STATEMENT_RESULT_TOO_LARGE` past the store's limit; `INTERNAL_ERROR` when the
+    /// directory cannot be made.
+    pub(crate) fn adopt(self: &Arc<Self>, id: &str, bytes: u64) -> Result<Adopted, KrishivError> {
+        let _open = self.creating()?;
+        self.reserve(bytes)?;
+        create_private_dir(&self.statement_dir(id)).map_err(|e| {
+            self.release(bytes);
+            internal("a statement directory", &e)
+        })?;
+        Ok(Adopted {
+            store: Arc::clone(self),
+            bytes,
+        })
     }
 
     /// A writer for statement `id`'s result with `schema` (blocking).
@@ -577,6 +601,27 @@ impl Drop for ChunkWriter {
     }
 }
 
+/// The bytes [`ResultStore::adopt`] counted, given back when this is dropped.
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct Adopted {
+    store: Arc<ResultStore>,
+    bytes: u64,
+}
+
+impl Adopted {
+    /// The result has a record now: its bytes stay counted until [`ResultStore::remove`].
+    pub(crate) fn keep(mut self) {
+        self.bytes = 0;
+    }
+}
+
+impl Drop for Adopted {
+    fn drop(&mut self) {
+        self.store.release(self.bytes);
+    }
+}
+
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
@@ -632,6 +677,37 @@ mod tests {
     }
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A restore whose request is cancelled drops the blocking task's handle: what the task
+    /// reserved is given back with its answer (#1388).
+    #[tokio::test]
+    async fn an_adoption_nobody_waits_for_gives_its_bytes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), 1, 10);
+        let adopting = Arc::clone(&s);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (done, finished) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::task::spawn_blocking(move || {
+            wait.recv().unwrap();
+            let adopted = adopting.adopt(ID, 10);
+            let _ = done.send(());
+            adopted
+        });
+        drop(task);
+        go.send(()).unwrap();
+        finished.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while s.used.load(Ordering::Acquire) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        s.adopt(ID, 10).unwrap().keep();
+        assert_eq!(s.used.load(Ordering::Acquire), 10);
+        assert!(s.adopt(ID, 1).is_err());
+    }
 
     #[test]
     fn a_result_is_cut_into_complete_streams_read_in_any_order() {
