@@ -16,7 +16,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use krishiv_common::config::{Config, ConfigValue, METRICS_ENABLED, PARTITION_OVERWRITE_MODE};
 use krishiv_common::error::{
-    AllPartitionColumnsNotAllowed, ErrorQueryContext, InternalError, KrishivError,
+    AllPartitionColumnsNotAllowed, ErrorClass, ErrorQueryContext, InternalError, KrishivError,
     KrishivUnsupportedFeature, PartitionColumnNotFoundInSchema,
 };
 use krishiv_common::names::check_column_name_duplication;
@@ -62,6 +62,7 @@ use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
+mod builtins_only;
 #[cfg(feature = "delta")]
 mod command_query;
 mod connectors;
@@ -971,33 +972,6 @@ impl Session {
         dropped
     }
 
-    /// Drops every cached relation (Spark's `CLEAR CACHE` and
-    /// `spark.catalog.clearCache`): later actions run uncached, and the
-    /// `relation_cache` pool returns to baseline.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.clear_cache();
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn clear_cache(&self) {
-        self.state.cache.clear();
-        // The key counts' answers (design P2b A5 (d)) are counted again.
-        self.state.io.key_facts().clear();
-    }
-
-    /// Drops the cached relations reading the table `name` (Spark's
-    /// `UNCACHE TABLE`): later actions over it run uncached.
-    ///
-    /// ```
-    /// # let session = krishiv_session::Session::new()?;
-    /// session.uncache_table("t");
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    pub fn uncache_table(&self, name: &str) {
-        self.forget_cached_relation(name);
-    }
-
     /// A DataFrame of the logical plan `plan` (the Python facade, Spark
     /// Connect and tests build plans themselves).
     ///
@@ -1326,7 +1300,8 @@ impl Session {
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),
         );
-        let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
+        let refused = (self.state.mode == SessionMode::ReadOnlyBuiltins).then(Arc::default);
+        let functions = builtins_only::functions(refused.as_ref(), Arc::clone(&sql_functions) as _);
         let functions_version = functions.version();
         let udtfs = self.table_functions_over(defined);
         let analysis = AnalysisContext {
@@ -1336,7 +1311,10 @@ impl Session {
             policy: Arc::clone(&self.state.policy),
             catalogs: Arc::new(QueryCatalogs(Arc::clone(&catalog))),
             functions,
-            table_functions: Arc::clone(&udtfs) as _,
+            table_functions: builtins_only::table_functions(
+                refused.as_ref(),
+                Arc::clone(&udtfs) as _,
+            ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
             connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
@@ -1361,6 +1339,7 @@ impl Session {
             io,
             config,
             history_hold: None,
+            refused,
             parser,
             analysis,
             catalog,
@@ -1420,6 +1399,27 @@ impl Session {
         Box::pin(crate::access::AnalysisStage::scope(async {
             let analyzed = self.analyze_in_stage(plan, env, text).await;
             let version = self.state.policy.version().0;
+            if let Some(refused) = &env.refused {
+                // A function a view's stored plan holds already resolved is never looked up, so an
+                // analysis that passed is searched too.
+                let name = match &analyzed {
+                    Ok((analyzed, _)) => {
+                        krishiv_plan::user_function(analyzed.plan.root()).map(str::to_owned)
+                    }
+                    // The caller may not know what the policy keeps from them: its refusal stands.
+                    Err(e) if e.error_class() == ErrorClass::KrishivInsufficientPermissions => None,
+                    Err(_) => refused.name(),
+                };
+                if let Some(name) = name {
+                    let written = builtins_only::calls(plan, &name);
+                    return Err(self.refuse_user_function(written.as_deref(), env.quiet_denials()));
+                }
+                // A global view another of the caller's sessions made can read a table over a user's
+                // data source; its code runs only from physical planning on.
+                if analyzed.is_ok() && env.catalog.loaded_user_code() {
+                    return Err(self.refuse_user_source(env.quiet_denials()));
+                }
+            }
             analyzed.map(|(analyzed, keeps)| (analyzed, keeps, version))
         }))
         .await
@@ -1950,6 +1950,7 @@ mod plan_frames;
 // `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
 mod definer;
 
+mod cache_commands;
 mod ran;
 mod search_path;
 mod tagging;
