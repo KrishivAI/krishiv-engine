@@ -376,3 +376,14 @@ async fn the_end_of_the_reader_is_the_error_of_every_table() {
     }
     assert!(run.reader.status().await.ended.is_some());
 }
+
+#[test]
+fn a_reader_that_started_after_a_table_is_a_gap() {
+    let error: KrishivError = SourceError::Gap {
+        table: "db.t1".to_owned(),
+        position: Lsn(start()),
+        start: Lsn(start() + 1),
+    }
+    .into();
+    assert_eq!(error.error_class(), ErrorClass::KrishivMysqlCdcGap);
+}
