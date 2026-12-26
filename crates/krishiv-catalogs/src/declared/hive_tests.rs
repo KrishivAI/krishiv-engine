@@ -556,3 +556,63 @@ fn a_session_write_takes_the_declared_tables_defaults() {
         pairs(&[(1, "z"), (2, "b"), (3, "z"), (4, "z"), (5, "z"), (6, "z")])
     );
 }
+
+const KERBEROS: [(&str, &str); 6] = [
+    ("krishiv.catalog.hms.type", "hive"),
+    ("krishiv.catalog.hms.uri", "thrift://hms.example.com:9083"),
+    (
+        "krishiv.catalog.hms.option.kerberos.principal",
+        "krishiv@EXAMPLE.COM",
+    ),
+    (
+        "krishiv.catalog.hms.option.kerberos.keytab",
+        "/etc/krishiv/krishiv.keytab",
+    ),
+    (
+        "krishiv.catalog.hms.option.kerberos.servicePrincipal",
+        "hive/_HOST@EXAMPLE.COM",
+    ),
+    (
+        "krishiv.catalog.hms.option.kerberos.kdc",
+        "kdc1.example.com,kdc2.example.com:750",
+    ),
+];
+
+#[cfg(feature = "kerberos")]
+#[test]
+fn a_kerberos_login_needs_all_its_options() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let decl = declaration(&KERBEROS).unwrap();
+    HiveFactory.validate(&decl, &deps).unwrap();
+    // The KDCs are declared hosts, so the egress rule lets them be private addresses.
+    let hosts = decl.declared_hosts();
+    for host in ["hms.example.com", "kdc1.example.com", "kdc2.example.com"] {
+        assert!(hosts.iter().any(|h| h == host), "{hosts:?}");
+    }
+    for left_out in 2..KERBEROS.len() {
+        let mut pairs = KERBEROS.to_vec();
+        let (key, _) = pairs.remove(left_out);
+        let e = HiveFactory
+            .validate(&declaration(&pairs).unwrap(), &deps)
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+        assert!(e.to_string().contains(key), "{e}");
+    }
+    let mut pairs = KERBEROS.to_vec();
+    pairs.push(("krishiv.catalog.hms.option.kerberos.protection", "none"));
+    let e = HiveFactory
+        .validate(&declaration(&pairs).unwrap(), &deps)
+        .unwrap_err();
+    assert!(e.to_string().contains("integrity or privacy"), "{e}");
+}
+
+#[cfg(not(feature = "kerberos"))]
+#[test]
+fn a_build_without_kerberos_refuses_its_options() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let e = HiveFactory
+        .validate(&declaration(&KERBEROS).unwrap(), &deps)
+        .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(e.to_string().contains("feature `kerberos`"), "{e}");
+}
