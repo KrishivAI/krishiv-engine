@@ -454,8 +454,9 @@ impl QueryHistory {
         }
         // Declared before the lock: a query whose last owner this is drops after it.
         let mut queries = Vec::new();
-        let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
-        for row in &mut rows.rows {
+        let mut guard = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        let Rows { rows, held, bytes } = &mut *guard;
+        for row in rows.iter_mut() {
             if row.ended_ms.is_some() || row.state != "running" || row.started_ms.is_none() {
                 continue;
             }
@@ -468,9 +469,15 @@ impl QueryHistory {
             // Under the rows lock, so no sample follows the query's end event.
             let usage = probe.read(&query);
             let event = self.events.progress(row, &usage);
+            let before = row.heap_bytes();
             row.sampled = Some(Arc::new(usage));
+            *bytes = (*bytes + row.heap_bytes()).saturating_sub(before);
             self.events.emit(event);
             queries.push(query);
+        }
+        // A sample grows a running row; finished rows make room for it.
+        if *bytes > MAX_BYTES {
+            Rows::trim_parts(rows, held, bytes, "", 0, self.capacity);
         }
     }
 
@@ -873,6 +880,68 @@ mod tests {
         history.push(big("run2"));
         let ids: Vec<String> = history.snapshot(None).into_iter().map(|r| r.id).collect();
         assert!(ids.contains(&"run".to_owned()) && ids.contains(&"run2".to_owned()));
+    }
+
+    #[test]
+    fn a_sample_that_grows_a_running_row_past_the_byte_bound_trims_finished_rows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let events = Arc::new(crate::events::EventBus::new("c".to_owned(), 100, 100));
+        events.register(Arc::new(crate::events::JsonLinesSink::new(
+            dir.path().join("events"),
+            1 << 20,
+            1,
+        )));
+        let history = QueryHistory::new(1_000).with_events(events);
+        let row = |id: &str, bytes: usize| {
+            let log = crate::system::QueryLog::default();
+            let mut r = log.snapshot_row_for_tests(id);
+            r.session_id = "s".to_owned();
+            r.text = Some("x".repeat(bytes));
+            r
+        };
+        let total = || -> usize {
+            history
+                .snapshot(None)
+                .iter()
+                .map(QueryRow::heap_bytes)
+                .sum()
+        };
+        history.push(row("finished", 1 << 20));
+        history.update("s", "finished", |r| r.ended_ms = Some(1));
+        let mut running = row("running", 0);
+        running.state = "running";
+        running.started_ms = Some(1);
+        running.ended_ms = None;
+        history.push(running);
+        // The two rows sit exactly at the bound, so the sample is what passes it.
+        let room = MAX_BYTES - total();
+        history.update("s", "running", |r| r.text = Some("x".repeat(room)));
+        assert_eq!(history.snapshot(None).len(), 2);
+
+        let pool = krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+        let query = krishiv_exec::QueryContext::new(
+            krishiv_exec::QueryId(1),
+            krishiv_exec::WorkloadClass::Interactive,
+            krishiv_exec::ExecConfig::default(),
+            pool,
+        );
+        let scheduler = krishiv_io::IoScheduler::new(krishiv_io::IoConfig::default());
+        history.set_live(
+            "s",
+            "running",
+            crate::progress::LiveProbe {
+                query: Arc::downgrade(&query),
+                io: scheduler.context(),
+                bytes_read: 0,
+                bytes_written: 0,
+                files_written: 0,
+                locations: Vec::new(),
+                withheld: false,
+            },
+        );
+        history.sample();
+        let ids: Vec<String> = history.snapshot(None).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["running"]);
     }
 
     #[test]

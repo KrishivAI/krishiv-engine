@@ -1,0 +1,3090 @@
+{
+ "SEARCH": [
+  {
+   "rows": [
+    {
+     "_score": 0.8870099782943726,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.7877641320228577,
+     "body": "Foxes running, FOX!",
+     "id": 6,
+     "title": ""
+    },
+    {
+     "_score": 0.4357844293117523,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.8870099782943726,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.7877641320228577,
+     "body": "Foxes running, FOX!",
+     "id": 6,
+     "title": ""
+    },
+    {
+     "_score": 0.4357844293117523,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'FOX', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 1.1436102390289307,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    },
+    {
+     "_score": 0.9579736590385437,
+     "body": "a lazy dog sleeps",
+     "id": 2,
+     "title": "blue dog"
+    },
+    {
+     "_score": 0.8870099782943726,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.7877641320228577,
+     "body": "Foxes running, FOX!",
+     "id": 6,
+     "title": ""
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox dog', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 1.1862105131149292,
+     "body": "brown bread and brown butter",
+     "id": 5,
+     "title": "Red"
+    },
+    {
+     "_score": 0.7078258395195007,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'brown', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'the', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'nosuch', search_columns => array('body'))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "queryText must not be null or empty",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => '', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 1.9159473180770874,
+     "body": "a lazy dog sleeps",
+     "id": 2,
+     "title": "blue dog"
+    },
+    {
+     "_score": 1.4156516790390015,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => '\"lazy dog\"', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 1.5566182136535645,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    },
+    {
+     "_score": 0.8870099782943726,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.7877641320228577,
+     "body": "Foxes running, FOX!",
+     "id": 6,
+     "title": ""
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => '+fox -quick', search_columns => array('body'))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "queryText must not be null or empty",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => null, search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.8870099782943726,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.7877641320228577,
+     "body": "Foxes running, FOX!",
+     "id": 6,
+     "title": ""
+    },
+    {
+     "_score": 0.4357844293117523,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => concat('f', 'ox'), search_columns => array('body'))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "SEARCH requires search_columns for full-text search, e.g. search_columns => array('body')",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox')"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "SEARCH requires search_columns for full-text search, e.g. search_columns => array('body')",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array())"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Expected array literal, got body",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => 'body')"
+  },
+  {
+   "error": {
+    "cause": "InternalException{code=18, message='Internal error: Failed to execute query: Index { message: \"FTS field path 'nosuch' does not exist in the dataset schema\", location: Location { file: \"/workspace/rust/lance/src/index/scalar/inverted.rs\", line: 429, column: 13 }, backtrace: MaybeBacktrace }'}",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('nosuch'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.8870099782943726,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.7877641320228577,
+     "body": "Foxes running, FOX!",
+     "id": 6,
+     "title": ""
+    },
+    {
+     "_score": 0.6099694967269897,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('title', 'body'))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "SEARCH requires query",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.8870099782943726,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.7877641320228577,
+     "body": "Foxes running, FOX!",
+     "id": 6,
+     "title": ""
+    },
+    {
+     "_score": 0.4357844293117523,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'), nosuch => 1)"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.9579736590385437,
+     "body": "a lazy dog sleeps",
+     "id": 2,
+     "title": "blue dog"
+    },
+    {
+     "_score": 0.7078258395195007,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'), query => 'dog')"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.8870099782943726,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'), num_results => 1)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'), num_results => 0)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE",
+    "message": "[INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE] The limit like expression \"-1\" is invalid. The limit expression must be equal to or greater than 0, but got -1. SQLSTATE: 42K0E; line 1 pos 14;",
+    "sqlstate": "42K0E",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'), num_results => -1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Expected numeric literal, got 2",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'), num_results => '2')"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Expected numeric literal, got null",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'), num_results => null)"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.8870099782943726,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.7877641320228577,
+     "body": "Foxes running, FOX!",
+     "id": 6,
+     "title": ""
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'), num_results => 1 + 1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "table is required",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH()"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "SEARCH requires search_columns for full-text search, e.g. search_columns => array('body')",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH('lance.db.d', 'fox', array('body'))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view db.nosuch cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.nosuch', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_COLUMN.WITHOUT_SUGGESTION",
+    "message": "[UNRESOLVED_COLUMN.WITHOUT_SUGGESTION] A column, variable, or function parameter with name `lance`.`db`.`d` cannot be resolved.  SQLSTATE: 42703; line 1 pos 30;",
+    "sqlstate": "42703",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM SEARCH(table => lance.db.d, query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Argument must be a foldable literal: functiontablesubqueryargumentexpression()",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM SEARCH(table => TABLE(lance.db.d), query => 'fox', search_columns => array('body'))"
+  }
+ ],
+ "SEARCH in a query": [
+  {
+   "rows": [
+    {
+     "_score": 0.8870099782943726,
+     "id": 3
+    },
+    {
+     "_score": 0.7877641320228577,
+     "id": 6
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _score FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body')) WHERE id > 1 ORDER BY id"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'), num_results => 1) WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "count(1)": 3,
+     "max(_score)": 0.8870099782943726
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "count(1)",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "max(_score)",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT count(*), max(_score) FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "title": "red fox"
+    },
+    {
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "id": 6,
+     "title": ""
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "SELECT s.id, d.title FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body')) s JOIN lance.db.d d ON s.id = d.id ORDER BY s.id"
+  }
+ ],
+ "SEARCH without an index": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.n (id INT, title STRING, body STRING) USING lance"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.n SELECT * FROM VALUES (1,'red fox','the quick brown fox jumps over the lazy dog'),(2,'blue dog','a lazy dog sleeps'),(3,'fox','fox fox fox'),(4,null,null),(5,'Red','brown bread and brown butter'),(6,'','Foxes running, FOX!')"
+  },
+  {
+   "rows": [
+    {
+     "_score": 1.4959467649459839,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.6446966528892517,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.n', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 1.8790547847747803,
+     "body": "a lazy dog sleeps",
+     "id": 2,
+     "title": "blue dog"
+    },
+    {
+     "_score": 1.2893933057785034,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.n', query => 'lazy dog', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 1.4959467649459839,
+     "body": "fox fox fox",
+     "id": 3,
+     "title": "fox"
+    },
+    {
+     "_score": 0.6446966528892517,
+     "body": "the quick brown fox jumps over the lazy dog",
+     "id": 1,
+     "title": "red fox"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "title",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "body",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.n', query => 'fox', search_columns => array('title', 'body'))"
+  },
+  {
+   "error": {
+    "cause": "InternalException{code=18, message='Internal error: Failed to execute query: InvalidInput { source: \"FTS field 'id' must resolve to Utf8, LargeUtf8, Utf8View, or JSON, got Int32\", location: Location { file: \"/workspace/rust/lance/src/index/scalar/inverted.rs\", line: 401, column: 26 }, backtrace: May",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM SEARCH(table => 'lance.db.n', query => 'fox', search_columns => array('id'))"
+  }
+ ],
+ "documented predicates": [
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "function",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW FUNCTIONS LIKE '*lance*'"
+  },
+  {
+   "rows": [
+    {
+     "function": "hybrid_search"
+    },
+    {
+     "function": "search"
+    },
+    {
+     "function": "vector_search"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "function",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW FUNCTIONS LIKE '*search*'"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "function",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW USER FUNCTIONS IN lance.db"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance_match` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 32",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance_match(body, 'fox') ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 6
+    },
+    {
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, 'fox') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance`.`db`.`lance_match` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 32",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.db.lance_match(body, 'fox') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance`.`system`.`lance_match` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 32",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.system.lance_match(body, 'fox') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance_match_phrase` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 32",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance_match_phrase(body, 'lazy dog') ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match_phrase(body, 'lazy dog') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance`.`db`.`lance_match_phrase` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 32",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.db.lance_match_phrase(body, 'lazy dog') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance`.`system`.`lance_match_phrase` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 32",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.system.lance_match_phrase(body, 'lazy dog') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance_multi_match` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 32",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance_multi_match('fox', title, body) ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 6
+    },
+    {
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_multi_match('fox', title, body) ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance`.`db`.`lance_multi_match` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 32",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.db.lance_multi_match('fox', title, body) ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance`.`system`.`lance_multi_match` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 32",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.system.lance_multi_match('fox', title, body) ORDER BY id"
+  },
+  {
+   "step": "USE lance.db"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_ROUTINE",
+    "message": "[UNRESOLVED_ROUTINE] Cannot resolve routine `lance_match` on search path [`system`.`builtin`, `system`.`session`, `lance`.`db`]. SQLSTATE: 42883; line 1 pos 23",
+    "sqlstate": "42883",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT id FROM d WHERE lance_match(body, 'fox')"
+  },
+  {
+   "step": "USE spark_catalog.default"
+  }
+ ],
+ "index": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.d (id INT, title STRING, body STRING) USING lance"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.d SELECT * FROM VALUES (1,'red fox','the quick brown fox jumps over the lazy dog'),(2,'blue dog','a lazy dog sleeps'),(3,'fox','fox fox fox'),(4,null,null),(5,'Red','brown bread and brown butter'),(6,'','Foxes running, FOX!')"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "fb"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 2,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "ALTER TABLE lance.db.d CREATE INDEX fb USING fts (body) WITH (with_position = true)"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "ft"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.d CREATE INDEX ft USING fts (title)"
+  },
+  {
+   "rows": [
+    {
+     "fields": [
+      "body"
+     ],
+     "index_type": "inverted",
+     "indexed_percent": 100.0,
+     "name": "fb",
+     "num_indexed_fragments": 2,
+     "num_indexed_rows": 6,
+     "num_segments": 2,
+     "num_unindexed_fragments": 0,
+     "num_unindexed_rows": 0,
+     "size_bytes": 9268
+    },
+    {
+     "fields": [
+      "title"
+     ],
+     "index_type": "inverted",
+     "indexed_percent": 100.0,
+     "name": "ft",
+     "num_indexed_fragments": 2,
+     "num_indexed_rows": 6,
+     "num_segments": 2,
+     "num_unindexed_fragments": 0,
+     "num_unindexed_rows": 0,
+     "size_bytes": 6765
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "fields",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "string",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "index_type",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "num_indexed_fragments",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "num_indexed_rows",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "num_unindexed_fragments",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "num_unindexed_rows",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "indexed_percent",
+     "nullable": true,
+     "type": "double"
+    },
+    {
+     "metadata": {},
+     "name": "num_segments",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "size_bytes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SHOW INDEXES FROM lance.db.d"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.o (id INT, body STRING) USING lance"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.o SELECT * FROM VALUES (1,'the Running foxes'),(2,'café fox')"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "o0"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 2,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o CREATE INDEX o0 USING fts (body) WITH (nosuch = 1)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'the', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'Running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'cafe', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "index_name": "o0",
+     "status": "dropped"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "status",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 2,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o DROP INDEX o0"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "o1"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o CREATE INDEX o1 USING fts (body) WITH (base_tokenizer = 'whitespace')"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'the', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'Running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'cafe', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "index_name": "o1",
+     "status": "dropped"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "status",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o DROP INDEX o1"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Invalid user input: unknown base tokenizer nosuch, /workspace/rust/lance-index/src/scalar/inverted/tokenizer.rs:1190:22",
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: INVERTED index build failed. Uncommitted segments are not visible to readers and will not affect query correctness.",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o CREATE INDEX o2 USING fts (body) WITH (base_tokenizer = 'nosuch')"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'the', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'Running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'cafe', search_columns => array('body'))"
+  },
+  {
+   "error": {
+    "cause": "java.lang.RuntimeException: Lance index not found: name=o2, /workspace/rust/lance/src/index.rs:2545:24",
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: DROP INDEX failed for index 'o2' on table db.o",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o DROP INDEX o2"
+  },
+  {
+   "error": {
+    "cause": "java.lang.RuntimeException: LanceError(Arrow): unknown variant `Klingon`, expected one of `Arabic`, `Danish`, `Dutch`, `English`, `Finnish`, `French`, `German`, `Greek`, `Hungarian`, `Italian`, `Norwegian`, `Portuguese`, `Romanian`, `Russian`, `Spanish`, `Swedish`, `Tamil`, `Turkish`, /workspace/rus",
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: INVERTED index build failed. Uncommitted segments are not visible to readers and will not affect query correctness.",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o CREATE INDEX o3 USING fts (body) WITH (language = 'Klingon')"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'the', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'Running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'cafe', search_columns => array('body'))"
+  },
+  {
+   "error": {
+    "cause": "java.lang.RuntimeException: Lance index not found: name=o3, /workspace/rust/lance/src/index.rs:2545:24",
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: DROP INDEX failed for index 'o3' on table db.o",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o DROP INDEX o3"
+  },
+  {
+   "error": {
+    "cause": "java.lang.RuntimeException: LanceError(Arrow): invalid type: string \"maybe\", expected a boolean, /workspace/rust/lance/src/index/create.rs:69:8",
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: INVERTED index build failed. Uncommitted segments are not visible to readers and will not affect query correctness.",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o CREATE INDEX o4 USING fts (body) WITH (stem = 'maybe')"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'the', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'Running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'cafe', search_columns => array('body'))"
+  },
+  {
+   "error": {
+    "cause": "java.lang.RuntimeException: Lance index not found: name=o4, /workspace/rust/lance/src/index.rs:2545:24",
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: DROP INDEX failed for index 'o4' on table db.o",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o DROP INDEX o4"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "o5"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 6,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o CREATE INDEX o5 USING fts (body) WITH (stem = false, remove_stop_words = false, lower_case = false, ascii_folding = false)"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'the', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'Running', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.o', query => 'cafe', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "index_name": "o5",
+     "status": "dropped"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "status",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 6,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "ALTER TABLE lance.db.o DROP INDEX o5"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Invalid user input: FTS field 'id' must resolve to Utf8, LargeUtf8, Utf8View, or JSON, got Int32, /workspace/rust/lance/src/index/scalar/inverted.rs:401:26",
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: INVERTED index build failed. Uncommitted segments are not visible to readers and will not affect query correctness.",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.d CREATE INDEX bad USING fts (id)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "INVERTED indexes currently support a single column only",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.d CREATE INDEX bad USING fts (title, body)"
+  }
+ ],
+ "qualified predicates in a query": [
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    },
+    {
+     "id": 6
+    },
+    {
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, 'fox dog') ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, 'fox dog', 'operator=and') ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 6
+    },
+    {
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, 'fx', 'fuzziness=2') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "lance_match: unknown option key 'nosuch'. Supported keys: prefix_length, max_expansions, fuzziness, boost, operator",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, 'fox', 'nosuch=1') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "lance_match: malformed option 'nosuch' — expected 'key=value'",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, 'fox', 'nosuch') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "queryText must not be null or empty",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, '') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "lance_match: the query argument must be a string literal",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, null) ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "lance_match: the query argument must be a string literal",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, title) ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "lance_match: the column argument must be a column reference or string literal",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(id, 'fox') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "lance_match expects 2 or 3 arguments (column, query [, options]), got 1",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body) ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "lance_match: the column argument must be a column reference or string literal",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(upper(body), 'fox') ORDER BY id"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match_phrase(body, 'dog lazy') ORDER BY id"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match_phrase(body, 'quick fox') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "CAST_INVALID_INPUT",
+    "message": "[CAST_INVALID_INPUT] The value 'slop=1' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018",
+    "sqlstate": "22018",
+    "type": "NumberFormatException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match_phrase(body, 'quick fox', 'slop=1') ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match_phrase(body, 'quick fox', 1) ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": "InternalException{code=18, message='Internal error: Failed to execute query: InvalidInput { source: \"position is not found but required for phrase queries, try recreating the index with position\", location: Location { file: \"/workspace/rust/lance/src/dataset/scanner.rs\", line: 5939, column: 32 }, ba",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match_phrase(title, 'red fox') ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    },
+    {
+     "id": 6
+    },
+    {
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_multi_match('fox dog', title, body) ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "lance_multi_match requires at least 3 arguments (query, [options,] col1, col2, ...), got 1",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_multi_match('fox') ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 6
+    },
+    {
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, 'fox') AND id > 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "A Lance FTS predicate cannot appear as an operand of OR. FTS predicates must be used as a top-level conjunction (AND) predicate or as the sole filter; OR semantics cannot be pushed to the FTS index.",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, 'fox') OR id = 5 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Lance FTS predicates must be top-level AND conjuncts in the WHERE clause. Wrapping an FTS predicate in NOT, CASE, or other expressions is not supported because the predicate is pushed to the FTS index at planning time and cannot be evaluated as a row-level expression.",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE NOT lance.lance_match(body, 'fox') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "At most one Lance FTS predicate is allowed per WHERE clause. Lance ScanOptions carries a single FullTextQuery; for multi-column search use lance_multi_match instead.",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id FROM lance.db.d WHERE lance.lance_match(body, 'fox') AND lance.lance_match(title, 'red') ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.3419208228588104,
+     "id": 1
+    },
+    {
+     "_score": 0.6329511404037476,
+     "id": 6
+    },
+    {
+     "_score": 0.5357657670974731,
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _score FROM lance.db.d WHERE lance.lance_match(body, 'fox') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Column '_score' requires a full-text search predicate (lance_match, lance_match_phrase, or lance_multi_match) in the WHERE clause. _score is a relevance score computed by the Lance FTS index and has no value without an active full-text query.",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT id, _score FROM lance.db.d ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": "java.lang.UnsupportedOperationException: LanceMatchFunction should never be called at row level — register LanceFtsPredicateRule via spark.sql.extensions. Ensure the Lance Spark session extensions are configured.",
+    "class": null,
+    "message": "calling collectToPython: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT id, lance.lance_match(body, 'fox') FROM lance.db.d ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.n WHERE lance.lance_match(body, 'fox') ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.n WHERE lance.lance_match_phrase(body, 'lazy dog') ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "LanceMatchFunction should never be called at row level — register LanceFtsPredicateRule via spark.sql.extensions. Ensure the Lance Spark session extensions are configured.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "step": "SELECT id FROM VALUES (1, 'fox') t(id, body) WHERE lance.lance_match(body, 'fox')"
+  }
+ ],
+ "rows written after the index": [
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "INSERT INTO lance.db.d VALUES (7, 'late', 'a late fox')"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 3
+    },
+    {
+     "id": 6
+    },
+    {
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body')) ORDER BY id"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 1,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "DELETE FROM lance.db.d WHERE id = 3"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 6
+    },
+    {
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body')) ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 1,
+     "index_name": "fb",
+     "segments_after": 2,
+     "segments_before": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "segments_before",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "segments_after",
+     "nullable": false,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 3,
+    "deletions": 1,
+    "indices": 5,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "step": "ALTER TABLE lance.db.d OPTIMIZE INDEX fb"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.3419208228588104,
+     "id": 1
+    },
+    {
+     "_score": 0.6329511404037476,
+     "id": 6
+    },
+    {
+     "_score": 0.5357657670974731,
+     "id": 7
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _score FROM SEARCH(table => 'lance.db.d', query => 'fox', search_columns => array('body')) ORDER BY id"
+  }
+ ],
+ "ties and the default number of rows": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.many (id INT, body STRING) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.many SELECT cast(id as int), 'fox' FROM range(0, 12, 1, 1)"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 1,
+     "index_name": "m"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 1,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "ALTER TABLE lance.db.many CREATE INDEX m USING fts (body)"
+  },
+  {
+   "rows": [
+    {
+     "count(1)": 10,
+     "max(_score)": 0.03922067582607269,
+     "min(_score)": 0.03922067582607269
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "count(1)",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "min(_score)",
+     "nullable": true,
+     "type": "float"
+    },
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "max(_score)",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT count(*), min(_score), max(_score) FROM SEARCH(table => 'lance.db.many', query => 'fox', search_columns => array('body'))"
+  },
+  {
+   "rows": [
+    {
+     "_score": 0.03922067582607269,
+     "id": 0
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 1
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 2
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 3
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 4
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 5
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 6
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 7
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 8
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 9
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 10
+    },
+    {
+     "_score": 0.03922067582607269,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_score"
+     },
+     "name": "_score",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT id, _score FROM SEARCH(table => 'lance.db.many', query => 'fox', search_columns => array('body'), num_results => 100) ORDER BY id"
+  }
+ ]
+}

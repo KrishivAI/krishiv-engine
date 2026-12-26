@@ -665,6 +665,10 @@ fn write_block(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectSize(pub u64);
 
+/// The bytes a [`GetResult`] of the cache read from the store, in its extensions.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Transferred(pub(crate) u64);
+
 /// Bytes reserved from the pool for blocks a range read holds while it assembles its output
 /// (blocks read back from the disk tier); returned when the read ends, however it ends.
 struct HeldBlocks {
@@ -905,6 +909,7 @@ impl CachingStore {
             return Ok(None);
         }
         let bs = self.cache.cfg.block_bytes;
+        let mut transferred = 0_u64;
         let (first, last) = (range.start / bs, (range.end - 1) / bs);
         let mut parts: Vec<Option<Bytes>> = vec![None; at(last - first + 1)];
         let mut missing: Vec<u64> = Vec::new();
@@ -955,6 +960,7 @@ impl CachingStore {
                 while l + 1 < owned.len() && owned[l + 1] == owned[l] + 1 {
                     l += 1;
                 }
+                transferred += ((owned[l] + 1) * bs).min(meta.size) - owned[k] * bs;
                 let run = self.fetch_run(location, options, &meta, &version, owned[k], owned[l]);
                 for (index, b) in (owned[k]..=owned[l]).enumerate() {
                     let name = name_of(&self.block_key(location, &version, b));
@@ -986,12 +992,14 @@ impl CachingStore {
         let bytes = out.freeze();
         let payload =
             GetResultPayload::Stream(Box::pin(futures::stream::once(async move { Ok(bytes) })));
+        let mut extensions = object_store::Extensions::new();
+        extensions.insert(Transferred(transferred));
         Ok(Some(GetResult {
             payload,
             meta,
             range,
             attributes: object_store::Attributes::new(),
-            extensions: object_store::Extensions::new(),
+            extensions,
         }))
     }
 }

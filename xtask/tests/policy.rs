@@ -1246,16 +1246,55 @@ fn security_workflows_are_wired() {
     // A sixth: test-only packages of the PyIceberg interop suite, which ship in no artifact
     // (the owner allowed mmh3 by name, 2026-12-14). Exact, and each must be in the suite's lock.
     const INTEROP_PYPI: [&str; 1] = ["mmh3"];
-    let pypi: Vec<&str> = purls
+    // A seventh: what the Airflow, Dagster and Prefect lock files pull in (the owner allowed
+    // these nine per package, 2026-12-22).
+    const INTEGRATIONS_PYPI: [&str; 9] = [
+        "email-validator",
+        "exceptiongroup",
+        "greenlet",
+        "libcst",
+        "pathlib-abc",
+        "pywin32",
+        "regex",
+        "watchdog",
+        "wirerope",
+    ];
+    let mut pypi: Vec<&str> = purls
         .iter()
         .filter_map(|p| p.strip_prefix("pkg:pypi/"))
         .collect();
-    let mut allowed = [&EXAMPLE_PYPI[..], &DBT_PYPI[..], &INTEROP_PYPI[..]].concat();
+    pypi.sort_unstable();
+    let mut allowed = [
+        &EXAMPLE_PYPI[..],
+        &DBT_PYPI[..],
+        &INTEROP_PYPI[..],
+        &INTEGRATIONS_PYPI[..],
+    ]
+    .concat();
     allowed.sort_unstable();
     assert_eq!(
         pypi, allowed,
-        "pkg:pypi purls must be the Jupyter example's, dbt's and the Iceberg interop suite's"
+        "pkg:pypi purls must be the Jupyter example's, dbt's, the Iceberg interop suite's and \
+         the integrations'"
     );
+    // Once all three lock files exist, each of the nine must still be locked by one of them.
+    let integration_locks: Vec<&str> = [
+        "integrations/airflow-provider-krishiv/uv.lock",
+        "integrations/dagster-krishiv/uv.lock",
+        "integrations/prefect-krishiv/uv.lock",
+    ]
+    .into_iter()
+    .filter(|path| root().join(path).exists())
+    .collect();
+    if integration_locks.len() == 3 {
+        let locked: String = integration_locks.iter().copied().map(read).collect();
+        for name in INTEGRATIONS_PYPI {
+            assert!(
+                locked.contains(&format!("\nname = \"{name}\"\n")),
+                "{name} is a license exception but no integration locks it"
+            );
+        }
+    }
     let interop_lock = read("tests/iceberg-interop/uv.lock");
     for name in INTEROP_PYPI {
         assert!(

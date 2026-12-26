@@ -1493,6 +1493,10 @@ impl QueryRow {
                     .map(|h| size_of::<HintRow>() + h.message.len())
                     .sum::<usize>()
             })
+            + self
+                .live
+                .as_deref()
+                .map_or(0, |p| size_of_val(p) + location_bytes_heap(&p.locations))
             + operators
     }
 }

@@ -1370,6 +1370,9 @@ impl Session {
                 quoted
             }
             None => {
+                if let Some(refusal) = self.row_level_view_refusal(&name, operation, env).await? {
+                    return Ok(Err(refusal));
+                }
                 if let Err(refusal) = self.table_for_write(&name, operation, env) {
                     return Ok(Err(refusal));
                 }

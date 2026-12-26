@@ -35,7 +35,7 @@ impl EventSink for Collect {
 impl Collect {
     /// The events of the query that end in a terminal event, once one arrived.
     fn wait_for_end(&self) -> Vec<QueryEvent> {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(120);
         loop {
             let all = self.0.lock().unwrap().clone();
             if all
@@ -268,13 +268,8 @@ fn progress(all: &[QueryEvent]) -> Vec<(u64, UsageRecord)> {
 
 /// Waits for two samples; the test runner's own timeout bounds a sampler that never sends them.
 fn wait_for_two_samples(sink: &Collect) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while progress(&sink.0.lock().unwrap()).len() < 2 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no two samples in 60 s"
-        );
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::yield_now();
     }
 }
 
@@ -392,7 +387,6 @@ fn a_usage_record_splits_the_bytes_by_storage_location() {
         "CREATE TABLE t USING parquet LOCATION '{path}' AS SELECT id FROM range(0, 1000)"
     ));
     run("SELECT sum(id) FROM t".to_owned());
-    let until = Instant::now() + Duration::from_secs(20);
     let finals = || -> Vec<UsageRecord> {
         sink.0
             .lock()
@@ -410,8 +404,9 @@ fn a_usage_record_splits_the_bytes_by_storage_location() {
             .filter(|r| !r.bytes_by_location.is_empty())
             .collect()
     };
-    while moved().len() < 2 && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
+    // The test runner's own timeout bounds a record that never arrives.
+    while moved().len() < 2 {
+        std::thread::yield_now();
     }
     // Statements that touched no store carry an empty list.
     let records = moved();

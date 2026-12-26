@@ -711,6 +711,36 @@ pub struct EventBus {
     text_max: usize,
     capacity: usize,
     next_seq: AtomicU64,
+    /// The counters of the HTTP sender, once one is registered (feature `events-http`).
+    http: std::sync::OnceLock<Arc<HttpCounters>>,
+}
+
+/// The counters of the HTTP sender of the event file (EN-B1), read as gauges `krishiv_events_http_*`.
+#[derive(Debug, Default)]
+pub(crate) struct HttpCounters {
+    /// Events the receiver accepted.
+    pub(crate) sent: AtomicU64,
+    /// Single lines skipped because the receiver refused them.
+    pub(crate) rejected: AtomicU64,
+    /// Segments rotated away before they were sent.
+    pub(crate) lost_segments: AtomicU64,
+    /// Bytes on disk past the cursor.
+    pub(crate) lag_bytes: AtomicU64,
+    /// Unix milliseconds of the last accepted batch; 0 for none yet.
+    pub(crate) last_success_ms: AtomicU64,
+}
+
+impl EventBus {
+    /// The HTTP sender's counters, when one runs.
+    #[must_use]
+    pub(crate) fn http_counters(&self) -> Option<&Arc<HttpCounters>> {
+        self.http.get()
+    }
+
+    #[cfg(feature = "events-http")]
+    pub(crate) fn set_http_counters(&self, counters: Arc<HttpCounters>) {
+        self.http.set(counters).ok();
+    }
 }
 
 impl fmt::Debug for EventBus {
@@ -750,6 +780,7 @@ impl EventBus {
             text_max,
             capacity,
             next_seq: AtomicU64::new(0),
+            http: std::sync::OnceLock::new(),
         }
     }
 
@@ -1030,6 +1061,39 @@ fn cut(text: &str, max: usize) -> String {
     text[..end].to_owned()
 }
 
+/// The path of segment `n` under `prefix`: `<prefix>.<n:06>.jsonl`.
+pub(crate) fn segment_file(prefix: &std::path::Path, n: u64) -> PathBuf {
+    let mut name = prefix.as_os_str().to_owned();
+    name.push(format!(".{n:06}.jsonl"));
+    PathBuf::from(name)
+}
+
+/// The segment numbers on disk under `prefix`, ascending.
+pub(crate) fn list_segments(prefix: &std::path::Path) -> std::io::Result<Vec<u64>> {
+    let (Some(dir), Some(stem)) = (prefix.parent(), prefix.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        dir
+    };
+    let head = format!("{}.", stem.to_string_lossy());
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if let Some(n) = name
+            .strip_prefix(&head)
+            .and_then(|r| r.strip_suffix(".jsonl"))
+            .and_then(|r| r.parse::<u64>().ok())
+        {
+            found.push(n);
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
 /// A sink that appends one JSON document per line to `<prefix>.<n>.jsonl`, moving to the next segment past
 /// `max_bytes` and keeping the newest `max_files`. A segment is complete lines only; a failed write is
 /// logged and counted in [`JsonLinesSink::failures`], never raised.
@@ -1073,36 +1137,13 @@ impl JsonLinesSink {
     }
 
     fn segment_path(&self, n: u64) -> PathBuf {
-        let mut name = self.prefix.as_os_str().to_owned();
-        name.push(format!(".{n:06}.jsonl"));
-        PathBuf::from(name)
+        segment_file(&self.prefix, n)
     }
 
     /// The segment numbers on disk under the prefix, ascending. A directory that cannot be listed is an
     /// error, not an empty list. Names are matched lossily so a non-UTF-8 prefix still finds its segments.
     fn existing_segments(&self) -> std::io::Result<Vec<u64>> {
-        let (Some(dir), Some(stem)) = (self.prefix.parent(), self.prefix.file_name()) else {
-            return Ok(Vec::new());
-        };
-        let dir = if dir.as_os_str().is_empty() {
-            std::path::Path::new(".")
-        } else {
-            dir
-        };
-        let head = format!("{}.", stem.to_string_lossy());
-        let mut found = Vec::new();
-        for entry in std::fs::read_dir(dir)? {
-            let name = entry?.file_name().to_string_lossy().into_owned();
-            if let Some(n) = name
-                .strip_prefix(&head)
-                .and_then(|r| r.strip_suffix(".jsonl"))
-                .and_then(|r| r.parse::<u64>().ok())
-            {
-                found.push(n);
-            }
-        }
-        found.sort_unstable();
-        Ok(found)
+        list_segments(&self.prefix)
     }
 
     fn open_next(&self, state: &mut JsonState) -> std::io::Result<()> {
@@ -1224,6 +1265,9 @@ impl EventSink for JsonLinesSink {
         }
     }
 }
+
+#[cfg(feature = "events-http")]
+pub(crate) mod http;
 
 #[cfg(test)]
 mod tests;

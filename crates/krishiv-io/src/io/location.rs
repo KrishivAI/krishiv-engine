@@ -34,7 +34,9 @@ impl LocationBytes {
     }
 
     /// Raises `into` to `seen`, place by place: each entry keeps the larger count, and a place
-    /// `into` does not have yet is added. Nothing is folded.
+    /// `into` does not have yet is added. Nothing is folded. Past [`MAX_LOCATIONS`] stores a store the sample names that
+    /// the end folded into its rest entry is added again, so the rest entry can count it twice: those figures are an
+    /// upper bound (known, stores past the limit only).
     pub fn keep_larger(into: &mut Vec<Self>, seen: &[Self]) {
         for s in seen {
             match into.iter_mut().find(|e| e.same_place(s)) {
@@ -98,7 +100,8 @@ pub(crate) fn place_of(id: &StoreId, place: &StorePlace) -> LocationBytes {
     let scheme = shown
         .split_once("://")
         .map_or(&*shown, |(scheme, _)| scheme);
-    let cloud = match scheme {
+    let scheme = scheme.to_ascii_lowercase();
+    let cloud = match scheme.as_str() {
         "s3" | "s3a" if !place.custom_endpoint => "aws",
         "az" | "azure" | "abfs" | "abfss" => "azure",
         "gs" | "gcs" => "gcp",
