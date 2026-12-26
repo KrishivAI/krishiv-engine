@@ -74,6 +74,16 @@ pub enum EpochOutcome {
     Cancelled,
 }
 
+/// The rows of an epoch, summed over its tasks' acks. With one stage, `rows_in` is what the
+/// sources read and `rows_out` what went to the sink.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EpochRows {
+    /// Rows the tasks read.
+    pub rows_in: u64,
+    /// Rows the tasks wrote.
+    pub rows_out: u64,
+}
+
 /// What a run is fixed with.
 #[derive(Debug, Clone)]
 pub struct LoopConfig {
@@ -157,6 +167,7 @@ pub struct EpochBatchedLoop<'a> {
     no_data: NoDataRule,
     /// The next epoch to cut.
     next: EpochId,
+    last_rows: EpochRows,
     /// The newest record's end offsets (the next epoch's starts), and every start resolved (R2).
     previous_end: Option<Offsets>,
     resolved: Offsets,
@@ -216,6 +227,7 @@ impl<'a> EpochBatchedLoop<'a> {
             replay: None,
             last_eviction_us: 0,
             open_in_group: 0,
+            last_rows: EpochRows::default(),
             open_last: None,
             poisoned: false,
             profile: ProfileKind::EpochBatched,
@@ -234,6 +246,12 @@ impl<'a> EpochBatchedLoop<'a> {
     /// Sets what bounds the cuts from the next one on (S4 §3).
     pub fn set_bound(&mut self, bound: CutBound) {
         self.bound = bound;
+    }
+
+    /// The rows of the last epoch that ran (zero before the first).
+    #[must_use]
+    pub fn last_rows(&self) -> EpochRows {
+        self.last_rows
     }
 
     /// The epoch the next cut takes.
@@ -638,9 +656,13 @@ impl<'a> EpochBatchedLoop<'a> {
                 .collect();
             self.watermarks.observe(&acks)?;
         }
+        let mut rows = EpochRows::default();
         for ack in self.core.tracker.acks(epoch) {
             self.ended_splits.extend(ack.ended_splits.iter().cloned());
+            rows.rows_in += ack.rows_in;
+            rows.rows_out += ack.rows_out;
         }
+        self.last_rows = rows;
         for split in &self.ended_splits {
             self.core.assignment.retire(split);
         }

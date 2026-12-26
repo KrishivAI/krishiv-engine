@@ -12,7 +12,7 @@ import pytest
 from streaming_golden_lib import scrub
 
 ROOT = pathlib.Path(__file__).resolve().parents[2] / "tests" / "spark-golden" / "streaming"
-TOPICS = ["batch-ids", "errors", "foreach-batch", "rtm", "triggers"]
+TOPICS = ["batch-ids", "errors", "foreach-batch", "progress", "rtm", "triggers"]
 
 
 def cases(topic: str) -> list[dict]:

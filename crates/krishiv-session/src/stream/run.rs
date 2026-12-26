@@ -36,7 +36,7 @@ use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 
 use super::StreamingQuery;
-use super::env::Env;
+use super::env::{Env, Reported};
 use super::registry::{Launch, NewQuery, launch};
 use super::rights::Rights;
 use crate::partitions::internal;
@@ -73,6 +73,8 @@ pub(super) struct Starting {
     pub(super) checkpoint: Checkpoint,
     /// Its rights, checked between epochs.
     pub(super) rights: Rights,
+    /// What progress reports say about the source and the sink.
+    pub(super) reported: Reported,
 }
 
 /// A temporary checkpoint folder, removed when this is dropped. It holds the spill directory it
@@ -193,6 +195,7 @@ pub(super) async fn start(
         plan,
         checkpoint,
         rights,
+        reported,
     } = starting;
     let config = state.conf.snapshot();
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
@@ -276,6 +279,7 @@ pub(super) async fn start(
         let env = Env {
             launch: launch.clone(),
             rights,
+            reported,
         };
         let started = Cell::new(false);
         let ended = executor

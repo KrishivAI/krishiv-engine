@@ -182,6 +182,46 @@
    "owner_step": "S1"
   },
   {
+   "case": "progress/events-available-now",
+   "reason": "Rust has no streaming progress JSON or listener API to run this case against",
+   "owner_step": "stream-progress-sources"
+  },
+  {
+   "case": "progress/events-failed-query",
+   "reason": "Rust has no streaming progress JSON or listener API to run this case against",
+   "owner_step": "stream-progress-sources"
+  },
+  {
+   "case": "progress/events-idle-then-stop",
+   "reason": "Rust has no streaming progress JSON or listener API to run this case against",
+   "owner_step": "stream-progress-sources"
+  },
+  {
+   "case": "progress/events-throwing-listener",
+   "reason": "Rust has no streaming progress JSON or listener API to run this case against",
+   "owner_step": "stream-progress-sources"
+  },
+  {
+   "case": "progress/progress-before-first-batch",
+   "reason": "Rust has no streaming progress JSON or listener API to run this case against",
+   "owner_step": "stream-progress-sources"
+  },
+  {
+   "case": "progress/progress-foreach-batch",
+   "reason": "Rust has no streaming progress JSON or listener API to run this case against",
+   "owner_step": "stream-progress-sources"
+  },
+  {
+   "case": "progress/progress-memory-aggregate",
+   "reason": "Rust has no streaming progress JSON or listener API to run this case against",
+   "owner_step": "stream-progress-sources"
+  },
+  {
+   "case": "progress/progress-noop",
+   "reason": "Rust has no streaming progress JSON or listener API to run this case against",
+   "owner_step": "stream-progress-sources"
+  },
+  {
    "case": "rtm/aggregation",
    "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
    "owner_step": "S3"

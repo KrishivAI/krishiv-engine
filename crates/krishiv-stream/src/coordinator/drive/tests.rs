@@ -172,6 +172,13 @@ impl EpochRunner for Script {
         std::future::ready(Ok(Offsets::new())).boxed_local()
     }
 
+    fn last_rows(&self) -> EpochRows {
+        EpochRows {
+            rows_in: 2,
+            rows_out: 1,
+        }
+    }
+
     fn next_epoch(&self) -> EpochId {
         EpochId(self.next)
     }
@@ -275,6 +282,21 @@ fn t3_idle_ticks_sleep_the_polling_delay_and_report_progress_every_interval() {
         })
         .collect();
     assert_eq!(idle, [(EpochId(1), 10_000), (EpochId(1), 20_000)]);
+    let rows: Vec<EpochRows> = env
+        .progress()
+        .into_iter()
+        .filter_map(|p| match p {
+            Progress::Epoch { rows, .. } => Some(rows),
+            Progress::Idle { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [EpochRows {
+            rows_in: 2,
+            rows_out: 1,
+        }]
+    );
 }
 
 /// T4 (S4 §3.1, GOLD-S `4.once_file_maxFiles1`: one batch of all 9 rows): `Once` sets the bound

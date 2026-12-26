@@ -41,9 +41,16 @@ pub struct RateSource {
     speed: Speed,
     partitions: u32,
     now_millis: fn() -> i64,
+    description: String,
 }
 
 impl RateSource {
+    /// Spark's name for this source in a progress report (`SourceProgress.description`).
+    #[must_use]
+    pub fn description(&self) -> String {
+        self.description.clone()
+    }
+
     /// A source from the reader's options; option names are case-insensitive, as in Spark.
     /// `numPartitions` defaults to 1: the partition count changes no row.
     ///
@@ -109,6 +116,12 @@ impl RateSource {
                 ramp_up_time_seconds: ramp_up_seconds.to_string(),
             }));
         }
+        // Spark's string has no closing bracket, and says `default` for an unset partition count.
+        let description = format!(
+            "RateStreamV2[rowsPerSecond={rows_per_second}, rampUpTimeSeconds={ramp_up_seconds}, \
+             numPartitions={}",
+            get("numPartitions").unwrap_or("default")
+        );
         Ok(Self {
             id,
             schema: Arc::new(Schema::new(vec![
@@ -118,6 +131,7 @@ impl RateSource {
             speed,
             partitions,
             now_millis: system_millis,
+            description,
         })
     }
 

@@ -482,7 +482,20 @@ fn the_newest_progress_reports_are_kept() {
         |l: Launch| {
             l.set_plan("the plan".to_owned());
             for batch in 0..3 {
-                l.progress(batch, 1_000, Some(7));
+                l.progress(
+                    batch,
+                    1_000,
+                    Some(7),
+                    None,
+                    super::SourceProgress {
+                        description: "source".to_owned(),
+                        num_input_rows: 3,
+                    },
+                    super::SinkProgress {
+                        description: "sink".to_owned(),
+                        num_output_rows: 3,
+                    },
+                );
             }
             until_stopped(l)
         },

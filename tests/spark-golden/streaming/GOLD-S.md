@@ -11,6 +11,7 @@ with Spark source lines at v4.2.0. `watermark/` (S5, #1389) has its own generato
 | `triggers/` | how `AvailableNow` and `Once` split files into epochs under `maxFilesPerTrigger` and `latestFirst`; the captured end of an `AvailableNow` run |
 | `batch-ids/` | which runs produce a batch, how ids continue across runs, and replay of a failed batch under the same id |
 | `foreach-batch/` | calls of a raising function, two actions on one batch, a function with no action |
+| `progress/` | progress JSON fields and listener events: before the first batch, available-now, idle, a failed query, a listener that raises |
 | `rtm/` | what Real-Time Mode runs and rejects on 4.2.0, and the 4.3.0 preview column (needs a Kafka broker, see the generator); `beyond.json` names the tests owed for what Krishiv's continuous profile does beyond it |
 
 `exclusions.json` lists the cases Krishiv does not run yet. A change that makes a case run removes its entry.
