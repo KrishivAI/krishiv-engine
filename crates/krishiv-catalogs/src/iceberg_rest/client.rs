@@ -983,11 +983,13 @@ impl RestClient {
     }
 
     #[cfg(feature = "session")]
-    /// Asks the signer at `url` to sign a storage request, as `caller`. Returns the answer's body
-    /// and whether it may be cached.
+    /// Asks the signer at `url` to sign a storage request, as `caller`, with the table's own token
+    /// when it has one; a token the signer refuses is cleared and the caller's used instead.
+    /// Returns the answer's body and whether it may be cached.
     pub(crate) fn sign_storage(
         &self,
         caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
         url: &Url,
         body: &[u8],
     ) -> Result<(Vec<u8>, bool), RestError> {
@@ -996,13 +998,21 @@ impl RestClient {
         headers.extend(self.act_as(caller)?);
         let mut retried = false;
         loop {
-            let bearer = self.tokens.token(caller, &self.http, deadline)?;
+            let bearer = match *table_token {
+                Some(t) => Some(t.clone()),
+                None => self.tokens.token(caller, &self.http, deadline)?,
+            };
             let mut request = Request::get(url.clone());
             request.post = true;
             request.json = Some(body.to_vec());
             request.headers.clone_from(&headers);
             request.bearer.clone_from(&bearer);
             let response = self.http.call(request, deadline)?;
+            // As `get_with`: an expired table token is answered 401 or 419.
+            if matches!(response.status, 401 | 419) && table_token.is_some() {
+                *table_token = None;
+                continue;
+            }
             if response.status == 401
                 && !retried
                 && self.tokens.refreshable()

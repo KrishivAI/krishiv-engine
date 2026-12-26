@@ -159,6 +159,12 @@ impl VendedAnswer {
         &self.credentials
     }
 
+    #[cfg(feature = "session")]
+    /// The table's own token, for its signing requests.
+    pub(crate) fn table_token(&self) -> Option<&SecretString> {
+        self.table_token.as_ref()
+    }
+
     /// The table location the answer was given for.
     pub(crate) fn location(&self) -> &str {
         &self.location

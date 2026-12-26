@@ -745,6 +745,27 @@ fn remote_signed_reads_go_through_the_catalogs_signer() {
     assert!(s3.seen().is_empty(), "{e}: {:?}", s3.seen());
 }
 
+/// A table's own `token` authenticates its signing requests, as it does its other table requests.
+#[test]
+fn a_tables_token_authenticates_the_signing_requests() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    s3.deny(WRITER);
+    let config = r#"{"s3.remote-signing-enabled": "true", "token": "table-token"}"#;
+    let server = signing_catalog(load_body(&table, config, &[]), 200);
+    let s = session(&server, &s3);
+    assert_eq!(ids(&s), vec![1, 2, 3]);
+    let signed: Vec<_> = server
+        .seen()
+        .into_iter()
+        .filter(|r| path(r) == "/v1/aws/s3/sign")
+        .collect();
+    assert!(!signed.is_empty());
+    for r in &signed {
+        assert_eq!(r.header("authorization"), Some("Bearer table-token"));
+    }
+}
+
 /// Design §4.5: `signer.*` keys beside vended credentials ask for nothing, so that read signs with the vended key
 /// and the signer is never called.
 #[test]

@@ -11,7 +11,7 @@
 //!   configuration, or (`storage = vended`) only the vended credential keys; an `s3.endpoint` it
 //!   names is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2). A catalog-supplied
 //!   `token` is kept only with a vended answer, as the bearer of that table's `loadCredentials` and
-//!   reload (`vended.rs`); otherwise it is dropped (and the RFC 8693 token-type keys beside it
+//!   reload (`vended.rs`) and of its signing requests; otherwise it is dropped (and the RFC 8693 token-type keys beside it
 //!   always are); refresh-endpoint keys are dropped and never followed. A response asking for remote signing
 //!   (`s3.remote-signing-enabled`, or `signer.*` keys without credentials) is read through the catalog's
 //!   signer (`iceberg_rest/signer.rs`, §4.5) under vended storage; a write, or a read with no signer,
@@ -387,6 +387,10 @@ impl RestCatalog {
             relation.to_owned(),
             uri.as_deref(),
             endpoint.as_deref(),
+            loaded
+                .vended
+                .as_ref()
+                .and_then(|a| a.table_token().cloned()),
         )
         .ok()?;
         Some(Arc::new(signer))

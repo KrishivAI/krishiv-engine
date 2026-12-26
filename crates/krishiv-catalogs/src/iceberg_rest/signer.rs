@@ -7,6 +7,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use krishiv_common::secret::SecretString;
 use krishiv_store::{RemoteSigner, SignRequest, SignedRequest};
 use url::Url;
 
@@ -59,6 +60,8 @@ struct Inner {
     caller: RestCaller,
     relation: String,
     url: Url,
+    /// The table's own token (`config.token`), the bearer until the signer refuses it.
+    table_token: Mutex<Option<SecretString>>,
     cache: Mutex<HashMap<CacheKey, (Instant, Answer)>>,
 }
 
@@ -71,13 +74,15 @@ impl fmt::Debug for RestSigner {
 }
 
 impl RestSigner {
-    /// A signer for `relation`, from the table's `s3.signer.uri` and `s3.signer.endpoint`.
+    /// A signer for `relation`, from the table's `s3.signer.uri` and `s3.signer.endpoint`, with the
+    /// table's own token when the catalog sent one.
     pub(crate) fn new(
         client: Arc<RestClient>,
         caller: RestCaller,
         relation: String,
         uri: Option<&str>,
         endpoint: Option<&str>,
+        table_token: Option<SecretString>,
     ) -> krishiv_store::Result<Self> {
         let url = client
             .signer_url(uri, endpoint.unwrap_or(DEFAULT_ENDPOINT))
@@ -88,6 +93,7 @@ impl RestSigner {
                 caller,
                 relation,
                 url,
+                table_token: Mutex::new(table_token),
                 cache: Mutex::default(),
             }),
         })
@@ -127,9 +133,25 @@ impl Inner {
         if let (Some(body), Some(object)) = (&request.body, json.as_object_mut()) {
             object.insert("body".to_owned(), body.clone().into());
         }
-        let (body, private) =
-            self.client
-                .sign_storage(&self.caller, &self.url, json.to_string().as_bytes())?;
+        let held = self
+            .table_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut table_token = held.as_ref();
+        let (body, private) = self.client.sign_storage(
+            &self.caller,
+            &mut table_token,
+            &self.url,
+            json.to_string().as_bytes(),
+        )?;
+        if held.is_some() && table_token.is_none() {
+            // Refused once: not offered again by this signer.
+            *self
+                .table_token
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+        }
         // The error does not quote the answer, which holds a signature.
         let mut answer = Answer::parse(&body)
             .ok_or_else(|| RestError::Protocol("the signer's answer does not parse".to_owned()))?;
