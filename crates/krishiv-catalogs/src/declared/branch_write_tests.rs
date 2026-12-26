@@ -7,6 +7,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
+
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
@@ -183,7 +186,16 @@ fn the_qualifiers_of_a_ref_are_those_of_spark() {
                 continue;
             }
             reads += 1;
-            let class = run(&s, &sql).err().map(|e| e.error_class().name());
+            let out = block_on(async { s.sql(&sql).await?.collect().await });
+            if let Ok(batches) = &out {
+                let ids: Vec<Vec<String>> = batches
+                    .iter()
+                    .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().iter())
+                    .map(|id| vec![id.to_string()])
+                    .collect();
+                assert_eq!(serde_json::json!(ids), case["rows"], "{sql}");
+            }
+            let class = out.err().map(|e| e.error_class().name());
             let spark = case["error"].as_str().map(|e| {
                 let (class, _) = e.trim_start_matches('[').split_once(']').unwrap();
                 class

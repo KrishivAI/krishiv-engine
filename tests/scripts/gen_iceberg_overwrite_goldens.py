@@ -18,6 +18,7 @@ The working directory and `OUT_DIR` must be writable by the container's user.
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from pyspark.sql import SparkSession
@@ -130,7 +131,7 @@ def main() -> None:
         SparkSession.builder.config("spark.sql.extensions", extensions)
         .config("spark.sql.catalog.cat", "org.apache.iceberg.spark.SparkCatalog")
         .config("spark.sql.catalog.cat.type", "hadoop")
-        .config("spark.sql.catalog.cat.warehouse", str(out / "wh"))
+        .config("spark.sql.catalog.cat.warehouse", tempfile.mkdtemp(prefix="wh-", dir=out))
         .config("spark.ui.enabled", "false")
         .getOrCreate()
     )

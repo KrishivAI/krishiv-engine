@@ -912,6 +912,9 @@ fn schema_calls_and_one_sided_self_joins_read_the_snapshot() {
     let q = format!("SELECT id, name FROM lake.db.t WITH ('versionAsOf' = '{first}')");
     let schema = block_on(async { s.sql(&q).await?.schema().await }).unwrap();
     assert_eq!(schema.fields().len(), 2);
+    // The snapshots share a schema, so an unknown version is what shows the option was read.
+    let unknown = "SELECT id FROM lake.db.t WITH ('versionAsOf' = '1')";
+    assert!(block_on(async { s.sql(unknown).await?.schema().await }).is_err());
     let q = format!(
         "SELECT a.id, a.name FROM lake.db.t a \
          JOIN lake.db.t WITH ('versionAsOf' = '{first}') b ON a.id = b.id"

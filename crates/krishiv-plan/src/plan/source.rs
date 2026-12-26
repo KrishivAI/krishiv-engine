@@ -283,7 +283,7 @@ impl TableVersionSpec {
         clause: Option<Self>,
         options: &BTreeMap<String, OptionValue>,
     ) -> Option<Self> {
-        let options: BTreeMap<String, String> = options
+        let set: BTreeMap<String, String> = options
             .iter()
             .filter_map(|(k, v)| {
                 let key = Self::REFERENCE_OPTIONS
@@ -292,13 +292,21 @@ impl TableVersionSpec {
                 Some((key.to_owned(), v.as_plain().unwrap_or_default().to_owned()))
             })
             .collect();
-        if options.is_empty() {
+        if set.is_empty() {
             return clause;
         }
-        Some(Self::ReaderOptions {
-            clause: clause.map(Box::new),
-            options,
-        })
+        // Merged into a clause that already carries options, so the chain never deepens.
+        let (clause, options) = match clause {
+            Some(Self::ReaderOptions {
+                clause,
+                mut options,
+            }) => {
+                options.extend(set);
+                (clause, options)
+            }
+            other => (other.map(Box::new), set),
+        };
+        Some(Self::ReaderOptions { clause, options })
     }
 
     /// What Spark's `versionAsOf` / `timestampAsOf` read options choose (keys compared

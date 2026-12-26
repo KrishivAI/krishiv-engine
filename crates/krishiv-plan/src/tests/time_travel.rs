@@ -249,7 +249,8 @@ fn a_selector_in_the_name_qualifies_the_columns() {
             "default.t.branch_b.a",
             "spark_catalog.default.t.branch_b.a",
         ] {
-            assert!(select(name, None, column).is_ok(), "{name:?} {column}");
+            let resolved = select(name, None, column).map(|p| p.output[0].name.clone());
+            assert_eq!(resolved.as_deref(), Ok("a"), "{name:?} {column}");
         }
         for column in ["t.a", "default.t.a", "spark_catalog.default.t.a"] {
             let class = select(name, None, column).err();
