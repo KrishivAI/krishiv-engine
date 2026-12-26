@@ -221,9 +221,11 @@ def main(out: str) -> None:
             os.replace(f"{saved}.tmp", saved)
         with open(saved) as f:
             cases[name] = json.load(f)
-    with open(os.path.join(out, "VACUUM-INVENTORY.json"), "w") as f:
+    golden = os.path.join(out, "VACUUM-INVENTORY.json")
+    with open(f"{golden}.tmp", "w") as f:
         json.dump({"format_version": FORMAT_VERSION, "cases": cases}, f, indent=1, sort_keys=True)
         f.write("\n")
+    os.replace(f"{golden}.tmp", golden)
 
 
 if __name__ == "__main__":
