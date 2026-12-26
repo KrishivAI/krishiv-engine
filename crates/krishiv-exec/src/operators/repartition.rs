@@ -11,7 +11,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use arrow_array::{RecordBatch, UInt32Array};
+use arrow_array::{Array, RecordBatch, UInt32Array};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
@@ -25,6 +25,7 @@ use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::operators::{global_ref, local_mut};
 use crate::physical::HashScheme;
 use crate::pipeline::{ExecNode, PipelineBuilder};
+use crate::planner::WriteClustering;
 use crate::sync::{Mutex, lock};
 
 /// Buckets per driver: more than one, so a driver that finishes a small bucket
@@ -36,8 +37,8 @@ const BUCKETS_PER_DRIVER: usize = 4;
 pub(crate) struct Repartition {
     /// The rows to repartition; insert-only.
     pub(crate) input: Arc<dyn ExecNode>,
-    /// Indices of the key columns in `schema`.
-    pub(crate) keys: Vec<usize>,
+    /// Computes the key columns of a batch.
+    pub(crate) keys: Arc<dyn WriteClustering>,
     /// The schema of `input`.
     pub(crate) schema: SchemaRef,
     /// Where buckets go under memory pressure; `None` disables spilling.
@@ -64,7 +65,7 @@ impl ExecNode for Repartition {
         let buckets =
             u32::try_from(buckets).map_err(|_| internal("too many buckets".to_owned()))?;
         let shared = Arc::new(Split {
-            keys: self.keys.clone(),
+            keys: Arc::clone(&self.keys),
             schema: Arc::clone(&self.schema),
             spill: self.spill.clone(),
             buckets,
@@ -80,7 +81,7 @@ impl ExecNode for Repartition {
 
 /// The sink side.
 struct Split {
-    keys: Vec<usize>,
+    keys: Arc<dyn WriteClustering>,
     schema: SchemaRef,
     spill: Option<SpillScope>,
     buckets: u32,
@@ -134,16 +135,11 @@ fn release(reservations: &Mutex<Vec<Reservation>>, mut bytes: usize) {
 impl Split {
     /// Appends each row of `data` to the bucket of its key.
     fn route(&self, data: &RecordBatch, local: &mut SplitLocal) -> Result<()> {
-        let columns = self
-            .keys
-            .iter()
-            .map(|&k| {
-                data.columns()
-                    .get(k)
-                    .map(AsRef::as_ref)
-                    .ok_or_else(|| internal("repartition key out of range".to_owned()))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let keys = self.keys.keys(data)?;
+        if keys.iter().any(|k| k.len() != data.num_rows()) {
+            return Err(internal("repartition key of the wrong length".to_owned()));
+        }
+        let columns: Vec<_> = keys.iter().map(AsRef::as_ref).collect();
         local.hashes.clear();
         HashScheme::KeyGroupV1.partitions(&columns, self.buckets, &mut local.hashes)?;
         let Some(&first) = local.hashes.first() else {

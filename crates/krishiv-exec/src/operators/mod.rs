@@ -36,10 +36,6 @@ mod limit;
 mod partition_prune;
 mod project;
 mod range;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "table writes use it from the next commit")
-)]
 mod repartition;
 mod replicate;
 mod runtime_filter;
@@ -69,6 +65,7 @@ pub use late_fetch::{FetchSlot, LateFetch};
 pub use limit::Limit;
 pub use project::{Project, ProjectItem};
 pub(crate) use range::Range;
+pub(crate) use repartition::Repartition;
 pub use replicate::ReplicateRows;
 #[cfg(test)]
 pub(crate) use runtime_filter::RowStage;

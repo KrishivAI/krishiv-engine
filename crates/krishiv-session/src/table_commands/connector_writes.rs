@@ -112,6 +112,10 @@ impl Session {
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
+        request.options = super::row_level::with_conf_distribution_mode(
+            std::mem::take(&mut request.options),
+            &analysis.env.config,
+        );
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(target, TableWriteRequest::Write(request)));
         async {

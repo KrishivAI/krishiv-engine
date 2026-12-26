@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_memory::{
     MemoryConfig, MemoryPool, SpillConfig, SpillManager, SpillOwner, SpillScope, TreePool,
@@ -25,6 +25,17 @@ use crate::context::{ExecConfig, OperatorId, QueryContext, QueryId, TaskContext}
 use crate::executor::{Executor, TokioExecutor, WorkloadClass};
 use crate::operator::{Sink, Source};
 use crate::pipeline::PipelineBuilder;
+use crate::planner::WriteClustering;
+
+/// Clusters on one column of the input.
+#[derive(Debug)]
+struct Column(usize);
+
+impl WriteClustering for Column {
+    fn keys(&self, batch: &RecordBatch) -> crate::error::Result<Vec<ArrayRef>> {
+        Ok(vec![Arc::clone(batch.column(self.0))])
+    }
+}
 use crate::testing::{Count, Scan};
 
 /// `rows` rows of `(key, id)`; `key(row)` gives the key.
@@ -64,7 +75,7 @@ async fn run(
     };
     let spills = scope.is_some();
     let split = Arc::new(Split {
-        keys: vec![0],
+        keys: Arc::new(Column(0)),
         schema: batch(0..0, key).data().schema(),
         spill: scope,
         buckets: 8,
@@ -170,7 +181,7 @@ fn one_driver_adds_no_pipeline() {
     let pipelines = |drivers| {
         let node = Arc::new(Repartition {
             input: Arc::new(Scan(Count::new())),
-            keys: vec![0],
+            keys: Arc::new(Column(0)),
             schema: batch(0..0, |row| row).data().schema(),
             spill: None,
         });
