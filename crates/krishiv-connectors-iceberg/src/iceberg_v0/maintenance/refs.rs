@@ -617,7 +617,7 @@ async fn commit_op(
                     let read = table.load(true).await.map_err(|e| {
                         KrishivError::from(KrishivIcebergRefsCommitStateUnknown {
                             r#ref: op.target().to_owned(),
-                            table: name,
+                            table: name.clone(),
                             reason: format!(
                                 "the catalog refused the change with {class} (HTTP {status}), and \
                                  the table could not be read to see whether a copy of the request \
@@ -625,6 +625,19 @@ async fn commit_op(
                             ),
                         })
                     })?;
+                    // Another table under the name says nothing about this one, which may
+                    // hold the snapshot under its new name.
+                    if read.uuid() != uuid {
+                        return Err(KrishivIcebergRefsCommitStateUnknown {
+                            r#ref: op.target().to_owned(),
+                            table: name,
+                            reason: format!(
+                                "the catalog refused the change with {class} (HTTP {status}), and \
+                                 another table had taken the name when the table was read"
+                            ),
+                        }
+                        .into());
+                    }
                     *unresolved = false;
                     if read.snapshot_by_id(empty.new.snapshot_id).is_some() {
                         return Ok((Moved { before, after }, Some(read)));
@@ -644,8 +657,8 @@ async fn commit_op(
         }
         if !exhausted || empty.is_some() {
             meta = table.load(true).await?;
+            // `unresolved` stays set: the replaced table may hold the append under its new name.
             if meta.uuid() != uuid {
-                *unresolved = false;
                 let (catalog, relation) = name.split_once('.').unwrap_or(("", name.as_str()));
                 return Err(KrishivCatalogTableUnsupported {
                     catalog: catalog.to_owned(),

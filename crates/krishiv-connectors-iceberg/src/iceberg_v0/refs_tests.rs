@@ -47,6 +47,9 @@ enum Before {
     Duplicated,
     /// Another table takes the name.
     Replaced,
+    /// The request applies, its duplicate is refused with a class, and another table takes the
+    /// name before the next load.
+    LandedClassedThenReplaced,
 }
 
 struct Memory {
@@ -141,6 +144,15 @@ impl CommitTable for Memory {
             }
             Some(Before::LandedClassed) => {
                 *meta = updated(&meta, updates);
+                return CommitOutcome::Refused {
+                    class: "KRISHIV_LEASE_LOST".to_owned(),
+                    status: 403,
+                };
+            }
+            Some(Before::LandedClassedThenReplaced) => {
+                let mut json = serde_json::to_value(&*meta).unwrap();
+                json["table-uuid"] = json!("00000000-0000-4000-8000-000000000001");
+                *meta = serde_json::from_value(json).unwrap();
                 return CommitOutcome::Refused {
                     class: "KRISHIV_LEASE_LOST".to_owned(),
                     status: 403,
@@ -814,7 +826,8 @@ fn a_raced_empty_branch_keeps_only_the_list_that_landed() {
     let t = empty().then(Before::Replaced);
     let e = run(&t, &change).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivCatalogTableUnsupported);
-    assert_eq!(t.kept_lists(), [false]);
+    // The first table may still reference the list under another name.
+    assert_eq!(t.kept_lists(), [true]);
 }
 
 /// Conflicts until the budget runs out delete every attempt's list; one that clears leaves the
@@ -864,6 +877,18 @@ fn a_classed_refusal_keeps_the_files_of_a_branch_that_may_have_landed() {
         assert_eq!(t.requests(), 1);
         assert_eq!(t.kept_lists(), [true]);
     }
+}
+
+/// A table that took the name since the request says nothing about the one the request reached.
+#[test]
+fn a_classed_refusal_keeps_the_files_when_another_table_took_the_name() {
+    let t = Memory::new(table(&[], json!({}))).then(Before::LandedClassedThenReplaced);
+    let e = run(&t, &create(RefKind::Branch, "b")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergRefsCommitStateUnknown
+    );
+    assert_eq!(t.kept_lists(), [true]);
 }
 
 /// A refusal with a class sends one request, names the class and removes the snapshot's files.
