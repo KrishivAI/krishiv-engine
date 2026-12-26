@@ -3465,8 +3465,6 @@ pub fn krishiv_session::Session::tags(&self) -> alloc::vec::Vec<(alloc::string::
 pub fn krishiv_session::Session::trace_id(&self) -> core::option::Option<alloc::string::String>
 impl krishiv_session::Session
 pub fn krishiv_session::Session::builder() -> krishiv_session::SessionBuilder
-pub fn krishiv_session::Session::cache_reserved(&self) -> usize
-pub fn krishiv_session::Session::clear_cache(&self)
 pub fn krishiv_session::Session::conf(&self) -> krishiv_session::RuntimeConf
 pub fn krishiv_session::Session::drop_temp_view(&self, &str) -> bool
 pub fn krishiv_session::Session::expr(&self, &str) -> core::result::Result<krishiv_session::Column, krishiv_common::error::KrishivError>
@@ -3475,13 +3473,16 @@ pub fn krishiv_session::Session::metrics(&self) -> krishiv_exec::metrics::regist
 pub fn krishiv_session::Session::new() -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::range(&self, i64, i64, i64, core::option::Option<u32>) -> krishiv_session::DataFrame
 pub fn krishiv_session::Session::read(&self) -> krishiv_session::DataFrameReader
-pub fn krishiv_session::Session::refresh_files(&self)
-pub fn krishiv_session::Session::refresh_table(&self, &str)
 pub fn krishiv_session::Session::register_udaf(&self, impl krishiv_udf_sdk::aggregate::AggregateUdf) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::register_udf(&self, impl krishiv_udf_sdk::udf::ScalarUdf) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub async fn krishiv_session::Session::sql(&self, &str) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::table(&self, &str) -> krishiv_session::DataFrame
 pub fn krishiv_session::Session::temp_table_names(&self) -> alloc::vec::Vec<alloc::string::String>
+impl krishiv_session::Session
+pub fn krishiv_session::Session::cache_reserved(&self) -> usize
+pub fn krishiv_session::Session::clear_cache(&self)
+pub fn krishiv_session::Session::refresh_files(&self)
+pub fn krishiv_session::Session::refresh_table(&self, &str)
 pub fn krishiv_session::Session::uncache_table(&self, &str)
 impl krishiv_session::Session
 pub fn krishiv_session::Session::cancel(&self, &krishiv_session::QueryId) -> bool
@@ -3494,6 +3495,7 @@ pub fn krishiv_session::Session::is_closed(&self) -> bool
 pub fn krishiv_session::Session::is_no_paths(&self) -> bool
 pub fn krishiv_session::Session::is_read_only(&self) -> bool
 pub fn krishiv_session::Session::is_restricted(&self) -> bool
+pub fn krishiv_session::Session::new_built_ins_only_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_no_paths_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_no_paths_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_read_only_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
@@ -3533,6 +3535,8 @@ impl krishiv_session::Session
 pub fn krishiv_session::Session::set_inbound_credential(&self, krishiv_session::auth::Method, core::option::Option<krishiv_session::auth::InboundCredential>)
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::statement_info(&self, &str) -> core::result::Result<krishiv_session::StatementInfo, krishiv_common::error::KrishivError>
+impl krishiv_session::Session
+pub fn krishiv_session::Session::substitutes_variables(&self) -> bool
 impl krishiv_session::Session
 pub fn krishiv_session::Session::with_connector(&self, impl krishiv_connector_sdk::connector::Connector) -> core::result::Result<(), krishiv_common::error::KrishivError>
 impl core::clone::Clone for krishiv_session::Session

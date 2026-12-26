@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Record and cut files: round trips, refusals, and S2 T18 against Spark 4.2.0's offset log.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use super::*;
+
+fn writer() -> WriterId {
+    WriterId([7; 16])
+}
+
+fn split(source: u32, name: &str) -> SourceSplit {
+    SourceSplit {
+        source: SourceId(source),
+        split: SplitId::new(name),
+    }
+}
+
+fn record(epoch: u64) -> EpochRecord {
+    EpochRecord {
+        context: EpochContext {
+            epoch: EpochId(epoch),
+            batch_timestamp_us: 1_700_000_000_000_000,
+            watermark: WatermarkView {
+                for_late_events_us: 40_000_000,
+                for_eviction_us: 60_000_000,
+            },
+        },
+        end_offsets: Some(BTreeMap::from([
+            (split(0, "t-0"), SourceOffset::new(1, b"\x00\x09")),
+            (split(1, "t-0"), SourceOffset::new(2, b"x")),
+        ])),
+        start_offsets: BTreeMap::from([(split(1, "t-0"), SourceOffset::new(2, b""))]),
+        static_versions: BTreeMap::from([
+            (SourceId(4), StaticVersion::TableVersion(12)),
+            (
+                SourceId(5),
+                StaticVersion::Files(DurableRef::new("statics/5/3.json")),
+            ),
+        ]),
+        checkpoint: true,
+        conf: pinned_conf("4.2", |_| None),
+    }
+}
+
+#[test]
+fn record_round_trips_in_both_profiles() {
+    let batched = record(3);
+    let file = decode_record(EpochId(3), &encode_record(&batched, writer()).unwrap()).unwrap();
+    assert_eq!(file.body, batched);
+    assert_eq!(file.format_version, RECORD_FORMAT_VERSION);
+
+    let continuous = EpochRecord {
+        end_offsets: None,
+        checkpoint: false,
+        ..record(4)
+    };
+    let back = decode_record(EpochId(4), &encode_record(&continuous, writer()).unwrap()).unwrap();
+    assert_eq!(back.body, continuous);
+    assert_eq!(record_path(EpochId(4)), "epochs/4.json");
+    assert_eq!(cut_path(EpochId(4)), "epochs/4.cut.json");
+}
+
+#[test]
+fn cut_round_trips_and_is_not_a_record() {
+    let cut = EpochCut {
+        epoch: EpochId(9),
+        positions: BTreeMap::from([(split(0, "p-1"), SourceOffset::new(1, b"\xff"))]),
+        ended: BTreeSet::from([split(0, "p-1")]),
+    };
+    let bytes = cut.encode(writer()).unwrap();
+    assert_eq!(EpochCut::decode(EpochId(9), &bytes).unwrap().body, cut);
+    // A repeated ended split is refused.
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    let (_, body) = text.split_once('\n').unwrap();
+    let mut json: Value = serde_json::from_str(body).unwrap();
+    let list = json["ended"].as_array_mut().unwrap();
+    let first = list[0].clone();
+    list.push(first);
+    let doubled =
+        checkpoint_file::encode("epoch_cut", CUT_FORMAT_VERSION, writer(), &json).unwrap();
+    assert!(matches!(
+        EpochCut::decode(EpochId(9), &doubled),
+        Err(CheckpointFileError::Body { .. })
+    ));
+    assert!(matches!(
+        decode_record(EpochId(9), &bytes),
+        Err(CheckpointFileError::Kind { .. })
+    ));
+}
+
+/// A body with a repeated key is refused, never read with one entry silently dropped.
+#[test]
+fn repeated_entries_are_refused() {
+    let bytes = encode_record(&record(1), writer()).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let (_, body) = text.split_once('\n').unwrap();
+    let mut json: Value = serde_json::from_str(body).unwrap();
+    for field in ["start_offsets", "static_versions", "conf"] {
+        let mut doubled = json.clone();
+        let list = doubled[field].as_array_mut().unwrap();
+        let first = list[0].clone();
+        list.push(first);
+        let bytes = checkpoint_file::encode(RECORD_KIND, RECORD_FORMAT_VERSION, writer(), &doubled)
+            .unwrap();
+        let err = decode_record(EpochId(1), &bytes).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{field}: {err}");
+    }
+    json["start_offsets"][0]["bytes"] = Value::from("0");
+    let bytes =
+        checkpoint_file::encode(RECORD_KIND, RECORD_FORMAT_VERSION, writer(), &json).unwrap();
+    assert!(
+        decode_record(EpochId(1), &bytes)
+            .unwrap_err()
+            .to_string()
+            .contains("hex")
+    );
+}
+
+/// A key a Spark line does not register stays out of the pinned map; a set value wins over the
+/// default; a key outside the pinned list is never pinned.
+#[test]
+fn pinned_conf_follows_the_spark_line() {
+    let new_in_42 = "spark.sql.streaming.stateStore.rowChecksum.enabled";
+    let old = pinned_conf("3.5", |_| None);
+    assert!(!old.contains_key(new_in_42));
+    assert!(old.contains_key("spark.sql.streaming.multipleWatermarkPolicy"));
+    let set = pinned_conf("4.2", |k| {
+        matches!(
+            k,
+            "spark.sql.streaming.multipleWatermarkPolicy" | "spark.sql.ansi.enabled"
+        )
+        .then(|| "max".to_owned())
+    });
+    assert_eq!(set.len(), PINNED_SPARK_CONFS.len());
+    assert_eq!(set["spark.sql.streaming.multipleWatermarkPolicy"], "max");
+    assert!(!set.contains_key("spark.sql.ansi.enabled"));
+}
+
+/// S2 T18: every offset log entry of the Spark 4.2.0 run (`gen_stream_offset_log.py` in
+/// krishiv-internal `research/p4/`) maps onto a record field: the metadata has exactly
+/// `batchWatermarkMs`, `batchTimestampMs` and `conf`, the 15 pinned confs equal ours for the run's
+/// session (`spark.sql.shuffle.partitions` = 2, the rest unset), one offset per source, batch ids
+/// count up from 0 (batchId = epoch, R1), and the record built from the entry survives its file.
+#[test]
+fn t18_records_match_spark_offset_log() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/spark-4.2.0/stream-offset-log.json"
+    );
+    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(fixture["spark"], "4.2.0");
+    let ours = pinned_conf("4.2", |k| {
+        (k == "spark.sql.shuffle.partitions").then(|| "2".to_owned())
+    });
+    let mut entries = 0;
+    for (case, run) in fixture["cases"].as_object().unwrap() {
+        let offsets = run["offsets"].as_object().unwrap();
+        let mut batches: Vec<u64> = offsets.keys().map(|b| b.parse().unwrap()).collect();
+        batches.sort_unstable();
+        assert_eq!(
+            batches,
+            (0..batches.len() as u64).collect::<Vec<_>>(),
+            "{case}"
+        );
+        let mut previous_eviction_us = 0;
+        for batch in batches {
+            let entry = offsets[&batch.to_string()].as_array().unwrap();
+            assert_eq!(entry[0], "v1", "{case} {batch}");
+            let meta: Value = serde_json::from_str(entry[1].as_str().unwrap()).unwrap();
+            let fields: BTreeSet<&str> = meta
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                fields,
+                BTreeSet::from(["batchTimestampMs", "batchWatermarkMs", "conf"]),
+                "{case} {batch}: a new offset log field needs a record field"
+            );
+            let conf: BTreeMap<String, String> =
+                serde_json::from_value(meta["conf"].clone()).unwrap();
+            assert_eq!(conf, ours, "{case} {batch}");
+
+            let ms = |f: &str| meta[f].as_i64().unwrap() * 1000;
+            let end_offsets: BTreeMap<_, _> = entry[2..]
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    let source = u32::try_from(i).unwrap();
+                    (
+                        split(source, "0"),
+                        SourceOffset::new(1, o.as_str().unwrap().as_bytes()),
+                    )
+                })
+                .collect();
+            let rec = EpochRecord {
+                context: EpochContext {
+                    epoch: EpochId(batch),
+                    batch_timestamp_us: ms("batchTimestampMs"),
+                    watermark: WatermarkView {
+                        for_late_events_us: previous_eviction_us,
+                        for_eviction_us: ms("batchWatermarkMs"),
+                    },
+                },
+                end_offsets: Some(end_offsets),
+                start_offsets: BTreeMap::new(),
+                static_versions: BTreeMap::new(),
+                checkpoint: true,
+                conf,
+            };
+            previous_eviction_us = rec.context.watermark.for_eviction_us;
+            let back = decode_record(rec.context.epoch, &encode_record(&rec, writer()).unwrap())
+                .unwrap()
+                .body;
+            assert_eq!(back, rec, "{case} {batch}");
+            assert_eq!(
+                back.context.watermark.for_eviction_us / 1000,
+                meta["batchWatermarkMs"]
+            );
+            assert_eq!(
+                back.end_offsets.map(|o| o.len()),
+                Some(entry.len() - 2),
+                "{case} {batch}"
+            );
+            entries += 1;
+        }
+    }
+    assert_eq!(entries, 13);
+}
+
+/// A record or cut read under another epoch's name is refused, never replayed as that epoch.
+#[test]
+fn a_file_naming_another_epoch_than_its_path_is_refused() {
+    let bytes = encode_record(&record(3), writer()).unwrap();
+    let err = decode_record(EpochId(4), &bytes).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("the record of epoch 4 names epoch 3"),
+        "{err}"
+    );
+    let cut = EpochCut {
+        epoch: EpochId(9),
+        positions: BTreeMap::new(),
+        ended: BTreeSet::new(),
+    };
+    let bytes = cut.encode(writer()).unwrap();
+    let err = EpochCut::decode(EpochId(8), &bytes).unwrap_err();
+    assert!(
+        err.to_string().contains("the cut of epoch 8 names epoch 9"),
+        "{err}"
+    );
+}
