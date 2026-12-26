@@ -244,6 +244,19 @@ fn a_bad_ttl_is_refused() {
     }
 }
 
+#[test]
+fn a_ttl_without_its_plan_feature_is_not_written() {
+    let mut m = sample_with_ttl();
+    m.plan_features.remove(STATE_TTL_FEATURE);
+    let error = m.encode(W).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("without the plan feature state-ttl"),
+        "{error}"
+    );
+}
+
 /// T4: this build reads a `state-ttl` checkpoint; a build that knows only the plan codec's
 /// features (every build before S14) names it as missing.
 #[test]
