@@ -77,7 +77,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         crate::text::java_charsets_spec(crate::text::JAVA_CHARSETS_CONF);
         crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
         conf(EXACT_STRINGS_CONF, OptionKind::Bool, OptionDefault::Bool(true), EXACT_STRINGS_CONF, "The session's `krishiv.io.json.exactStrings` (`spark.sql.json.enableExactStringParsing`, off under the 3.5 profile): without an `encoding`, a string column takes an object, array or number as written.");
-        conf(SORT_KEYS_CONF, OptionKind::Bool, OptionDefault::Bool(true), SORT_KEYS_CONF, "The session's `krishiv.io.json.sortKeys` (from its Spark profile): whether `sortKeys` takes effect (Spark 4.2 and later)."),
+        conf(SORT_KEYS_CONF, OptionKind::Bool, OptionDefault::Bool(true), SORT_KEYS_CONF, "The session's `krishiv.io.json.sortKeys` (from its Spark profile): whether `sortKeys` takes effect (Spark 4.2 and later).");
         conf(SURROGATES_CONF, OptionKind::Bool, OptionDefault::Bool(false), SURROGATES_CONF, "The session's `krishiv.io.json.surrogates` (from its Spark profile): without an `encoding` (or `charset`), UTF-8 bytes that encode a surrogate are read; so is a field name with a lone one (Spark before 4.2).");
         conf(crate::text::TIME_TYPE_CONF, OptionKind::Bool, OptionDefault::Bool(false), crate::text::TIME_TYPE_CONF, "The session's `spark.sql.timeType.enabled`: inference may give `TIME`.");
         string("timeFormat", "The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write).");
