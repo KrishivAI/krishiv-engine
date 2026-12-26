@@ -158,6 +158,8 @@ where
             }
         }
     })
+    // `unfold` panics when it is polled after its end, which callers may do.
+    .fuse()
     .boxed()
 }
 
@@ -268,6 +270,21 @@ mod tests {
             let (values, errors, ran) = read(vec![Err(gone("old"))], vec![rerun]);
             assert_eq!((values, ran), (vec![], 1));
             assert!(errors.len() == 1 && errors[0].contains("old"), "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn a_stream_that_ended_can_be_polled_again() {
+        for first in [vec![], vec![rows(&[1])], vec![Err(gone("old"))]] {
+            let items = first.len();
+            let mut out = relisting(stream::iter(first).boxed(), RERUNS, || {
+                Box::pin(async { Ok(None) })
+            });
+            for _ in 0..items {
+                assert!(block_on(out.next()).is_some());
+            }
+            assert!(block_on(out.next()).is_none());
+            assert!(block_on(out.next()).is_none());
         }
     }
 
