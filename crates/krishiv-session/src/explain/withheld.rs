@@ -24,14 +24,19 @@ impl TableProviderResolver for Withheld {
     }
 }
 
-/// A provider that delegates only [`TableProvider::scan`]: every other method answers the
-/// trait's default (`None`, no write modes), so nothing but the scan reaches the planner.
+/// A provider that delegates only [`TableProvider::scan`] and [`TableProvider::identity`], which
+/// names the table and says nothing of its rows: every other method answers the trait's default
+/// (`None`, no write modes), so nothing but the scan reaches the planner.
 #[derive(Debug)]
 struct ScanOnly(Arc<dyn TableProvider>);
 
 impl TableProvider for ScanOnly {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.0.scan()
+    }
+
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.0.identity()
     }
 }
 

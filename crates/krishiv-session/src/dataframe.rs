@@ -187,7 +187,7 @@ pub(crate) struct Analysis {
     pub(crate) unrun: AtomicBool,
     /// The warnings of the physical plan a run of this analysis was planned into, for
     /// [`DataFrame::warnings`]: unset until a run was planned.
-    ran: OnceLock<Vec<String>>,
+    ran: Arc<OnceLock<Vec<String>>>,
 }
 
 impl Analysis {
@@ -264,6 +264,8 @@ pub struct DataFrame {
     /// row-level command's find query, a script's intermediate result): its rows never reach a
     /// caller, so a resource group's result caps do not apply ([`Self::internal`]).
     internal: bool,
+    /// Where the runs of a table write's frame leave their `system.queries` row id ([`count::WriteRow`]).
+    write_row: Option<count::RowSlot>,
 }
 
 impl fmt::Debug for DataFrame {
@@ -295,6 +297,7 @@ impl DataFrame {
             statement_spans: false,
             keep: Vec::new(),
             internal: false,
+            write_row: None,
         }
     }
 
@@ -353,6 +356,7 @@ impl DataFrame {
             statement_spans: false,
             keep: self.keep.clone(),
             internal: self.internal,
+            write_row: None,
         }
     }
 
@@ -940,7 +944,12 @@ impl DataFrame {
             env.copy_text_from(statement);
             env.statement_class = statement.statement_class;
             env.row = Arc::clone(&statement.row);
+            // Its reads are this analysis' own (SN3 review finding 1); the write targets stay.
+            env.used = Arc::new(statement.used.carrying_writes());
             env.sample_salt = statement.sample_salt;
+        }
+        if let Some(row) = &self.write_row {
+            env.row = Arc::clone(row);
         }
         // A first analysis as another frame's statement: its errors carry
         // that statement's SQL span.
@@ -1042,6 +1051,7 @@ impl DataFrame {
         let began = std::time::Instant::now();
         let (analyzed, through_views, policy_version) =
             self.session.analyze_in_keyed(&plan, &env, text).await?;
+        env.used.note_reads(&analyzed.securables);
         // Analysis-only paths (DESCRIBE QUERY, `schema`) never reach `open_files`: refuse a
         // time-travel clause they would otherwise describe as the current table.
         env.catalog.check_reference_options(analyzed.plan.root())?;
@@ -1060,7 +1070,7 @@ impl DataFrame {
             analyzed: Arc::new(analyzed),
             policy_version,
             unrun: AtomicBool::new(!run),
-            ran: OnceLock::new(),
+            ran: Arc::default(),
         });
         *self.analysis.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&analysis));
         Ok(analysis)
@@ -1100,7 +1110,7 @@ impl DataFrame {
                 analyzed: Arc::clone(&a.analyzed),
                 policy_version: a.policy_version,
                 unrun: AtomicBool::new(a.unrun.load(Ordering::Acquire)),
-                ran: a.ran.clone(),
+                ran: Arc::clone(&a.ran),
             }));
         }
     }
@@ -1344,6 +1354,8 @@ impl DataFrame {
                     generation: a.env.cache_generation,
                     cap: a.env.cache_cap,
                     claim,
+                    // Planned above: what its scans read.
+                    reads: a.env.used.identities().into(),
                     tables: {
                         let cased = a.env.analysis.conf.case_sensitive;
                         let mut tables = crate::cache::read_tables(a.analyzed.plan.root(), cased);
@@ -1666,6 +1678,7 @@ impl DataFrame {
             format_set: false,
             replace_under: None,
             overwrite_dynamic: None,
+            table: None,
         }
     }
 

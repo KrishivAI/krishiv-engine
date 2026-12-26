@@ -48,6 +48,7 @@ pub(crate) mod types;
 pub(crate) mod validate;
 pub(crate) mod write;
 pub(crate) mod write_metrics;
+pub(crate) mod write_outcome;
 
 #[cfg(test)]
 mod append_tests;

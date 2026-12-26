@@ -459,12 +459,12 @@ fn walk(
 /// (the bare one resolves in the current namespace), so such a pair is refused when a feed is
 /// involved.
 fn feed_name(parts: &[String]) -> Option<(String, bool, String)> {
-    let last = parts.last()?.to_lowercase();
+    let last = krishiv_types::fold_name(parts.last()?);
     match parts.len() {
         0 => None,
         1 => Some((last.clone(), true, last)),
         n => Some((
-            format!("{}.{last}", parts[n - 2].to_lowercase()),
+            format!("{}.{last}", krishiv_types::fold_name(&parts[n - 2])),
             false,
             last,
         )),
@@ -555,9 +555,9 @@ impl FeedReads {
         name: &str,
     ) -> Option<BTreeMap<String, OptionValue>> {
         let feeds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let name = name.to_lowercase();
+        let name = krishiv_types::fold_name(name);
         namespace
-            .and_then(|ns| feeds.get(&format!("{}.{name}", ns.to_lowercase())))
+            .and_then(|ns| feeds.get(&format!("{}.{name}", krishiv_types::fold_name(ns))))
             .or_else(|| feeds.get(&name))
             .cloned()
     }

@@ -38,7 +38,9 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.egress.proxy", &IO_EGRESS_PROXY),
     ("krishiv.metrics.enabled", &METRICS_ENABLED),
     ("krishiv.network.timeout", &NETWORK_TIMEOUT),
+    ("krishiv.openlineage.url", &OPENLINEAGE_URL),
     ("krishiv.resultCache.ttl", &RESULT_CACHE_TTL),
+    ("krishiv.server.memberId", &SERVER_MEMBER_ID),
     ("krishiv.sql.defaultPath", &SQL_DEFAULT_PATH),
     ("krishiv.ui.allowedHosts", &UI_ALLOWED_HOSTS),
     ("spark.sql.timestampType", &SQL_TIMESTAMP_TYPE),
@@ -145,6 +147,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.multipartPartBytes", &IO_MULTIPART_PART_BYTES),
     ("krishiv.io.text.secondOffsets", &IO_TEXT_SECOND_OFFSETS),
     ("krishiv.mcp.limits.concurrent", &MCP_LIMITS_CONCURRENT),
+    ("krishiv.openlineage.file.path", &OPENLINEAGE_FILE_PATH),
+    ("krishiv.openlineage.namespace", &OPENLINEAGE_NAMESPACE),
     ("krishiv.optimizer.joinDpLimit", &JOIN_DP_LIMIT),
     ("krishiv.runtimeFilter.enabled", &RUNTIME_FILTER_ENABLED),
     ("krishiv.server.allowCoreDumps", &SERVER_ALLOW_CORE_DUMPS),
@@ -179,6 +183,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.io.coalesceWasteDivisor",
         &IO_COALESCE_WASTE_DIVISOR,
     ),
+    ("krishiv.lineage.columns.enabled", &LINEAGE_COLUMNS_ENABLED),
     (
         "krishiv.memory.spillWaitTimeout",
         &MEMORY_SPILL_WAIT_TIMEOUT,
@@ -442,6 +447,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.memory.spillScratchReserve",
         &MEMORY_SPILL_SCRATCH_RESERVE,
+    ),
+    (
+        "krishiv.openlineage.authHeaderFile",
+        &OPENLINEAGE_AUTH_HEADER_FILE,
     ),
     ("krishiv.optimizer.derivedKeysAbove", &DERIVED_KEYS_ABOVE),
     ("krishiv.optimizer.eagerAggregation", &EAGER_AGGREGATION),

@@ -305,6 +305,13 @@ impl EngineRuntime {
         self.history.events().compute_id()
     }
 
+    /// The runtime's event bus: a server emits its audit events here ([`crate::events::EventBus::audit`]),
+    /// beside the query events the runtime emits itself.
+    #[must_use]
+    pub fn events(&self) -> &Arc<crate::events::EventBus> {
+        self.history.events()
+    }
+
     /// Query events waiting for their sinks (`krishiv_events_queue_depth`).
     #[must_use]
     pub fn event_queue_depth(&self) -> usize {
@@ -451,7 +458,7 @@ impl EngineRuntime {
             }
             None => None,
         };
-        let events = Arc::new(Self::event_bus(&config, sinks));
+        let events = Arc::new(Self::event_bus(&config, sinks, &catalogs)?);
         let results = if private {
             Arc::clone(crate::result_cache::global())
         } else {
@@ -990,12 +997,13 @@ impl EngineRuntime {
             .remove(&session);
     }
 
-    /// The query event bus of a runtime: the sinks the host linked, and the JSON-lines file
-    /// `krishiv.events.file.path` names.
+    /// The query event bus of a runtime: the sinks the host linked, the JSON-lines file
+    /// `krishiv.events.file.path` names, and the OpenLineage ones.
     fn event_bus(
         config: &Config,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
-    ) -> crate::events::EventBus {
+        catalogs: &crate::catalog_registry::CatalogRegistry,
+    ) -> Result<crate::events::EventBus, KrishivError> {
         use krishiv_common::config as c;
         let bus = crate::events::EventBus::new(
             config
@@ -1032,10 +1040,13 @@ impl EngineRuntime {
                     .unwrap_or(8),
             )));
         }
-        for sink in sinks {
+        for sink in crate::events::openlineage::sinks(config, catalogs)?
+            .into_iter()
+            .chain(sinks)
+        {
             bus.register(sink);
         }
-        bus
+        Ok(bus)
     }
 
     /// Registers the engine gauges on the runtime's registry: closures over

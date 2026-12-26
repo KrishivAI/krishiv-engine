@@ -22,12 +22,12 @@ use krishiv_connect_server::{
     ConnectAuth, ConnectServer, ConnectServerConfig, SessionLimits, SessionManager, role_sessions,
 };
 use krishiv_session::BoxFuture;
-use krishiv_session::Privilege;
 use krishiv_session::Session;
 use krishiv_session::auth::{
     AuthConfig, AuthFailure, Authenticated, Authenticator, Credentials, Method, Role, ServerAuth,
     Surface,
 };
+use krishiv_session::{Privilege, Securable};
 use prost::Message;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -443,9 +443,41 @@ impl Authenticator for NoRole {
     }
 }
 
+/// Collects the audit events of a bus (review finding 3: the guards' refusals are events too).
+#[derive(Default)]
+struct AuditCollect(std::sync::Mutex<Vec<krishiv_session::events::AuditEventKind>>);
+
+impl krishiv_session::events::EventSink for AuditCollect {
+    fn name(&self) -> &str {
+        "audit"
+    }
+
+    fn deliver(&self, batch: &[Arc<krishiv_session::events::EngineEvent>]) {
+        let mut all = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for e in batch {
+            if let krishiv_session::events::EngineEvent::Audit(a) = &**e {
+                all.push(a.kind.clone());
+            }
+        }
+    }
+}
+
+/// A bus with an [`AuditCollect`] sink.
+fn audit_bus() -> (Arc<krishiv_session::events::EventBus>, Arc<AuditCollect>) {
+    let bus = Arc::new(krishiv_session::events::EventBus::new("c".into(), 100, 100));
+    let sink = Arc::new(AuditCollect::default());
+    bus.register(Arc::clone(&sink) as Arc<dyn krishiv_session::events::EventSink>);
+    (bus, sink)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_caller_with_no_role_gets_no_session() {
     let run = start_with(Arc::new(NoRole), tempfile::tempdir().expect("tempdir")).await;
+    let (bus, audit) = audit_bus();
+    assert!(run.denials.send_events_to(Arc::clone(&bus)));
     // ADR 0046 §2: refused when the session would be created, before anything is built.
     let s = execute(&run.channel, range(3), Some("any"))
         .await
@@ -464,6 +496,39 @@ async fn a_caller_with_no_role_gets_no_session() {
     assert_eq!(run.manager.counts().live, 0);
     // Each refusal is one denial of `BROWSE` on `connect`.
     assert_eq!(denied(&run), [(Surface::Connect, Privilege::Browse, 2)]);
+    // ... and one `access_denied` audit event, with no session.
+    bus.shutdown(std::time::Duration::from_secs(5));
+    let events: Vec<_> = audit
+        .0
+        .lock()
+        .expect("events")
+        .iter()
+        .filter_map(|k| match k {
+            krishiv_session::events::AuditEventKind::AccessDenied {
+                principal,
+                securable,
+                privilege,
+                provider,
+                session_id,
+                ..
+            } => Some((
+                principal.clone(),
+                securable.clone(),
+                privilege.clone(),
+                provider.clone(),
+                session_id.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let one = (
+        "nobody".to_owned(),
+        Securable::System("cluster".to_owned()).to_string(),
+        Privilege::Browse.to_string(),
+        "roles".to_owned(),
+        None,
+    );
+    assert_eq!(events, [one.clone(), one]);
 }
 
 /// The non-zero denial counters.

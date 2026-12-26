@@ -225,7 +225,7 @@ impl IcebergMvTable {
         let validation = data_changed_since(commit, head);
         match write.commit(vec![output], None).boxed().await {
             Ok(m) => Ok(DeltaAttempt::Done(self.made(
-                &m,
+                &m.table,
                 write.write_id(),
                 &validation,
             )?)),

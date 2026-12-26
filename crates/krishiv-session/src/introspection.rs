@@ -1083,7 +1083,7 @@ impl Session {
             if env.analysis.conf.case_sensitive {
                 first == database
             } else {
-                first.to_lowercase() == database.to_lowercase()
+                krishiv_types::fold_name(first) == krishiv_types::fold_name(database)
             }
         };
         if from.first().is_some_and(same) {

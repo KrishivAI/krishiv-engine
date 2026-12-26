@@ -186,7 +186,7 @@ impl TableName {
             if env.analysis.conf.case_sensitive {
                 s.to_owned()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let (namespace, name, bare) = match parts {
@@ -1946,6 +1946,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+pub(crate) mod column_mapping;
 mod connector_writes;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;

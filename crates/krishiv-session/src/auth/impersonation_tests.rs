@@ -622,3 +622,93 @@ async fn signed_assertion_from_a_delegated_principal_is_refused() {
         }
     );
 }
+
+#[test]
+fn impersonation_decisions_are_audit_events() {
+    use crate::events::{AuditEventKind, EngineEvent, EventBus, EventSink};
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<AuditEventKind>>);
+    impl EventSink for Sink {
+        fn name(&self) -> &str {
+            "s"
+        }
+        fn deliver(&self, batch: &[Arc<EngineEvent>]) {
+            let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            for e in batch {
+                if let EngineEvent::Audit(a) = &**e {
+                    all.push(a.kind.clone());
+                }
+            }
+        }
+    }
+    let auth = server(&[]);
+    let bus = Arc::new(EventBus::new("c".into(), 100, 100));
+    let sink = Arc::new(Sink::default());
+    bus.register(Arc::clone(&sink) as Arc<dyn EventSink>);
+    auth.send_events_to(Arc::clone(&bus));
+    let at =
+        |user: &str| auth.impersonate(&portal(), Surface::Connect, loopback(), &ActAs::new(user));
+    assert!(at("alice").is_ok());
+    assert!(denied(at("mallory")));
+    // Acting as itself is no impersonation: no event.
+    assert!(at("portal").is_ok());
+    // A gateway acts for its user on every request: an allowed decision is one event a minute per
+    // surface, service and end user (review finding 2); every denied one is an event.
+    assert!(at("alice").is_ok());
+    assert!(denied(at("mallory")));
+    assert!(at("team-a").is_ok());
+    assert!(
+        auth.impersonate(
+            &portal(),
+            Surface::FlightSql,
+            loopback(),
+            &ActAs::new("alice")
+        )
+        .is_ok()
+    );
+    bus.shutdown(std::time::Duration::from_secs(5));
+    let seen = sink
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let decisions: Vec<_> = seen
+        .iter()
+        .filter_map(|k| match k {
+            AuditEventKind::Impersonation {
+                service,
+                principal,
+                decision,
+            } => Some((service.as_str(), principal.as_str(), decision.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            ("portal", "alice", "allowed"),
+            ("portal", "mallory", "denied"),
+            ("portal", "mallory", "denied"),
+            ("portal", "team-a", "allowed"),
+            ("portal", "alice", "allowed"),
+        ]
+    );
+    // Every decision is still counted.
+    assert_eq!(auth.impersonation_counts().allowed, 4);
+}
+
+#[test]
+fn repeated_audit_events_go_out_once_a_minute_per_key() {
+    use super::server::{RecentEvents, RepeatKey};
+    let mut recent = RecentEvents::default();
+    let now = std::time::Instant::now();
+    let key = || RepeatKey::ActAs(Surface::Connect, "portal".into(), "alice".into());
+    assert!(recent.due(key(), now));
+    assert!(!recent.due(key(), now + std::time::Duration::from_secs(59)));
+    assert!(recent.due(key(), now + std::time::Duration::from_secs(60)));
+    // A sign-in of the same names is another key.
+    assert!(recent.due(
+        RepeatKey::SignIn(Surface::Connect, Method::Token, "portal".into()),
+        now
+    ));
+}

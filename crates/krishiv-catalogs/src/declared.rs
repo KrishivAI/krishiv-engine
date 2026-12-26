@@ -376,6 +376,8 @@ pub use unity::UnityFactory;
 mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(test)]
+mod commit_events_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]

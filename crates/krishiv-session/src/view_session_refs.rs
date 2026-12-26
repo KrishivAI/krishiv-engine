@@ -126,7 +126,7 @@ impl Session {
         match qualifier {
             [] => Ok(()),
             [database] => {
-                let namespace = database.to_lowercase();
+                let namespace = krishiv_types::fold_name(database);
                 let store = &self.state.catalog.store;
                 if !store.has_namespace(&namespace) {
                     return Err(crate::catalog::schema_not_found(&namespace));

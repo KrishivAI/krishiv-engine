@@ -759,3 +759,58 @@ fn a_delta_dml_by_path_needs_modify_on_the_path() {
     // Reads by path are still allowed.
     sql(&session, &format!("SELECT * FROM {t}")).unwrap();
 }
+
+/// An alias hides the table's name in a `SET` target, as in any reference (Spark 4.2.0 and 4.3.0
+/// give `UNRESOLVED_COLUMN.WITH_SUGGESTION` for `UPDATE t AS x SET t.a = ..`).
+#[test]
+fn an_update_target_is_qualified_by_the_alias_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let table = |name: &str, columns: &str| {
+        let t = format!("delta.`{}`", tmp.path().join(name).display());
+        sql(&s, &format!("CREATE TABLE {t} ({columns}) USING delta")).unwrap();
+        t
+    };
+    let t = table("t", "a INT, d INT");
+    sql(&s, &format!("INSERT INTO {t} VALUES (1, 2)")).unwrap();
+    sql(
+        &s,
+        &format!("UPDATE {t} AS x SET x.a = x.d + 5 WHERE x.a = 1"),
+    )
+    .unwrap();
+    sql(&s, &format!("UPDATE {t} x SET X.d = 9")).unwrap();
+    let rows = |t: &str| sql(&s, &format!("SELECT * FROM {t}")).unwrap().1;
+    assert_eq!(rows(&t), serde_json::json!([[7, 9]]));
+    let e = sql(&s, &format!("UPDATE {t} AS x SET y.a = 0")).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    assert_eq!(rows(&t), serde_json::json!([[7, 9]]));
+
+    // By name: the table's own name is no qualifier under an alias.
+    for text in [
+        "CREATE TABLE alias_t (a INT, d INT) USING delta",
+        "INSERT INTO alias_t VALUES (1, 2)",
+        "UPDATE alias_t SET alias_t.a = 3",
+    ] {
+        sql(&s, text).unwrap();
+    }
+    let e = sql(&s, "UPDATE alias_t AS x SET alias_t.a = 0").unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    assert_eq!(rows("alias_t"), serde_json::json!([[3, 2]]));
+
+    // A struct column with the table's name: `alias_s.a` is its field, not the column `a`.
+    for text in [
+        "CREATE TABLE alias_s (a INT, alias_s STRUCT<a: INT>) USING delta",
+        "INSERT INTO alias_s SELECT 1, named_struct('a', 2)",
+    ] {
+        sql(&s, text).unwrap();
+    }
+    let e = sql(&s, "UPDATE alias_s AS x SET alias_s.a = 0").unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    let a = sql(&s, "SELECT a, x.alias_s.a FROM alias_s AS x")
+        .unwrap()
+        .1;
+    assert_eq!(a, serde_json::json!([[1, 2]]));
+}

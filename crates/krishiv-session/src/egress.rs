@@ -26,7 +26,7 @@ const STORE_ENDPOINT_KEYS: [&str; 5] = [
     "fs.hf.endpoint",
 ];
 
-fn invalid(key: &str, value: &str, reason: &str) -> KrishivError {
+pub(crate) fn invalid(key: &str, value: &str, reason: &str) -> KrishivError {
     KrishivInvalidConfigValue {
         value: format!("'{value}'"),
         key: format!("\"{key}\""),

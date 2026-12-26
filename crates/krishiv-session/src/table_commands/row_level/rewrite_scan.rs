@@ -65,6 +65,10 @@ impl TableProvider for GroupTarget {
         })
     }
 
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.table.identity()
+    }
+
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
         (op == RowLevelOperation::Delete).then(|| Arc::clone(&self.table))
     }

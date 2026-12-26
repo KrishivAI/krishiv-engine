@@ -45,7 +45,7 @@ several lines here (the file has one line per event), shows the masked text:
 
 ```json
 {
-  "schema": "krishiv.event.v1", "minor": 2, "seq": 0, "kind": "submitted",
+  "schema": "krishiv.event.v1", "minor": 6, "seq": 0, "kind": "submitted",
   "emitted_at_ms": 1795384799099,
   "query": {"query_id": "01a20545-ef7b-7001-95bd-056f047eeaf5", "session_id": "01a20545-ef26-7000-aa66-d5ab0940f24d",
             "principal": "krishiv", "compute_id": "krishiv2", "tags": {}, "delegated_by": null, "actor": null, "trace_id": null,
@@ -58,8 +58,11 @@ several lines here (the file has one line per event), shows the masked text:
 The `finished` event carries `state`, `error_class` and the `usage` record (here `rows_read` 0, as no table is scanned, `cpu_ns` 923988,
 `wall_ns` 2941877, `peak_memory_bytes` 0).
 
-Events of one query share `query.query_id`; order them by `seq`. A consumer ignores members and kinds it does not
+Events of one query share `query.query_id`; order them by `seq`. A write of files ends twice, first with the `outcome`
+`pending` in `writes`, then `committed` or the state `failed`: use the event with the highest `seq`. A consumer ignores members and kinds it does not
 know: later versions only add.
+
+To send which tables a query read and wrote to a lineage tool, see [OpenLineage events](openlineage.md).
 
 ## What is never recorded
 

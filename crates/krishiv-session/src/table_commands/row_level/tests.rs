@@ -393,6 +393,7 @@ fn try_run(
 fn set(column: &str, value: &str) -> Assignment {
     Assignment {
         nested: false,
+        declared_default: false,
         column: column.to_owned(),
         value: Some(value.to_owned()),
     }
@@ -471,6 +472,7 @@ fn row_level_update_case_per_row() {
         Some("CASE WHEN id = 9 THEN NULL ELSE id > 7 END"),
         vec![Assignment {
             nested: false,
+            declared_default: false,
             column: "id".to_owned(),
             value: Some("id * 100".to_owned()),
         }],
@@ -1769,6 +1771,7 @@ mod merge {
         // A nested field, `= DEFAULT`, and a column the table does not have.
         let nested = Assignment {
             nested: true,
+            declared_default: false,
             column: "s.x".to_owned(),
             value: Some("'x'".to_owned()),
         };
@@ -1778,6 +1781,7 @@ mod merge {
         );
         let default = Assignment {
             nested: false,
+            declared_default: false,
             column: "s".to_owned(),
             value: None,
         };

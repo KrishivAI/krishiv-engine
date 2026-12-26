@@ -165,7 +165,7 @@ fn lineage_of_an_aggregate_over_a_metric_view() {
     assert_eq!(
         columns(&l),
         [
-            "a: [base.a] -> expression",
+            "a: [base.a] -> identity",
             "measure(total): [base.b] -> aggregate"
         ]
     );

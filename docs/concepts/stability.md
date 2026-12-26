@@ -34,6 +34,7 @@ Interfaces that programs and tools read, other than the Rust and Python APIs abo
 |---|---|---|
 | [Admin API](../reference/admin-api.md) (`krishiv.admin.v1`) | stable since 0.3 | additive changes only; a break is `admin.v2`; 0.3.0 and earlier builds still report `preview` |
 | [Query events and the usage record](../guides/query-events.md) (`krishiv.event.v1`) | experimental since 0.3 | the event names and the `v1` envelope stay; fields may be added |
+| [OpenLineage events](../guides/openlineage.md) (`krishiv.openlineage.*`) | experimental since 0.4 | names of jobs and datasets may change in a minor release |
 | [`system.*` tables](../reference/system-tables.md) | experimental since 0.3 | columns may be added or renamed in a minor release |
 | [`system.capabilities`](../reference/system-tables.md#systemcapabilities) | stable since 0.3 | the row shape and the `surface` rows; the `feature` row names are experimental |
 | [Connector SDK](../connectors/sdk.md) (`krishiv-connector-sdk`) | experimental since 0.4 | behind `krishiv.experimental.connectorSdk`; the traits may change in any release, with a `0.0.x` bump |

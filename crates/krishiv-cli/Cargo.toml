@@ -98,6 +98,8 @@ server = [
     "krishiv-session/tls",
     # OIDC access tokens and signed act-as assertions (`krishiv.auth.oidc.*`, `krishiv.auth.impersonation.assertion.*`).
     "krishiv-session/oidc",
+    # OpenLineage events over HTTP (`krishiv.openlineage.url`).
+    "krishiv-session/openlineage",
     "dep:krishiv-connect-server",
     # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline.
     "dep:krishiv-udf-pool",

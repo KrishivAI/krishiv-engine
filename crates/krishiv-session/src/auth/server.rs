@@ -77,6 +77,65 @@ pub struct ServerAuth {
     assertions: Option<Oidc>,
     /// `krishiv_auth_impersonation_total{decision}`: allowed, denied.
     impersonations: [AtomicU64; 2],
+    /// The runtime's event bus, once the server hands it over: sign-ins and impersonation decisions
+    /// as audit events (SN3).
+    events: std::sync::OnceLock<std::sync::Arc<crate::events::EventBus>>,
+    /// When each repeated audit event (a sign-in, an allowed impersonation) was last sent.
+    pub(super) recent: std::sync::Mutex<RecentEvents>,
+}
+
+/// One `auth_succeeded` event per surface, method and principal, and one allowed `impersonation`
+/// event per surface, service and end user, per this long: a client authenticates, and a gateway
+/// acts for its user, on every request.
+const SUCCESS_EVENT_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The most keys remembered for [`SUCCESS_EVENT_EVERY`].
+const SUCCESS_KEYS: usize = 65_536;
+
+/// A full key map is swept of expired keys at most this often, so a flood of new keys does not
+/// walk the whole map under the lock on every request.
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a repeated audit event is limited by.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum RepeatKey {
+    /// `auth_succeeded`: surface, method, principal.
+    SignIn(Surface, Method, String),
+    /// An allowed `impersonation`: surface, service, end user. A denied one is always sent.
+    ActAs(Surface, String, String),
+}
+
+/// The repeated audit events sent within the last [`SUCCESS_EVENT_EVERY`].
+#[derive(Debug, Default)]
+pub(super) struct RecentEvents {
+    pub(super) seen: std::collections::HashMap<RepeatKey, Instant>,
+    swept: Option<Instant>,
+}
+
+impl RecentEvents {
+    /// Whether the event of `key` is due at `now`, remembering it when it is.
+    pub(super) fn due(&mut self, key: RepeatKey, now: Instant) -> bool {
+        let due = self
+            .seen
+            .get(&key)
+            .is_none_or(|at| now.saturating_duration_since(*at) >= SUCCESS_EVENT_EVERY);
+        if due {
+            if self.seen.len() >= SUCCESS_KEYS
+                && self
+                    .swept
+                    .is_none_or(|at| now.saturating_duration_since(at) >= SWEEP_EVERY)
+            {
+                self.seen
+                    .retain(|_, at| now.saturating_duration_since(*at) < SUCCESS_EVENT_EVERY);
+                self.swept = Some(now);
+            }
+            // Still full of recent keys: send, remember nothing (bounded memory over dedup).
+            if self.seen.len() < SUCCESS_KEYS {
+                self.seen.insert(key, now);
+            }
+        }
+        due
+    }
 }
 
 /// The impersonation counters (`krishiv_auth_impersonation_total{decision}`, design P3-T061
@@ -218,7 +277,66 @@ impl ServerAuth {
             #[cfg(feature = "oidc")]
             assertions,
             impersonations: [AtomicU64::new(0), AtomicU64::new(0)],
+            events: std::sync::OnceLock::new(),
+            recent: std::sync::Mutex::new(RecentEvents::default()),
         })
+    }
+
+    /// Sends this server's sign-in and impersonation audit events to `bus` (the runtime's,
+    /// [`crate::EngineRuntime::events`]) from now on. Set once; a second call changes nothing and
+    /// returns `false`.
+    pub fn send_events_to(&self, bus: std::sync::Arc<crate::events::EventBus>) -> bool {
+        // The guards' refusals counted into this server's denials go out on the same bus.
+        self.denied.send_events_to(std::sync::Arc::clone(&bus));
+        self.events.set(bus).is_ok()
+    }
+
+    /// Emits the audit event `kind` when a bus with a sink is set.
+    fn audit_event(&self, kind: impl FnOnce() -> crate::events::AuditEventKind) {
+        if let Some(bus) = self.events.get().filter(|b| b.is_active()) {
+            bus.audit(kind());
+        }
+    }
+
+    /// The `auth_succeeded` event of `verdict`, at most one per [`SUCCESS_EVENT_EVERY`] for a
+    /// surface, method and principal; returns `verdict`.
+    fn succeeded(
+        &self,
+        credentials: &Credentials<'_>,
+        verdict: Result<Authenticated, AuthFailure>,
+        now: Instant,
+    ) -> Result<Authenticated, AuthFailure> {
+        let Ok(caller) = &verdict else {
+            return verdict;
+        };
+        if !self.events.get().is_some_and(|b| b.is_active()) {
+            return verdict;
+        }
+        let key = RepeatKey::SignIn(
+            credentials.surface,
+            caller.method,
+            caller.principal.name.clone(),
+        );
+        if self.repeat_due(key, now) {
+            self.audit_event(|| crate::events::AuditEventKind::AuthSucceeded {
+                surface: credentials.surface.as_str().to_owned(),
+                method: caller.method.as_str().to_owned(),
+                principal: caller.principal.name.clone(),
+            });
+        }
+        verdict
+    }
+
+    /// Whether the repeated audit event of `key` goes out at `now` (a bus with a sink is set, and none
+    /// went out for `key` within [`SUCCESS_EVENT_EVERY`]). With no sink nothing is remembered, so the first
+    /// event after one arrives is not held back.
+    fn repeat_due(&self, key: RepeatKey, now: Instant) -> bool {
+        self.events.get().is_some_and(|b| b.is_active())
+            && self
+                .recent
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .due(key, now)
     }
 
     /// Whether any method is configured. A server with none runs with authentication off
@@ -245,7 +363,8 @@ impl ServerAuth {
             return Err(refused);
         }
         let verdict = self.authenticate_credential(credentials, now);
-        self.basic_user_agrees(credentials, verdict, now)
+        let verdict = self.basic_user_agrees(credentials, verdict, now);
+        self.succeeded(credentials, verdict, now)
     }
 
     /// [`Self::authenticate_at`] before the `Basic` user name check.
@@ -714,6 +833,30 @@ impl ServerAuth {
             remote_addr = %peer,
             "impersonation"
         );
+        // An allowed decision repeats on every request of a gateway acting for its user: one event a
+        // minute per surface, service and end user, as `auth_succeeded`. Every denied one is sent.
+        let send = match &decision {
+            Decision::Allowed(end_user) => self.repeat_due(
+                RepeatKey::ActAs(
+                    surface,
+                    caller.principal.name.clone(),
+                    end_user.principal.name.clone(),
+                ),
+                Instant::now(),
+            ),
+            _ => true,
+        };
+        // A malformed name is never carried (as the record above).
+        if send {
+            self.audit_event(|| crate::events::AuditEventKind::Impersonation {
+                service: caller.principal.name.clone(),
+                principal: act_as
+                    .filter(|a| a.is_well_formed())
+                    .map(|a| a.user.clone())
+                    .unwrap_or_default(),
+                decision: outcome.to_owned(),
+            });
+        }
         match decision {
             Decision::Allowed(end_user) => Ok(end_user),
             Decision::Denied(d) => Err(d.error()),
@@ -747,6 +890,11 @@ impl ServerAuth {
             failure = failure.as_str(),
             "authentication failed"
         );
+        self.audit_event(|| crate::events::AuditEventKind::AuthFailed {
+            surface: c.surface.as_str().to_owned(),
+            method: method.as_str().to_owned(),
+            reason: failure.as_str().to_owned(),
+        });
         failure
     }
 }
@@ -779,7 +927,8 @@ impl Authenticator for ServerAuth {
                 };
                 let now = Instant::now();
                 let verdict = self.finish_oidc(credentials, token, verdict, now);
-                return self.basic_user_agrees(credentials, verdict, now);
+                let verdict = self.basic_user_agrees(credentials, verdict, now);
+                return self.succeeded(credentials, verdict, now);
             }
             self.authenticate_at(credentials, Instant::now())
         })

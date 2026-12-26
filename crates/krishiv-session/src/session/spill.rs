@@ -166,6 +166,8 @@ pub(crate) struct WriteTarget {
     /// already decided it (`INSERT OVERWRITE` of a catalog table): the write then never decides it again from
     /// another configuration snapshot or from options it was not given. `None`: decided from `options`.
     pub(crate) overwrite_dynamic: Option<bool>,
+    /// The quoted name of the catalog table whose files these are; `None` for a write by path.
+    pub(crate) table: Option<String>,
 }
 
 /// A fresh job id naming a write's files (`part-00000-<id>-c000...`), in

@@ -4,15 +4,81 @@
 //! it reads the frame's private fields and keeps `dataframe.rs` from growing
 //! (`cargo xtask file-size`).
 
-use std::sync::{Arc, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::StreamExt;
 use krishiv_common::error::KrishivError;
 
-use super::DataFrame;
+use super::{Analysis, DataFrame};
 use crate::session::QueryEnv;
 
+/// Holds the `system.queries` row id of a statement's last run.
+pub(super) type RowSlot = Arc<Mutex<Option<String>>>;
+
+/// The `system.queries` row of a table write's frame ([`DataFrame::for_write`]). Dropped, it leaves the id
+/// where the frame's own runs would have, so the statement still knows its row and adds no second one.
+#[derive(Debug)]
+pub(crate) struct WriteRow {
+    slot: RowSlot,
+    original: Option<RowSlot>,
+}
+
+impl WriteRow {
+    /// The row of the frame's last run, if it ran.
+    pub(crate) fn id(&self) -> Option<String> {
+        self.slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Drop for WriteRow {
+    fn drop(&mut self) {
+        if let (Some(id), Some(original)) = (self.id(), &self.original) {
+            *original.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+        }
+    }
+}
+
 impl DataFrame {
+    /// This frame as the source of one table write, with the row its runs record. The frame it came from
+    /// keeps its analysis; the listing of files that analysis has not spent yet moves here.
+    pub(crate) fn for_write(mut self) -> (Self, WriteRow) {
+        let slot = RowSlot::default();
+        let cached = self
+            .analysis
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let original = cached
+            .as_ref()
+            .map(|a| &a.env)
+            .or(self.statement.as_ref())
+            .map(|env| Arc::clone(&env.row));
+        let own = cached.map(|a| {
+            let mut env = QueryEnv::clone(&a.env);
+            env.row = Arc::clone(&slot);
+            Arc::new(Analysis {
+                env: Arc::new(env),
+                analyzed: Arc::clone(&a.analyzed),
+                policy_version: a.policy_version,
+                unrun: AtomicBool::new(a.unrun.swap(false, Ordering::AcqRel)),
+                ran: Arc::clone(&a.ran),
+            })
+        });
+        self.analysis = Arc::new(Mutex::new(own));
+        self.write_row = Some(Arc::clone(&slot));
+        (self, WriteRow { slot, original })
+    }
+
+    /// This frame, derived from `source` for the same write: its runs are that write's.
+    pub(crate) fn with_write_row_of(mut self, source: &Self) -> Self {
+        self.write_row.clone_from(&source.write_row);
+        self
+    }
+
     /// The statement a frame derived from this one runs as: this frame's own analysis's, else the
     /// one it inherited, so a `limit` or `filter` of a `sql` frame shows that SQL in
     /// `system.queries`. Its `system.queries` row marker is its own, not the statement's.
@@ -27,6 +93,8 @@ impl DataFrame {
         source.text.as_ref()?;
         let mut env = QueryEnv::clone(&source);
         env.row = Arc::default();
+        // The derived frame's reads are its own analysis', never its source's.
+        env.used = Arc::new(source.used.carrying_writes());
         // A derived frame's unseeded sample draws again, whatever its source drew.
         env.sample_salt = self.session.query_env().sample_salt;
         Some(Arc::new(env))

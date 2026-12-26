@@ -261,6 +261,11 @@ impl Session {
                     krishiv_common::experimental::is_enabled(&env.config, "connectorSdk"),
                 )
                 .await?;
+            // The tables are open: which version each read of the query gets, for its `finished` event.
+            if !inspected {
+                env.used
+                    .set_identities(env.catalog.read_identities(analyzed.plan.root()));
+            }
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };
         let stats = ProviderStatistics(Arc::clone(&tables));

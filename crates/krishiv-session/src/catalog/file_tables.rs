@@ -200,23 +200,26 @@ impl QueryCatalog {
                 // The relation resolved (a missing one failed in analysis): Spark's
                 // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
                 // (a declared catalog's table) is named as written, never as `spark_catalog`'s.
-                let relation_id = if name.len() >= 3
-                    && !name[0].eq_ignore_ascii_case("spark_catalog")
-                {
-                    super::declared::relation_id(name)
-                } else {
-                    let (namespace, table) = match &name[..] {
-                        [table] => (
-                            self.namespace()
-                                .first()
-                                .map_or_else(|| "default".to_owned(), |n| n.to_lowercase()),
-                            table.to_lowercase(),
-                        ),
-                        [.., namespace, table] => (namespace.to_lowercase(), table.to_lowercase()),
-                        [] => continue,
+                let relation_id =
+                    if name.len() >= 3 && !name[0].eq_ignore_ascii_case("spark_catalog") {
+                        super::declared::relation_id(name)
+                    } else {
+                        let (namespace, table) = match &name[..] {
+                            [table] => (
+                                self.namespace().first().map_or_else(
+                                    || "default".to_owned(),
+                                    |n| krishiv_types::fold_name(n),
+                                ),
+                                krishiv_types::fold_name(table),
+                            ),
+                            [.., namespace, table] => (
+                                krishiv_types::fold_name(namespace),
+                                krishiv_types::fold_name(table),
+                            ),
+                            [] => continue,
+                        };
+                        format!("`spark_catalog`.`{namespace}`.`{table}`")
                     };
-                    format!("`spark_catalog`.`{namespace}`.`{table}`")
-                };
                 let error = match time_travel {
                     Some(_) => Some(
                         krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into(),

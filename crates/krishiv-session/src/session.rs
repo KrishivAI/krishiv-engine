@@ -1343,6 +1343,7 @@ impl Session {
             redacted: None,
             statement_class: None,
             row: Arc::default(),
+            used: Arc::default(),
             identifier_spans: Arc::default(),
             identifier_written: Arc::default(),
             observers: Arc::default(),
@@ -1801,7 +1802,7 @@ impl Session {
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, &env.io, &env.planning),
+                start: QueryStart::capture(&self.state, env, physical),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
                 log_id,
@@ -1947,6 +1948,6 @@ mod ran;
 mod search_path;
 mod tagging;
 pub(crate) use ran::{
-    Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement,
-    command_statement, evaluation_failed,
+    Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement, command_row,
+    command_statement, command_uses, evaluation_failed,
 };

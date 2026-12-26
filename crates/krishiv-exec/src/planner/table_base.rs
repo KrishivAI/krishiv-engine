@@ -6,13 +6,21 @@
 //! (committed, deduplicated or skipped), whose compact JSON is the
 //! `write.outcome` metric of a `TableWrite` node.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_plan::Expr;
+use serde_json::Value;
+
+use crate::metrics::{ExtraMetrics, Metric};
 
 /// The name of the operator metric that carries a write's [`TableWriteOutcome`].
 pub const WRITE_OUTCOME_METRIC: &str = "write.outcome";
+
+/// The name of the operator metric that carries the id of the table written, when the outcome's
+/// [`TableVersion`] does not (Delta's `metaData.id`).
+pub const WRITE_TABLE_UUID_METRIC: &str = "write.table_uuid";
 
 /// Identifies one state of a table (commit protocol §4). Distinct from the
 /// user-facing time-travel spec.
@@ -228,6 +236,85 @@ impl TableWriteOutcome {
         }
         s
     }
+
+    /// Reads [`Self::to_metric_json`]'s text back. `None` for anything else, such as an unknown
+    /// kind, a missing field or two outcomes merged into one text: never a guess.
+    #[must_use]
+    pub fn from_metric_json(text: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        match v.get("kind")?.as_str()? {
+            "committed" => Some(Self::Committed {
+                version: version_of(v.get("version")?)?,
+                rows: match v.get("rows")? {
+                    Value::Null => None,
+                    r => Some(WriteRows::new(
+                        r.get("inserted")?.as_u64()?,
+                        r.get("updated")?.as_u64()?,
+                        r.get("deleted")?.as_u64()?,
+                    )),
+                },
+                files_added: v.get("files_added")?.as_u64()?,
+                files_removed: v.get("files_removed")?.as_u64()?,
+            }),
+            "deduplicated" => Some(Self::Deduplicated {
+                version: version_of(v.get("version")?)?,
+            }),
+            "skipped" => Some(Self::Skipped {
+                reason: match v.get("reason")?.as_str()? {
+                    "empty_commit" => SkipReason::EmptyCommit,
+                    _ => return None,
+                },
+                base: version_of(v.get("base")?)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Where a table's sink keeps what its commit did, for its `extra_metrics`. Empty until the
+/// commit is known to have landed, been found or been skipped: a failed write reports nothing.
+#[derive(Debug, Default)]
+pub struct WriteOutcomeCell(Mutex<Option<TableWriteOutcome>>);
+
+impl WriteOutcomeCell {
+    /// Records what the write did; a later call replaces an earlier one.
+    pub fn set(&self, outcome: TableWriteOutcome) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
+    }
+
+    /// The [`WRITE_OUTCOME_METRIC`] of the recorded outcome; no metric when there is none.
+    #[must_use]
+    pub fn extra_metrics(&self) -> ExtraMetrics {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|o| {
+                (
+                    Cow::Borrowed(WRITE_OUTCOME_METRIC),
+                    Metric::Text(o.to_metric_json()),
+                )
+            })
+            .collect()
+    }
+}
+
+fn version_of(v: &Value) -> Option<TableVersion> {
+    match v.get("kind")?.as_str()? {
+        "absent" => Some(TableVersion::Absent),
+        "iceberg" => Some(TableVersion::Iceberg {
+            table_uuid: v.get("table_uuid")?.as_str()?.to_owned(),
+            ref_name: v.get("ref")?.as_str()?.to_owned(),
+            snapshot_id: match v.get("snapshot_id")? {
+                Value::Null => None,
+                id => Some(id.as_i64()?),
+            },
+        }),
+        "delta" => Some(TableVersion::Delta {
+            version: v.get("version")?.as_u64()?,
+        }),
+        _ => None,
+    }
 }
 
 fn version_json(v: &TableVersion, s: &mut String) {
@@ -338,6 +425,71 @@ mod tests {
             },
         };
         assert!(o.to_metric_json().contains(r#""ref":"a\"b\\c\u000a""#));
+    }
+
+    #[test]
+    fn an_outcome_reads_back_from_its_metric() {
+        for o in [
+            TableWriteOutcome::Committed {
+                version: iceberg(Some(i64::MAX)),
+                rows: Some(WriteRows::new(3, 1, 2)),
+                files_added: 2,
+                files_removed: 1,
+            },
+            TableWriteOutcome::Committed {
+                version: TableVersion::Delta { version: 0 },
+                rows: None,
+                files_added: 0,
+                files_removed: 0,
+            },
+            TableWriteOutcome::Deduplicated {
+                version: TableVersion::Iceberg {
+                    table_uuid: "u".into(),
+                    ref_name: "a\"b\\c\n".into(),
+                    snapshot_id: Some(1),
+                },
+            },
+            TableWriteOutcome::Skipped {
+                reason: SkipReason::EmptyCommit,
+                base: iceberg(None),
+            },
+            TableWriteOutcome::Skipped {
+                reason: SkipReason::EmptyCommit,
+                base: TableVersion::Absent,
+            },
+        ] {
+            let json = o.to_metric_json();
+            assert_eq!(TableWriteOutcome::from_metric_json(&json), Some(o));
+            // Two reports merged into one text name no one outcome.
+            assert_eq!(
+                TableWriteOutcome::from_metric_json(&format!("{json}; {json}")),
+                None
+            );
+        }
+        for bad in [
+            "",
+            "{}",
+            r#"{"kind":"undone"}"#,
+            r#"{"kind":"deduplicated"}"#,
+            r#"{"kind":"deduplicated","version":{"kind":"delta","version":-1}}"#,
+            r#"{"kind":"skipped","reason":"other","base":{"kind":"absent"}}"#,
+        ] {
+            assert_eq!(TableWriteOutcome::from_metric_json(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_cell_reports_only_a_recorded_outcome() {
+        let cell = WriteOutcomeCell::default();
+        assert!(cell.extra_metrics().is_empty());
+        let o = TableWriteOutcome::Deduplicated {
+            version: TableVersion::Delta { version: 4 },
+        };
+        cell.set(o.clone());
+        let extra = cell.extra_metrics();
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].0, WRITE_OUTCOME_METRIC);
+        assert_eq!(extra[0].1, Metric::Text(o.to_metric_json()));
     }
 
     #[test]

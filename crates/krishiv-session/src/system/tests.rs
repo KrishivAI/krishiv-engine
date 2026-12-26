@@ -181,6 +181,7 @@ fn a_finished_query_can_be_turned_into_a_failed_one() {
             operators: Vec::new(),
             totals: None,
             hints: None,
+            wrote: None,
         },
     );
     let error: KrishivError = krishiv_common::error::PathNotFound {
@@ -235,13 +236,52 @@ fn a_replayed_query_is_a_finished_row() {
         flags: 1,
     }));
     assert!(log.try_set_tag("team", "etl"));
-    let id = log.record_replayed(TextPolicy::default(), Some("SELECT 1"), Some("READ"), None);
+    let id = log.record_replayed(
+        TextPolicy::default(),
+        Some("SELECT 1"),
+        Some("READ"),
+        None,
+        crate::events::RowUses::default(),
+    );
     let row = &log.snapshot(false)[0];
     assert_eq!(row.id, id);
     assert_eq!(row.state, "finished");
     assert_eq!(row.statement_class, Some("READ"));
     assert_eq!(row.tags, [("team".to_owned(), "etl".to_owned())]);
     assert_eq!(row.error_class, None);
+}
+
+#[test]
+fn a_file_write_that_fails_after_its_query_is_no_longer_pending() {
+    use crate::events::{RowUses, StatementUses, Wrote};
+    let uses = StatementUses::default();
+    uses.note_write(
+        &krishiv_plan::analyzer::Securable::Path(krishiv_common::secret::OptionValue::Plain(
+            "file:/out".into(),
+        )),
+        krishiv_plan::analyzer::Privilege::Modify,
+    );
+    let pending = || {
+        let mut used: RowUses = uses.snapshot();
+        used.files = Some(Wrote::Path);
+        used.files_pending();
+        used
+    };
+    let log = QueryLog::default();
+    let ended = |used| log.record_replayed(TextPolicy::default(), None, Some("WRITE"), None, used);
+    let (bad, good) = (ended(pending()), ended(pending()));
+    assert!(log.snapshot(false).iter().all(|r| r.used.is_pending()));
+    log.fail(
+        &bad,
+        &KrishivError::from(InternalError {
+            message: "the commit failed".to_owned(),
+        }),
+    );
+    log.settle_files(&good, &Wrote::Path, "committed");
+    let rows = log.snapshot(false);
+    assert_eq!((rows[0].state, rows[1].state), ("failed", "finished"));
+    assert_eq!(rows[0].used.writes[0].outcome, None);
+    assert_eq!(rows[1].used.writes[0].outcome.as_deref(), Some("committed"));
 }
 
 #[test]
@@ -310,6 +350,7 @@ fn query_ids_are_uuid_v7_and_unique() {
             operators: Vec::new(),
             totals: None,
             hints: None,
+            wrote: None,
         },
     );
     let rows = log.snapshot(false);
@@ -356,6 +397,7 @@ fn a_history_copy_shares_the_operator_rows() {
             operators: vec![op],
             totals: None,
             hints: None,
+            wrote: None,
         },
     );
     let (a, b) = (log.snapshot(false), log.snapshot(false));
@@ -379,6 +421,7 @@ fn history_is_bounded_and_long_text_is_cut_on_a_char() {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
     }

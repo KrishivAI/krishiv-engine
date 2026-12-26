@@ -144,7 +144,12 @@ impl Session {
                     let store = &self.state.catalog.store;
                     let found = store.table(namespace, &t.name).or_else(|| {
                         (!cs)
-                            .then(|| store.table(&namespace.to_lowercase(), &t.name.to_lowercase()))
+                            .then(|| {
+                                store.table(
+                                    &krishiv_types::fold_name(namespace),
+                                    &krishiv_types::fold_name(&t.name),
+                                )
+                            })
                             .flatten()
                     });
                     if found.as_ref().is_some_and(|e| e.view.is_some()) {
@@ -169,7 +174,7 @@ impl Session {
                     let store = &self.state.catalog.store;
                     Some(
                         store.has_namespace(namespace)
-                            || (!cs && store.has_namespace(&namespace.to_lowercase())),
+                            || (!cs && store.has_namespace(&krishiv_types::fold_name(namespace))),
                     )
                 }
                 _ => None,
@@ -182,7 +187,7 @@ impl Session {
                     let namespace = if cs {
                         namespace.clone()
                     } else {
-                        namespace.to_lowercase()
+                        krishiv_types::fold_name(namespace)
                     };
                     Some(
                         self.state
@@ -223,7 +228,7 @@ impl Session {
                     if i == 0 || cs {
                         p.clone()
                     } else {
-                        p.to_lowercase()
+                        krishiv_types::fold_name(p)
                     }
                 })
                 .collect()

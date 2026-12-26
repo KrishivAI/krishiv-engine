@@ -430,6 +430,28 @@ fn log_denial_by(
         policy_epoch = session.policy.version().0,
         "access denied"
     );
+    // The same refusal as an audit event (SN3; design P3-E9 §3.2), for a host's sink.
+    let param = |name: &str| {
+        e.message_parameters()
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    session
+        .runtime
+        .events()
+        .audit(crate::events::AuditEventKind::AccessDenied {
+            principal: session.principal.name.clone(),
+            acting_as,
+            delegated_by: session.principal.delegated_by.clone(),
+            securable: param("securable"),
+            privilege: param("privilege"),
+            provider: provider.to_owned(),
+            error_class: e.error_class().name().to_owned(),
+            session_id: Some(session.queries.session_id().to_owned()),
+            query_id: statement_context::StatementContext::current().and_then(|c| c.query_id()),
+        });
 }
 
 impl Session {
@@ -650,9 +672,16 @@ impl Session {
         let mut checked: Vec<(Securable, Privilege)> = Vec::new();
         for target in targets {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
-            for securable in securables {
+            // The last one is the folded name when folding changes it: one write, not one per spelling.
+            let last = securables.len().saturating_sub(1);
+            // A session's own view is no catalog object: only the others are writes.
+            let own_view = self.targets_own_view(statement, target.object, env);
+            for (i, securable) in securables.into_iter().enumerate() {
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
                     reject_system_write(&securable, target.privilege).map_err(denied)?;
+                    if class.is_some() && i == last && !own_view {
+                        env.used.note_write(&securable, target.privilege);
+                    }
                 }
                 if checked
                     .iter()
@@ -1204,6 +1233,35 @@ impl Session {
             && self.is_temp_name(&t.name, env)
     }
 
+    /// Whether `statement` (`INSERT`, `DROP TABLE`, `DROP VIEW`) takes `object` as a temporary view of the
+    /// session: by its bare name, or as `session.view` or `system.session.view` (4.2 on).
+    fn targets_own_view(
+        &self,
+        statement: &Statement,
+        object: TargetObject<'_>,
+        env: &QueryEnv,
+    ) -> bool {
+        let takes_the_name = matches!(
+            statement,
+            Statement::Insert(_) | Statement::DropTable(_) | Statement::DropPermanentView(_)
+        );
+        let (TargetObject::Table(name) | TargetObject::View(name)) = object else {
+            return false;
+        };
+        let Ok(parts) = ddl_parts(name, env) else {
+            return false;
+        };
+        let view = match parts.as_slice() {
+            [bare] => Some(bare.as_str()),
+            parts if self.session_qualifier() => crate::catalog::session_view_name(parts),
+            _ => None,
+        };
+        takes_the_name
+            && view.is_some_and(|v| {
+                !crate::catalog::is_unwritable_view_name(v) && self.is_temp_name(v, env)
+            })
+    }
+
     /// The securables `object` stands for: as written, then folded.
     pub(crate) fn securables_of(
         &self,
@@ -1251,7 +1309,13 @@ impl Session {
                 let folded: Vec<String> = parts
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| if i == 0 { p.clone() } else { p.to_lowercase() })
+                    .map(|(i, p)| {
+                        if i == 0 {
+                            p.clone()
+                        } else {
+                            krishiv_types::fold_name(p)
+                        }
+                    })
                     .collect();
                 if folded != parts {
                     out.push(Securable::Namespace(folded));
@@ -1301,7 +1365,13 @@ impl Session {
                     let folded: Vec<String> = full
                         .iter()
                         .enumerate()
-                        .map(|(i, p)| if i == 0 { p.clone() } else { p.to_lowercase() })
+                        .map(|(i, p)| {
+                            if i == 0 {
+                                p.clone()
+                            } else {
+                                krishiv_types::fold_name(p)
+                            }
+                        })
                         .collect();
                     if folded != full {
                         out.push(Securable::Function(folded));
@@ -1413,8 +1483,12 @@ fn unplaceable(what: &str) -> KrishivError {
 fn folded(ident: &TableIdent) -> TableIdent {
     TableIdent {
         catalog: ident.catalog.clone(),
-        namespace: ident.namespace.iter().map(|s| s.to_lowercase()).collect(),
-        name: ident.name.to_lowercase(),
+        namespace: ident
+            .namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect(),
+        name: krishiv_types::fold_name(&ident.name),
     }
 }
 
@@ -1901,6 +1975,10 @@ fn calls_secret(t: &str) -> bool {
 
 #[cfg(test)]
 mod canonical_path_tests;
+#[cfg(test)]
+mod denial_event_tests;
 
 #[cfg(test)]
 mod read_only_refusal_tests;
+#[cfg(test)]
+mod write_uses_tests;

@@ -249,6 +249,7 @@ impl ScriptRun {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
     }

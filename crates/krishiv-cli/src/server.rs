@@ -787,6 +787,8 @@ async fn run_listeners(
     // Every client's session is built from this one and none runs in it: the console does not list it.
     let template = base.id().to_owned();
     let authenticated = auth.is_enabled();
+    // Sign-ins and impersonation decisions go to the runtime's event sinks as audit events (SN3).
+    auth.send_events_to(Arc::clone(runtime.events()));
     let auth = Arc::new(auth);
     // One denial counter for the guards and every caller's session (ADR 0046 §8).
     let denials = auth.denials();
@@ -1199,12 +1201,17 @@ fn admin_router(
         (!public).then(|| Arc::clone(&guard)),
     );
     // `krishiv.admin.v1`: gRPC and REST on the admin listener, behind the same guard.
+    let member_id = config
+        .get(&krishiv_common::config::SERVER_MEMBER_ID)
+        .and_then(krishiv_common::config::ConfigValue::as_str)
+        .unwrap_or_default();
     let alias_guard = Arc::clone(&guard);
     let admin_v1 = krishiv_server::admin_v1::router(
         Arc::new(
             krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
                 .with_denials(admin_denials)
                 .with_startup_auth(startup_auth)
+                .with_member_id(member_id)
                 .with_ops(Arc::clone(ops)),
         ),
         Arc::clone(&guard),

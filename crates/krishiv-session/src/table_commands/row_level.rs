@@ -111,6 +111,8 @@ pub(crate) struct Assignment {
     pub(crate) column: String,
     /// The key names a nested field (more than one name part).
     pub(crate) nested: bool,
+    /// The value is the `DEFAULT` the column declares, not one the statement spells.
+    pub(crate) declared_default: bool,
     pub(crate) value: Option<String>,
 }
 
@@ -128,6 +130,10 @@ impl TableProvider for Target {
             None => self.table.scan(),
             Some(files) => self.table.scan_files(files),
         }
+    }
+
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.table.identity()
     }
 
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
