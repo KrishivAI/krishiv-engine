@@ -330,6 +330,8 @@ mod interval_storage;
 mod intervals;
 #[path = "introspection.rs"]
 mod introspection;
+#[path = "jdbc_read.rs"]
+mod jdbc_read;
 #[path = "jdbc_write.rs"]
 mod jdbc_write;
 #[path = "join_condition_exprs.rs"]
