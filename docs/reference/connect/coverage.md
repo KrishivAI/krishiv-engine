@@ -13,7 +13,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
-| 2 | read | partial | DataSource.predicates (JDBC) and is_streaming | Read(ReadSource::{Table,Files}); DataSource.schema → ReadSource::Files schema (DDL or JSON, a non-struct is INVALID_SCHEMA_NON_STRUCT_TYPE); predicates → JDBC partitions (refuse as Spark does for non-JDBC formats: PREDICATES_NOT_SUPPORTED_FOR_DATA_SOURCE) | P3-T012 | 1 |
+| 2 | read | partial | DataSource.predicates (JDBC) | Read(ReadSource::{Table,Files}); DataSource.schema → ReadSource::Files schema (DDL or JSON, a non-struct is INVALID_SCHEMA_NON_STRUCT_TYPE); predicates → JDBC partitions (refuse as Spark does for non-JDBC formats: PREDICATES_NOT_SUPPORTED_FOR_DATA_SOURCE) | P3-T012 | 1 |
 | 3 | project | done |  | Project; missing input → OneRowRelation | P3-T012 | 1 |
 | 4 | filter | done |  | Filter | P2-T091a | 0 |
 | 5 | join | partial | join_data_type (joinWith, typed) | Join; join_data_type is Scala joinWith only → unsupported row | P3-T012 | 1 |
@@ -107,7 +107,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Command.command_type
 
-20 arms: 3 done, 6 partial, 5 missing, 6 out of scope.
+20 arms: 3 done, 9 partial, 5 missing, 3 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -116,10 +116,10 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 3 | create_dataframe_view | done |  | DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`) | P3-T012 | 4 |
 | 4 | write_operation_v2 | partial | with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session) | krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check | P3-T012 | 11 |
 | 5 | sql_command | partial | a command (not a query) over DataFrame arguments | spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL or WithRelations relation of a query; the server binds parameters and runs commands (execute.rs) | P3-T012 | 1 |
-| 6 | write_stream_operation_start | out of scope |  | P4 |  | 0 |
-| 7 | streaming_query_command | out of scope |  | P4 |  | 0 |
+| 6 | write_stream_operation_start | partial | foreachBatch, a Scala foreach and clusterBy; needs the server feature `streaming` | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
+| 7 | streaming_query_command | partial | lastProgress and recentProgress | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
 | 8 | get_resources_command | missing |  | an empty resource map (single node, no executors) | P3-T012 | 4 |
-| 9 | streaming_query_manager_command | out of scope |  | P4 |  | 0 |
+| 9 | streaming_query_manager_command | partial | listeners | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
 | 10 | register_table_function | partial | eval types other than 300/301/302 (Spark passes any to its worker) | Session::register_python_udtf (the eval type as sent; no return type = analyze) plus the payload on the session's UDF workers (translate_command; run by the server) | P3-T014 | 6 |
 | 11 | streaming_query_listener_bus_command | out of scope |  | P4 |  | 0 |
 | 12 | register_data_source | missing |  | T040 | P3-T040 | 6 |

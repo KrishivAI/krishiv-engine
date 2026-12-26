@@ -28,6 +28,7 @@ use krishiv_udf_sandbox::{EXIT_SANDBOX_FAILED, SandboxError};
 use rustix::process::{Pid, PidfdFlags, Signal};
 use serde_json::{Value, json};
 
+use crate::foreach::RpcFailure;
 use crate::pool::CallWatch;
 use crate::runtime::Registered;
 use crate::sources::{MAX_STEP_JSON, StepAnswer, StepJson};
@@ -107,6 +108,13 @@ pub(crate) enum TaskEvent {
     Result(RecordBatch),
     /// The UDF finished (possibly before the last frame).
     Done,
+    /// The function called its session: one Spark Connect RPC, waiting for [`Worker::send_rpc_reply`].
+    Rpc {
+        /// The RPC's name (`ExecutePlan`, `AnalyzePlan`, `Config`).
+        method: String,
+        /// The encoded request message, as the worker sent it (untrusted).
+        request: Buffer,
+    },
 }
 
 impl Worker {
@@ -519,12 +527,55 @@ impl Worker {
                     .map(TaskEvent::Result)
                     .inspect_err(|_| self.healthy = false)
             }
+            "rpc" => {
+                let method = msg.str_field("method").to_owned();
+                let (Some(len), Some(fd), true) =
+                    (msg.u64_field("len"), msg.fds.pop(), msg.fds.is_empty())
+                else {
+                    return Err(self.protocol("a call without a length and one descriptor"));
+                };
+                let request = wire::read_untrusted(fd, len, max_result)
+                    .map_err(|e| self.protocol(&e.to_string()))?;
+                Ok(TaskEvent::Rpc { method, request })
+            }
             "error" => Err(self.python_error(&msg)),
             other => Err(self.protocol(&format!("unexpected message {other:?} in a task"))),
         }
     }
 
     /// Sends `frame`, the answer to a [`TaskEvent::Want`].
+    /// Answers [`TaskEvent::Rpc`] with `reply`: in a memfd, each response behind
+    /// its length as a little-endian `u32`, or the refusal's details.
+    pub(crate) fn send_rpc_reply(
+        &mut self,
+        reply: &Result<Vec<Vec<u8>>, RpcFailure>,
+    ) -> Result<(), KrishivError> {
+        // A refusal's message shares the control message's size limit.
+        let (bytes, code, message) = match reply {
+            Ok(responses) => {
+                let mut bytes = Vec::new();
+                for response in responses {
+                    let len = u32::try_from(response.len())
+                        .map_err(|_| self.server_failure("a response over 4 GiB"))?;
+                    bytes.extend_from_slice(&len.to_le_bytes());
+                    bytes.extend_from_slice(response);
+                }
+                (bytes, 0, String::new())
+            }
+            Err(failure) => (
+                failure.details.clone(),
+                failure.code,
+                failure.message.chars().take(8192).collect(),
+            ),
+        };
+        let file = wire::sealed_memfd("krishiv-udf-reply", &bytes)
+            .map_err(|e| self.server_failure(&e.to_string()))?;
+        self.send_message(
+            &json!({"t": "rpc_reply", "len": bytes.len(), "code": code, "message": message}),
+            &[file.as_fd()],
+        )
+    }
+
     pub(crate) fn send_frame(&mut self, frame: &Frame) -> Result<(), KrishivError> {
         match frame {
             Frame::Batch { side, batch } => {

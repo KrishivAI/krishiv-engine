@@ -129,13 +129,8 @@ pub async fn serve_capped(
             max_connections.clamp(1, Semaphore::MAX_PERMITS),
         )),
     };
-    // The peer address rides on every request for the authentication throttle.
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<crate::guard::PeerAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await
+    let peer = |_: &CappedStream, addr| crate::guard::PeerAddr::new(addr);
+    crate::serve::serve(listener, app, peer, shutdown).await
 }
 
 /// A listener whose connections each hold a permit until they close.

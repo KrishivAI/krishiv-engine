@@ -29,6 +29,23 @@ export function parseRemoteUrl(url: string): Pick<RemoteOptions, "host" | "port"
   return { host: m[2]!.replace(/^\[|\]$/g, ""), port, tls };
 }
 
+const REUSE_CONNECTION = "arrow-flight-reuse-connection://?";
+
+interface Endpoint {
+  ticket: { ticket: Uint8Array };
+  location?: { uri: string }[];
+}
+
+/**
+ * Where a `FlightEndpoint` location points: `"own"` for this connection, a gRPC target, or
+ * undefined for a URI this client cannot dial.
+ */
+export function parseLocation(uri: string): "own" | { target: string; tls: boolean } | undefined {
+  if (uri === REUSE_CONNECTION) return "own";
+  const m = /^grpc(\+tls|\+tcp)?:\/\/((?:\[[^\]]+\]|[^/:?#@]+):\d+)\/?$/.exec(uri);
+  return m ? { target: m[2]!, tls: m[1] === "+tls" } : undefined;
+}
+
 // Hand-rolled protobuf subset: loaded lazily so embedded-only users never need gRPC.
 interface Wire {
   grpc: typeof import("@grpc/grpc-js");
@@ -69,18 +86,70 @@ export class RemoteBackend implements Backend {
   private cookie: string | undefined;
   private client: import("@grpc/grpc-js").Client | undefined;
   private w: Wire | undefined;
+  /** Connections to the addresses endpoints named, by location URI. */
+  private readonly others = new Map<string, import("@grpc/grpc-js").Client>();
 
   constructor(private readonly opts: RemoteOptions) {}
 
   private async conn(): Promise<{ w: Wire; client: import("@grpc/grpc-js").Client }> {
     this.w ??= await loadWire();
     const { grpc } = this.w;
-    this.client ??= new grpc.Client(
-      this.opts.host.includes(":") ? `[${this.opts.host}]:${this.opts.port}` : `${this.opts.host}:${this.opts.port}`,
-      this.opts.tls ? grpc.credentials.createSsl() : grpc.credentials.createInsecure(),
-      { "grpc.max_receive_message_length": this.opts.maxReceiveBytes ?? 256 * 1024 * 1024 },
-    );
+    const host = this.opts.host.includes(":") ? `[${this.opts.host}]` : this.opts.host;
+    this.client ??= this.dial(grpc, `${host}:${this.opts.port}`, this.opts.tls);
     return { w: this.w, client: this.client };
+  }
+
+  private dial(grpc: Wire["grpc"], target: string, tls: boolean): import("@grpc/grpc-js").Client {
+    const credentials = tls ? grpc.credentials.createSsl() : grpc.credentials.createInsecure();
+    return new grpc.Client(target, credentials, {
+      "grpc.max_receive_message_length": this.opts.maxReceiveBytes ?? 256 * 1024 * 1024,
+    });
+  }
+
+  /** The metadata for another server: the login only if it cannot be read on the way, never the cookie. */
+  private otherMetadata(grpc: Wire["grpc"], tls: boolean): import("@grpc/grpc-js").Metadata {
+    if (this.opts.tls && !tls) return new grpc.Metadata();
+    const md = this.metadata(grpc);
+    md.remove("cookie");
+    return md;
+  }
+
+  /** One endpoint's rows: from this server, or from its addresses in order until the first batch. */
+  private async *endpointBatches(
+    w: Wire,
+    own: import("@grpc/grpc-js").Client,
+    ep: Endpoint,
+    signal?: AbortSignal,
+  ): AsyncIterable<RecordBatch> {
+    const ticket = ep.ticket.ticket;
+    const uris = ep.location?.length ? ep.location.map((l) => l.uri) : [REUSE_CONNECTION];
+    let failure: unknown = new KrishivError(`no usable address for a result: ${uris.join(", ")}`);
+    for (const uri of uris) {
+      const at = parseLocation(uri);
+      if (!at) continue;
+      let started = false;
+      try {
+        let data: AsyncIterable<Uint8Array>;
+        if (at === "own") {
+          data = this.doGet(w, own, ticket, this.metadata(w.grpc), true, signal);
+        } else {
+          let client = this.others.get(uri);
+          if (!client) this.others.set(uri, (client = this.dial(w.grpc, at.target, at.tls)));
+          data = this.doGet(w, client, ticket, this.otherMetadata(w.grpc, at.tls), false, signal);
+        }
+        const reader = await RecordBatchReader.from(data);
+        await reader.open();
+        for await (const b of reader) {
+          started = true;
+          yield b;
+        }
+        return;
+      } catch (e) {
+        if (started || signal?.aborted) throw e;
+        failure = e;
+      }
+    }
+    throw failure;
   }
 
   private metadata(grpc: Wire["grpc"]): import("@grpc/grpc-js").Metadata {
@@ -148,7 +217,7 @@ export class RemoteBackend implements Backend {
   async execute(sql: string, opts: { signal?: AbortSignal } = {}): Promise<ResultStream> {
     const { w, client } = await this.conn();
     const cmd = this.command(w, "CommandStatementQuery", sql);
-    const info = await this.unary<object, { schema: Uint8Array; endpoint: { ticket: { ticket: Uint8Array } }[] }>(
+    const info = await this.unary<object, { schema: Uint8Array; endpoint: Endpoint[] }>(
       client,
       "/arrow.flight.protocol.FlightService/GetFlightInfo",
       w,
@@ -164,9 +233,7 @@ export class RemoteBackend implements Backend {
       schema,
       async *batches(): AsyncIterable<RecordBatch> {
         for (const ep of endpoints) {
-          const reader = await RecordBatchReader.from(self.doGet(w, client, ep.ticket.ticket, opts.signal));
-          await reader.open();
-          for await (const b of reader) yield b;
+          yield* self.endpointBatches(w, client, ep, opts.signal);
         }
       },
     };
@@ -179,7 +246,14 @@ export class RemoteBackend implements Backend {
     return Any.encode(Any.create({ type_url: SQL_PREFIX + type, value })).finish();
   }
 
-  private async *doGet(w: Wire, client: import("@grpc/grpc-js").Client, ticket: Uint8Array, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+  private async *doGet(
+    w: Wire,
+    client: import("@grpc/grpc-js").Client,
+    ticket: Uint8Array,
+    md: import("@grpc/grpc-js").Metadata,
+    own: boolean,
+    signal?: AbortSignal,
+  ): AsyncGenerator<Uint8Array> {
     if (signal?.aborted) throw new KrishivError("query cancelled");
     const Ticket = w.root.lookupType("Ticket");
     const FD = w.root.lookupType("FlightData");
@@ -188,10 +262,11 @@ export class RemoteBackend implements Backend {
       (m: object) => Buffer.from(Ticket.encode(Ticket.create(m)).finish()),
       (b: Buffer) => FD.toObject(FD.decode(b), { bytes: Uint8Array, defaults: true }) as { data_header: Uint8Array; data_body: Uint8Array },
       { ticket },
-      this.metadata(w.grpc),
+      md,
       this.options(),
     );
-    call.on("metadata", (md) => this.remember(md));
+    // Another server's cookie is not this session's.
+    if (own) call.on("metadata", (m) => this.remember(m));
     const onAbort = () => call.cancel();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
@@ -254,6 +329,8 @@ export class RemoteBackend implements Backend {
   async close(): Promise<void> {
     this.client?.close();
     this.client = undefined;
+    for (const c of this.others.values()) c.close();
+    this.others.clear();
   }
 }
 

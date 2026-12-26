@@ -64,6 +64,8 @@ tonic-prost.workspace = true
 [features]
 # Persisted Python UDFs in the embedded SQLite catalog (P3-T072c): `SqliteFunctionStore`. A C build (bundled SQLite).
 function-catalog = ["dep:krishiv-catalogs"]
+# Structured Streaming over Connect (P4 S20).
+streaming = ["krishiv-session/streaming"]
 # Signed act-as assertions (`x-krishiv-act-as-token`, P3-T061 I3): `krishiv-session`'s verifier.
 oidc = ["krishiv-session/oidc"]
 

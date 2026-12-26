@@ -40,6 +40,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/server.rs` `ConnectServer::serve`: HTTP/2 limits, connection cap, sweeper and abandon tasks, shutdown order
 - `src/statement.rs` the SQL statement API v1: `StatementApi::new(manager, auth, draining, StatementConfig)`, `router()`, `sweep`/`spawn_sweeper`
 - `src/local.rs` `LocalServer`: a Connect server on `127.0.0.1:0` and `[::1]` on a thread of its own, authenticated by a token made for each start
+- `src/loopback.rs` what serves a `foreachBatch` function's requests
 - `tests/server.rs`, `tests/execute.rs`, `tests/rpcs.rs`, `tests/analyze_access.rs`, `tests/reattach.rs`, `tests/auth.rs`, `tests/tls.rs`
 
 ## Invariants

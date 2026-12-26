@@ -61,12 +61,11 @@ pub async fn serve_capped_tls(
         local,
         _acceptor: AbortOnDrop(acceptor),
     };
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<crate::guard::PeerAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await
+    let peer = |io: &TlsCappedStream, addr| crate::guard::PeerAddr {
+        addr,
+        leaf: io.peer_leaf(),
+    };
+    crate::serve::serve(listener, app, peer, shutdown).await
 }
 
 async fn accept_loop(

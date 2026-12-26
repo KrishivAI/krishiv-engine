@@ -55,6 +55,8 @@ pub mod schema;
 mod show_string;
 mod sql_command;
 mod statistics;
+#[cfg(feature = "streaming")]
+pub(crate) mod streaming;
 mod write_command;
 
 use std::collections::BTreeMap;
@@ -247,6 +249,18 @@ fn request_digest(
     })
 }
 
+/// What a request was admitted with, for the requests a `foreachBatch` function it starts sends back.
+#[derive(Debug, Clone)]
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "streaming")),
+    expect(dead_code, reason = "only foreachBatch reads them")
+)]
+pub(crate) struct Caller {
+    pub(crate) limits: ExecuteLimits,
+    pub(crate) budget: ResponseBudget,
+    pub(crate) inbound: InboundTrace,
+}
+
 /// `prepare`, unless the operation is cancelled first: then
 /// `OPERATION_CANCELED` and `prepare` is dropped (a release or a closed
 /// session also stops a plan that is still being analysed).
@@ -333,6 +347,11 @@ pub async fn execute_plan(
     // The queries the host runs for a pivot's values are the request's too, but the operation id
     // names the request's own statement only (a second query under it would collide).
     let helper_options = base.clone();
+    let caller = Caller {
+        limits: limits.clone(),
+        budget: budget.clone(),
+        inbound: inbound.clone(),
+    };
     let query_options = base.operation_id(id.as_str());
     let opts = options(request);
     let op = Arc::new(
@@ -391,6 +410,7 @@ pub async fn execute_plan(
                         limits,
                         &query_options,
                         &helper_options,
+                        &caller,
                     ))
                     .await?
                     {
@@ -409,6 +429,7 @@ pub async fn execute_plan(
                             limits,
                             &query_options,
                             &helper_options,
+                            &caller,
                         ))
                         .await?
                         else {
@@ -477,6 +498,7 @@ pub async fn execute_plan(
                     limits,
                     &query_options,
                     &helper_options,
+                    &caller,
                 ))
                 .await?
                 else {
@@ -533,6 +555,7 @@ pub async fn execute_plan(
                 limits,
                 &query_options,
                 &helper_options,
+                &caller,
             ))
             .await?
             {
@@ -550,6 +573,7 @@ pub async fn execute_plan(
                 Executed::Checkpointed(id) => Ok(Prepared::Checkpoint(id)),
                 // A command that ran (`register_function`): no response but the end.
                 Executed::Command => Ok(Prepared::Done),
+                Executed::Answered(answer) => Ok(Prepared::Answered(answer)),
             }
         })
         .await;
@@ -578,6 +602,7 @@ pub async fn execute_plan(
                 (work, registered)
             }
             (Prepared::Done, registered) => (Work::NoResult, registered),
+            (Prepared::Answered(answer), registered) => (Work::Answered(answer), registered),
         }
     };
 
@@ -658,6 +683,8 @@ enum Prepared {
     Checkpoint(String),
     /// A `show_string` / `html_string` relation, laid out: whether it is the HTML form, and the text.
     Text(bool, String),
+    /// A command's own result.
+    Answered(Box<ResponseType>),
 }
 
 /// The producing side of `op`.
@@ -743,6 +770,7 @@ impl Translated {
             Some(pb::command::CommandType::CreateDataframeView(v)) => Some(v.input.as_ref()),
             Some(pb::command::CommandType::WriteOperation(w)) => Some(w.input.as_ref()),
             Some(pb::command::CommandType::WriteOperationV2(w)) => Some(w.input.as_ref()),
+            Some(pb::command::CommandType::WriteStreamOperationStart(w)) => Some(w.input.as_ref()),
             _ => None,
         };
         let empty = pb::Relation::default();
@@ -766,6 +794,12 @@ enum Executed {
     Checkpointed(String),
     /// A command that ran (`register_function`, `remove_cached_remote_relation_command`).
     Command,
+    /// A command that ran and has a result of its own.
+    #[cfg_attr(
+        not(feature = "streaming"),
+        expect(dead_code, reason = "only streaming commands answer")
+    )]
+    Answered(Box<ResponseType>),
 }
 
 /// The session's `spark.sql.sources.default` for translation.
@@ -804,16 +838,21 @@ fn translate_conf_with(session: &krishiv_session::Session, variables: Variables)
 /// refusals (`KRISHIV_INSUFFICIENT_PERMISSIONS`), a command's errors, and
 /// the refusal of a command that is not run yet.
 async fn execution_plan(
-    entry: &SessionEntry,
+    entry: &Arc<SessionEntry>,
     plan: &pb::Plan,
     limits: &ExecuteLimits,
     query_options: &QueryOptions,
     helper_options: &QueryOptions,
+    #[cfg_attr(
+        not(feature = "streaming"),
+        expect(unused_variables, reason = "only a streaming command reads the caller")
+    )]
+    caller: &Caller,
 ) -> Result<Executed, KrishivError> {
     let session = entry.session();
     load_persisted_udfs(entry).await;
     let decompressed = decompressed(plan, limits).await?;
-    let mut udfs = InlineUdfs::execution(entry.python());
+    let mut udfs = InlineUdfs::execution(entry.python()).with_session(entry.session());
     let (translated, cached) = translate_locals(
         entry,
         Input::Plan(plan),
@@ -876,6 +915,32 @@ async fn execution_plan(
                     let source =
                         command_source(entry, input, udfs, &cached, query_options.clone()).await?;
                     Box::pin(write_command::write_v2(&source, spec)).await?;
+                }
+                #[cfg(feature = "streaming")]
+                RunCommand::StreamStart(spec) => {
+                    let source =
+                        command_source(entry, input, udfs, &cached, query_options.clone()).await?;
+                    let answer = Box::pin(streaming::start(entry, &source, *spec, caller)).await?;
+                    return Ok(Executed::Answered(Box::new(answer)));
+                }
+                #[cfg(feature = "streaming")]
+                RunCommand::StreamingQuery(c) => {
+                    let answer = Box::pin(streaming::command(entry, *c)).await?;
+                    return Ok(Executed::Answered(Box::new(answer)));
+                }
+                #[cfg(feature = "streaming")]
+                RunCommand::StreamingQueryManager(c) => {
+                    let answer = Box::pin(streaming::manager(entry, *c)).await?;
+                    return Ok(Executed::Answered(Box::new(answer)));
+                }
+                #[cfg(not(feature = "streaming"))]
+                RunCommand::StreamStart(_)
+                | RunCommand::StreamingQuery(_)
+                | RunCommand::StreamingQueryManager(_) => {
+                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                        feature: "streaming queries".to_owned(),
+                    }
+                    .into());
                 }
             }
             Ok(Executed::Command)
@@ -984,7 +1049,7 @@ async fn prepared_plan(
     let session = entry.session();
     let decompressed = decompressed(plan, limits).await?;
     // Inline Python UDFs are typed, never registered: analysis runs no client code.
-    let mut udfs = InlineUdfs::analysis(entry.python());
+    let mut udfs = InlineUdfs::analysis(entry.python()).with_session(entry.session());
     let (translated, cached) = translate_locals_memo(
         entry,
         Input::Plan(plan),
@@ -1021,7 +1086,7 @@ pub(crate) async fn request_relation(
     relation: &pb::Relation,
     options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
-    let mut udfs = InlineUdfs::analysis(entry.python());
+    let mut udfs = InlineUdfs::analysis(entry.python()).with_session(entry.session());
     let (translated, cached) =
         translate_locals(entry, Input::Relation(relation), None, &mut udfs, options).await?;
     match translated {
@@ -1583,6 +1648,8 @@ enum Work {
     Checkpoint(String),
     /// A `show_string` / `html_string`: one batch of one string row.
     Text(Box<Shown>),
+    /// A command's own result (the streaming commands): one response.
+    Answered(Box<ResponseType>),
     /// A command with no result (`ml_command.clean_cache`, a
     /// `register_function` that ran): only `result_complete`, when
     /// reattachable.
@@ -1634,6 +1701,11 @@ impl Work {
                 let mut metrics = sender.response(None);
                 metrics.metrics = Some(Metrics::default());
                 sender.send(metrics).await?;
+                complete(sender).await
+            }
+            Self::Answered(answer) => {
+                sender.admit().await?;
+                sender.send(sender.response(Some(*answer))).await?;
                 complete(sender).await
             }
             Self::NoResult => {

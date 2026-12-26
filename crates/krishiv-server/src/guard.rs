@@ -19,7 +19,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::connect_info::Connected;
-use axum::serve::IncomingStream;
 use futures::future::BoxFuture;
 
 /// What a route needs beyond an authenticated caller (ADR 0046 §3, §3c).
@@ -296,22 +295,6 @@ impl PeerAddr {
     #[must_use]
     pub fn new(addr: SocketAddr) -> Self {
         Self { addr, leaf: None }
-    }
-}
-
-impl Connected<IncomingStream<'_, crate::admin::CappedListener>> for PeerAddr {
-    fn connect_info(stream: IncomingStream<'_, crate::admin::CappedListener>) -> Self {
-        Self::new(*stream.remote_addr())
-    }
-}
-
-#[cfg(feature = "tls")]
-impl Connected<IncomingStream<'_, crate::tls::TlsCappedListener>> for PeerAddr {
-    fn connect_info(stream: IncomingStream<'_, crate::tls::TlsCappedListener>) -> Self {
-        Self {
-            addr: *stream.remote_addr(),
-            leaf: stream.io().peer_leaf(),
-        }
     }
 }
 

@@ -30,6 +30,8 @@ pub mod get_status;
 pub mod host;
 pub mod interrupt;
 pub mod local;
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+mod loopback;
 pub mod manager;
 pub mod operation;
 pub mod sender;

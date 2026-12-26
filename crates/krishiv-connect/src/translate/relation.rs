@@ -842,7 +842,7 @@ impl Translator<'_> {
     /// never enters the IR as plain text.
     fn read(&mut self, r: &pb::Read) -> Result<PlanNode> {
         if r.is_streaming {
-            return Err(unsupported_field("Read", "is_streaming", "streaming reads"));
+            return self.stream_read(r);
         }
         let typed = |options: &BTreeMap<String, String>| -> BTreeMap<String, OptionValue> {
             options
@@ -890,6 +890,44 @@ impl Translator<'_> {
                 }
             }
         }))
+    }
+
+    /// `Read` with `is_streaming` (`readStream.load` and `readStream.table`).
+    fn stream_read(&mut self, r: &pb::Read) -> Result<PlanNode> {
+        let Some(read_type) = &r.read_type else {
+            return Err(not_set("spark.connect.Read", "READ_TYPE_NOT_SET"));
+        };
+        let read = match read_type {
+            ReadType::NamedTable(t) => super::stream::StreamRead {
+                format: String::new(),
+                schema: None,
+                paths: Vec::new(),
+                options: t.options.clone(),
+                table: Some(t.unparsed_identifier.clone()),
+            },
+            ReadType::DataSource(d) => {
+                let schema = match d.schema.as_deref() {
+                    Some(s) if !s.is_empty() => {
+                        Some(super::schema::parse_table_schema(s, &self.conf.parser)?)
+                    }
+                    _ => None,
+                };
+                super::stream::StreamRead {
+                    format: d
+                        .format
+                        .clone()
+                        .unwrap_or_else(|| self.conf.default_data_source.clone()),
+                    schema,
+                    paths: d.paths.clone(),
+                    options: d.options.clone(),
+                    table: None,
+                }
+            }
+        };
+        match self.udfs.as_deref_mut() {
+            Some(host) => host.stream_read(read),
+            None => Err(unsupported_field("Read", "is_streaming", "streaming reads")),
+        }
     }
 
     /// `SQL`. The parameters are, in Spark's order of precedence, the named

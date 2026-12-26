@@ -41,6 +41,9 @@ crosses the socket: an Arrow IPC stream in a memfd does.
   pickled instance, or the planned read) and then ``len`` bytes of JSON, the request; ``step`` is ``create``,
   ``plan`` or ``read``; answered by ``sourced`` ``{blob, len}`` + a memfd of the same shape, or ``error``. A
   ``create`` or ``plan`` error carries ``action`` and ``type``, Spark's names for the step that failed.
+- ``register`` with eval type -3 is a query's ``foreachBatch`` function (see ``foreach_batch.py``). While its
+  ``task`` runs, the worker may send ``{"t":"rpc","method":str,"len":n}`` with one memfd (a Spark Connect
+  request); the server answers ``{"t":"rpc_reply","len":n,"code":c,"message":m}`` with one memfd.
 - EOF on the socket: the worker exits 0.
 
 ``error`` is ``{kind, message}``: ``kind`` ``python`` is an exception raised while loading or running the UDF
@@ -212,6 +215,8 @@ class _Udtf:
 
 #: The eval type a Python data source's class is loaded under (none of Spark's).
 SOURCE_EVAL_TYPE = -1
+#: The eval type a streaming query's ``foreach`` function is loaded under (none of Spark's).
+FOREACH_EVAL_TYPE = -2
 
 
 class _Source:
@@ -231,6 +236,71 @@ class _Source:
 #: The most rows of an aggregate's values kept before they are sent, when the task gives no ``max_rows``
 #: (Spark's default ``spark.sql.execution.arrow.maxRecordsPerBatch``).
 DEFAULT_MAX_ROWS = 10_000
+
+
+class _Foreach:
+    """A streaming query's ``foreach`` function: Spark Connect's command is ``(func, None, serializer, serializer)``,
+    where ``func(partition_id, iterator)`` calls the client's function or writer."""
+
+    def __init__(self, command: bytes, python_ver: str) -> None:
+        from pyspark import cloudpickle  # ty: ignore[unresolved-import]  # pool workers only
+
+        _check_python_version(python_ver)
+        self.func = cloudpickle.loads(command)[0]
+
+    def run(self, frames: Any, batch_id: str) -> None:
+        """Calls the function once, as partition 0 of micro-batch ``batch_id``, with every row of ``frames``."""
+        import pyarrow as pa
+        from pyspark.taskcontext import TaskContext  # ty: ignore[unresolved-import]  # pool workers only
+
+        from krishiv._udf.conversion import ArrowTableToRowsConversion
+        from krishiv._udf.pandas_types import from_arrow_schema
+
+        def rows() -> Any:
+            while (frame := frames.next())[0] != "end":
+                if frame[0] == "batch":
+                    batch = frame[2]
+                    table = pa.Table.from_batches([batch])
+                    yield from ArrowTableToRowsConversion.convert(table, from_arrow_schema(batch.schema))
+
+        context = TaskContext._getOrCreate()
+        context._localProperties = {"streaming.sql.batchId": batch_id}
+        try:
+            for _ in self.func(0, rows()) or ():
+                pass
+        finally:
+            context._localProperties = {}
+        # A function that stops early leaves frames unread; the task ends only after the last one.
+        while not frames.ended:
+            frames.next()
+
+
+FOREACH_BATCH_EVAL_TYPE = -3
+
+
+def _rpc(sock: socket.socket, method: str, request: bytes) -> tuple[int, str, bytes]:
+    """One Spark Connect call of a ``foreachBatch`` function, answered by the server."""
+    fd, length = _write_memfd(memoryview(request))
+    try:
+        _send(sock, {"t": "rpc", "method": method, "len": length}, [fd])
+    finally:
+        os.close(fd)
+    data, fds, flags, _addr = socket.recv_fds(sock, MAX_MESSAGE, 2)
+    try:
+        if not data:
+            # The server is gone; there is nothing left to answer.
+            sys.exit(0)
+        if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(fds) != 1:
+            raise _ProtocolError("a truncated rpc_reply")
+        msg = json.loads(data)
+        if msg.get("t") != "rpc_reply":
+            raise _ProtocolError(f"expected rpc_reply, got {msg.get('t')!r}")
+        length = int(msg["len"])
+        body = _read_memfd(fds[0], length).to_pybytes() if length else b""
+        return int(msg["code"]), str(msg.get("message") or ""), body
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 class _Results:
@@ -321,6 +391,15 @@ class _Worker:
         if eval_type == SOURCE_EVAL_TYPE:
             self.udfs[int(msg["id"])] = _Source(command, str(msg["python_ver"]))
             return
+        if eval_type == FOREACH_EVAL_TYPE:
+            self.udfs[int(msg["id"])] = _Foreach(command, str(msg["python_ver"]))
+            return
+        if eval_type == FOREACH_BATCH_EVAL_TYPE:
+            from krishiv._udf.foreach_batch import ForeachBatch
+
+            _check_python_version(str(msg["python_ver"]))
+            self.udfs[int(msg["id"])] = ForeachBatch(command)
+            return
         _check_python_version(str(msg["python_ver"]))
         from krishiv._udf.udtf import UDTF_EVAL_TYPES
 
@@ -339,9 +418,10 @@ class _Worker:
         import pyarrow as pa
 
         from krishiv._udf._host import set_runner_conf
+        from krishiv._udf.foreach_batch import ForeachBatch
 
         wrapper = self.udfs[int(msg["udf"])]
-        if isinstance(wrapper, (_Relation, _Udtf, _Source)):
+        if isinstance(wrapper, (_Relation, _Udtf, _Source, _Foreach, ForeachBatch)):
             raise _ProtocolError("a batch for a relation UDF")
         batch = _read_batch(fd, int(msg["len"]))
         set_runner_conf(dict(msg.get("conf") or {}))
@@ -352,10 +432,29 @@ class _Worker:
         """Runs one relation task to its ``done`` (see the module doc; ``fd`` holds a UDTF's call); a UDF error
         propagates, with the worker still in step (it sends nothing until the server's next message)."""
         from krishiv._udf._host import set_runner_conf
+        from krishiv._udf.foreach_batch import ForeachBatch
         from krishiv._udf.relations import AGGREGATE_EVAL_TYPES
         from krishiv._udf.udtf import UdtfCall, make_udtf_runner
 
         relation = self.udfs[int(msg["udf"])]
+        if isinstance(relation, ForeachBatch):
+            from krishiv._udf.foreach_batch import BATCH_ID, FRAME_ID, SESSION_ID
+
+            conf = dict(msg.get("conf") or {})
+            call = {key: conf.pop(key) for key in (BATCH_ID, SESSION_ID, FRAME_ID)}
+            set_runner_conf(conf)
+            relation.run(call, lambda method, request: _rpc(self.sock, method, request))
+            _send(self.sock, {"t": "done"})
+            return
+        if isinstance(relation, _Foreach):
+            conf = dict(msg.get("conf") or {})
+            batch_id = str(conf.pop("streaming.sql.batchId", ""))
+            set_runner_conf(conf)
+            results = _Results(self.sock, 0, False)
+            relation.run(_Frames(self.sock, results), batch_id)
+            results.flush()
+            _send(self.sock, {"t": "done"})
+            return
         if isinstance(relation, _Udtf):
             eval_type = int(msg.get("eval_type") or relation.eval_type)
             if eval_type != relation.eval_type or fd is None:

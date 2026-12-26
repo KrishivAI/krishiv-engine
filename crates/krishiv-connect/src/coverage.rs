@@ -97,7 +97,7 @@ pub fn all() -> Vec<Coverage> {
 }
 
 oneof! { relation, RELATION_ROWS, relation::RelType, "Relation.rel_type";
-    Read => ("read", 2, Partial, "DataSource.predicates (JDBC) and is_streaming", "Read(ReadSource::{Table,Files}); DataSource.schema → ReadSource::Files schema (DDL or JSON, a non-struct is INVALID_SCHEMA_NON_STRUCT_TYPE); predicates → JDBC partitions (refuse as Spark does for non-JDBC formats: PREDICATES_NOT_SUPPORTED_FOR_DATA_SOURCE)", "P3-T012", 1),
+    Read => ("read", 2, Partial, "DataSource.predicates (JDBC)", "Read(ReadSource::{Table,Files}); DataSource.schema → ReadSource::Files schema (DDL or JSON, a non-struct is INVALID_SCHEMA_NON_STRUCT_TYPE); predicates → JDBC partitions (refuse as Spark does for non-JDBC formats: PREDICATES_NOT_SUPPORTED_FOR_DATA_SOURCE)", "P3-T012", 1),
     Project => ("project", 3, Done, "", "Project; missing input → OneRowRelation", "P3-T012", 1),
     Filter => ("filter", 4, Done, "", "Filter", "P2-T091a", 0),
     Join => ("join", 5, Partial, "join_data_type (joinWith, typed)", "Join; join_data_type is Scala joinWith only → unsupported row", "P3-T012", 1),
@@ -192,10 +192,10 @@ oneof! { command, COMMAND_ROWS, command::CommandType, "Command.command_type";
     CreateDataframeView => ("create_dataframe_view", 3, Done, "", "DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`)", "P3-T012", 4),
     WriteOperationV2 => ("write_operation_v2", 4, Partial, "with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session)", "krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check", "P3-T012", 11),
     SqlCommand => ("sql_command", 5, Partial, "a command (not a query) over DataFrame arguments", "spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL or WithRelations relation of a query; the server binds parameters and runs commands (execute.rs)", "P3-T012", 1),
-    WriteStreamOperationStart => ("write_stream_operation_start", 6, OutOfScope, "", "P4", "", 0),
-    StreamingQueryCommand => ("streaming_query_command", 7, OutOfScope, "", "P4", "", 0),
+    WriteStreamOperationStart => ("write_stream_operation_start", 6, Partial, "foreachBatch, a Scala foreach and clusterBy; needs the server feature `streaming`", "krishiv-session's readStream and writeStream builders and query handles", "P4-T062", 0),
+    StreamingQueryCommand => ("streaming_query_command", 7, Partial, "lastProgress and recentProgress", "krishiv-session's readStream and writeStream builders and query handles", "P4-T062", 0),
     GetResourcesCommand => ("get_resources_command", 8, Missing, "", "an empty resource map (single node, no executors)", "P3-T012", 4),
-    StreamingQueryManagerCommand => ("streaming_query_manager_command", 9, OutOfScope, "", "P4", "", 0),
+    StreamingQueryManagerCommand => ("streaming_query_manager_command", 9, Partial, "listeners", "krishiv-session's readStream and writeStream builders and query handles", "P4-T062", 0),
     RegisterTableFunction => ("register_table_function", 10, Partial, "eval types other than 300/301/302 (Spark passes any to its worker)", "Session::register_python_udtf (the eval type as sent; no return type = analyze) plus the payload on the session's UDF workers (translate_command; run by the server)", "P3-T014", 6),
     StreamingQueryListenerBusCommand => ("streaming_query_listener_bus_command", 11, OutOfScope, "", "P4", "", 0),
     RegisterDataSource => ("register_data_source", 12, Missing, "", "T040", "P3-T040", 6),

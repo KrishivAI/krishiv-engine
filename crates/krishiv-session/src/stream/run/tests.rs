@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Whole queries through [`start`]: a memory source into a `foreachBatch` sink, the temporary
+//! checkpoint's life and the recovery settings.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use arrow_array::cast::AsArray as _;
+use arrow_array::types::Int64Type;
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
+use futures::executor::block_on;
+use krishiv_common::error::ErrorClass;
+use krishiv_exec::physical::{ExprEnv, PhysNode, PhysicalPlan, StreamSourcePlan, WorkerContext};
+use krishiv_exec::planner::{ExplainNode, MemoryTables};
+use krishiv_plan::{AttrId, BoundColumn, ReadSource};
+use krishiv_stream::lower::{SourceBinding, lower};
+use krishiv_stream::sinks::foreach::ForeachBatchSink;
+use krishiv_stream::sources::memory::MemorySource;
+use krishiv_types::DataType;
+use krishiv_types::stream::SourceId;
+
+use super::*;
+use crate::session::Session;
+use crate::stream::rights::tests::Gate;
+
+/// The values each batch brought, by batch id.
+type Seen = Arc<Mutex<Vec<(u64, Vec<i64>)>>>;
+
+fn schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new("v", ArrowType::Int64, false)]))
+}
+
+fn source(values: &[i64]) -> Arc<MemorySource> {
+    let source = MemorySource::new(SourceId(0), schema());
+    let column = Arc::new(Int64Array::from(values.to_vec()));
+    source
+        .add(RecordBatch::try_new(schema(), vec![column]).unwrap())
+        .unwrap();
+    Arc::new(source)
+}
+
+/// `source` read as it is, without a filter or a projection.
+fn lowered(source: Arc<MemorySource>) -> LoweredQuery {
+    let leaf = PhysNode::StreamSource(StreamSourcePlan {
+        source: ReadSource::files("memory".to_owned(), Vec::new(), BTreeMap::new()),
+        output: vec![BoundColumn {
+            id: AttrId(0),
+            name: "v".to_owned(),
+            data_type: DataType::Long,
+            nullable: false,
+        }],
+    });
+    let env = ExprEnv {
+        ansi: true,
+        legacy_statistical_aggregate: false,
+        zone: Some(0),
+        zone_name: None,
+        query_start_micros: 7,
+        user: Arc::from("u"),
+        map_key_dedup_last_win: false,
+        legacy_java_charsets: false,
+        legacy_coding_error_action: false,
+        legacy_time_parser: false,
+        exception_time_parser: false,
+        no_second_offsets: false,
+        binary_output_style: None,
+        spark_version: None,
+    };
+    let plan = PhysicalPlan::new(
+        leaf,
+        Arc::new(Schema::empty()),
+        ExplainNode::leaf("Stream", ""),
+        env,
+    );
+    let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
+    lower(&plan, &worker, |_| {
+        Ok(SourceBinding {
+            source,
+            columns: vec![0],
+        })
+    })
+    .unwrap()
+}
+
+/// A query over `source` whose sink records its batches, or refuses them with `failure`.
+fn starting(
+    source: Arc<MemorySource>,
+    trigger: StreamTrigger,
+    checkpoint: Checkpoint,
+    seen: &Seen,
+    failure: Option<&'static str>,
+) -> Starting {
+    let seen = Arc::clone(seen);
+    Starting {
+        name: None,
+        lowered: lowered(source),
+        source: SourceFacts {
+            id: SourceId(0),
+            name: "memory".to_owned(),
+            supports_available_now: true,
+            read_limit: None,
+        },
+        limit: ReadLimit::All,
+        sink: Box::new(move |_| {
+            Ok(Arc::new(ForeachBatchSink::new(
+                SinkId::default_single(),
+                Arc::new(move |batch, rows: &[RecordBatch]| {
+                    if let Some(text) = failure {
+                        return Err(text.to_owned());
+                    }
+                    let values = rows
+                        .iter()
+                        .flat_map(|r| r.column(0).as_primitive::<Int64Type>().values().to_vec())
+                        .collect();
+                    seen.lock().unwrap().push((batch, values));
+                    Ok(())
+                }),
+            )))
+        }),
+        guarantee: DeliveryGuarantee::AtLeastOnce,
+        trigger,
+        plan: "the plan".to_owned(),
+        checkpoint,
+        rights: Arc::new(Gate::default()).rights(Duration::from_secs(3_600)),
+    }
+}
+
+/// A session that spills below `dir`.
+fn session(dir: &tempfile::TempDir, conf: &[(&str, &str)]) -> Session {
+    // Spilled data must be private, and under umask 002 a new folder is not.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(dir.path(), private).unwrap();
+    }
+    conf.iter()
+        .fold(
+            Session::builder().config("krishiv.spill.dir", dir.path().to_str().unwrap()),
+            |b, (k, v)| b.config(*k, *v),
+        )
+        .build()
+        .unwrap()
+}
+
+/// The temporary checkpoint folders that exist now.
+fn temporary(s: &Session) -> Vec<PathBuf> {
+    let root = spill_manager(&s.state)
+        .unwrap()
+        .session_dir()
+        .join("stream-checkpoints");
+    match std::fs::read_dir(root) {
+        Ok(entries) => entries.map(|e| e.unwrap().path()).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn at(dir: &tempfile::TempDir) -> Checkpoint {
+    let store = LocalFileSystem::new_with_prefix(dir.path()).unwrap();
+    Checkpoint::At(CheckpointRoot::new(Arc::new(store), Path::default()))
+}
+
+const EVERY_10_MS: StreamTrigger = StreamTrigger::ProcessingTime { interval_ms: 10 };
+
+#[test]
+fn an_available_now_query_writes_its_rows_and_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir, &[]);
+    let seen = Seen::default();
+    let new = starting(
+        source(&[1, 2, 3]),
+        StreamTrigger::AvailableNow,
+        Checkpoint::Temporary,
+        &seen,
+        None,
+    );
+    let q = block_on(start(&s.state, new)).unwrap();
+    block_on(q.await_termination()).unwrap();
+    assert!(!q.is_active());
+    assert!(q.exception().is_none());
+    assert_eq!(*seen.lock().unwrap(), [(0, vec![1, 2, 3])]);
+    assert_eq!(q.explain(), "the plan");
+    assert_eq!(q.last_progress().unwrap().batch_id, 0);
+    assert!(temporary(&s).is_empty());
+}
+
+#[test]
+fn a_temporary_checkpoint_lives_as_long_as_its_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir, &[]);
+    let seen = Seen::default();
+    let new = starting(
+        source(&[1]),
+        EVERY_10_MS,
+        Checkpoint::Temporary,
+        &seen,
+        None,
+    );
+    let q = block_on(start(&s.state, new)).unwrap();
+    let held = temporary(&s);
+    assert_eq!(held.len(), 1);
+    assert!(held[0].ends_with(q.run_id()));
+    block_on(q.process_all_available()).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(0, vec![1])]);
+    block_on(q.stop()).unwrap();
+    assert!(q.exception().is_none());
+    assert!(temporary(&s).is_empty());
+}
+
+#[test]
+fn a_failed_query_keeps_its_temporary_checkpoint_until_the_session_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir, &[]);
+    let new = starting(
+        source(&[1]),
+        EVERY_10_MS,
+        Checkpoint::Temporary,
+        &Seen::default(),
+        Some("no room"),
+    );
+    let q = block_on(start(&s.state, new)).unwrap();
+    let e = block_on(q.await_termination()).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::StreamFailed);
+    assert!(e.message().contains("no room"), "{}", e.message());
+    assert_eq!(temporary(&s).len(), 1);
+    s.state.streams.close(Duration::from_secs(10));
+    assert!(temporary(&s).is_empty());
+}
+
+#[test]
+fn force_delete_removes_a_failed_querys_temporary_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir, &[(FORCE_DELETE_TEMP, "true")]);
+    let new = starting(
+        source(&[1]),
+        EVERY_10_MS,
+        Checkpoint::Temporary,
+        &Seen::default(),
+        Some("no room"),
+    );
+    let q = block_on(start(&s.state, new)).unwrap();
+    block_on(q.await_termination()).unwrap_err();
+    assert!(temporary(&s).is_empty());
+}
+
+#[test]
+fn a_restart_from_a_location_is_the_same_query_and_reads_only_what_is_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let location = tempfile::tempdir().unwrap();
+    let s = session(&dir, &[]);
+    let seen = Seen::default();
+    let rows = source(&[1]);
+    let run = |rows: &Arc<MemorySource>| {
+        let new = starting(
+            Arc::clone(rows),
+            StreamTrigger::AvailableNow,
+            at(&location),
+            &seen,
+            None,
+        );
+        let q = block_on(start(&s.state, new)).unwrap();
+        block_on(q.await_termination()).unwrap();
+        q
+    };
+    let first = run(&rows);
+    let column = Arc::new(Int64Array::from(vec![2]));
+    rows.add(RecordBatch::try_new(schema(), vec![column]).unwrap())
+        .unwrap();
+    let second = run(&rows);
+    assert_eq!(first.id(), second.id());
+    assert_ne!(first.run_id(), second.run_id());
+    assert_eq!(*seen.lock().unwrap(), [(0, vec![1]), (1, vec![2])]);
+}
+
+#[test]
+fn a_refused_trigger_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let location = tempfile::tempdir().unwrap();
+    let s = session(&dir, &[]);
+    let refused = |checkpoint| {
+        let trigger = StreamTrigger::RealTime {
+            batch_duration_ms: 1,
+        };
+        let new = starting(source(&[1]), trigger, checkpoint, &Seen::default(), None);
+        block_on(start(&s.state, new)).err().unwrap().error_class()
+    };
+    let class = ErrorClass::InvalidStreamingRealTimeModeTriggerInterval;
+    assert_eq!(refused(Checkpoint::Temporary), class);
+    assert_eq!(refused(at(&location)), class);
+    assert!(temporary(&s).is_empty());
+    assert_eq!(std::fs::read_dir(location.path()).unwrap().count(), 0);
+    assert!(s.streams().active().is_empty());
+}
+
+#[test]
+fn unset_recovery_settings_behave_as_spark() {
+    let c = start_config(&Config::default(), 5);
+    assert_eq!(c.on_corrupt_checkpoint, OnCorruptCheckpoint::Fail);
+    assert_eq!(c.verify_state, VerifyDepth::Structure);
+    assert_eq!((c.max_failed_starts, c.max_ancestors), (0, 0));
+    assert!(!c.destructive_hold_back);
+    assert_eq!((c.key_groups, c.started_at_ms), (KEY_GROUPS, 5));
+}
+
+#[test]
+fn set_recovery_settings_reach_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(
+        &dir,
+        &[
+            ("krishiv.stream.recovery.onCorruptCheckpoint", "previous"),
+            ("krishiv.stream.recovery.verifyState", "full"),
+            ("krishiv.stream.recovery.maxFailedStarts", "3"),
+            ("krishiv.stream.recovery.maxAncestors", "4"),
+        ],
+    );
+    let c = start_config(&s.state.conf.snapshot(), 5);
+    assert_eq!(c.on_corrupt_checkpoint, OnCorruptCheckpoint::Previous);
+    assert_eq!(c.verify_state, VerifyDepth::Full);
+    assert_eq!((c.max_failed_starts, c.max_ancestors), (3, 4));
+    assert!(c.destructive_hold_back);
+}
+
+#[test]
+fn a_query_that_loses_its_rights_ends_with_the_refusal_and_keeps_its_epochs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir, &[]);
+    let seen = Seen::default();
+    let gate = Arc::new(Gate::default());
+    let rows = source(&[1]);
+    let mut new = starting(
+        Arc::clone(&rows),
+        EVERY_10_MS,
+        Checkpoint::Temporary,
+        &seen,
+        None,
+    );
+    new.rights = gate.rights(Duration::from_secs(3_600));
+    let query = block_on(start(&s.state, new)).unwrap();
+    block_on(query.process_all_available()).unwrap();
+    gate.revoke();
+    let column = Arc::new(Int64Array::from(vec![2]));
+    rows.add(RecordBatch::try_new(schema(), vec![column]).unwrap())
+        .unwrap();
+    let e = block_on(query.await_termination()).unwrap_err();
+    assert!(e.message().contains("the right is gone"), "{e}");
+    assert!(!query.is_active());
+    // At most one epoch was already past its check when the right went.
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0], (0, vec![1]));
+    assert!(seen.len() <= 2, "{seen:?}");
+}

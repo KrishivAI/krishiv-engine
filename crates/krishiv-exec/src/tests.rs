@@ -30,6 +30,22 @@ fn ctx() -> (Arc<TreePool>, TaskContext) {
 }
 
 #[test]
+fn for_stream_builds_a_standalone_context() {
+    let (root, ctx) = ctx();
+    let s = TaskContext::for_stream(
+        Arc::clone(ctx.query()),
+        Arc::clone(ctx.executor()),
+        OperatorId(4),
+        "stream_op",
+    );
+    assert_eq!((s.op(), s.query().id()), (OperatorId(4), QueryId(3)));
+    assert!(format!("{s:?}").contains("stream_op"));
+    assert_eq!((s.partition(), s.lane()), (0, None));
+    assert_ne!(s.consumer().id(), ctx.consumer().id());
+    drop((s, ctx, root));
+}
+
+#[test]
 fn accessors_debug_and_defaults() {
     let (root, ctx) = ctx();
     assert_eq!(

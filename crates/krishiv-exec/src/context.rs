@@ -928,6 +928,10 @@ pub struct TaskContext {
     /// closures have run on the blocking pool (the driver counts them as the
     /// operator's compute time while its step was pending).
     blocking_ns: Arc<std::sync::atomic::AtomicU64>,
+    /// The epoch's batch time in microseconds since 1970 (UTC), for a
+    /// streaming task's operator: what `current_timestamp()` answers for
+    /// every row of the epoch. `None` in a batch query.
+    epoch_micros: Option<i64>,
 }
 
 impl fmt::Debug for TaskContext {
@@ -963,7 +967,38 @@ impl TaskContext {
             partition_base: 0,
             numbering_base: 0,
             blocking_ns: Arc::default(),
+            epoch_micros: None,
         }
+    }
+
+    /// A context for operator `op` run outside the pipeline driver: a
+    /// streaming task (krishiv-stream's barrier step) builds one per epoch to
+    /// drive stream-safe operators itself. It has its own spill owner, so the
+    /// operator's memory consumer is not shared with any driver; partition,
+    /// lane and numbering bases are 0 and there are no pipeline dependencies.
+    #[must_use]
+    pub fn for_stream(
+        query: Arc<QueryContext>,
+        executor: Arc<dyn Executor>,
+        op: OperatorId,
+        name: &'static str,
+    ) -> Self {
+        Self::new(query, executor, SpillOwner::new(), op, name)
+    }
+
+    /// The same context for the epoch whose batch time is `micros` (since
+    /// 1970, UTC): the clock of the epoch's expressions.
+    #[must_use]
+    pub fn with_epoch_time(mut self, micros: i64) -> Self {
+        self.epoch_micros = Some(micros);
+        self
+    }
+
+    /// The epoch's batch time (see [`with_epoch_time`](Self::with_epoch_time));
+    /// `None` outside a streaming epoch.
+    #[must_use]
+    pub fn epoch_time(&self) -> Option<i64> {
+        self.epoch_micros
     }
 
     /// The same context for the driver of lane `lane` out of `lanes`.
