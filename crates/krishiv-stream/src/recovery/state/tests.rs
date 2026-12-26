@@ -148,6 +148,7 @@ fn manifest(
                 ordinal: 0,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: aggregate(),
+                ttl: None,
             },
         );
         m.state.insert(StateOperatorId(0), snapshots);

@@ -696,7 +696,7 @@ async fn an_older_reader_refuses_a_feature_it_lacks() {
 #[tokio::test]
 async fn a_state_ttl_checkpoint_starts() {
     let (store, log) = ran(&[1]).await;
-    put_newer(&store, 2, Some("state-ttl"), &|_| ()).await;
+    put_newer(&store, Some("state-ttl"), &|_| ()).await;
     let started = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!(started.restored.map(|m| m.epoch), Some(EpochId(2)));
 }
