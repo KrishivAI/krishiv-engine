@@ -1877,8 +1877,7 @@ impl Session {
         self.attach(&query, &row_id, &env.config, limits.max_execution_time)?;
         // Before any task reads: every byte from here on counts toward `maxScanBytes`.
         self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
-        // A plan the wire format cannot carry fails as a submit failure does:
-        // its row records the error.
+        // A plan the wire format cannot carry fails as a submit failure: its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
             Ok(decoded) => {
                 let physical = decoded.as_ref().unwrap_or(physical);
