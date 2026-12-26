@@ -21,6 +21,8 @@ Paths are relative to this crate.
 - `unsafe` only in `src/exports.rs`, each block with `// SAFETY:`; runs under Miri in CI (`miri-bridges`). The
   `unsafe_sites` budget counts it.
 - The three names are exported only in WebAssembly: a native symbol named `free` would replace the C library's.
+  WASI and Emscripten link a C library too, so a `compile_error!` refuses every WebAssembly target but
+  `wasm32-unknown-unknown`.
 - `krishiv-sql` without its `lower` feature, and `serde_json`, are the only dependencies. The module imports nothing.
 - The JSON is read by pages built against an older module or a newer one: add fields, do not rename or remove them.
 - A statement deeper than `MAX_NESTING` is refused before it is parsed, natively too: past the JavaScript engine's call

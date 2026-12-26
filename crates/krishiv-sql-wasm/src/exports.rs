@@ -7,11 +7,18 @@
 //! thread.
 //!
 //! The names are exported only in WebAssembly. In a native library a symbol named `free` would
-//! take the place of the C library's.
+//! take the place of the C library's. The WebAssembly targets with a C library of their own (WASI,
+//! Emscripten) have the same clash, so the crate does not build for them.
 
 use std::ptr;
 
 use crate::answer;
+
+#[cfg(all(target_family = "wasm", not(target_os = "unknown")))]
+compile_error!(
+    "krishiv-sql-wasm builds only for wasm32-unknown-unknown: its export `free` would replace the \
+     C library's on this target"
+);
 
 /// The bytes before an answer's JSON.
 pub const PREFIX: usize = 4;
@@ -32,7 +39,7 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 ///
 /// # Safety
 /// `ptr` is null, or came from [`alloc`] with this `len` or from [`parse`] with an answer of
-/// `len` bytes (prefix included), and was not freed before.
+/// `len` bytes (prefix included), and was not freed before. No such `len` is over `isize::MAX`.
 #[cfg_attr(target_family = "wasm", unsafe(no_mangle))]
 pub unsafe extern "C" fn free(ptr: *mut u8, len: usize) {
     if ptr.is_null() {
@@ -49,7 +56,7 @@ pub unsafe extern "C" fn free(ptr: *mut u8, len: usize) {
 ///
 /// # Safety
 /// `sql` points at `sql_len` readable bytes and `conf` at `conf_len`; either may be null with the
-/// length 0. Nothing writes to them during the call.
+/// length 0. Neither length is over `isize::MAX`. Nothing writes to them during the call.
 #[must_use]
 #[cfg_attr(target_family = "wasm", unsafe(no_mangle))]
 pub unsafe extern "C" fn parse(
@@ -79,13 +86,14 @@ pub unsafe extern "C" fn parse(
 /// The bytes of a caller's buffer.
 ///
 /// # Safety
-/// `ptr` is null with `len` 0, or points at `len` readable bytes that nothing writes to for `'a`.
+/// `ptr` is null with `len` 0, or points at `len` readable bytes that nothing writes to for `'a`;
+/// `len` is at most `isize::MAX`.
 unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if ptr.is_null() || len == 0 {
         return &[];
     }
-    // SAFETY: by this function's contract the pointer is valid for `len` bytes for `'a`; a byte
-    // needs no alignment.
+    // SAFETY: by this function's contract the pointer is valid for `len` bytes for `'a`, and
+    // `len` is at most `isize::MAX`; a byte needs no alignment.
     unsafe { std::slice::from_raw_parts(ptr, len) }
 }
 
