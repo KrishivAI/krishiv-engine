@@ -172,7 +172,7 @@ enum Open {
     /// `BEGIN ... END`.
     Compound,
     /// `CASE ... END` in an expression.
-    CaseExpression,
+    CaseExpression(bool),
     /// A statement closed by `END` and this word (`IF`, `CASE`, `LOOP` ...).
     Block(&'static str),
 }
@@ -223,7 +223,9 @@ impl<'a> Script<'a> {
     /// Whether an operand ends before the token at `i`.
     fn operand_before(&self, i: usize) -> bool {
         let qualified = i > 1 && self.sym(i - 2, Sym::Dot);
+        // `CASE END` is no expression, so a `case` right before `END` is a column name.
         qualified
+            || (i > 0 && self.word(i - 1, "CASE"))
             || i.checked_sub(1)
                 .and_then(|p| self.toks.get(p))
                 .is_some_and(|t| ends_operand(self.sql, t))
@@ -236,7 +238,11 @@ impl<'a> Script<'a> {
             self.fresh = true;
             self.handler = false;
             // An expression ends here at the latest: `SELECT case FROM t;` opened none.
-            while self.open.pop_if(|o| *o == Open::CaseExpression).is_some() {}
+            while self
+                .open
+                .pop_if(|o| matches!(o, Open::CaseExpression(_)))
+                .is_some()
+            {}
             return i + 1;
         }
         // `t.end`, `t.case` and `AS end` are names; `AS CASE` may start an expression.
@@ -268,8 +274,24 @@ impl<'a> Script<'a> {
             let atomic = self.word(i + 1, "NOT") && self.word(i + 2, "ATOMIC");
             return if atomic { i + 3 } else { i + 1 };
         }
-        if self.word(i, "CASE") {
-            self.open.push(Open::CaseExpression);
+        // `CASE` can be a column name. It is one if no `WHEN` of its own came before a word that
+        // closes or continues the block around it.
+        if ["THEN", "ELSE", "DO", "END"]
+            .iter()
+            .any(|w| self.word(i, w))
+        {
+            while self
+                .open
+                .pop_if(|o| *o == Open::CaseExpression(false))
+                .is_some()
+            {}
+        }
+        if self.word(i, "WHEN") {
+            if let Some(Open::CaseExpression(seen)) = self.open.last_mut() {
+                *seen = true;
+            }
+        } else if self.word(i, "CASE") {
+            self.open.push(Open::CaseExpression(false));
         } else if self.word(i, "END") {
             // The statements of a block end with `;`, so its `END` starts a statement; any other
             // `end` is a name (`AS t(end)`), except in `END IF` and the like, and in a `CASE`.
@@ -279,7 +301,7 @@ impl<'a> Script<'a> {
                     return i + 2;
                 }
                 // After `WHEN` or `ELSE` it is a name.
-                Some(Open::CaseExpression) => {
+                Some(Open::CaseExpression(_)) => {
                     if self.operand_before(i) {
                         self.open.pop();
                     }

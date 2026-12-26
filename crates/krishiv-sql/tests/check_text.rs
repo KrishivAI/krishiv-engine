@@ -61,6 +61,10 @@ fn a_script_is_one_statement() {
         "BEGIN SELECT handler, begin FROM t; END",
         "BEGIN IF true THEN SELECT CASE WHEN end IS NULL THEN 0 ELSE end END FROM t; END IF; END",
         "BEGIN IF CASE WHEN true THEN t.case END THEN IF true THEN SELECT 1; END IF; END IF; END",
+        "BEGIN IF case IS NULL THEN BEGIN SELECT 1; END; END IF; END",
+        "BEGIN WHILE case > 0 DO BEGIN SELECT 1; END; END WHILE; END",
+        "BEGIN IF CASE WHEN true THEN false ELSE case END THEN BEGIN SELECT 1; END; END IF; END",
+        "BEGIN REPEAT SELECT 1; UNTIL case END REPEAT; END",
     ];
     for script in scripts {
         parse_statement(script, &ParserOptions::default())
