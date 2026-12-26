@@ -12,7 +12,7 @@ publish = false
 workspace = true
 
 [features]
-default = []
+default = ["postgres-cdc"]
 # PostgreSQL logical replication (P4-T021).
 postgres-cdc = ["dep:bytes", "dep:postgres-protocol", "dep:thiserror", "dep:tokio"]
 
