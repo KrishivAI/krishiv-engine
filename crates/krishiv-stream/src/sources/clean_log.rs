@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::Result;
 use krishiv_types::stream::SourceId;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
@@ -55,7 +56,7 @@ impl CleanLog {
     /// Reads the progress of source `id` under `root`; new files are written by `writer`.
     ///
     /// # Errors
-    /// The store's error.
+    /// The newest cleaned record cannot be read; the store's error.
     pub async fn open(root: CheckpointRoot, id: SourceId, writer: WriterId) -> Result<Self> {
         let dir = format!("sources/{id}");
         let names = root.list(&dir).await?;
@@ -66,10 +67,15 @@ impl CleanLog {
                 .filter_map(|n| n.parse().ok().filter(|v: &u64| v.to_string() == n))
                 .collect()
         };
-        let next = numbers(".cleaned")
-            .into_iter()
-            .max()
-            .map_or(0, |n| n.saturating_add(1));
+        let next = match numbers(".cleaned").into_iter().max() {
+            Some(n) => {
+                let path = format!("{dir}/{n}.cleaned");
+                let _: CleanedThrough =
+                    read_record(&root, &path, CLEANED, "source cleaned record").await?;
+                n.saturating_add(1)
+            }
+            None => 0,
+        };
         let times = numbers(".committed")
             .into_iter()
             .filter(|n| *n >= next)
@@ -118,13 +124,12 @@ impl CleanLog {
         retention_ms: i64,
     ) -> Result<std::ops::Range<u64>> {
         let mut end = self.next;
-        let recorded: Vec<(u64, Option<i64>)> = self
-            .times
-            .iter()
-            .map(|(n, t)| (*n, *t))
-            .take_while(|(n, _)| *n <= newest)
-            .collect();
-        for (n, known) in recorded {
+        // One entry at a time: most calls stop at the first one, however many wait.
+        let mut from = self.next;
+        while let Some((&n, &known)) = self.times.range(from..).next() {
+            if n > newest {
+                break;
+            }
             let committed = match known {
                 Some(ms) => ms,
                 None => {
@@ -137,6 +142,8 @@ impl CleanLog {
                 break;
             }
             end = n.saturating_add(1);
+            let Some(after) = n.checked_add(1) else { break };
+            from = after;
         }
         Ok(self.next..end)
     }
@@ -168,25 +175,36 @@ impl CleanLog {
 
     async fn read_time(&self, n: u64) -> Result<i64> {
         let path = self.path(n, "committed");
-        let broken = |what: String| -> KrishivError {
-            InternalError {
-                message: format!("source commit time `{path}` {what}"),
-            }
-            .into()
-        };
-        let bytes = self
-            .root
-            .get(&path)
-            .await?
-            .ok_or_else(|| broken("is missing".to_owned()))?;
-        let versions = CLEAN_LOG_MIN_FORMAT_VERSION..=CLEAN_LOG_FORMAT_VERSION;
-        let (_, time): (u16, CommitTime) = checkpoint_file::decode(COMMITTED, versions, &bytes)
-            .map_err(|e| match e {
-                CheckpointFileError::Version { .. } => e.into(),
-                e => broken(format!("cannot be read: {e}")),
-            })?;
+        let time: CommitTime =
+            read_record(&self.root, &path, COMMITTED, "source commit time").await?;
         Ok(time.committed_ms)
     }
+}
+
+/// Reads and decodes the record at `path`; `what` names it in the error.
+async fn read_record<T: DeserializeOwned>(
+    root: &CheckpointRoot,
+    path: &str,
+    kind: &'static str,
+    what: &str,
+) -> Result<T> {
+    let broken = |why: String| -> KrishivError {
+        InternalError {
+            message: format!("{what} `{path}` {why}"),
+        }
+        .into()
+    };
+    let bytes = root
+        .get(path)
+        .await?
+        .ok_or_else(|| broken("is missing".to_owned()))?;
+    let versions = CLEAN_LOG_MIN_FORMAT_VERSION..=CLEAN_LOG_FORMAT_VERSION;
+    let (_, record): (u16, T) =
+        checkpoint_file::decode(kind, versions, &bytes).map_err(|e| match e {
+            CheckpointFileError::Version { .. } => e.into(),
+            e => broken(format!("cannot be read: {e}")),
+        })?;
+    Ok(record)
 }
 
 #[cfg(test)]

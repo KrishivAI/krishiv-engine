@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The check for file columns the table schema does not have.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use krishiv_common::error::ErrorClass;
 
 use super::check;
-use crate::request::{ColumnPath, FieldMapping, ScanRequest};
+use crate::name_mapping::{MappedField, NameMapping};
+use crate::request::{ColumnPath, FieldMapping, ScanRequest, WithoutFieldIds};
 
 fn f(name: &str, dt: DataType) -> Field {
     Field::new(name, dt, true)
@@ -106,4 +108,68 @@ fn a_partition_column_in_the_file_is_not_new() {
     let mut t = table(vec![int("a")]);
     t.partition_columns = vec!["Day".to_owned()];
     assert_eq!(found(&t, vec![int("a"), int("day")]), None);
+}
+
+fn tagged(field: Field, key: &str, value: &str) -> Field {
+    field.with_metadata(HashMap::from([(key.to_owned(), value.to_owned())]))
+}
+
+fn id(field: Field, id: i32) -> Field {
+    tagged(field, "PARQUET:field_id", &id.to_string())
+}
+
+#[test]
+fn a_column_renamed_under_an_id_is_not_new() {
+    let inner = record("s", vec![id(int("x"), 2)]);
+    for mapping in [
+        FieldMapping::FieldId,
+        FieldMapping::FieldIdOr(WithoutFieldIds::Position),
+    ] {
+        let mut req = table(vec![id(inner.clone(), 1), int("plain")]);
+        req.mapping = mapping;
+        let old = vec![
+            id(record("was_s", vec![id(int("was_x"), 2)]), 1),
+            int("plain"),
+        ];
+        assert_eq!(found(&req, old), None);
+        let new = vec![id(record("was_s", vec![id(int("y"), 3)]), 1)];
+        assert_eq!(found(&req, new).as_deref(), Some("s.y"));
+        // The same name under another id is another column.
+        assert_eq!(found(&req, vec![id(int("s"), 9)]).as_deref(), Some("s"));
+    }
+}
+
+#[test]
+fn without_ids_the_fallback_names_the_column() {
+    let mut req = table(vec![id(int("a"), 1), id(int("b"), 2)]);
+    req.mapping = FieldMapping::FieldIdOr(WithoutFieldIds::Position);
+    assert_eq!(found(&req, vec![int("x"), int("y")]), None);
+    assert_eq!(
+        found(&req, vec![int("x"), int("y"), int("z")]).as_deref(),
+        Some("z")
+    );
+    req.mapping = FieldMapping::FieldIdOr(WithoutFieldIds::Refuse);
+    assert_eq!(found(&req, vec![int("z")]), None);
+    let names = NameMapping::new(vec![MappedField {
+        id: Some(1),
+        names: vec!["old_a".to_owned()],
+        fields: vec![],
+    }]);
+    req.mapping = FieldMapping::FieldIdOr(WithoutFieldIds::Names(Arc::new(names)));
+    assert_eq!(found(&req, vec![int("old_a")]), None);
+    assert_eq!(found(&req, vec![int("z")]).as_deref(), Some("z"));
+}
+
+#[test]
+fn delta_column_mapping_reads_physical_names_and_ids() {
+    const NAME: &str = "delta.columnMapping.physicalName";
+    const ID: &str = "delta.columnMapping.id";
+    let mut req = table(vec![tagged(int("a"), NAME, "col-1")]);
+    req.mapping = FieldMapping::DeltaColumnMapping { by_id: false };
+    assert_eq!(found(&req, vec![int("col-1")]), None);
+    assert_eq!(found(&req, vec![int("col-2")]).as_deref(), Some("`col-2`"));
+    let mut req = table(vec![tagged(int("a"), ID, "7")]);
+    req.mapping = FieldMapping::DeltaColumnMapping { by_id: true };
+    assert_eq!(found(&req, vec![id(int("col-1"), 7)]), None);
+    assert_eq!(found(&req, vec![id(int("a"), 8)]).as_deref(), Some("a"));
 }

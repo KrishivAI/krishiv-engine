@@ -22,6 +22,8 @@ type Failure = Box<dyn std::error::Error>;
 struct Files {
     files: Mutex<BTreeMap<String, (u64, i64)>>,
     stuck: Mutex<BTreeSet<String>>,
+    /// Files whose bytes are not all zero, and the byte they repeat.
+    fill: Mutex<BTreeMap<String, u8>>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -54,8 +56,10 @@ impl FileStore for Files {
         ready(Ok(Vec::new())).boxed()
     }
 
-    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<u8>>> {
-        ready(Ok(Vec::new())).boxed()
+    fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>> {
+        let fill = locked(&self.fill).get(path).copied().unwrap_or(0);
+        let size = locked(&self.files).get(path).map_or(0, |f| f.0);
+        ready(Ok((0..size).map(|_| fill).collect())).boxed()
     }
 
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>>> {
@@ -172,16 +176,22 @@ async fn a_file_that_cannot_be_cleaned_is_tried_at_the_next_start() -> Result<()
 
 #[tokio::test]
 async fn a_move_never_replaces_another_file() -> Result<(), Failure> {
-    let (root, store) = (root(), store(3));
+    let (root, store) = (root(), store(4));
     // Entry 1: another file. Entry 2: the copy of a move that was cut short.
     store.put("/old/1", 7, 0);
     store.put("/old/2", 2, 0);
+    // Entry 3: another file that happens to have the same size.
+    store.put("/old/3", 3, 0);
+    locked(&store.fill).insert("/old/3".to_owned(), 1);
     let mut cleaner = start(&root, &store, "MOVE").await?;
-    for n in 0..3 {
+    for n in 0..4 {
         cleaner.committed(n, 0, entry).await?;
     }
-    cleaner.committed(3, DAY, entry).await?;
-    assert_eq!(store.paths(), ["/in/1", "/old/0", "/old/1", "/old/2"]);
+    cleaner.committed(4, DAY, entry).await?;
+    assert_eq!(
+        store.paths(),
+        ["/in/1", "/in/3", "/old/0", "/old/1", "/old/2", "/old/3"]
+    );
     assert_eq!(locked(&store.files).get("/old/1"), Some(&(7, 0)));
     Ok(())
 }

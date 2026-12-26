@@ -8,9 +8,13 @@
 //!   finds the files gone.
 //! - Cleaning is best effort: a file that cannot be cleaned does not stop the stream. Its batch
 //!   is not recorded as done, so the next start tries it again; this run goes on with later ones.
-//! - A move does not replace another file. A file of the same size at the target is taken for the
-//!   copy of an earlier move that a crash cut short; one of another size keeps the source file
-//!   where it is.
+//! - A move does not replace another file. A target with the same bytes is the copy of an earlier
+//!   move that a crash cut short, so the source file is deleted; any other file at the target
+//!   keeps the source file where it is.
+//! - A [`FileStore`] has no conditional operations, so the check and the delete or move are two
+//!   steps. A file written again in between is deleted or moved in its new form, and a file that
+//!   appears at the target in between can be replaced. Writers must not reuse the name of an input
+//!   file, or write under the archive directory, while the stream runs.
 
 use std::sync::Arc;
 
@@ -99,9 +103,14 @@ async fn clean(policy: &CleanPolicy, store: &dyn FileStore, file: &FileEntry) ->
             let Some(to) = target.of(&file.path) else {
                 return Ok(());
             };
-            match store.stat(&to).await? {
-                Some(other) if other.size != file.size => Ok(()),
-                _ => store.rename(&file.path, &to).await,
+            let Some(other) = store.stat(&to).await? else {
+                return store.rename(&file.path, &to).await;
+            };
+            // Only the same bytes make the target a copy of this file.
+            if other.size == file.size && store.read(&to).await? == store.read(&file.path).await? {
+                store.delete(&file.path).await
+            } else {
+                Ok(())
             }
         }
     }

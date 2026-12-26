@@ -221,6 +221,7 @@ fn option_names_ignore_case_and_values_parse() -> TestResult {
 
 #[test]
 fn values_that_ask_for_what_is_done_already_are_accepted() -> TestResult {
+    let defaults = parse(&[])?;
     for (name, value) in [
         ("cloudFiles.allowOverwrites", "false"),
         ("cloudFiles.useNotifications", "false"),
@@ -229,9 +230,14 @@ fn values_that_ask_for_what_is_done_already_are_accepted() -> TestResult {
         ("cloudFiles.validateOptions", "true"),
         ("cloudFiles.cleanSource", "off"),
     ] {
-        parse(&[(name, value)])?;
+        assert_eq!(parse(&[(name, value)])?, defaults, "{name}");
     }
-    parse_at("in/*.json", &[("cloudFiles.useStrictGlobber", "true")])?;
+    // Strict globbing leaves the wildcards to the store: the source adds no
+    // matcher of its own, which a path without wildcards never had.
+    let strict = [("cloudFiles.useStrictGlobber", "true")];
+    assert_eq!(parse(&strict)?, defaults);
+    assert!(parse_at("in/*.json", &[])?.source.path_glob.is_some());
+    assert!(parse_at("in/*.json", &strict)?.source.path_glob.is_none());
     Ok(())
 }
 
