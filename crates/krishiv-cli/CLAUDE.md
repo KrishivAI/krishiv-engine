@@ -17,6 +17,7 @@ Paths are relative to this crate.
   `krishiv-server`'s `HttpAccessCheck` behind a `SessionOpenGate` on the Connect manager, so every new Connect, Flight SQL
   and statement-API session asks the platform first; the console editor's sessions too (`open_gate` builds a second gate for `SessionSource::with_session_admission`); a bad setting stops the start
   The console's Resources page lists the server's Python UDF workers: `run_listeners` hands `admin_router` a provider over `Pool::monitor()` (`udf_workers_of`; Linux only, where the pool exists), which `SessionSource::with_udf_workers` serves at `/api/internal/udf-workers`; the monitor does not keep the pool, so a stopping server's workers stop as before (`tests/server.rs` `the_console_lists_the_servers_udf_worker_pool`)
+- `src/server/admin.rs` (feature `server`) `admin_router`: the admin listener's routes (health, `/metrics`, `krishiv.admin.v1`, the web UI) and the stored query history they read
 - `src/mcp_http.rs` (feature `mcp-http`) opens the `/mcp` endpoint for `krishiv server`; `src/mcp_auth.rs` `krishiv auth mcp-key init`,
   `mcp-token` (only the token on stdout) and `mcp-revoke` (admin API; the bearer goes over plain HTTP to loopback only)
 - `src/stderr_report.rs` (feature `server`) the `external` access provider's outage lines: handed to a writer thread through a bounded queue, so a stalled standard error delays no check (further lines are dropped)
