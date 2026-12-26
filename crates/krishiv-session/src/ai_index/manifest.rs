@@ -327,9 +327,7 @@ impl Folder {
 
     /// The path of `relative`, whose segments are divided by `/`.
     pub(super) fn child(&self, relative: &str) -> Path {
-        relative
-            .split('/')
-            .fold(self.path.clone(), |path, part| path.join(part))
+        relative.split('/').fold(self.path.clone(), Path::join)
     }
 
     /// The current manifest and its number, `None` when nothing was committed.

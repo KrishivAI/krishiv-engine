@@ -138,6 +138,7 @@ struct Totals {
     exact: AtomicU64,
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "passed to map_err")]
 fn arrow(e: arrow_schema::ArrowError) -> krishiv_common::error::KrishivError {
     internal(format!("a vector search: {e}"))
 }

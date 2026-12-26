@@ -65,6 +65,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes as plan data
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
+- `src/planner/build/sort.rs` planning of sorts, limits and top-N
 - `src/planner/build.rs` `Planner::demand`: a projection or an aggregate passes the columns it reads down through filters, aliases
 - `src/planner/build_project.rs` an exact, narrowing expression above an inner hash join computed on the build input before its table is built
 - `src/operators/mod.rs` stateless operators

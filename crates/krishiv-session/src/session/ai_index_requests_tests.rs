@@ -2,6 +2,8 @@
 //! What a `vector_search` through an AI index asks the store for: parts of the list files, never
 //! all of them, and nothing of them when the time limit ends the exact step before.
 
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
+
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path as FilePath, PathBuf};

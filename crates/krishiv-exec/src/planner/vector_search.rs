@@ -156,7 +156,7 @@ impl Planner<'_> {
         Some(Found {
             index,
             table: scan.clone(),
-            column: column.name.to_string(),
+            column: column.name.clone(),
             quiet,
         })
     }

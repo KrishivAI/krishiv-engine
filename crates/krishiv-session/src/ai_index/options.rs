@@ -179,6 +179,11 @@ impl IndexSpec {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::unwrap_in_result,
+        reason = "test helpers that return the parser result"
+    )]
+
     use krishiv_common::error::ErrorClass;
     use krishiv_sql::ast::{AiIndexCommand, Statement};
 
