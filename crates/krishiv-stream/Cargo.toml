@@ -16,7 +16,7 @@ arrow-array.workspace = true
 arrow-cast.workspace = true
 arrow-schema.workspace = true
 bytes.workspace = true
-futures = { workspace = true, features = ["alloc"] }
+futures = { workspace = true, features = ["alloc", "std"] }
 krishiv-common = { path = "../krishiv-common" }
 krishiv-exec = { path = "../krishiv-exec" }
 krishiv-memory = { path = "../krishiv-memory" }
@@ -37,4 +37,5 @@ uuid = { workspace = true, features = ["v4"] }
 [dev-dependencies]
 arrow-array.workspace = true
 async-trait.workspace = true
+krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

@@ -1,0 +1,2426 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_refusals_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "query-project-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value + 1 AS v FROM s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-project-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT value FROM s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-project-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT value FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "operation": "no streaming aggregations",
+      "outputMode": "complete"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "query-mode-any-case",
+   "what": "",
+   "observed": {
+    "mode": "APPEND",
+    "sql": "SELECT value FROM s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-mode-unknown",
+   "what": "",
+   "observed": {
+    "mode": "foo",
+    "sql": "SELECT value FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": "STREAMING_OUTPUT_MODE.INVALID",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "outputMode": "foo"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.INVALID] Invalid streaming output mode: foo. Accepted output modes are 'Append', 'Complete', 'Update'. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "query-filter-false",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s WHERE false",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-batch-only",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM b",
+    "isStreaming": false,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "WRITE_STREAM_NOT_ALLOWED",
+     "sqlstate": "42601",
+     "parameters": {},
+     "message": "[WRITE_STREAM_NOT_ALLOWED] `writeStream` can be called only on streaming Dataset/DataFrame. SQLSTATE: 42601; line 1 pos 0"
+    }
+   }
+  },
+  {
+   "id": "query-batch-only-unchecked",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM b",
+    "conf": {
+     "spark.sql.streaming.unsupportedOperationCheck": "false"
+    },
+    "isStreaming": false,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "WRITE_STREAM_NOT_ALLOWED",
+     "sqlstate": "42601",
+     "parameters": {},
+     "message": "[WRITE_STREAM_NOT_ALLOWED] `writeStream` can be called only on streaming Dataset/DataFrame. SQLSTATE: 42601; line 1 pos 0"
+    }
+   }
+  },
+  {
+   "id": "query-cte",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "WITH c AS (SELECT value FROM s) SELECT * FROM c",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-cte-sort",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "WITH c AS (SELECT value FROM s ORDER BY value) SELECT * FROM c",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode"
+     },
+     "message": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-sort",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s ORDER BY value",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode"
+     },
+     "message": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-sort-by",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s SORT BY value",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode"
+     },
+     "message": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-sort-aggregate-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT value, count(*) AS n FROM s GROUP BY value ORDER BY value",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-sort-aggregate-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT value, count(*) AS n FROM s GROUP BY value ORDER BY value",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode"
+     },
+     "message": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-sort-distinct-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT * FROM (SELECT DISTINCT value FROM s) ORDER BY value",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode"
+     },
+     "message": "Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Complete output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-sort-batch-side",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT s.value FROM s JOIN (SELECT value FROM b ORDER BY value) x USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-limit-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s LIMIT 3",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-limit-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT value FROM s LIMIT 3",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Limits are not supported on streaming DataFrames/Datasets in Update output mode"
+     },
+     "message": "Limits are not supported on streaming DataFrames/Datasets in Update output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-limit-aggregate-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT value, count(*) AS n FROM s GROUP BY value LIMIT 3",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-limit-batch-side-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT s.value FROM s JOIN (SELECT value FROM b LIMIT 1) x USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-offset",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s OFFSET 3",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Offset is not supported on streaming DataFrames/Datasets"
+     },
+     "message": "Offset is not supported on streaming DataFrames/Datasets;"
+    }
+   }
+  },
+  {
+   "id": "query-offset-batch-side",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT s.value FROM s JOIN (SELECT value FROM b OFFSET 1) x USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Offset is not supported on streaming DataFrames/Datasets"
+     },
+     "message": "Offset is not supported on streaming DataFrames/Datasets;"
+    }
+   }
+  },
+  {
+   "id": "query-distinct-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT DISTINCT value FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "operation": "streaming aggregations without watermark",
+      "outputMode": "append"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "query-distinct-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT DISTINCT value FROM s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-distinct-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT DISTINCT value FROM s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-aggregate-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value, count(*) AS n FROM s GROUP BY value",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "operation": "streaming aggregations without watermark",
+      "outputMode": "append"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "query-aggregate-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT value, count(*) AS n FROM s GROUP BY value",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-aggregate-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT value, count(*) AS n FROM s GROUP BY value",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-aggregate-batch-side-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT s.value FROM s JOIN (SELECT max(value) AS value FROM b) x USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "operation": "no streaming aggregations",
+      "outputMode": "complete"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "query-aggregate-distinct-call",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT value, count(DISTINCT timestamp) AS n FROM s GROUP BY value",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead."
+     },
+     "message": "Distinct aggregations are not supported on streaming DataFrames/Datasets. Consider using approx_count_distinct() instead.;"
+    }
+   }
+  },
+  {
+   "id": "query-aggregate-rollup",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT value, count(*) AS n FROM s GROUP BY ROLLUP (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-aggregate-grouping-sets",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT value, count(*) AS n FROM s GROUP BY GROUPING SETS ((value), ())",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-aggregate-session-window-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT count(*) AS n FROM s GROUP BY session_window(timestamp, '5 seconds')",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "operation": "session window streaming aggregations",
+      "outputMode": "update"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: update. This output mode is not supported for session window streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "query-aggregate-session-window-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT count(*) AS n FROM s GROUP BY session_window(timestamp, '5 seconds')",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-aggregate-session-window-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT count(*) AS n FROM s GROUP BY session_window(timestamp, '5 seconds')",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "operation": "streaming aggregations without watermark",
+      "outputMode": "append"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "query-aggregate-twice-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT n, count(*) AS m FROM (SELECT value, count(*) AS n FROM s GROUP BY value) GROUP BY n",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false."
+     },
+     "message": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false.;"
+    }
+   }
+  },
+  {
+   "id": "query-aggregate-twice-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT n, count(*) AS m FROM (SELECT value, count(*) AS n FROM s GROUP BY value) GROUP BY n",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false."
+     },
+     "message": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false.;"
+    }
+   }
+  },
+  {
+   "id": "query-aggregate-twice-unchecked",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT n, count(*) AS m FROM (SELECT value, count(*) AS n FROM s GROUP BY value) GROUP BY n",
+    "conf": {
+     "spark.sql.streaming.statefulOperator.checkCorrectness.enabled": "false"
+    },
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-aggregate-of-distinct",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT count(*) AS n FROM (SELECT DISTINCT value FROM s)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false."
+     },
+     "message": "Detected pattern of possible 'correctness' issue due to global watermark. The query contains stateful operation which can emit rows older than the current watermark plus allowed late record delay, which are \"late rows\" in downstream stateful operations and these rows can be discarded. Please refer the programming guide doc for more details. If you understand the possible risk of correctness issue and still need to run the query, you can disable this check by setting the config `spark.sql.streaming.statefulOperator.checkCorrectness.enabled` to false.;"
+    }
+   }
+  },
+  {
+   "id": "query-union-streams",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s UNION ALL SELECT value FROM s2",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-union-stream-batch",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s UNION ALL SELECT value FROM b",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Union between streaming and batch DataFrames/Datasets is not supported"
+     },
+     "message": "Union between streaming and batch DataFrames/Datasets is not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-union-distinct-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s UNION SELECT value FROM s2",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "operation": "streaming aggregations without watermark",
+      "outputMode": "append"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "query-union-distinct-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT value FROM s UNION SELECT value FROM s2",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-intersect-batch",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s INTERSECT ALL SELECT value FROM b",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Intersect of streaming DataFrames/Datasets is not supported"
+     },
+     "message": "Intersect of streaming DataFrames/Datasets is not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-intersect-streams",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s INTERSECT ALL SELECT value FROM s2",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Intersect of streaming DataFrames/Datasets is not supported"
+     },
+     "message": "Intersect of streaming DataFrames/Datasets is not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-except-batch",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s EXCEPT ALL SELECT value FROM b",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-except-stream-on-right",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM b EXCEPT ALL SELECT value FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Except on a streaming DataFrame/Dataset on the right is not supported"
+     },
+     "message": "Except on a streaming DataFrame/Dataset on the right is not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-sample",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s TABLESAMPLE (50 PERCENT)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Sampling is not supported on streaming DataFrames/Datasets"
+     },
+     "message": "Sampling is not supported on streaming DataFrames/Datasets;"
+    }
+   }
+  },
+  {
+   "id": "query-repartition",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT /*+ REPARTITION(2) */ value FROM s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-explode",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT explode(array(value, value)) AS x FROM s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-lateral-view",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT x FROM s LATERAL VIEW explode(array(value)) t AS x",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-rand",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT rand() AS x FROM s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-current-timestamp",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT current_timestamp() AS x FROM s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-row-id",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT monotonically_increasing_id() AS x FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Expression(s): monotonically_increasing_id() is not supported with streaming DataFrames/Datasets"
+     },
+     "message": "Expression(s): monotonically_increasing_id() is not supported with streaming DataFrames/Datasets;"
+    }
+   }
+  },
+  {
+   "id": "query-row-id-batch-side",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT s.value FROM s JOIN (SELECT value, monotonically_increasing_id() AS i FROM b) x USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Expression(s): monotonically_increasing_id() is not supported with streaming DataFrames/Datasets"
+     },
+     "message": "Expression(s): monotonically_increasing_id() is not supported with streaming DataFrames/Datasets;"
+    }
+   }
+  },
+  {
+   "id": "query-window-row-number",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT row_number() OVER (ORDER BY value) AS x FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "columnName": "`x`",
+      "windowFunc": "ROW_NUMBER()",
+      "windowSpec": "(ORDER BY S.VALUE ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+     },
+     "message": "[NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING] Window function is not supported in ROW_NUMBER() (as column `x`) on streaming DataFrames/Datasets."
+    }
+   }
+  },
+  {
+   "id": "query-window-two",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT row_number() OVER (ORDER BY value) AS x, rank() OVER (ORDER BY value) AS y FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "columnName": "`x`,`y`",
+      "windowFunc": "ROW_NUMBER(),RANK(VALUE#518L)",
+      "windowSpec": "(ORDER BY S.VALUE ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),(ORDER BY S.VALUE ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+     },
+     "message": "[NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING] Window function is not supported in ROW_NUMBER(),RANK(VALUE#518L) (as column `x`,`y`) on streaming DataFrames/Datasets."
+    }
+   }
+  },
+  {
+   "id": "query-window-two-specs",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT row_number() OVER (ORDER BY value) AS x, count(1) OVER (PARTITION BY value) AS y FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "columnName": "`x`",
+      "windowFunc": "ROW_NUMBER()",
+      "windowSpec": "(ORDER BY S.VALUE ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+     },
+     "message": "[NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING] Window function is not supported in ROW_NUMBER() (as column `x`) on streaming DataFrames/Datasets."
+    }
+   }
+  },
+  {
+   "id": "query-window-unnamed",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT row_number() OVER (ORDER BY value) FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "columnName": "`row_number() OVER (ORDER BY value ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`",
+      "windowFunc": "ROW_NUMBER()",
+      "windowSpec": "(ORDER BY S.VALUE ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+     },
+     "message": "[NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING] Window function is not supported in ROW_NUMBER() (as column `row_number() OVER (ORDER BY value ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`) on streaming DataFrames/Datasets."
+    }
+   }
+  },
+  {
+   "id": "query-window-column-argument",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT sum(value) OVER (PARTITION BY value) AS x FROM s",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "columnName": "`x`",
+      "windowFunc": "SUM(VALUE#561L)",
+      "windowSpec": "(PARTITION BY S.VALUE ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)"
+     },
+     "message": "[NON_TIME_WINDOW_NOT_SUPPORTED_IN_STREAMING] Window function is not supported in SUM(VALUE#561L) (as column `x`) on streaming DataFrames/Datasets."
+    }
+   }
+  },
+  {
+   "id": "query-window-batch-side",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT s.value FROM s JOIN (SELECT value, row_number() OVER (ORDER BY value) AS x FROM b) x USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-subquery-exists-stream",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM b WHERE EXISTS (SELECT 1 FROM s)",
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "INVALID_SUBQUERY_EXPRESSION.STREAMING_QUERY",
+     "sqlstate": "42823",
+     "parameters": {},
+     "message": "[INVALID_SUBQUERY_EXPRESSION.STREAMING_QUERY] Invalid subquery: Streaming query is not allowed in subquery expressions. SQLSTATE: 42823; line 1 pos 0;"
+    }
+   }
+  },
+  {
+   "id": "query-subquery-exists-batch",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s WHERE EXISTS (SELECT 1 FROM b)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-subquery-in-stream",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s WHERE value IN (SELECT value FROM s2)",
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "INVALID_SUBQUERY_EXPRESSION.STREAMING_QUERY",
+     "sqlstate": "42823",
+     "parameters": {},
+     "message": "[INVALID_SUBQUERY_EXPRESSION.STREAMING_QUERY] Invalid subquery: Streaming query is not allowed in subquery expressions. SQLSTATE: 42823; line 1 pos 0;"
+    }
+   }
+  },
+  {
+   "id": "query-subquery-scalar-stream",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value, (SELECT max(value) FROM s2) AS m FROM s",
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "INVALID_SUBQUERY_EXPRESSION.STREAMING_QUERY",
+     "sqlstate": "42823",
+     "parameters": {},
+     "message": "[INVALID_SUBQUERY_EXPRESSION.STREAMING_QUERY] Invalid subquery: Streaming query is not allowed in subquery expressions. SQLSTATE: 42823; line 1 pos 0;"
+    }
+   }
+  },
+  {
+   "id": "query-lateral-join-batch",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value, y FROM s, LATERAL (SELECT value + 1 AS y)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-avro-project",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s",
+    "conf": {
+     "spark.sql.streaming.stateStore.encodingFormat": "avro"
+    },
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-avro-aggregate",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT value, count(*) AS n FROM s GROUP BY value",
+    "conf": {
+     "spark.sql.streaming.stateStore.encodingFormat": "avro"
+    },
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "State store encoding format as avro is not supported for operator=aggregation used within the query"
+     },
+     "message": "State store encoding format as avro is not supported for operator=aggregation used within the query;"
+    }
+   }
+  },
+  {
+   "id": "query-avro-distinct",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT DISTINCT value FROM s",
+    "conf": {
+     "spark.sql.streaming.stateStore.encodingFormat": "avro"
+    },
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "State store encoding format as avro is not supported for operator=distinct used within the query"
+     },
+     "message": "State store encoding format as avro is not supported for operator=distinct used within the query;"
+    }
+   }
+  },
+  {
+   "id": "query-avro-join",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT s.value FROM s JOIN s2 USING (value)",
+    "conf": {
+     "spark.sql.streaming.stateStore.encodingFormat": "avro"
+    },
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "State store encoding format as avro is not supported for operator=join used within the query"
+     },
+     "message": "State store encoding format as avro is not supported for operator=join used within the query;"
+    }
+   }
+  },
+  {
+   "id": "query-unchecked-sort",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT value FROM s ORDER BY value",
+    "conf": {
+     "spark.sql.streaming.unsupportedOperationCheck": "false"
+    },
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-streams-inner-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s INNER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-streams-inner-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT 1 AS x FROM s INNER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-streams-inner-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT count(*) AS n FROM s INNER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Inner join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append and Update output modes"
+     },
+     "message": "Inner join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append and Update output modes;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-left-outer-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s LEFT OUTER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Stream-stream LeftOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+     },
+     "message": "Stream-stream LeftOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-left-outer-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT 1 AS x FROM s LEFT OUTER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+     },
+     "message": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-left-outer-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT count(*) AS n FROM s LEFT OUTER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append output mode"
+     },
+     "message": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-right-outer-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s RIGHT OUTER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Stream-stream RightOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+     },
+     "message": "Stream-stream RightOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-right-outer-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT 1 AS x FROM s RIGHT OUTER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "RightOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+     },
+     "message": "RightOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-right-outer-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT count(*) AS n FROM s RIGHT OUTER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "RightOuter join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append output mode"
+     },
+     "message": "RightOuter join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-full-outer-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s FULL OUTER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Stream-stream FullOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+     },
+     "message": "Stream-stream FullOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-full-outer-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT 1 AS x FROM s FULL OUTER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "FullOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+     },
+     "message": "FullOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-full-outer-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT count(*) AS n FROM s FULL OUTER JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "FullOuter join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append output mode"
+     },
+     "message": "FullOuter join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append output mode;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-left-semi-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s LEFT SEMI JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Stream-stream LeftSemi join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+     },
+     "message": "Stream-stream LeftSemi join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-left-semi-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT 1 AS x FROM s LEFT SEMI JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Stream-stream LeftSemi join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+     },
+     "message": "Stream-stream LeftSemi join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-left-semi-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT count(*) AS n FROM s LEFT SEMI JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "LeftSemi join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append and Update output modes"
+     },
+     "message": "LeftSemi join between two streaming DataFrames/Datasets is not supported in Complete output mode, only in Append and Update output modes;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-left-anti-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s LEFT ANTI JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+     },
+     "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-left-anti-update",
+   "what": "",
+   "observed": {
+    "mode": "update",
+    "sql": "SELECT 1 AS x FROM s LEFT ANTI JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+     },
+     "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-left-anti-complete",
+   "what": "",
+   "observed": {
+    "mode": "complete",
+    "sql": "SELECT count(*) AS n FROM s LEFT ANTI JOIN s2 USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+     },
+     "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-join-streams-cross-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s CROSS JOIN s2",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-stream-batch-inner-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s INNER JOIN b USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-stream-batch-left-outer-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s LEFT OUTER JOIN b USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-stream-batch-right-outer-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s RIGHT OUTER JOIN b USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "RightOuter join with a streaming DataFrame/Dataset on the left and a static DataFrame/DataSet on the right not supported"
+     },
+     "message": "RightOuter join with a streaming DataFrame/Dataset on the left and a static DataFrame/DataSet on the right not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-join-stream-batch-full-outer-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s FULL OUTER JOIN b USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "FullOuter joins with streaming DataFrames/Datasets on the left and a static DataFrame/Dataset on the right is not supported"
+     },
+     "message": "FullOuter joins with streaming DataFrames/Datasets on the left and a static DataFrame/Dataset on the right is not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-join-stream-batch-left-semi-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s LEFT SEMI JOIN b USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-stream-batch-left-anti-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s LEFT ANTI JOIN b USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-stream-batch-cross-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM s CROSS JOIN b",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-batch-stream-inner-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM b INNER JOIN s USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-batch-stream-left-outer-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM b LEFT OUTER JOIN s USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "LeftOuter join with a streaming DataFrame/Dataset on the right and a static DataFrame/Dataset on the left is not supported"
+     },
+     "message": "LeftOuter join with a streaming DataFrame/Dataset on the right and a static DataFrame/Dataset on the left is not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-join-batch-stream-right-outer-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM b RIGHT OUTER JOIN s USING (value)",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "query-join-batch-stream-full-outer-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM b FULL OUTER JOIN s USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "FullOuter joins with streaming DataFrames/Datasets on the right and a static DataFrame/Dataset on the left is not supported"
+     },
+     "message": "FullOuter joins with streaming DataFrames/Datasets on the right and a static DataFrame/Dataset on the left is not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-join-batch-stream-left-semi-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM b LEFT SEMI JOIN s USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "LeftSemi join with a streaming DataFrame/Dataset on the right and a static DataFrame/Dataset on the left is not supported"
+     },
+     "message": "LeftSemi join with a streaming DataFrame/Dataset on the right and a static DataFrame/Dataset on the left is not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-join-batch-stream-left-anti-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM b LEFT ANTI JOIN s USING (value)",
+    "isStreaming": true,
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+     },
+     "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+    }
+   }
+  },
+  {
+   "id": "query-join-batch-stream-cross-append",
+   "what": "",
+   "observed": {
+    "mode": "append",
+    "sql": "SELECT 1 AS x FROM b CROSS JOIN s",
+    "isStreaming": true,
+    "result": "started"
+   }
+  },
+  {
+   "id": "call-collect",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-count",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-take",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-write-save",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "CALL_ON_STREAMING_DATASET_UNSUPPORTED",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "methodName": "`write`"
+     },
+     "message": "[CALL_ON_STREAMING_DATASET_UNSUPPORTED] The method `write` can not be called on streaming Dataset/DataFrame. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "call-write-save-as-table",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "CALL_ON_STREAMING_DATASET_UNSUPPORTED",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "methodName": "`write`"
+     },
+     "message": "[CALL_ON_STREAMING_DATASET_UNSUPPORTED] The method `write` can not be called on streaming Dataset/DataFrame. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "call-write-to",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "CALL_ON_STREAMING_DATASET_UNSUPPORTED",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "methodName": "`writeTo`"
+     },
+     "message": "[CALL_ON_STREAMING_DATASET_UNSUPPORTED] The method `writeTo` can not be called on streaming Dataset/DataFrame. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "call-explain",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-explain-extended",
+   "what": "",
+   "observed": {
+    "result": "ok"
+   }
+  },
+  {
+   "id": "call-explain-formatted",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-explain-cost",
+   "what": "",
+   "observed": {
+    "result": "ok"
+   }
+  },
+  {
+   "id": "call-show",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-cache",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-persist",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-checkpoint",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-checkpoint-lazy",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-collect-limit-0",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-collect-filter-false",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-write-insert-into",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "CALL_ON_STREAMING_DATASET_UNSUPPORTED",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "methodName": "`write`"
+     },
+     "message": "[CALL_ON_STREAMING_DATASET_UNSUPPORTED] The method `write` can not be called on streaming Dataset/DataFrame. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "call-sql-insert",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-sql-create-table-as",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-sql-create-table-as-leaves",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "parameters": {
+      "relationName": "`left_over`",
+      "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
+     },
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `left_over` cannot be found. Verify the spelling and correctness of the schema and catalog."
+    }
+   }
+  },
+  {
+   "id": "call-sql-create-temp-view",
+   "what": "",
+   "observed": {
+    "result": "ok"
+   }
+  },
+  {
+   "id": "call-sql-cache-table",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_3102",
+     "sqlstate": null,
+     "parameters": {
+      "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+     },
+     "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+    }
+   }
+  },
+  {
+   "id": "call-batch-write-stream",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "WRITE_STREAM_NOT_ALLOWED",
+     "sqlstate": "42601",
+     "parameters": {},
+     "message": "[WRITE_STREAM_NOT_ALLOWED] `writeStream` can be called only on streaming Dataset/DataFrame. SQLSTATE: 42601"
+    }
+   }
+  },
+  {
+   "id": "call-read-stream-no-path",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": "_LEGACY_ERROR_TEMP_2047",
+     "sqlstate": null,
+     "parameters": {},
+     "message": "'path' is not specified."
+    }
+   }
+  },
+  {
+   "id": "call-read-stream-unknown-format",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "Py4JJavaError",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "org.apache.spark.SparkClassNotFoundException: [DATA_SOURCE_NOT_FOUND] Failed to find the data source: nope. Make sure the provider name is correct and the package is properly registered and compatible with your Spark version. SQLSTATE: 42K02"
+    }
+   }
+  },
+  {
+   "id": "call-read-stream-no-schema",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": "_LEGACY_ERROR_TEMP_2048",
+     "sqlstate": null,
+     "parameters": {},
+     "message": "Schema must be specified when creating a streaming source DataFrame. If some files already exist in the directory, then depending on the file format you may be able to create a static DataFrame on that directory with 'spark.read.load(directory)' and infer schema from it."
+    }
+   }
+  },
+  {
+   "id": "call-read-stream-absent-table",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "TABLE_OR_VIEW_NOT_FOUND",
+     "sqlstate": "42P01",
+     "parameters": {
+      "relationName": "`nope`",
+      "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
+     },
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `nope` cannot be found. Verify the spelling and correctness of the schema and catalog."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-memory-no-name",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1194",
+     "sqlstate": null,
+     "parameters": {},
+     "message": "queryName must be specified for memory sink."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-bad-mode",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": "STREAMING_OUTPUT_MODE.INVALID",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "outputMode": "foo"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.INVALID] Invalid streaming output mode: foo. Accepted output modes are 'Append', 'Complete', 'Update'. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "call-read-stream-rate-schema",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "UnsupportedOperationException",
+     "condition": "_LEGACY_ERROR_TEMP_2242",
+     "sqlstate": null,
+     "parameters": {
+      "provider": "RateStreamProvider"
+     },
+     "message": "RateStreamProvider source does not support user-specified schema."
+    }
+   }
+  },
+  {
+   "id": "call-read-stream-rate-micro-batch-schema",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "UnsupportedOperationException",
+     "condition": "_LEGACY_ERROR_TEMP_2242",
+     "sqlstate": null,
+     "parameters": {
+      "provider": "RatePerMicroBatchProvider"
+     },
+     "message": "RatePerMicroBatchProvider source does not support user-specified schema."
+    }
+   }
+  },
+  {
+   "id": "call-read-stream-rate-path",
+   "what": "",
+   "observed": {
+    "result": "ok"
+   }
+  },
+  {
+   "id": "call-read-stream-path-twice",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1188",
+     "sqlstate": null,
+     "parameters": {
+      "config": "spark.sql.legacy.pathOptionBehavior.enabled",
+      "method": "load"
+     },
+     "message": "There is a 'path' option set and load() is called with a path parameter. Either remove the path option, or call load() without the parameter. To ignore this check, set 'spark.sql.legacy.pathOptionBehavior.enabled' to 'true'."
+    }
+   }
+  },
+  {
+   "id": "call-read-stream-text",
+   "what": "",
+   "observed": {
+    "result": "ok"
+   }
+  },
+  {
+   "id": "call-read-stream-text-schema",
+   "what": "",
+   "observed": {
+    "result": "ok"
+   }
+  },
+  {
+   "id": "call-read-stream-schema-no-path",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": "_LEGACY_ERROR_TEMP_2047",
+     "sqlstate": null,
+     "parameters": {},
+     "message": "'path' is not specified."
+    }
+   }
+  },
+  {
+   "id": "call-read-stream-format-any-case",
+   "what": "",
+   "observed": {
+    "result": "ok"
+   }
+  },
+  {
+   "id": "call-write-stream-no-checkpoint",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1298",
+     "sqlstate": null,
+     "parameters": {
+      "config": "spark.sql.streaming.checkpointLocation"
+     },
+     "message": "checkpointLocation must be specified either through option(\"checkpointLocation\", ...) or SparkSession.conf.set(\"spark.sql.streaming.checkpointLocation\", ...)."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-file-no-path",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": "_LEGACY_ERROR_TEMP_2047",
+     "sqlstate": null,
+     "parameters": {},
+     "message": "'path' is not specified."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-path-twice",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1188",
+     "sqlstate": null,
+     "parameters": {
+      "config": "spark.sql.legacy.pathOptionBehavior.enabled",
+      "method": "start"
+     },
+     "message": "There is a 'path' option set and start() is called with a path parameter. Either remove the path option, or call start() without the parameter. To ignore this check, set 'spark.sql.legacy.pathOptionBehavior.enabled' to 'true'."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-unknown-format",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "Py4JJavaError",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "org.apache.spark.SparkClassNotFoundException: [DATA_SOURCE_NOT_FOUND] Failed to find the data source: nope. Make sure the provider name is correct and the package is properly registered and compatible with your Spark version. SQLSTATE: 42K02"
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-file-complete",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "className": "parquet",
+      "outputMode": "complete"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE] Invalid streaming output mode: complete. This output mode is not supported in Data Source parquet. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-file-update",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "className": "parquet",
+      "outputMode": "update"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE] Invalid streaming output mode: update. This output mode is not supported in Data Source parquet. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-foreach-batch-partitioned",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1197",
+     "sqlstate": null,
+     "parameters": {
+      "operation": "foreachBatch"
+     },
+     "message": "'foreachBatch' does not support partitioning."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-foreach-partitioned",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1197",
+     "sqlstate": null,
+     "parameters": {
+      "operation": "foreach"
+     },
+     "message": "'foreach' does not support partitioning."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-foreach-batch-continuous",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1195",
+     "sqlstate": null,
+     "parameters": {
+      "source": "foreachBatch"
+     },
+     "message": "'foreachBatch' is not supported with continuous trigger."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-foreach-batch-complete",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "operation": "no streaming aggregations",
+      "outputMode": "complete"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-memory-partitioned",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1197",
+     "sqlstate": null,
+     "parameters": {
+      "operation": "memory"
+     },
+     "message": "'memory' does not support partitioning."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-memory-partitioned-no-name",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1197",
+     "sqlstate": null,
+     "parameters": {
+      "operation": "memory"
+     },
+     "message": "'memory' does not support partitioning."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-foreach-batch-partitioned-continuous",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1197",
+     "sqlstate": null,
+     "parameters": {
+      "operation": "foreachBatch"
+     },
+     "message": "'foreachBatch' does not support partitioning."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-to-table-complete-no-checkpoint",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "className": "parquet",
+      "outputMode": "complete"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE] Invalid streaming output mode: complete. This output mode is not supported in Data Source parquet. SQLSTATE: 42KDE"
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-to-table-no-checkpoint",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "_LEGACY_ERROR_TEMP_1298",
+     "sqlstate": null,
+     "parameters": {
+      "config": "spark.sql.streaming.checkpointLocation"
+     },
+     "message": "checkpointLocation must be specified either through option(\"checkpointLocation\", ...) or SparkSession.conf.set(\"spark.sql.streaming.checkpointLocation\", ...)."
+    }
+   }
+  },
+  {
+   "id": "call-write-stream-to-table-complete",
+   "what": "",
+   "observed": {
+    "result": {
+     "kind": "error",
+     "python_type": "AnalysisException",
+     "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE",
+     "sqlstate": "42KDE",
+     "parameters": {
+      "className": "parquet",
+      "outputMode": "complete"
+     },
+     "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE] Invalid streaming output mode: complete. This output mode is not supported in Data Source parquet. SQLSTATE: 42KDE"
+    }
+   }
+  }
+ ]
+}

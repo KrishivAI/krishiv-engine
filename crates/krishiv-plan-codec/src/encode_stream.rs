@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8), kept out of
-//! `encode.rs`, which is near the file-size cap.
+//! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) and of a
+//! streaming query's source (feature `stream_source`), kept out of `encode.rs`, which is near the file-size cap.
 
 use krishiv_exec::physical::{
     OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+    StreamSourcePlan,
 };
 
 use crate::decode_stream::batch_only_setting;
-use crate::encode::{Encoder, indexes};
+use crate::encode::{Encoder, bound_column, indexes, read_source};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 
@@ -23,6 +24,18 @@ fn operator_id(id: OperatorId) -> Result<u32> {
 }
 
 impl Encoder {
+    /// A streaming query's source: what it reads and the columns it gives.
+    pub(crate) fn stream_source(&self, s: &StreamSourcePlan) -> Result<pb::StreamSourceNode> {
+        Ok(pb::StreamSourceNode {
+            source: Some(read_source(&s.source, &self.nested)?),
+            output: s
+                .output
+                .iter()
+                .map(|c| bound_column(c, &self.nested))
+                .collect::<Result<_>>()?,
+        })
+    }
+
     /// A change feed: the source scan as a batch scan writes it, and its version bounds. A row-id scan is
     /// refused (no stream plan fetches rows late).
     pub(crate) fn stream_delta_scan(

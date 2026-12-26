@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests of a query in one process: the epoch-batched loop over [`LocalIo`], from a memory source
+//! to a sink.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use krishiv_exec::{
+    ExecConfig, ExecutorConfig, LocalState, Operator, OperatorId, OperatorOutput, TaskContext,
+    TokioExecutor, WorkloadClass,
+};
+use krishiv_memory::{MemoryConfig, SystemClock, TreePool};
+use krishiv_types::batch::Batch;
+use krishiv_types::stream::SourceEntry;
+
+use super::*;
+use crate::coordinator::cut::NoDataRule;
+use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
+use crate::coordinator::store::MemoryCheckpointStore;
+use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::sinks::foreach::ForeachBatchSink;
+use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
+use crate::sources::memory::MemorySource;
+
+const WRITER: WriterId = WriterId([3; 16]);
+
+fn schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]))
+}
+
+pub(crate) fn rows(values: &[i64]) -> RecordBatch {
+    let column = Int64Array::from(values.to_vec());
+    RecordBatch::try_new(schema(), vec![Arc::new(column)]).unwrap()
+}
+
+pub(crate) fn values(batches: &[RecordBatch]) -> Vec<i64> {
+    let mut all: Vec<i64> = batches
+        .iter()
+        .flat_map(|b| {
+            let column = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+            column.values().to_vec()
+        })
+        .collect();
+    all.sort_unstable();
+    all
+}
+
+/// Passes rows on; panics on its first batch when `panics`.
+struct Pass {
+    panics: bool,
+}
+
+impl Operator for Pass {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn local_state(&self, _ctx: &TaskContext) -> krishiv_exec::Result<LocalState> {
+        Ok(Box::new(()))
+    }
+    fn execute(
+        &self,
+        input: &Batch,
+        _local: &mut LocalState,
+    ) -> krishiv_exec::Result<OperatorOutput> {
+        assert!(!self.panics, "the operator broke");
+        Ok(OperatorOutput::NeedMoreInput(Some(input.clone())))
+    }
+    fn stream_safe(&self) -> bool {
+        true
+    }
+}
+
+fn task_id(partition: u32) -> TaskId {
+    TaskId {
+        fragment: 0,
+        partition,
+    }
+}
+
+pub(crate) struct Setup {
+    pub(crate) source: Arc<MemorySource>,
+    store: Arc<MemoryCheckpointStore>,
+    panics: bool,
+    tasks: Vec<TaskId>,
+    start: LocalStart,
+}
+
+impl Setup {
+    pub(crate) fn new() -> Self {
+        Self {
+            source: Arc::new(MemorySource::new(SourceId(0), schema())),
+            store: Arc::new(MemoryCheckpointStore::new()),
+            panics: false,
+            start: LocalStart::default(),
+            tasks: vec![task_id(0), task_id(1)],
+        }
+    }
+
+    fn start(&self, sink: Arc<dyn StreamSink>) -> Result<LocalIo, KrishivError> {
+        let (query, executor) = runtime();
+        let context = |query: &Arc<QueryContext>, executor: &Arc<dyn Executor>, op| {
+            Arc::new(TaskContext::for_stream(
+                Arc::clone(query),
+                Arc::clone(executor),
+                OperatorId(op),
+                "local_test",
+            ))
+        };
+        let tasks = self.tasks.iter().map(|task| {
+            let (q, e) = (Arc::clone(&query), Arc::clone(&executor));
+            LocalTask {
+                ctx: StreamTaskContext {
+                    query: QueryId(7),
+                    task: *task,
+                    generation: 1,
+                    conf: Arc::new(BTreeMap::new()),
+                    key_groups: 0..128,
+                    exec: context(&query, &executor, 100),
+                },
+                stages: vec![Stage::Stateless(Arc::new(Pass {
+                    panics: self.panics,
+                }))],
+                contexts: Box::new(move |_, stage| {
+                    Ok(context(&q, &e, u32::try_from(stage).unwrap()))
+                }),
+            }
+        });
+        let tasks = tasks.collect();
+        self.start_tasks(sink, tasks, query, executor)
+    }
+
+    /// Starts `tasks` over the setup's source and store.
+    pub(crate) fn start_tasks(
+        &self,
+        sink: Arc<dyn StreamSink>,
+        tasks: Vec<LocalTask>,
+        query: Arc<QueryContext>,
+        executor: Arc<dyn Executor>,
+    ) -> Result<LocalIo, KrishivError> {
+        LocalQuery {
+            source: Arc::clone(&self.source) as Arc<dyn StreamSource>,
+            sink,
+            sink_id: sink_id(),
+            tasks,
+            query,
+            executor,
+            clock: Arc::new(SystemClock::default()),
+            store: Arc::clone(&self.store) as Arc<dyn CheckpointStore>,
+            manifest: ManifestFacts {
+                query_id: QueryId(7),
+                generation: 1,
+                writer: WRITER,
+                key_group_hash: 1,
+                key_groups: 128,
+                key_group_ranges: 2,
+                next_operator_id: 0,
+                plan_features: BTreeSet::new(),
+            },
+            start: self.start.clone(),
+        }
+        .start()
+    }
+}
+
+/// The context and the executor of one run.
+pub(crate) fn runtime() -> (Arc<QueryContext>, Arc<dyn Executor>) {
+    let query = QueryContext::new(
+        krishiv_exec::QueryId(1),
+        WorkloadClass::Interactive,
+        ExecConfig::default(),
+        TreePool::new(&MemoryConfig {
+            limit: Some(1 << 28),
+            ..MemoryConfig::default()
+        }),
+    );
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    (query, executor)
+}
+
+pub(crate) fn sink_id() -> SinkId {
+    SinkId::default_single()
+}
+
+pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
+    EpochBatchedLoop::new(
+        io,
+        io,
+        LoopConfig {
+            generation: 1,
+            writer: WRITER,
+            sources: vec![SourceEntry {
+                id: SourceId(0),
+                name: None,
+            }],
+            tasks: vec![task_id(0), task_id(1)],
+            limit: ReadLimit::All,
+            conf: BTreeMap::new(),
+            commit_every: 1,
+            close_timeout: Duration::from_secs(10),
+            previous_tasks: Vec::new(),
+            cancel_grace_period: Duration::from_secs(30),
+        },
+        WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
+        NoDataRule::new(true, false),
+        EpochId::FIRST,
+    )
+}
+
+fn manifest(setup: &Setup, epoch: u64) -> Manifest {
+    let bytes = setup.store.get(&Manifest::path(EpochId(epoch))).unwrap();
+    Manifest::decode(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn rows_reach_the_sink_and_the_manifest_holds_the_offsets() {
+    let setup = Setup::new();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = new_loop(&io);
+
+    setup.source.add(rows(&[1, 2, 3])).unwrap();
+    let first = run.run_epoch(10, &[]).await.unwrap();
+    assert_eq!(first, EpochOutcome::Ran(EpochId(0)));
+    assert_eq!(values(&tables.rows("t")), vec![1, 2, 3]);
+    assert_eq!(run.run_epoch(20, &[]).await.unwrap(), EpochOutcome::NoData);
+    setup.source.add(rows(&[4])).unwrap();
+    let second = run.run_epoch(30, &[]).await.unwrap();
+    assert_eq!(second, EpochOutcome::Ran(EpochId(1)));
+    assert_eq!(values(&tables.rows("t")), vec![1, 2, 3, 4]);
+
+    let (zero, one) = (manifest(&setup, 0), manifest(&setup, 1));
+    assert_eq!(zero.source_offsets.len(), 1);
+    assert_ne!(zero.source_offsets, one.source_offsets);
+    // A manifest is written before its own group commits.
+    assert_eq!(zero.sinks[&sink_id()].committed_through, None);
+    assert_eq!(one.sinks[&sink_id()].committed_through, Some(EpochId(0)));
+
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
+#[tokio::test]
+async fn a_panicking_operator_fails_the_epoch_and_every_task_closes() {
+    let mut setup = Setup::new();
+    setup.panics = true;
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = new_loop(&io);
+
+    setup.source.add(rows(&[1])).unwrap();
+    let error = run.run_epoch(10, &[]).await.unwrap_err().to_string();
+    assert!(error.contains("the operator broke"), "{error}");
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+    assert_eq!(tables.rows("t").len(), 0);
+}
+
+#[tokio::test]
+async fn cancel_ends_the_wait_for_an_epoch() {
+    let setup = Setup::new();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = new_loop(&io);
+    io.canceller().cancel();
+    setup.source.add(rows(&[1])).unwrap();
+    assert_eq!(
+        run.run_epoch(10, &[]).await.unwrap(),
+        EpochOutcome::Cancelled
+    );
+}
+
+/// A `foreachBatch` sink that counts its calls, fails while `fail` is set and checks that no
+/// manifest exists yet.
+fn batch_sink(setup: &Setup, fail: bool, calls: &Arc<AtomicUsize>) -> Arc<dyn StreamSink> {
+    let (store, calls) = (Arc::clone(&setup.store), Arc::clone(calls));
+    Arc::new(ForeachBatchSink::new(
+        sink_id(),
+        Arc::new(move |_epoch, batches: &[RecordBatch]| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(values(batches), vec![1, 2]);
+            assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+            if fail {
+                Err("the function failed".to_owned())
+            } else {
+                Ok(())
+            }
+        }),
+    ))
+}
+
+#[tokio::test]
+async fn a_failed_foreach_batch_leaves_no_manifest() {
+    let setup = Setup::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let io = setup.start(batch_sink(&setup, true, &calls)).unwrap();
+    let mut run = new_loop(&io);
+    setup.source.add(rows(&[1, 2])).unwrap();
+    let error = run.run_epoch(10, &[]).await.unwrap_err().to_string();
+    assert!(error.contains("the function failed"), "{error}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // The record stays, so a restart replays the same rows under the same id.
+    assert_eq!(setup.store.list("epochs/").await.unwrap().len(), 1);
+    assert!(setup.store.list("manifests/").await.unwrap().is_empty());
+    assert!(setup.store.list("commits/").await.unwrap().is_empty());
+    assert_eq!(lock(&io.writer.state).committed_through, None);
+}
+
+#[tokio::test]
+async fn foreach_batch_runs_once_and_before_the_manifest() {
+    let setup = Setup::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let io = setup.start(batch_sink(&setup, false, &calls)).unwrap();
+    let mut run = new_loop(&io);
+    setup.source.add(rows(&[1, 2])).unwrap();
+    run.run_epoch(10, &[]).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(manifest(&setup, 0).epoch, EpochId(0));
+    assert_eq!(setup.store.list("commits/").await.unwrap().len(), 1);
+    let state = lock(&io.writer.state);
+    assert_eq!(state.committed_through, Some(EpochId(0)));
+    assert!(state.open.is_empty());
+}
+
+/// Records the commits it gets.
+#[derive(Debug, Default)]
+struct CommitLog(Mutex<Vec<StreamCommit>>);
+
+impl StreamSink for CommitLog {
+    fn delivery(&self) -> Delivery {
+        Delivery::ExactlyOnce
+    }
+
+    fn writer(&self, _: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>, KrishivError> {
+        Ok(Box::new(NoWriter))
+    }
+
+    fn commit(
+        &self,
+        key: StreamCommit,
+        _: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<StreamCommitOutcome, KrishivError>> {
+        lock(&self.0).push(key);
+        Box::pin(async { Ok(StreamCommitOutcome::Committed) })
+    }
+
+    fn recover<'a>(
+        &'a self,
+        _: QueryId,
+        _: &'a SinkId,
+        _: u32,
+        _: Option<EpochId>,
+        _: Option<(u32, EpochId)>,
+        _: &'a [PreparedTxn],
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn abort<'a>(
+        &'a self,
+        _: QueryId,
+        _: &'a SinkId,
+        _: Vec<PreparedTxn>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The writer of a sink no test writes to.
+struct NoWriter;
+
+impl StreamSinkWriter for NoWriter {
+    fn write<'a>(&'a mut self, _: &'a Batch) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async { Err(internal("no rows expected".to_owned())) })
+    }
+
+    fn prepare(&mut self, _: EpochId) -> BoxFuture<'_, Result<PreparedTxn, KrishivError>> {
+        Box::pin(async { Err(internal("no barrier expected".to_owned())) })
+    }
+}
+
+#[tokio::test]
+async fn a_commit_up_to_the_restored_manifest_is_a_recovered_one() {
+    let mut setup = Setup::new();
+    setup.start.restored = Some(EpochId(1));
+    setup.start.committed_through = Some(EpochId(0));
+    let sink = Arc::new(CommitLog::default());
+    let io = setup
+        .start(Arc::clone(&sink) as Arc<dyn StreamSink>)
+        .unwrap();
+    io.writer().commit(EpochId(1)).await.unwrap();
+    io.writer().commit(EpochId(2)).await.unwrap();
+    let commits: Vec<_> = lock(&sink.0)
+        .iter()
+        .map(|k| (k.c, k.committed_through, k.recovered))
+        .collect();
+    assert_eq!(
+        commits,
+        vec![
+            (EpochId(1), Some(EpochId(0)), true),
+            (EpochId(2), Some(EpochId(1)), false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_query_without_a_task_or_with_one_twice_does_not_start() {
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let mut setup = Setup::new();
+    for (tasks, message) in [
+        (vec![], "needs a task"),
+        (vec![task_id(0), task_id(0)], "listed twice"),
+    ] {
+        setup.tasks = tasks;
+        let error = setup.start(Arc::new(sink.clone())).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn another_source_or_an_unknown_task_is_refused() {
+    let setup = Setup::new();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    assert!(io.splits(SourceId(9)).await.is_err());
+    assert!(!io.supports_available_now(SourceId(9)));
+    assert!(io.send(task_id(5), SourceControl::End).await.is_err());
+    let bad = io.remember_record("epochs/0.json", b"{}");
+    assert!(bad.is_err());
+}
+
+#[test]
+fn an_ack_with_state_the_manifest_would_lose_is_refused() {
+    let mut ack = BarrierAck {
+        epoch: EpochId(0),
+        generation: 1,
+        task: task_id(0),
+        source_positions: Vec::new(),
+        event_time: Vec::new(),
+        watermarks: Vec::new(),
+        split_watermarks: Vec::new(),
+        state: Vec::new(),
+        prepared: Vec::new(),
+        ended_splits: Vec::new(),
+        new_splits: Vec::new(),
+        rows_in: 0,
+        rows_out: 0,
+    };
+    assert!(check_ack(&ack).is_ok());
+    ack.prepared.push(PreparedTxn {
+        sink_id: sink_id(),
+        epoch: EpochId(0),
+        generation: 1,
+        format_version: 1,
+        has_file_actions: false,
+        payload: TxnPayload::Staged(Arc::from("staged/0")),
+    });
+    let error = check_ack(&ack).unwrap_err().to_string();
+    assert!(error.contains("staged sink transaction"), "{error}");
+}

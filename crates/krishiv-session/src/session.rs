@@ -208,6 +208,9 @@ pub(crate) struct SessionState {
     pub(crate) denials: std::sync::OnceLock<(Arc<crate::auth::DeniedCounts>, crate::auth::Surface)>,
     /// How the latest RPC authenticated and its user token, for delegated catalogs (P3-T067).
     pub(crate) inbound: Mutex<Option<crate::catalog_registry::Inbound>>,
+    /// The session's streaming queries (`stream/`).
+    #[cfg(feature = "streaming")]
+    pub(crate) streams: Arc<crate::stream::SessionStreams>,
 }
 
 /// Builds a [`Session`].

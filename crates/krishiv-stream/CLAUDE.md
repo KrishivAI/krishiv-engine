@@ -7,7 +7,9 @@
 Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, IVM operators.
 
 ## Invariants
-- batch == stream invariant holds for every supported query (CI test).
+- batch == stream: a bounded replay gives the batch answer. The CI test (`krishiv-testkit`,
+  `batch_stream.rs`) covers what a streaming query can run today, projections and filters over
+  `rate-micro-batch`; add each operator there when it runs.
 - Delivery guarantees and watermark semantics per ADR 0016; checkpoints/barriers are Opus work.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
@@ -16,22 +18,27 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
 - `context.rs`: `StreamTaskContext` (identity, generation, fixed confs, key-group range, exec `TaskContext`).
 - `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
-- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
+- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).
 - `checkpoint_file.rs` (+ `checkpoint_file/tests.rs`): the file form of every checkpoint file (header line: kind,
   format version, length, `writer`, CRC32C over the header and the body, S0 r28); `WriterId` (design D6); a newer
   version is `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION`, damage is `is_corrupt` (D5).
 - `checkpoint_root.rs` (+ `checkpoint_root/tests.rs`): `CheckpointRoot`, create-if-absent with read-back (D6:
-  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`); becomes S2's store impl (D7).
+  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`); also the coordinator's `CheckpointStore` (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): manifests and
-  generation files created by one writer, listed and read back; the D5 check against the store.
+  generation files created by one writer, listed and read back; the newest `.restore`; the D5 check against the store; `open_metadata` creates or reads `metadata` (missing beside epochs is refused).
+- `metadata.rs` (+ `metadata/tests.rs`): the `metadata` file, the query's id and creation time; `new_query_id`.
 - `generation.rs` (+ `generation/tests.rs`): `generations/<g>`, `.restore`, `.end` (S0 §5.1) and the downgrade
-  check of S0 §5.4 step 3 (`check_downgrade`, design D5).
+  check of S0 §5.4 step 3 (`check_downgrade`, design D5). `.restore` holds the run's `sources` and `next_source_id`
+  (D9), checked on decode; the newest `.restore` is never deleted.
+- `source_ids.rs` (+ `source_ids/tests.rs`): D9, pure: `SourceEntry`, `PlanSources::{Named, Unnamed}`, `match_sources`
+  (the plan's sources against the newest record's list, else the newest `.restore`'s; an id is never given twice).
 - `recovery.rs` (+ `recovery/tests.rs`): the rules a start applies before it opens state (S0 §5.4, §5.5):
   `FailedStarts`, the failed-start count (r30) behind `krishiv.stream.recovery.maxFailedStarts`.
   `recovery/start.rs` (+ `recovery/start/tests.rs`): `start`, S0 §5.4 steps 1-3a (metadata check, generation and its
-  verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, fall-back, `.restore`);
+  verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, D9 source ids, fall-back,
+  `.restore`; it refuses a checkpoint with epoch records until it reads their sources);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
   `recovery/background.rs` (+ `recovery/background/tests.rs`): the background `Full` check of a `Structure` start
   under `previous` (`Started::background`, `BackgroundCheck`: the manifests held until it passes, `run` over
@@ -45,10 +52,17 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   as Spark's `DataType.json` strings), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module.
-- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it).
+- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `rate_per_second.rs` is `rate` (offset: whole seconds and the creation time; `with_clock` for tests), `memory.rs` the in-process memory source, `socket.rs` is Spark's `socket` source (tests only), `time_string.rs` Spark's `JavaUtils.timeStringAsMs`, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it).
+- `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections and filters to a source and
+  stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::tasks`.
+- `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
+  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only.
+- `query.rs` (+ `query/tests.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
+  again, the replay, new epochs, `.end`. The session's only entry; `Stateless` is the
+  `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
-  seam: `FrameInput::next` yields `(input index, frame)` and `barrier_positions`; `FrameStep::accept` then `next_output`
+  seam: `FrameInput::next` yields `(input index, frame)` and `barrier_cut`; `FrameStep::accept` then `next_output`
   one output at a time, each sent before the next is asked for (one output in flight per task); after a sent `Barrier`
   or `End` the step's `take_ack` goes to the `AckSink` (`with_acks`) as `AckKind::Barrier` / `Ended`, and an ack with
   no sink is an `INTERNAL_ERROR`; it sends
@@ -56,14 +70,26 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   cancellation; `TaskMeter` times reads as idle, the step as busy and sends as backpressured on the executor's
   `Clock`, ST-8(a), with the barrier step's share and a held-bytes gauge; a pending send is raced only against
   cancellation, never dropped otherwise; `with_in_flight` charges the unsent output to a reservation; `for_operator` also counts the step's busy time, rows and batches as an operator's `OperatorMetrics` (`compute_time`), merged once into the query's metrics when `run` returns (`QueryContext::merge_operator_metrics`);
-  `PassThrough` until S2's barrier step), `source.rs` `SourceInput` (a source task's input: the `SplitReader`
-  raced against a control input for barriers, `Idle` backs off on the clock, `position()` is the barrier's cut, `with_unit` makes it the unit's `barrier_positions`), `config.rs` `channel_config` (the channel budget from
+  `PassThrough` until S2's barrier step), `align.rs` `TaskAligner` (S2 R4: a task's edges, each a merged `FrameInput`, under one krishiv-exec `EpochAligner`; a blocked or ended edge is not polled, the others race with `select_all`, so an edge's `next` must be cancel-safe; a `Data` frame carries its edge index), `barrier.rs` `BarrierStep` (S2 §2: the `FrameStep` over a chain of `Stage`s, stream-safe exec operators and `StreamStateOp`s; one output per `next_output`, deepest pending stage first; `EpochStart` opens stateful state once and rebuilds stateless state from the per-epoch `EpochContexts` factory, emits `EpochStart` last stage first; `WatermarkFrom::Record` applies the record's watermark at the barrier, `InBand` each advancing watermark; at a barrier finish/flush stateless, watermark/tick/barrier emits stateful, then the ack with state only at checkpoints; `End` mid-epoch checkpoints it with an Ended ack; `barrier_tests.rs`), `source.rs` `SourceInput` (a continuous source task's input: the `SplitReader`
+  raced against a control input for barriers, `Idle` backs off on the clock, `position()` is the barrier's cut, `with_unit` makes it the unit's `barrier_cut`, `SplitEvent::SplitEnd` puts the split in the cut's `ended_splits`) and `EpochSourceInput` (S2 R3, epoch-batched: `SourceControl::StartEpoch` -> `EpochStart(e)`, each unit read to its end in order, then its own `Barrier(e)`; empty `units` still start and end the epoch; control read only between epochs; `Release` kept as `released_through`, a `BarrierRequest` refused) and `ContinuousControl` (R3 continuous: `SourceControl::BarrierRequest` -> `Barrier(e)` then `EpochStart(e+1)`, its `units` (R2 new splits) kept for `take_assigned`, `Release` kept, `StartEpoch` refused; a `SourceInput`'s control input; `starting_at(first)` emits `EpochStart(first)` first and makes each request close the open epoch; `source_tests.rs` T5, T6), `continuous_source.rs` `ContinuousSourceInput` (R2 task side: a continuous task's readers over its start units and each unit a `BarrierRequest` assigns, opened after the `EpochStart` that follows; readers race each other from a rotating first one and the control input first; an `Idle` reader waits its backoff alone, the wait kept with it; nothing read before the first `EpochStart`; every cut holds each open unit's position, a `SplitEnd` unit is in one cut with its split ended, then dropped; an `at_units_end` request (R10 replay) is held, the control input unread, until every unit ended, and after its cut the ended units are dropped); the loop takes `FrameInput::barrier_cut` (`SourceCut`: positions + ended splits) at every `Barrier` and `End`, so an Ended ack holds the source's position too, `config.rs` `channel_config` (the channel budget from
   the run's confs, `krishiv.stream.*`), `tests.rs`.
-- `coordinator/` (S2, S3-B): `adapt.rs` the adaptive epoch policy, pure (`EpochSizer`: doubles while the bottleneck's
+- `trigger.rs` (+ `trigger/tests.rs`, S4 §1): `StreamTrigger` (Spark's trigger as given; `real_time` is
+  `trigger(realTime=...)`'s check, `check_at_start` `start()`'s `minBatchDuration` check), `Profile`
+  (`of_trigger`, `kind`), `TriggeredKind`, `ContinuousParity`, `spark_time` (Spark `timeConf` text).
+- `coordinator/drive.rs` (+ `drive/tests.rs`, S4 §2, §3, §7): `drive` runs an epoch-batched or triggered profile on an
+  `EpochRunner` (`EpochBatchedLoop`) and a `DriverEnv` (clock, R8 view, `Progress` facts, Spark's WARN/INFO lines):
+  the `next_batch_time` grid and `falling_behind` WARN, `pollingDelay`, the idle-progress throttle, `Once`
+  (`CutBound::All`, or the stored record alone), `AvailableNow` (targets, `CutBound::UpTo`, the degrade to Once,
+  the wrapper key); `DriverEnv::tick` / `idle` tell the caller of a trigger and of one without data, `before_epoch` may end the query between epochs (the open group is committed first); `DriverConf::from_settings`. The loop's `CutBound` and `available_now_targets` are in `run.rs`;
+  `StreamSource::{supports_available_now, prepare_available_now, latest_offset_until}` (memory, file: true).
+- `coordinator/` (S2, S3-B): `io.rs` `CoordinatorIo` (`read_epoch_units` plans all changed ranges of an epoch in one call, so a source can cut by the size of the epoch, Kafka's `minPartitions`), `adapt.rs` the adaptive epoch policy, pure (`EpochSizer`: doubles while the bottleneck's
   per-epoch work is over half the interval and a task is backpressured, halves back after 3 calm epochs under a tenth;
   integer shares so replays agree), `CheckpointTimer` (a checkpoint barrier once `krishiv.checkpointInterval` has
   passed, S0 §2.4 as amended), `epoch_ceiling` (`krishiv.stream.maxEpochInterval`, at most the checkpoint interval),
   `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`).
+- `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
+- `marker.rs` (+ `marker/tests.rs`): the commit marker `commits/<c>` (`encode_marker` / `decode_marker`, S0 §5.2, §5.3 step 4; the body names its group).
+- `delivery.rs`: a query's effective guarantee from `may_lose` per source and the sink's `Delivery` (the 2 x 3 table, no `Ord`), the refusal of a request it does not meet (`Unmet`, every limiting cause), and the restart check against the recorded facts (P4-T054, design r3).
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

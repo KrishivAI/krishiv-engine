@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `DataStreamWriter` (`df.writeStream`): the sink, output mode and names of a streaming query, and
+//! the checks Spark makes before it starts one, in Spark's order.
+
+use std::sync::Arc;
+
+use krishiv_common::error::{
+    DataSourceNotFound, KrishivError, LegacyErrorTemp1194, LegacyErrorTemp1195,
+    LegacyErrorTemp1197, LegacyErrorTemp1298, LegacyErrorTemp2047,
+    StreamingOutputModeUnsupportedDatasource, WriteStreamNotAllowed,
+};
+use krishiv_plan::analyzer::{OutputMode, StreamingRules, check_streaming};
+use krishiv_stream::sinks::foreach::ForeachWriter;
+
+use super::{Options, flag, is_file_format, is_known, one_path, option, set_option};
+use krishiv_stream::trigger::StreamTrigger as Trigger;
+
+use crate::DataFrame;
+use crate::stream::{Request, StreamingQuery, Target};
+
+const CHECKPOINT: &str = "spark.sql.streaming.checkpointLocation";
+
+/// Writes a streaming query ([`DataFrame::write_stream`]; PySpark's `DataStreamWriter`).
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct DataStreamWriter {
+    df: DataFrame,
+    format: String,
+    mode: String,
+    query_name: Option<String>,
+    partition_by: Vec<String>,
+    options: Options,
+    trigger: Trigger,
+    /// The function of `foreach` or `foreach_batch`, which takes the place of the format.
+    function: Option<Target>,
+}
+
+impl DataStreamWriter {
+    pub(super) fn new(df: DataFrame) -> Self {
+        Self {
+            df,
+            format: "parquet".to_owned(),
+            mode: "append".to_owned(),
+            query_name: None,
+            partition_by: Vec::new(),
+            options: Options::new(),
+            trigger: Trigger::default(),
+            function: None,
+        }
+    }
+
+    /// The sink, ignoring case (default `parquet`).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let writer = s.read_stream().format("rate").load()?.write_stream().format("console");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn format(mut self, format: &str) -> Self {
+        format.clone_into(&mut self.format);
+        self.function = None;
+        self
+    }
+
+    /// One option of the sink; keys ignore case and the last value wins.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let writer = ticks.write_stream().option("checkpointLocation", "/data/checkpoint");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn option(mut self, key: &str, value: &str) -> Self {
+        set_option(&mut self.options, key, value);
+        self
+    }
+
+    /// Several options, as [`Self::option`].
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let writer = ticks.write_stream().options([("checkpointLocation", "/data/checkpoint")]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn options<'a>(self, options: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        options
+            .into_iter()
+            .fold(self, |writer, (key, value)| writer.option(key, value))
+    }
+
+    /// The name of the query, and of the table a `memory` sink fills.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let writer = ticks.write_stream().format("memory").query_name("ticks");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn query_name(mut self, name: &str) -> Self {
+        self.query_name = Some(name.to_owned());
+        self
+    }
+
+    /// `append` (the default), `update` or `complete`, ignoring case. Another word is refused by
+    /// [`Self::start`], as `DataFrameWriter::mode` leaves its word to the write.
+    ///
+    /// ```
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let e = ticks.write_stream().output_mode("foo").start().await.unwrap_err();
+    /// assert_eq!(e.error_class().name(), "STREAMING_OUTPUT_MODE.INVALID");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// # }).unwrap();
+    /// ```
+    pub fn output_mode(mut self, mode: &str) -> Self {
+        mode.clone_into(&mut self.mode);
+        self
+    }
+
+    /// The columns a file sink lays its folders out by.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let writer = ticks.write_stream().partition_by(["value"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn partition_by<S: AsRef<str>>(mut self, columns: impl IntoIterator<Item = S>) -> Self {
+        self.partition_by = columns.into_iter().map(|c| c.as_ref().to_owned()).collect();
+        self
+    }
+
+    /// When the query runs its batches. The default is `ProcessingTime` with interval 0: the next batch starts as
+    /// soon as the last one ended.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let writer = ticks.write_stream().trigger(krishiv_session::Trigger::AvailableNow);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn trigger(mut self, trigger: Trigger) -> Self {
+        self.trigger = trigger;
+        self
+    }
+
+    /// Hands every row to a writer of the caller's, one from `writer` for each task. A row can come again after a
+    /// failure (at least once). Replaces the format, as a later [`Self::format`] replaces this.
+    ///
+    /// ```
+    /// use krishiv_session::ForeachWriter;
+    ///
+    /// struct Print;
+    /// impl ForeachWriter for Print {
+    ///     fn open(&mut self, _partition: u32, _epoch: u64) -> Result<bool, String> {
+    ///         Ok(true)
+    ///     }
+    ///     fn process(&mut self, batch: &arrow_array::RecordBatch, row: usize) -> Result<(), String> {
+    ///         println!("{:?}", batch.slice(row, 1));
+    ///         Ok(())
+    ///     }
+    ///     fn close(&mut self, _error: Option<&str>) {}
+    /// }
+    /// # let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let writer = ticks.write_stream().foreach(|| Print);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn foreach<W: ForeachWriter + 'static>(
+        mut self,
+        writer: impl Fn() -> W + Send + Sync + 'static,
+    ) -> Self {
+        self.function = Some(Target::Foreach(Arc::new(move || Box::new(writer()))));
+        self
+    }
+
+    /// Calls `function` once for each batch, with its rows as a batch frame of this session and the batch's id.
+    /// After a failure the same batch comes again with the same id (at least once). It runs on the query's own
+    /// thread: waiting there for the query itself is refused. An error ends the query.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let writer = ticks.write_stream().foreach_batch(|batch, id| {
+    ///     let rows = futures::executor::block_on(batch.count())?;
+    ///     println!("batch {id}: {rows} rows");
+    ///     Ok(())
+    /// });
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn foreach_batch(
+        mut self,
+        function: impl Fn(DataFrame, u64) -> Result<(), KrishivError> + Send + Sync + 'static,
+    ) -> Self {
+        self.function = Some(Target::ForeachBatch(Arc::new(function)));
+        self
+    }
+
+    /// Checks the query as Spark does, then starts it on a thread of its own. The sources and sinks that run are
+    /// `rate`, `rate-micro-batch` and `socket` into `memory`, `console`, `noop`, [`Self::foreach`] and
+    /// [`Self::foreach_batch`], through projections and filters, with a temporary checkpoint; anything else is
+    /// refused by its name.
+    ///
+    /// ```
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let writer = ticks.write_stream().format("noop").output_mode("complete");
+    /// let e = writer.start().await.unwrap_err();
+    /// assert_eq!(e.error_class().name(), "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// # }).unwrap();
+    /// ```
+    ///
+    /// # Errors
+    /// `WRITE_STREAM_NOT_ALLOWED` for a batch frame, before anything else is checked;
+    /// `STREAMING_OUTPUT_MODE.INVALID` for an unknown output mode; Spark's errors for the sink, its path, the
+    /// checkpoint location and the operators of the query; `KRISHIV_UNSUPPORTED_FEATURE` for what cannot run yet;
+    /// `KRISHIV_STREAM_QUERY_NAME_ACTIVE` when the session runs a query of that name.
+    pub async fn start(self) -> Result<StreamingQuery, KrishivError> {
+        self.check(None).await
+    }
+
+    /// [`Self::start`] writing to `path`.
+    ///
+    /// ```
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let e = ticks.write_stream().option("path", "/a").start_path("/b").await.unwrap_err();
+    /// assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1188");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// # }).unwrap();
+    /// ```
+    ///
+    /// # Errors
+    /// Those of [`Self::start`], and Spark's error for a `path` option beside the argument unless
+    /// `spark.sql.legacy.pathOptionBehavior.enabled` is true.
+    pub async fn start_path(self, path: &str) -> Result<StreamingQuery, KrishivError> {
+        self.check(Some(path)).await
+    }
+
+    /// Starts the query into the table `name` (PySpark's `toTable`). No table can be written by a stream yet: after
+    /// Spark's checks this is refused.
+    ///
+    /// ```
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let e = ticks.write_stream().to_table("t").await.unwrap_err();
+    /// assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1298");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// # }).unwrap();
+    /// ```
+    ///
+    /// # Errors
+    /// Those of [`Self::start`]; `_LEGACY_ERROR_TEMP_1298` without a checkpoint location;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` with one.
+    pub async fn to_table(mut self, name: &str) -> Result<StreamingQuery, KrishivError> {
+        self.function = Some(Target::Table(name.to_owned()));
+        self.check(None).await
+    }
+
+    async fn check(mut self, path: Option<&str>) -> Result<StreamingQuery, KrishivError> {
+        let df = self.df.clone();
+        let session = df.session.clone();
+        let analysis = session
+            .on_executor(async move { df.analysis().await })
+            .await?;
+        let root = analysis.analyzed.plan.root();
+        if !root.is_streaming() {
+            return Err(WriteStreamNotAllowed {}.into());
+        }
+        let mode = OutputMode::parse(&self.mode)?;
+        if let Some(path) = path {
+            one_path(&session, &self.options, "start")?;
+            set_option(&mut self.options, "path", path);
+        }
+        let sink = match &self.function {
+            Some(function) => function.name().to_owned(),
+            None => super::provider(&self.format),
+        };
+        let partitioned = !self.partition_by.is_empty();
+        if partitioned && ["memory", "foreach", "foreachBatch"].contains(&sink.as_str()) {
+            return Err(LegacyErrorTemp1197 { operation: sink }.into());
+        }
+        if matches!(self.function, Some(Target::ForeachBatch(_)))
+            && matches!(self.trigger, Trigger::Continuous { .. })
+        {
+            return Err(LegacyErrorTemp1195 { source: sink }.into());
+        }
+        if sink == "memory" && self.query_name.is_none() {
+            return Err(LegacyErrorTemp1194 {}.into());
+        }
+        if self.function.is_none() && !is_known(&sink) {
+            return Err(DataSourceNotFound {
+                provider: self.format,
+            }
+            .into());
+        }
+        if self.function.is_none() && is_file_format(&sink) {
+            if option(&self.options, "path").is_none() {
+                return Err(LegacyErrorTemp2047 {}.into());
+            }
+            if mode != OutputMode::Append {
+                return Err(StreamingOutputModeUnsupportedDatasource {
+                    class_name: sink,
+                    output_mode: mode.name().to_owned(),
+                }
+                .into());
+            }
+        }
+        if matches!(self.function, Some(Target::Table(_))) && mode != OutputMode::Append {
+            // The table is made in the session's default format, as Spark's is.
+            let format = session.conf().get("spark.sql.sources.default");
+            return Err(StreamingOutputModeUnsupportedDatasource {
+                class_name: format.unwrap_or_else(|| "parquet".to_owned()),
+                output_mode: mode.name().to_owned(),
+            }
+            .into());
+        }
+        // These sinks take a temporary checkpoint folder.
+        let temporary = match &self.function {
+            Some(function) => !matches!(function, Target::Table(_)),
+            None => ["memory", "console", "noop"].contains(&sink.as_str()),
+        };
+        if !temporary
+            && option(&self.options, "checkpointLocation").is_none()
+            && session.conf().get(CHECKPOINT).is_none()
+        {
+            return Err(LegacyErrorTemp1298 {
+                config: CHECKPOINT.to_owned(),
+            }
+            .into());
+        }
+        let rules = StreamingRules {
+            unsupported_operations: flag(&session, "spark.sql.streaming.unsupportedOperationCheck"),
+            correctness: flag(
+                &session,
+                "spark.sql.streaming.statefulOperator.checkCorrectness.enabled",
+            ),
+            avro_state: session
+                .conf()
+                .get("spark.sql.streaming.stateStore.encodingFormat")
+                .is_some_and(|v| v.eq_ignore_ascii_case("avro")),
+        };
+        check_streaming(root, mode, rules)?;
+        let target = match (self.function, sink.as_str()) {
+            (Some(Target::Table(name)), _) => {
+                return Err(super::unsupported(format!(
+                    "running a streaming query into the table `{name}`"
+                )));
+            }
+            (Some(function), _) => function,
+            (None, "memory") => Target::Memory,
+            (None, "console") => Target::Console,
+            (None, "noop") => Target::Noop,
+            _ => return Err(refused(&sink, partitioned)),
+        };
+        if partitioned {
+            return Err(refused(&sink, partitioned));
+        }
+        // Never ignored: a query that seems to have a durable checkpoint and has none loses data.
+        if option(&self.options, "checkpointLocation").is_some()
+            || session.conf().get(CHECKPOINT).is_some()
+        {
+            return Err(super::unsupported(
+                "a streaming query with a checkpoint location".to_owned(),
+            ));
+        }
+        let request = Request {
+            name: self.query_name,
+            mode,
+            target,
+            options: self.options,
+            trigger: self.trigger,
+        };
+        let df = self.df;
+        session.on_executor(crate::stream::start(df, request)).await
+    }
+}
+
+fn refused(sink: &str, partitioned: bool) -> KrishivError {
+    let with = if partitioned {
+        " with partition columns"
+    } else {
+        ""
+    };
+    super::unsupported(format!("running a streaming query into `{sink}`{with}"))
+}

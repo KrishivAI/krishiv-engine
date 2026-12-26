@@ -69,7 +69,7 @@ const PROVIDER_CLASSES: &[(&str, &str)] = &[
 
 /// The short names of the sources Spark (or an engine feature) registers; a written name is matched to
 /// them ignoring case, and to nothing else.
-const SHORT_NAMES: &[&str] = &[
+pub(crate) const SHORT_NAMES: &[&str] = &[
     "parquet",
     "csv",
     "json",

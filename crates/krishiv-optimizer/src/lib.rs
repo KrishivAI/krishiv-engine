@@ -494,6 +494,15 @@ pub fn optimize_as_written_with_options(
     Ok(run(plan, None, false, None, options)?.0)
 }
 
+/// The rules of a streaming query's plan (design DS-2 §3): the joins as written, no statistics (a stream has
+/// none) and no user function evaluated ahead of the first epoch.
+///
+/// # Errors
+/// As [`optimize_with`].
+pub fn optimize_stream(plan: &Plan) -> Result<Plan, KrishivError> {
+    optimize_as_written(plan)
+}
+
 /// Records the steps that changed the plan, when tracing.
 struct Trace {
     on: bool,

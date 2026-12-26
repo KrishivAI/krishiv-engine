@@ -11,10 +11,11 @@
 //! # Cargo features
 //!
 //! Every feature links something. `iceberg` (`catalogs`: declared `iceberg-rest` catalogs), `connect`
-//! (`connect`: Spark Connect server), `flight-sql` (`flight_sql`, implies `connect`) and `mcp` (`mcp`) re-export
-//! the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `collations-icu` (on by
+//! (`connect`: Spark Connect server), `flight-sql` (`flight_sql`, implies `connect`), `kafka` (`kafka`,
+//! implies `streaming`: the Kafka source of `readStream`) and `mcp` (`mcp`) re-export the crate of that name, which
+//! keeps its own semver. The others are `delta`, `streaming`, `cloud`, `collations-icu` (on by
 //! default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
-//! optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
+//! optional backends together. The 0.3 names `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
 //! gone: a `Cargo.toml` that names one fails with "feature not found".
 //!
 //! ```
@@ -46,6 +47,11 @@
 struct ReadmeDoctests;
 
 pub use krishiv_common::error::{ErrorClass, ErrorQueryContext, KrishivError as Error};
+/// The handle of a streaming query, its reports, and the queries of a session (feature `streaming`).
+#[cfg(feature = "streaming")]
+pub use krishiv_session::stream::{
+    StreamingQuery, StreamingQueryManager, StreamingQueryProgress, StreamingQueryStatus,
+};
 pub use krishiv_session::{
     AggregateProperties, AggregateUdf, ArgField, CancelReason, Column, CounterSample, DataFrame,
     DataFrameReader, DataFrameWriter, EngineRuntime, EngineRuntimeBuilder, Estimate, ExplainMode,
@@ -56,6 +62,9 @@ pub use krishiv_session::{
     TextOptions, UdfArg, UdfError, UdfInputType, UdfLibrary, UdfProperties, agent, dot_of_profile,
     functions, mermaid_of_profile, register_build_features,
 };
+/// Structured Streaming's builders and what they take (feature `streaming`).
+#[cfg(feature = "streaming")]
+pub use krishiv_session::{DataStreamReader, DataStreamWriter, ForeachWriter, Trigger};
 /// Spark SQL data types, for [`Column::cast`].
 pub use krishiv_types::DataType;
 
@@ -82,10 +91,12 @@ pub use krishiv_catalogs as catalogs;
 /// `main`.
 #[cfg(feature = "connect")]
 pub use krishiv_connect_server as connect;
+/// The MCP server (feature `mcp`).
+#[cfg(feature = "kafka")]
+pub use krishiv_connectors_kafka as kafka;
 /// Arrow Flight SQL on the Connect port (feature `flight-sql`, implies `connect`).
 #[cfg(feature = "flight-sql")]
 pub use krishiv_flight_sql as flight_sql;
-/// The MCP server (feature `mcp`).
 #[cfg(feature = "mcp")]
 pub use krishiv_mcp as mcp;
 

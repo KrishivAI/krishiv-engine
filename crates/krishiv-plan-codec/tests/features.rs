@@ -3029,6 +3029,36 @@ fn a_tail_needs_its_feature() {
     );
 }
 
+// ---- a streaming query's source (stream_source) --------------------------
+
+/// A streaming source lists `stream_source` (semantic: a batch scan of the same source reads other rows), and a
+/// reader without it refuses the plan naming it.
+#[test]
+fn a_streaming_source_needs_stream_source() {
+    assert_eq!(Feature::StreamSource.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::StreamSource),
+    );
+    for name in ["stream_source_format", "stream_source_table"] {
+        let m = message(name);
+        assert!(
+            m.features.iter().any(|f| f == "stream_source"),
+            "{name}: {:?}",
+            m.features
+        );
+        assert_eq!(
+            decode_with(&m.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["stream_source".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
 // ---- incremental stream nodes (ivm_v1) ------------------------------------
 
 const IVM_CASES: [&str; 6] = [

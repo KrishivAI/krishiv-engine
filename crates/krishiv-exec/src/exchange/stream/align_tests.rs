@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests of [`EpochAligner`] (S2 R4, R5; design `0.4-S2-epoch-coordinator` §6 T1, T3, T4).
+
+use std::sync::Arc;
+
+use krishiv_common::error::ErrorClass;
+use krishiv_types::stream::{EpochContext, EpochId, WatermarkView};
+use proptest::prelude::*;
+
+use super::*;
+use crate::exchange::stream::BarrierKind;
+
+fn start(e: u64) -> StreamFrame {
+    StreamFrame::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(e),
+        batch_timestamp_us: 0,
+        watermark: WatermarkView::default(),
+    }))
+}
+
+fn barrier(e: u64, kind: BarrierKind) -> StreamFrame {
+    StreamFrame::Barrier(BarrierFrame {
+        epoch: EpochId(e),
+        kind,
+    })
+}
+
+fn wm(us: i64, state: InputState) -> StreamFrame {
+    StreamFrame::Watermark(WatermarkFrame {
+        event_time_us: us,
+        state,
+    })
+}
+
+fn data() -> StreamFrame {
+    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema};
+    let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
+    let batch = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![1_i64]))]);
+    StreamFrame::Data(krishiv_types::batch::Batch::new(batch.unwrap()))
+}
+
+/// A short name of each queued frame, in order.
+fn drain(a: &mut EpochAligner) -> Vec<String> {
+    std::iter::from_fn(|| a.pop())
+        .map(|(_, f)| match f {
+            StreamFrame::Data(_) => "data".to_owned(),
+            StreamFrame::EpochStart(c) => format!("start{}", c.epoch.0),
+            StreamFrame::Barrier(b) => format!("barrier{}", b.epoch.0),
+            StreamFrame::Watermark(w) => format!("wm{}:{:?}", w.event_time_us, w.state),
+            StreamFrame::End => "end".to_owned(),
+        })
+        .collect()
+}
+
+fn internal_text(e: &krishiv_common::error::KrishivError) -> String {
+    assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
+    e.to_string()
+}
+
+/// T1: two inputs whose `Barrier(e)` arrive far apart (input 1 keeps sending rows and
+/// watermarks in between): the barrier is queued once, after the last input reached it, the
+/// first input stays blocked until `release`, and of the two `EpochStart(e+1)` one is queued.
+#[test]
+fn t1_barriers_far_apart_align_once_and_one_epoch_start_passes() {
+    let k = BarrierKind::EpochOnly;
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    for i in 0..2 {
+        assert_eq!(a.accept(i, start(0)).unwrap(), Step::Continue);
+    }
+    assert_eq!(drain(&mut a), ["start0"]);
+    assert_eq!(a.accept(0, barrier(0, k)).unwrap(), Step::Block);
+    assert!(a.is_blocked(0));
+    for us in 1..=50 {
+        a.accept(1, data()).unwrap();
+        a.accept(1, wm(us * 1000, InputState::Active)).unwrap();
+    }
+    // Rows pass while input 0 waits; its watermark (no value yet) holds the merge at no value.
+    let got = drain(&mut a);
+    assert_eq!(got.iter().filter(|f| *f == "data").count(), 50);
+    assert!(got.iter().all(|f| !f.starts_with("barrier")), "{got:?}");
+    assert!(a.release().is_empty(), "nothing aligned yet");
+    assert_eq!(a.accept(1, barrier(0, k)).unwrap(), Step::Block);
+    assert_eq!(drain(&mut a), ["barrier0"]);
+    // Still blocked until the owner's barrier step is done.
+    assert!(a.is_blocked(0) && a.is_blocked(1));
+    let e = a.accept(0, start(1)).unwrap_err();
+    assert!(internal_text(&e).contains("blocked at a barrier"), "{e}");
+    assert_eq!(a.release(), [0, 1]);
+    assert!(a.release().is_empty(), "a release is one-shot");
+    a.accept(1, start(1)).unwrap();
+    a.accept(0, start(1)).unwrap();
+    assert_eq!(drain(&mut a), ["start1"]);
+}
+
+/// An ended input counts as aligned, is never unblocked, and one `End` follows the last.
+#[test]
+fn an_ended_input_counts_as_aligned() {
+    let k = BarrierKind::Checkpoint;
+    let mut a = EpochAligner::new("test", 3).unwrap();
+    for i in 0..3 {
+        a.accept(i, start(4)).unwrap();
+    }
+    a.accept(0, barrier(4, k)).unwrap();
+    a.accept(2, StreamFrame::End).unwrap();
+    assert_eq!(drain(&mut a), ["start4"]);
+    a.accept(1, barrier(4, k)).unwrap();
+    assert_eq!(drain(&mut a), ["barrier4"]);
+    assert_eq!(a.release(), [0, 1]);
+    assert!(!a.is_blocked(2));
+    a.accept(0, StreamFrame::End).unwrap();
+    a.accept(1, StreamFrame::End).unwrap();
+    assert_eq!(drain(&mut a), ["end"]);
+    assert!(a.finished());
+    let e = a.accept(1, data()).unwrap_err();
+    assert!(internal_text(&e).contains("after its End"), "{e}");
+}
+
+/// T4: data or a watermark before the input's `EpochStart`, or after its barrier before the
+/// next one; a kind that differs between inputs; a skipped epoch; an input out of range.
+#[test]
+fn t4_frames_outside_an_epoch_and_mixed_kinds_are_internal_errors() {
+    for early in [data(), wm(5000, InputState::Active)] {
+        let mut a = EpochAligner::new("test", 1).unwrap();
+        let e = a.accept(0, early).unwrap_err();
+        assert!(internal_text(&e).contains("before its EpochStart"), "{e}");
+    }
+    let mut a = EpochAligner::new("test", 1).unwrap();
+    a.accept(0, start(0)).unwrap();
+    a.accept(0, barrier(0, BarrierKind::EpochOnly)).unwrap();
+    a.release();
+    let e = a.accept(0, data()).unwrap_err();
+    assert!(internal_text(&e).contains("before its EpochStart"), "{e}");
+
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    a.accept(0, start(0)).unwrap();
+    a.accept(1, start(0)).unwrap();
+    a.accept(0, barrier(0, BarrierKind::EpochOnly)).unwrap();
+    let e = a
+        .accept(1, barrier(0, BarrierKind::Checkpoint))
+        .unwrap_err();
+    assert!(internal_text(&e).contains("another input's"), "{e}");
+
+    let mut a = EpochAligner::new("test", 1).unwrap();
+    a.accept(0, barrier(3, BarrierKind::EpochOnly)).unwrap();
+    a.release();
+    let e = a.accept(0, barrier(5, BarrierKind::EpochOnly)).unwrap_err();
+    assert!(internal_text(&e).contains("barrier 5 after 3"), "{e}");
+
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    let e = a.accept(2, start(0)).unwrap_err();
+    assert!(internal_text(&e).contains("frame from input 2"), "{e}");
+    let e = EpochAligner::new("test", 0).unwrap_err();
+    assert!(internal_text(&e).contains("no input"), "{e}");
+}
+
+/// A falling watermark of one input is refused.
+#[test]
+fn a_falling_watermark_is_refused() {
+    let mut a = EpochAligner::new("test", 1).unwrap();
+    a.accept(0, start(0)).unwrap();
+    a.accept(0, wm(9000, InputState::Active)).unwrap();
+    let e = a.accept(0, wm(8000, InputState::Active)).unwrap_err();
+    assert!(internal_text(&e).contains("fell from 9000 to 8000"), "{e}");
+}
+
+/// R5 cases: min over counted inputs; idle inputs drop out; all idle takes the max; `Paused`
+/// when a counted one is; an ended input drops out like an idle one.
+#[test]
+fn r5_merge_cases() {
+    let mut a = EpochAligner::new("test", 3).unwrap();
+    for i in 0..3 {
+        a.accept(i, start(0)).unwrap();
+    }
+    drain(&mut a);
+    a.accept(0, wm(5000, InputState::Active)).unwrap();
+    a.accept(1, wm(7000, InputState::Active)).unwrap();
+    a.accept(2, wm(9000, InputState::Paused)).unwrap();
+    // Input 1's value changes nothing while input 2 has none; input 2's first value lifts the
+    // min to input 0's 5000, paused.
+    assert_eq!(
+        drain(&mut a),
+        [format!("wm{}:Active", i64::MIN), "wm5000:Paused".to_owned()]
+    );
+    a.accept(0, wm(6000, InputState::Idle)).unwrap();
+    assert_eq!(drain(&mut a), ["wm7000:Paused"]);
+    a.accept(1, wm(8000, InputState::Idle)).unwrap();
+    assert_eq!(drain(&mut a), ["wm9000:Paused"]);
+    a.accept(2, StreamFrame::End).unwrap();
+    // Every remaining input idle: the max of their last values, never below what was forwarded.
+    assert_eq!(drain(&mut a), ["wm9000:Idle"]);
+}
+
+/// Each merged frame names its input: data its own, a control frame the input that completed it.
+#[test]
+fn popped_frames_name_their_input() {
+    let k = BarrierKind::EpochOnly;
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    a.accept(1, start(0)).unwrap();
+    a.accept(0, start(0)).unwrap();
+    a.accept(0, data()).unwrap();
+    a.accept(1, data()).unwrap();
+    a.accept(1, barrier(0, k)).unwrap();
+    a.accept(0, barrier(0, k)).unwrap();
+    let got: Vec<_> = std::iter::from_fn(|| a.pop()).map(|(i, _)| i).collect();
+    assert_eq!(got, [1, 0, 1, 0]);
+}
+
+proptest! {
+    /// T3: whatever the inputs send (each input's own watermarks never fall, states any), the
+    /// merged value never regresses, and a frame is queued only when value or state changed.
+    #[test]
+    fn t3_forwarded_watermark_never_regresses(
+        steps in prop::collection::vec((0..3_usize, 0..20_i64, 0..3_u8), 1..200),
+    ) {
+        let mut a = EpochAligner::new("test", 3).map_err(|e| TestCaseError::fail(e.to_string()))?;
+        for i in 0..3 {
+            a.accept(i, start(0)).map_err(|e| TestCaseError::fail(e.to_string()))?;
+        }
+        drain(&mut a);
+        let mut last = [0_i64; 3];
+        let mut forwarded: Option<(i64, InputState)> = None;
+        for (input, rise, state) in steps {
+            last[input] += rise * 1000;
+            let state = match state { 0 => InputState::Active, 1 => InputState::Paused, _ => InputState::Idle };
+            a.accept(input, wm(last[input], state)).map_err(|e| TestCaseError::fail(e.to_string()))?;
+            while let Some((_, f)) = a.pop() {
+                let StreamFrame::Watermark(w) = f else {
+                    return Err(TestCaseError::fail("only watermarks expected"));
+                };
+                if let Some((v, s)) = forwarded {
+                    prop_assert!(w.event_time_us >= v, "{} after {}", w.event_time_us, v);
+                    prop_assert!((w.event_time_us, w.state) != (v, s), "a repeated frame");
+                }
+                forwarded = Some((w.event_time_us, w.state));
+            }
+        }
+    }
+}

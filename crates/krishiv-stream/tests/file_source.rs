@@ -565,3 +565,45 @@ fn the_file_source_names_itself_and_refuses_what_is_not_its_own() -> TestResult 
     now(source.committed(&Offsets::from([(split, end)])))?;
     Ok(())
 }
+
+/// S4 §3.2 (GOLD-S `4.availableNow_file_maxFiles1`: three files, `maxFilesPerTrigger=1`, three
+/// batches): `AvailableNow` reads the files listed at the run's start, by the read limit; a file
+/// added after the start is not read in the run. A cut before the listing is refused.
+#[test]
+fn available_now_reads_the_files_listed_at_the_start_by_the_limit() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    for i in 0..3 {
+        store.put(&format!("in/f{i}.json"), 100, 1000 + i, i);
+    }
+    let source = source(&store, &[])?;
+    assert!(source.supports_available_now());
+    let split = SplitId::new("0");
+    let mut offsets = Offsets::from([(
+        split.clone(),
+        now(source.initial_offset(split.clone(), true))?,
+    )]);
+    assert!(now(source.latest_offset_until(&offsets, &ReadLimit::All, &offsets)).is_err());
+    let targets = now(source.prepare_available_now(&offsets))?;
+    store.put("in/late.json", 100, 2000, 99);
+    let mut batches = Vec::new();
+    loop {
+        let end = now(source.latest_offset_until(&offsets, &ReadLimit::MaxFiles(1), &targets))?;
+        if end == offsets {
+            break;
+        }
+        let units = now(source.read_units(
+            split.clone(),
+            offsets[&split].clone(),
+            Some(end[&split].clone()),
+        ))?;
+        batches.push(units.len());
+        now(source.committed(&end))?;
+        offsets = end;
+        assert!(batches.len() <= 3, "{batches:?}");
+    }
+    assert_eq!(batches, [1, 1, 1]);
+    // The late file is still there for the next run.
+    let next = now(source.latest_offset(&offsets, &ReadLimit::All))?;
+    assert_ne!(next, offsets);
+    Ok(())
+}

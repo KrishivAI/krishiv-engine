@@ -4,3 +4,8 @@
 pub mod file;
 pub mod memory;
 pub mod rate;
+pub mod rate_per_second;
+pub mod socket;
+mod time_string;
+
+pub use time_string::time_string_ms;

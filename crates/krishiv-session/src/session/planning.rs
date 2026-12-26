@@ -186,6 +186,28 @@ impl Session {
         Ok((optimized, physical))
     }
 
+    /// The physical plan of a streaming query, whose leaf is its source. Nothing is read to make it:
+    /// no file is listed, no key counted and no scalar function of the user run ahead.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn physical_stream(
+        &self,
+        analyzed: &AnalyzedPlan,
+        env: &QueryEnv,
+    ) -> Result<PhysicalPlan, KrishivError> {
+        krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
+        let optimized = krishiv_optimizer::optimize_stream(&analyzed.plan)?;
+        let tables =
+            Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>;
+        let cx = PlanningContext::new(tables, Arc::clone(&env.config))
+            .with_query_start(self.query_start.unwrap_or_else(query_start_micros))
+            .with_sample_salt(env.sample_salt)
+            .with_user(self.state.principal.name.as_str())
+            .with_udfs(Arc::clone(&self.state.udfs))
+            .with_inspection(false)
+            .with_spark_version(self.state.profile.kernel_version());
+        self.state.planner.plan(&optimized, &cx)
+    }
+
     /// A plan made to run adds its planning time to the query's clock (`system.queries.planning_ns`,
     /// MODES-2); one only inspected (EXPLAIN, estimates) does not, nor does a planning that fails.
     async fn physical_with(
@@ -205,6 +227,8 @@ impl Session {
         // A metric-view read no aggregate rewrote, or a `measure(..)` left over, is analyzable but
         // never plannable (design note `P3-metric-views.md` §4).
         krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
+        // Nor is a stream, by a batch action (`EXPLAIN` included, as in Spark).
+        krishiv_plan::analyzer::check_batch(analyzed.plan.root())?;
         // A recursive CTE runs as an operator of the physical plan; the
         // session only tells each loop how many rows its readers need.
         let limited;

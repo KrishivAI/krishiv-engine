@@ -216,3 +216,47 @@ async fn a_failed_read_back_is_the_stores_error() {
         "{e:?}"
     );
 }
+
+#[tokio::test]
+async fn the_coordinators_store_puts_once_and_reads_back() {
+    let (_, root) = root();
+    let store: &dyn CheckpointStore = &root;
+    let first = store.put_if_absent("epochs/3.json", b"a").await;
+    assert_eq!(first.ok(), Some(PutOutcome::Written));
+    let second = store.put_if_absent("epochs/3.json", b"b").await;
+    assert_eq!(second.ok(), Some(PutOutcome::Exists));
+    let read = store.read("epochs/3.json").await;
+    assert_eq!(read.ok(), Some(Some(b"a".to_vec())));
+    let absent = store.read("epochs/4.json").await;
+    assert_eq!(absent.ok(), Some(None));
+}
+
+#[tokio::test]
+async fn the_coordinators_store_lists_by_text_prefix_and_deletes() {
+    let (_, root) = root();
+    let store: &dyn CheckpointStore = &root;
+    for path in [
+        "epochs/3.json",
+        "epochs/3.cut.json",
+        "epochs/12.json",
+        "manifests/3",
+    ] {
+        assert!(store.put_if_absent(path, b"x").await.is_ok());
+    }
+    let listed = |prefix| async move { store.list(prefix).await.unwrap_or_default() };
+    assert_eq!(
+        listed("epochs/").await,
+        ["epochs/12.json", "epochs/3.cut.json", "epochs/3.json"]
+    );
+    assert_eq!(
+        listed("epochs/3").await,
+        ["epochs/3.cut.json", "epochs/3.json"]
+    );
+    assert_eq!(listed("").await.len(), 4);
+    assert!(store.delete("epochs/3.json").await.is_ok());
+    assert!(
+        store.delete("epochs/3.json").await.is_ok(),
+        "absent is no error"
+    );
+    assert_eq!(listed("epochs/3").await, ["epochs/3.cut.json"]);
+}

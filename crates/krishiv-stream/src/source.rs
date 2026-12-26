@@ -32,6 +32,14 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether the source refuses `Trigger.AvailableNow` and `Trigger.Once`. An inbox source does:
+    /// at the start of such a run its messages are still at the broker, so the query would succeed
+    /// and read nothing (design 0.4-queues §3). The query's start then fails with
+    /// `KRISHIV_UNSUPPORTED_FEATURE`. Default: no.
+    fn refuses_bounded_triggers(&self) -> bool {
+        false
+    }
+
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
 
@@ -51,6 +59,50 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>>;
 
+    /// Whether `AvailableNow` reads this source by its read limit up to targets fixed at the
+    /// run's start (Spark's `SupportsTriggerAvailableNow`, S4 §3.2). Default: no (`rate`, `socket`).
+    fn supports_available_now(&self) -> bool {
+        false
+    }
+
+    /// Spark's `prepareForTriggerAvailableNow`, once per `AvailableNow` run start (S4 §3.2): the
+    /// targets the run reads up to, per split of `start`, in a form only this source reads back
+    /// in [`StreamSource::latest_offset_until`] (the file source keeps its listing). Asked only
+    /// when [`StreamSource::supports_available_now`].
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR`.
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        let _ = start;
+        Box::pin(std::future::ready(Err(
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: format!("source {} does not support AvailableNow", self.id().0),
+            }),
+        )))
+    }
+
+    /// [`StreamSource::latest_offset`] never past `until`, the targets of
+    /// [`StreamSource::prepare_available_now`] (S4 §3.2); a split `until` lacks does not move.
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR`.
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        let _ = (start, limit, until);
+        Box::pin(std::future::ready(Err(
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: format!("source {} does not read up to a target", self.id().0),
+            }),
+        )))
+    }
+
     /// The read units of `split` in `[from, to)` (`to = None`: unbounded, continuous).
     /// Deterministic, so a replay reads the same units.
     fn read_units(
@@ -59,6 +111,25 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         from: SourceOffset,
         to: Option<SourceOffset>,
     ) -> BoxFuture<'_, Result<Vec<ReadUnit>>>;
+
+    /// The read units of one bounded epoch: `ranges` gives each split's `[from, to)`. A source
+    /// that plans over the whole epoch (Kafka's `minPartitions`) overrides this. Deterministic, as
+    /// [`Self::read_units`]. Default: each split's own units, in split order.
+    fn read_epoch_units<'a>(
+        &'a self,
+        ranges: &'a BTreeMap<SplitId, (SourceOffset, SourceOffset)>,
+    ) -> BoxFuture<'a, Result<Vec<ReadUnit>>> {
+        Box::pin(async move {
+            let mut units = Vec::new();
+            for (split, (from, to)) in ranges {
+                units.extend(
+                    self.read_units(split.clone(), from.clone(), Some(to.clone()))
+                        .await?,
+                );
+            }
+            Ok(units)
+        })
+    }
 
     /// A reader of one unit.
     fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>>;
@@ -124,6 +195,10 @@ pub enum SplitEvent {
     Idle,
     /// The unit is finished.
     End,
+    /// The unit is finished and so is its split: the source has no more rows for it, ever (a
+    /// bounded split, a removed partition). The task reports the split in its next ack's
+    /// `ended_splits` (S2 R3), so the coordinator stops assigning it.
+    SplitEnd,
 }
 
 /// Reads one [`ReadUnit`].

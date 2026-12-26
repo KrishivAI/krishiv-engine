@@ -84,7 +84,7 @@ pub(crate) fn project_node_op(
 
 /// The parts of a project item that is a [`ResolvedExpr::FinalizeState`]:
 /// its name, the call, the state columns and the raw argument type.
-fn finalize_state(
+pub(super) fn finalize_state(
     item: &ProjectItemPlan,
 ) -> Option<(
     &str,

@@ -38,6 +38,10 @@ impl Filter {
 }
 
 impl Operator for Filter {
+    fn stream_safe(&self) -> bool {
+        true
+    }
+
     fn keeps_partitioning(&self) -> bool {
         true
     }

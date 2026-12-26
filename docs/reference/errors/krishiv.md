@@ -161,6 +161,14 @@ SQLSTATE `57014`.
 The connector <connector> stopped because the query was cancelled.
 ~~~
 
+## KRISHIV_CONNECTOR_DUPLICATE
+
+SQLSTATE `42710`.
+
+~~~text
+The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once.
+~~~
+
 ## KRISHIV_CONNECTOR_INVALID_OPTION
 
 SQLSTATE `42000`.
@@ -594,6 +602,22 @@ SQLSTATE `0A000`.
 
 ~~~text
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
+~~~
+
+## KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST
+
+SQLSTATE `22000`.
+
+~~~text
+<message>
+~~~
+
+## KRISHIV_KAFKA_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class.
 ~~~
 
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
@@ -1108,6 +1132,14 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
 ~~~
 
+## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
@@ -1116,12 +1148,68 @@ SQLSTATE `54000`.
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
 ~~~
 
+## KRISHIV_STREAM_QUERY_ID_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with id <id> as another query with same id is already active. Perhaps you are attempting to restart a query from checkpoint that is already active. You may stop the old query by setting the SQL configuration: spark.conf.set("spark.sql.streaming.stopActiveRunOnRestart", true) and retry.
+~~~
+
+## KRISHIV_STREAM_QUERY_NAME_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with name <name> as a query with that name is already active in this SparkSession
+~~~
+
+## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: the batch duration should not be negative
+~~~
+
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
 
 SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
+## KRISHIV_STREAM_STOP_TIMEOUT
+
+SQLSTATE `57014`.
+
+~~~text
+Stream Execution thread for stream <query> failed to stop within <timeout> milliseconds (specified by spark.sql.streaming.stopTimeout). See the cause on what was being executed in the streaming query thread.
+~~~
+
+## KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Timeout has to be positive
+~~~
+
+## KRISHIV_STREAM_TOO_MANY_QUERIES
+
+SQLSTATE `54000`.
+
+~~~text
+Cannot start the streaming query: <active> streaming queries are already active <scope>, and <key> is <limit>. Stop a query first, or have the operator raise <key> at start-up.
+~~~
+
+## KRISHIV_STREAM_WAIT_ON_OWN_THREAD
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot wait for a query state from the same thread that is running the query
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE

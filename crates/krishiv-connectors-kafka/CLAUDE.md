@@ -4,10 +4,49 @@
 **Real code arrives:** P4.
 
 ## Purpose
-Kafka source/sink connector (feature `kafka`, rdkafka).
+Kafka source (P4-T020) on krafka, a pure-Rust Kafka client (no librdkafka, no OpenSSL; rustls with aws-lc-rs).
+krafka is `=`-pinned (ADR 0016 update 2026-12-17: rdkafka needs OpenSSL for TLS, which is banned).
+Implements `krishiv_stream::StreamSource`: one split per topic partition (`<topic>-<partition>`), offsets as
+little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns. The sink is a later task.
+`readStream.format("kafka")` reaches it through `KafkaSourceFactory` (feature `session`), registered with
+`EngineRuntimeBuilder::stream_source`; the facade feature `kafka` re-exports this crate. No server, CLI or Python entry yet.
+
+## Layout
+- `src/lib.rs` crate root and re-exports.
+- `src/options.rs` Spark's Kafka source options: `subscribe`, `subscribePattern`, `assign`, `startingOffsets`,
+  `startingTimestamp`, `startingOffsetsByTimestamp` (and `...Strategy`), `minOffsetsPerTrigger`, `maxTriggerDelay`,
+  `maxOffsetsPerTrigger`, `minPartitions`, `maxRecordsPerPartition`, `failOnDataLoss`, `includeHeaders`,
+  `fetchOffset.numRetries`, `fetchOffset.retryIntervalMs`, `kafkaConsumer.pollTimeoutMs`,
+  `partition.metadata.cache.ttl.ms` (Spark 4.3's, accepted for every Spark version), `kafka.*` client keys, validated
+  with Spark's error classes. Patterns are Java regexes on `krishiv-functions`' `Find`. Tests in `src/options/tests.rs`.
+- `src/ranges.rs` Spark's `KafkaOffsetRangeCalculator`: cuts for `maxRecordsPerPartition`, then `minPartitions`. The
+  latter needs all ranges of an epoch, so only `StreamSource::read_epoch_units` applies it, `read_units` does not.
+- `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries), offset
+  resolution, read-unit planning, data-loss checks (`failOnDataLoss`), the end offsets
+  `Trigger.AvailableNow` fixes at the start (lost ones are `KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`), best-effort group commits that never move the
+  group back, also after a restart (the first commit reads the group's offsets); tests in `src/source/tests.rs`.
+- `src/factory.rs` (feature `session`) `KafkaSourceFactory`: schema, build, the `KafkaV2[..]` description and read limit.
+  Refuses a secret reference outside `kafka.*`, a user schema, an enforced egress policy (krafka dials the brokers
+  itself) and, on a server, options that name local files. Tests in `src/factory/tests.rs`.
+- `src/reader.rs` the split reader: fetches a unit's offset range and builds Spark's columns (key, value, topic,
+  partition, offset, timestamp, timestampType, headers); a bounded read that gets nothing for
+  `kafkaConsumer.pollTimeoutMs` fails, or is data loss when its partition is gone.
+  A read without an end waits at the end of the log and fails only when it stays behind it for two timeouts, or when
+  the broker refuses an offset inside the log, or at its end, for as long; after a
+  truncation (or a topic created again) with `failOnDataLoss=false` it warns and reads again from the earliest offset,
+  so records can be read twice.
+  A log that ends before the position is `OffsetOutOfRange`. For one refilled past it krafka only moves its position
+  back (KIP-320): `went_back` finds that, `truncated` keeps it.
+  Not detected: a log refilled past the position when the client has no leader epoch to compare, which is so from a
+  seek (opening the reader, also from a checkpoint, and the reader's own `reseek` and `restart`) until its next records:
+  an offset carries no epoch.
+- `tests/source.rs` end-to-end tests against krafka's in-process `FakeBroker` (feature `test-broker`, dev only).
+- `tests/session.rs` (feature `session`) `readStream` to a sink over the same `FakeBroker`.
 
 ## Invariants
-- Behind an additive Cargo feature; exactly-once sinks per ADR 0016.
+- One Cargo feature, `session` (the factory; pulls in `krishiv-session`): krafka is pure Rust; exactly-once sinks per ADR 0016 when the sink lands.
+- `kafka.*` option values never appear in errors (they may hold credentials).
+- Client failures are `KRISHIV_KAFKA_CLIENT_ERROR`; data loss uses Spark's `KAFKA_DATA_LOSS.*` classes.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 

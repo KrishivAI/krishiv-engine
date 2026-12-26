@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a relation reads: [`ReadSource`] (an unresolved read), [`Scan`] (a resolved one),
+//! What a relation reads: [`ReadSource`] (an unresolved read), [`Scan`] (a resolved one), [`StreamScan`] (a streaming one),
 //! [`TableVersion`] and a read's time travel ([`TimeTravel`], [`TableVersionSpec`]). Split out of
 //! `plan.rs` to keep it under 2,000 lines.
 
@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
 
+use crate::walk::{Node, visit_distinct};
 use crate::{BoundColumn, Expr};
 
 /// What an unresolved read reads.
@@ -54,7 +55,8 @@ pub enum ReadSource {
     /// to a [`Scan`] with the Arrow schema's columns.
     Local(crate::LocalRelation),
     /// A table read through a connector registered with the experimental
-    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
+    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`),
+    /// or a stream read through a source registered on the engine runtime.
     /// Local only in 0.4: the plan codec refuses it
     /// (`KRISHIV_CONNECTOR_UNAVAILABLE`).
     #[non_exhaustive]
@@ -158,6 +160,32 @@ pub struct Scan {
     /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
     /// Empty unless the variant-pushdown rule rewrote the scan.
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+}
+
+/// A streaming read: what `readStream` builds. It is built resolved, as [`PlanNode::Range`](crate::PlanNode::Range)
+/// is: the reader knows the schema before the plan exists, so its column ids are kept by the analyzer.
+///
+/// A plan that holds one is a streaming plan ([`LogicalPlan::is_streaming`](crate::LogicalPlan::is_streaming)); it
+/// runs only through `writeStream`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamScan {
+    /// The table, or the format with its options; a source that is not files (`rate`, `kafka`) has no paths.
+    pub source: ReadSource,
+    /// The columns of a row, with their attribute ids.
+    pub output: Vec<BoundColumn>,
+}
+
+impl crate::LogicalPlan {
+    /// Whether this plan reads a stream anywhere, subqueries included (Spark's `isStreaming`).
+    pub fn is_streaming(&self) -> bool {
+        visit_distinct(Node::Plan(self), |n| match n {
+            Node::Plan(p) if matches!(p.node, crate::PlanNode::StreamScan(_)) => {
+                std::ops::ControlFlow::Break(())
+            }
+            _ => std::ops::ControlFlow::Continue(()),
+        })
+        .is_break()
+    }
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated

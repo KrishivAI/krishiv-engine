@@ -121,6 +121,12 @@
     ],
     "sqlState" : "57014"
   },
+  "KRISHIV_CONNECTOR_DUPLICATE" : {
+    "message" : [
+      "The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once."
+    ],
+    "sqlState" : "42710"
+  },
   "KRISHIV_CONNECTOR_INVALID_OPTION" : {
     "message" : [
       "The connector <connector> rejected its options: <message>"
@@ -452,6 +458,18 @@
       "The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>"
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST" : {
+    "message" : [
+      "<message>"
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_KAFKA_CLIENT_ERROR" : {
+    "message" : [
+      "The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
@@ -845,17 +863,65 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STREAM_DELIVERY_UNSUPPORTED" : {
+    "message" : [
+      "The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>"
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STREAM_QUERY_ID_ACTIVE" : {
+    "message" : [
+      "Cannot start query with id <id> as another query with same id is already active. Perhaps you are attempting to restart a query from checkpoint that is already active. You may stop the old query by setting the SQL configuration: spark.conf.set(\"spark.sql.streaming.stopActiveRunOnRestart\", true) and retry."
+    ],
+    "sqlState" : "42710"
+  },
+  "KRISHIV_STREAM_QUERY_NAME_ACTIVE" : {
+    "message" : [
+      "Cannot start query with name <name> as a query with that name is already active in this SparkSession"
+    ],
+    "sqlState" : "42710"
+  },
+  "KRISHIV_STREAM_REAL_TIME_BATCH_DURATION" : {
+    "message" : [
+      "requirement failed: the batch duration should not be negative"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_STOP_TIMEOUT" : {
+    "message" : [
+      "Stream Execution thread for stream <query> failed to stop within <timeout> milliseconds (specified by spark.sql.streaming.stopTimeout). See the cause on what was being executed in the streaming query thread."
+    ],
+    "sqlState" : "57014"
+  },
+  "KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE" : {
+    "message" : [
+      "requirement failed: Timeout has to be positive"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_TOO_MANY_QUERIES" : {
+    "message" : [
+      "Cannot start the streaming query: <active> streaming queries are already active <scope>, and <key> is <limit>. Stop a query first, or have the operator raise <key> at start-up."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_WAIT_ON_OWN_THREAD" : {
+    "message" : [
+      "Cannot wait for a query state from the same thread that is running the query"
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
     "message" : [
