@@ -45,6 +45,8 @@ env:
   CARGO_INCREMENTAL: 0
   # Read at build time by krishiv-session (the `git_sha` label of `krishiv.build.info`).
   KRISHIV_GIT_SHA: ${{ github.sha }}
+  # The tag of a release build, empty otherwise: `GetVersion` calls any other build a development build.
+  KRISHIV_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
   # Released binaries carry `krishiv server`, the web console (ADR 0024) and the 0.3 headline features: Spark Connect
   # with the UDF worker pool (connect), Arrow Flight SQL, cloud object stores, Delta and Iceberg tables, and declared
   # Iceberg REST catalogs. The crate's default features stay the embedded build the size and dependency budgets

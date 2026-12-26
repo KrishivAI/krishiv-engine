@@ -21,6 +21,8 @@ impl AdminApi for Fake {
                 version: "9.9.9".to_owned(),
                 admin_v1_revision: ADMIN_V1_REVISION,
                 preview: PREVIEW,
+                commit: String::new(),
+                development_build: false,
             })
         }
         .boxed()

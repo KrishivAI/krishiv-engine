@@ -14,11 +14,12 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 
 | Method | REST | What it does |
 |---|---|---|
-| `GetVersion` | `GET /version` | the server version and the API revision |
+| `GetVersion` | `GET /version` | the server version, the API revision, the commit the build was made from, and whether it is a development build (anything but a release) |
 | `GetCapabilities` | `GET /capabilities` | the same rows as `system.capabilities` ([System tables](system-tables.md)) |
 | `ListSessions` | `GET /sessions` | the open client sessions |
 | `KillSession` | `POST /sessions/{session_id}:kill` | end a session and cancel its queries |
 | `ListQueries` | `GET /queries` | running and recent queries |
+| `GetQuery` | `GET /queries/{query_id}` | one running or recent query: its usage, operators, the operator that used the most CPU time, plan and performance hints; see below |
 | `CancelQuery` | `POST /queries/{query_id}:cancel` | cancel one query |
 | `CancelQueriesByTag` | `POST /queries:cancelByTag` | cancel every query that carries a tag |
 | `GetReadiness` | `GET /readiness` | whether the server accepts new queries |
@@ -29,6 +30,13 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `RevokeCredentials`, `LiftRevocation`, `ListRevocations` | `POST /revocations`, `POST /revocations:lift`, `GET /revocations` | refuse credentials before they expire, take that back, and list what is refused ([Revoke a credential](../guides/single-node-server-security.md#revoke-a-credential)) |
 | `GetLoad` | `GET /load` | how busy the server is, for an autoscaler: queries running and queued, queue waits, spill, cache hits, what a drain would wait for, and since when there has been no work; the numbers are this server's own, not a sum over several servers; CPU time, spill and cache hits count only queries that ran with `krishiv.metrics.enabled` set (off by default) |
 | `ListStreams` | `GET /streams` | the streaming queries of this server, oldest first: state, lag, checkpoint and throughput numbers; your own, or everyone's with `Monitor`; `streamId` keeps one stream, `liveOnly` those that are starting or running; a number the stream did not report is left out, and an unknown id gives an empty list; the list is this server's own and is empty after a restart |
+| `ListPartitionAdvice` | `GET /partitionAdvice` | the partition columns that the kept query history suggests, by table and rank, as `system.partition_advice`; needs `Monitor`, because it is drawn from everyone's queries; empty without `krishiv.history.path` |
+
+`GetQuery` answers for your own queries, or for everyone's with `Monitor`; any other id is not found, whether it exists or
+not. It knows the queries of `ListQueries`: one that only the kept history still has, for example after a restart, is not
+found. Literals in the query text are masked, and a plan node has a name and children but no expressions. The plan needs
+`krishiv.history.path`; `planPending` says that it is still being written. When several sessions used the same query id,
+`sessionId` picks the run, and no plan is given (`planWithheld`).
 
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
 `crates/krishiv-server/admin-v1/` of the repository. The API revision that a server speaks is in its

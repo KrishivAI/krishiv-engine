@@ -305,6 +305,55 @@
         },
         "type": "object"
       },
+      "GetQueryRequest": {
+        "properties": {
+          "queryId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GetQueryResponse": {
+        "properties": {
+          "hints": {
+            "items": {
+              "$ref": "#/components/schemas/QueryHint"
+            },
+            "type": "array"
+          },
+          "hintsReady": {
+            "type": "boolean"
+          },
+          "hotOperatorId": {
+            "type": "integer"
+          },
+          "operators": {
+            "items": {
+              "$ref": "#/components/schemas/QueryOperator"
+            },
+            "type": "array"
+          },
+          "plan": {
+            "items": {
+              "$ref": "#/components/schemas/QueryPlanNode"
+            },
+            "type": "array"
+          },
+          "planPending": {
+            "type": "boolean"
+          },
+          "planWithheld": {
+            "type": "boolean"
+          },
+          "query": {
+            "$ref": "#/components/schemas/Query"
+          }
+        },
+        "type": "object"
+      },
       "GetReadinessRequest": {
         "properties": {},
         "type": "object"
@@ -354,6 +403,12 @@
           "adminV1Revision": {
             "format": "int64",
             "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "developmentBuild": {
+            "type": "boolean"
           },
           "preview": {
             "type": "boolean"
@@ -408,6 +463,34 @@
         "properties": {
           "liftedCount": {
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ListPartitionAdviceRequest": {
+        "properties": {
+          "pageSize": {
+            "type": "integer"
+          },
+          "pageToken": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListPartitionAdviceResponse": {
+        "properties": {
+          "advice": {
+            "items": {
+              "$ref": "#/components/schemas/PartitionAdvice"
+            },
+            "type": "array"
+          },
+          "nextPageToken": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -583,13 +666,70 @@
         },
         "type": "object"
       },
+      "PartitionAdvice": {
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "distinctValues": {
+            "format": "int64",
+            "type": "string"
+          },
+          "prunedFraction": {
+            "type": "number"
+          },
+          "queries": {
+            "format": "int64",
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "table": {
+            "type": "string"
+          },
+          "tableQueries": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Query": {
         "properties": {
+          "bytesRead": {
+            "format": "int64",
+            "type": "string"
+          },
+          "bytesWritten": {
+            "format": "int64",
+            "type": "string"
+          },
+          "cpuNs": {
+            "format": "int64",
+            "type": "string"
+          },
           "ended": {
             "format": "date-time",
             "type": "string"
           },
           "errorClass": {
+            "type": "string"
+          },
+          "filesRead": {
+            "format": "int64",
+            "type": "string"
+          },
+          "filesWritten": {
+            "format": "int64",
+            "type": "string"
+          },
+          "peakMemoryBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "planningNs": {
+            "format": "int64",
             "type": "string"
           },
           "principal": {
@@ -598,10 +738,34 @@
           "queryId": {
             "type": "string"
           },
+          "queuedNs": {
+            "format": "int64",
+            "type": "string"
+          },
           "resourceGroup": {
             "type": "string"
           },
+          "rowsProduced": {
+            "format": "int64",
+            "type": "string"
+          },
+          "rowsRead": {
+            "format": "int64",
+            "type": "string"
+          },
+          "rowsWritten": {
+            "format": "int64",
+            "type": "string"
+          },
           "sessionId": {
+            "type": "string"
+          },
+          "spillBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "spillFiles": {
+            "format": "int64",
             "type": "string"
           },
           "started": {
@@ -626,6 +790,121 @@
           },
           "text": {
             "type": "string"
+          },
+          "wallNs": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "QueryHint": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": "integer"
+          },
+          "operatorId": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "QueryOperator": {
+        "properties": {
+          "batchesIn": {
+            "format": "int64",
+            "type": "string"
+          },
+          "batchesOut": {
+            "format": "int64",
+            "type": "string"
+          },
+          "blockedIoNs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "blockedMemoryNs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "blockedSinkNs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "computeNs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "drivers": {
+            "format": "int64",
+            "type": "string"
+          },
+          "maxDriverComputeNs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": "integer"
+          },
+          "operatorId": {
+            "type": "integer"
+          },
+          "peakReservedBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "rowsIn": {
+            "format": "int64",
+            "type": "string"
+          },
+          "rowsOut": {
+            "format": "int64",
+            "type": "string"
+          },
+          "spillFiles": {
+            "format": "int64",
+            "type": "string"
+          },
+          "spillWriteBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "spilledBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "spills": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "QueryPlanNode": {
+        "properties": {
+          "children": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -860,7 +1139,17 @@
             "format": "date-time",
             "type": "string"
           },
+          "currentCatalog": {
+            "type": "string"
+          },
+          "currentNamespace": {
+            "type": "string"
+          },
           "delegatedBy": {
+            "type": "string"
+          },
+          "idleTimeoutMs": {
+            "format": "int64",
             "type": "string"
           },
           "lastActive": {
@@ -1029,7 +1318,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "5"
+    "version": "7"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1281,6 +1570,60 @@
         "x-privilege": "authenticated"
       }
     },
+    "/api/admin/v1/partitionAdvice": {
+      "get": {
+        "operationId": "ListPartitionAdvice",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "table",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPartitionAdviceResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
     "/api/admin/v1/queries": {
       "get": {
         "operationId": "ListQueries",
@@ -1345,6 +1688,52 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ListQueriesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/queries/{query_id}": {
+      "get": {
+        "operationId": "GetQuery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "query_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sessionId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetQueryResponse"
                 }
               }
             },

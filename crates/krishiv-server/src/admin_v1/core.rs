@@ -13,11 +13,11 @@ use super::idempotency::{Idempotency, MAX_ID_LEN, Run};
 use super::{
     AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest, CancelQueryRequest,
     DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDrainStatusRequest, GetLoadRequest,
-    GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest,
-    LiftRevocationRequest, ListQueriesRequest, ListResourceGroupsRequest, ListRevocationsRequest,
-    ListSessionsRequest, ListStreamsRequest, ReloadResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigRequest, ResumeServingRequest, RevokeCredentialsRequest,
-    SetConfigDefaultsRequest, ValidateResourceGroupConfigRequest,
+    GetQueryRequest, GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest,
+    KillSessionRequest, LiftRevocationRequest, ListPartitionAdviceRequest, ListQueriesRequest,
+    ListResourceGroupsRequest, ListRevocationsRequest, ListSessionsRequest, ListStreamsRequest,
+    ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumeServingRequest,
+    RevokeCredentialsRequest, SetConfigDefaultsRequest, ValidateResourceGroupConfigRequest,
 };
 
 /// The RPCs that change something: they take a `request_id`, are remembered by the idempotency
@@ -262,6 +262,14 @@ impl Core {
             "ListStreams" => {
                 let r = ListStreamsRequest::decode(request).map_err(bad)?;
                 Ok(api.list_streams(call, r).await?.encode_to_vec())
+            }
+            "GetQuery" => {
+                let r = GetQueryRequest::decode(request).map_err(bad)?;
+                Ok(api.get_query(call, r).await?.encode_to_vec())
+            }
+            "ListPartitionAdvice" => {
+                let r = ListPartitionAdviceRequest::decode(request).map_err(bad)?;
+                Ok(api.list_partition_advice(call, r).await?.encode_to_vec())
             }
             other => Err(AdminError::internal(format!("no handler for {other}"))),
         }

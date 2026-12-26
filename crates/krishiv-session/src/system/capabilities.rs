@@ -48,6 +48,19 @@ pub fn register_surface(name: &str, value: &str, detail: &str) {
         .insert(name.to_owned(), (value.to_owned(), detail.to_owned()));
 }
 
+/// The administrator views the host answers, `name -> (value, detail)`.
+static CONSOLE_VIEWS: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
+
+/// Records an administrator view the host answers (`query.plan`, `advice.partition`) as a
+/// `("console", name, value, detail)` row of `system.capabilities`, so a console in front of several
+/// engine versions shows only what each one has. A later call for the same name replaces the row.
+pub fn register_console_view(name: &str, value: &str, detail: &str) {
+    CONSOLE_VIEWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(name.to_owned(), (value.to_owned(), detail.to_owned()));
+}
+
 /// The stored formats registered by a host, `name -> (written version, detail)`.
 static FORMATS: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
 
@@ -148,6 +161,13 @@ pub(super) fn capability_rows() -> Vec<[String; 4]> {
     {
         rows.push(row("surface", name, value, detail));
     }
+    for (name, (value, detail)) in CONSOLE_VIEWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+    {
+        rows.push(row("console", name, value, detail));
+    }
     for (name, (written, detail)) in formats() {
         rows.push(row("format", &name, &written, &detail));
     }
@@ -188,6 +208,13 @@ mod tests {
         rows.retain(|r| r[0] == kind && r[1] == name);
         assert_eq!(rows.len(), 1, "{kind} {name}: {rows:?}");
         rows.remove(0)
+    }
+
+    #[test]
+    fn a_registered_console_view_is_a_row_of_its_own_kind() {
+        register_console_view("test.view", "1", "");
+        register_console_view("test.view", "2", "");
+        assert_eq!(find("console", "test.view")[2], "2");
     }
 
     #[test]

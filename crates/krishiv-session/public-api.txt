@@ -2741,6 +2741,19 @@ impl core::cmp::PartialEq for krishiv_session::AnalysisStage
 pub fn krishiv_session::AnalysisStage::eq(&self, &Self) -> bool
 impl core::fmt::Debug for krishiv_session::AnalysisStage
 pub fn krishiv_session::AnalysisStage::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::BuildInfo
+pub krishiv_session::BuildInfo::commit: core::option::Option<&'static str>
+pub krishiv_session::BuildInfo::development: bool
+pub krishiv_session::BuildInfo::version: &'static str
+impl core::clone::Clone for krishiv_session::BuildInfo
+pub fn krishiv_session::BuildInfo::clone(&self) -> krishiv_session::BuildInfo
+impl core::cmp::Eq for krishiv_session::BuildInfo
+impl core::cmp::PartialEq for krishiv_session::BuildInfo
+pub fn krishiv_session::BuildInfo::eq(&self, &krishiv_session::BuildInfo) -> bool
+impl core::fmt::Debug for krishiv_session::BuildInfo
+pub fn krishiv_session::BuildInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::BuildInfo
+impl core::marker::StructuralPartialEq for krishiv_session::BuildInfo
 pub struct krishiv_session::Column
 impl krishiv_session::Column
 pub fn krishiv_session::Column::alias(self, &str) -> Self
@@ -3063,6 +3076,8 @@ pub fn krishiv_session::EngineRuntime::set_config_defaults(&self, &[(alloc::stri
 impl krishiv_session::EngineRuntime
 pub fn krishiv_session::EngineRuntime::config_listing(&self, core::option::Option<&str>, bool) -> alloc::vec::Vec<krishiv_session::ConfigListing>
 impl krishiv_session::EngineRuntime
+pub fn krishiv_session::EngineRuntime::partition_advice(&self) -> alloc::vec::Vec<krishiv_session::PartitionAdviceInfo>
+pub fn krishiv_session::EngineRuntime::query_details(&self, &str) -> alloc::vec::Vec<krishiv_session::QueryDetail>
 pub fn krishiv_session::EngineRuntime::query_infos(&self) -> alloc::vec::Vec<krishiv_session::QueryInfo>
 pub fn krishiv_session::EngineRuntime::session_infos(&self) -> alloc::vec::Vec<krishiv_session::SessionInfo>
 pub fn krishiv_session::EngineRuntime::streams(&self) -> &alloc::sync::Arc<krishiv_session::StreamRegistry>
@@ -3132,6 +3147,19 @@ impl core::clone::Clone for krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::clone(&self) -> krishiv_session::GroupedData
 impl core::fmt::Debug for krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::HintInfo
+pub krishiv_session::HintInfo::code: alloc::string::String
+pub krishiv_session::HintInfo::message: alloc::string::String
+pub krishiv_session::HintInfo::node_id: core::option::Option<i32>
+pub krishiv_session::HintInfo::operator_id: core::option::Option<i32>
+impl core::clone::Clone for krishiv_session::HintInfo
+pub fn krishiv_session::HintInfo::clone(&self) -> krishiv_session::HintInfo
+impl core::cmp::Eq for krishiv_session::HintInfo
+impl core::cmp::PartialEq for krishiv_session::HintInfo
+pub fn krishiv_session::HintInfo::eq(&self, &krishiv_session::HintInfo) -> bool
+impl core::fmt::Debug for krishiv_session::HintInfo
+pub fn krishiv_session::HintInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::HintInfo
 pub struct krishiv_session::IngestTarget
 pub krishiv_session::IngestTarget::catalog: core::option::Option<alloc::string::String>
 pub krishiv_session::IngestTarget::if_exists: krishiv_session::IfTableExists
@@ -3174,6 +3202,34 @@ impl core::default::Default for krishiv_session::Observation
 pub fn krishiv_session::Observation::default() -> Self
 impl core::fmt::Debug for krishiv_session::Observation
 pub fn krishiv_session::Observation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::OperatorInfo
+pub krishiv_session::OperatorInfo::batches_in: i64
+pub krishiv_session::OperatorInfo::batches_out: i64
+pub krishiv_session::OperatorInfo::blocked_io_ns: i64
+pub krishiv_session::OperatorInfo::blocked_memory_ns: i64
+pub krishiv_session::OperatorInfo::blocked_sink_ns: i64
+pub krishiv_session::OperatorInfo::compute_ns: i64
+pub krishiv_session::OperatorInfo::drivers: i64
+pub krishiv_session::OperatorInfo::max_driver_compute_ns: i64
+pub krishiv_session::OperatorInfo::name: alloc::string::String
+pub krishiv_session::OperatorInfo::node_id: core::option::Option<i32>
+pub krishiv_session::OperatorInfo::operator_id: i32
+pub krishiv_session::OperatorInfo::peak_reserved_bytes: i64
+pub krishiv_session::OperatorInfo::role: alloc::string::String
+pub krishiv_session::OperatorInfo::rows_in: i64
+pub krishiv_session::OperatorInfo::rows_out: i64
+pub krishiv_session::OperatorInfo::spill_files: i64
+pub krishiv_session::OperatorInfo::spill_write_bytes: i64
+pub krishiv_session::OperatorInfo::spilled_bytes: i64
+pub krishiv_session::OperatorInfo::spills: i64
+impl core::clone::Clone for krishiv_session::OperatorInfo
+pub fn krishiv_session::OperatorInfo::clone(&self) -> krishiv_session::OperatorInfo
+impl core::cmp::Eq for krishiv_session::OperatorInfo
+impl core::cmp::PartialEq for krishiv_session::OperatorInfo
+pub fn krishiv_session::OperatorInfo::eq(&self, &krishiv_session::OperatorInfo) -> bool
+impl core::fmt::Debug for krishiv_session::OperatorInfo
+pub fn krishiv_session::OperatorInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::OperatorInfo
 pub struct krishiv_session::OptimizerStep
 pub krishiv_session::OptimizerStep::batch: alloc::string::String
 pub krishiv_session::OptimizerStep::diff: alloc::string::String
@@ -3203,6 +3259,21 @@ pub fn krishiv_session::OutputColumn::eq(&self, &krishiv_session::OutputColumn) 
 impl core::fmt::Debug for krishiv_session::OutputColumn
 pub fn krishiv_session::OutputColumn::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::OutputColumn
+pub struct krishiv_session::PartitionAdviceInfo
+pub krishiv_session::PartitionAdviceInfo::column: alloc::string::String
+pub krishiv_session::PartitionAdviceInfo::distinct: u64
+pub krishiv_session::PartitionAdviceInfo::pruned_fraction: f64
+pub krishiv_session::PartitionAdviceInfo::queries: u64
+pub krishiv_session::PartitionAdviceInfo::rank: u32
+pub krishiv_session::PartitionAdviceInfo::table: alloc::string::String
+pub krishiv_session::PartitionAdviceInfo::table_queries: u64
+impl core::clone::Clone for krishiv_session::PartitionAdviceInfo
+pub fn krishiv_session::PartitionAdviceInfo::clone(&self) -> krishiv_session::PartitionAdviceInfo
+impl core::cmp::PartialEq for krishiv_session::PartitionAdviceInfo
+pub fn krishiv_session::PartitionAdviceInfo::eq(&self, &krishiv_session::PartitionAdviceInfo) -> bool
+impl core::fmt::Debug for krishiv_session::PartitionAdviceInfo
+pub fn krishiv_session::PartitionAdviceInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::PartitionAdviceInfo
 pub struct krishiv_session::PathPrefixPolicy
 impl krishiv_session::PathPrefixPolicy
 pub fn krishiv_session::PathPrefixPolicy::from_config(&krishiv_common::config::Config, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>) -> core::result::Result<Self, krishiv_common::error::KrishivError>
@@ -3314,6 +3385,18 @@ pub fn krishiv_session::PythonUdtfEntry::eq(&self, &krishiv_session::PythonUdtfE
 impl core::fmt::Debug for krishiv_session::PythonUdtfEntry
 pub fn krishiv_session::PythonUdtfEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::PythonUdtfEntry
+pub struct krishiv_session::QueryDetail
+pub krishiv_session::QueryDetail::hints: core::option::Option<alloc::vec::Vec<krishiv_session::HintInfo>>
+pub krishiv_session::QueryDetail::operators: alloc::vec::Vec<krishiv_session::OperatorInfo>
+pub krishiv_session::QueryDetail::query: krishiv_session::QueryInfo
+impl core::clone::Clone for krishiv_session::QueryDetail
+pub fn krishiv_session::QueryDetail::clone(&self) -> krishiv_session::QueryDetail
+impl core::cmp::Eq for krishiv_session::QueryDetail
+impl core::cmp::PartialEq for krishiv_session::QueryDetail
+pub fn krishiv_session::QueryDetail::eq(&self, &krishiv_session::QueryDetail) -> bool
+impl core::fmt::Debug for krishiv_session::QueryDetail
+pub fn krishiv_session::QueryDetail::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::QueryDetail
 pub struct krishiv_session::QueryId(_)
 impl krishiv_session::QueryId
 pub fn krishiv_session::QueryId::as_str(&self) -> &str
@@ -3335,18 +3418,32 @@ impl core::hash::Hash for krishiv_session::QueryId
 pub fn krishiv_session::QueryId::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::StructuralPartialEq for krishiv_session::QueryId
 pub struct krishiv_session::QueryInfo
+pub krishiv_session::QueryInfo::bytes_read: core::option::Option<i64>
+pub krishiv_session::QueryInfo::bytes_written: core::option::Option<i64>
+pub krishiv_session::QueryInfo::cpu_ns: core::option::Option<i64>
 pub krishiv_session::QueryInfo::ended_ms: core::option::Option<i64>
 pub krishiv_session::QueryInfo::error_class: core::option::Option<alloc::string::String>
+pub krishiv_session::QueryInfo::files_read: core::option::Option<i64>
+pub krishiv_session::QueryInfo::files_written: core::option::Option<i64>
 pub krishiv_session::QueryInfo::id: alloc::string::String
+pub krishiv_session::QueryInfo::peak_memory_bytes: core::option::Option<i64>
+pub krishiv_session::QueryInfo::planning_ns: core::option::Option<i64>
 pub krishiv_session::QueryInfo::principal: alloc::string::String
+pub krishiv_session::QueryInfo::queued_ns: core::option::Option<i64>
 pub krishiv_session::QueryInfo::resource_group: core::option::Option<alloc::string::String>
+pub krishiv_session::QueryInfo::rows_produced: core::option::Option<i64>
+pub krishiv_session::QueryInfo::rows_read: core::option::Option<i64>
+pub krishiv_session::QueryInfo::rows_written: core::option::Option<i64>
 pub krishiv_session::QueryInfo::session_id: alloc::string::String
+pub krishiv_session::QueryInfo::spill_bytes: core::option::Option<i64>
+pub krishiv_session::QueryInfo::spill_files: core::option::Option<i64>
 pub krishiv_session::QueryInfo::started_ms: core::option::Option<i64>
 pub krishiv_session::QueryInfo::state: alloc::string::String
 pub krishiv_session::QueryInfo::statement_class: core::option::Option<alloc::string::String>
 pub krishiv_session::QueryInfo::submitted_ms: i64
 pub krishiv_session::QueryInfo::tags: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
 pub krishiv_session::QueryInfo::text: core::option::Option<alloc::string::String>
+pub krishiv_session::QueryInfo::wall_ns: core::option::Option<i64>
 impl krishiv_session::QueryInfo
 pub fn krishiv_session::QueryInfo::is_owned_by(&self, &krishiv_common::principal::Principal) -> bool
 impl core::clone::Clone for krishiv_session::QueryInfo
@@ -3588,7 +3685,10 @@ pub krishiv_session::SessionInfo::client_type: core::option::Option<alloc::strin
 pub krishiv_session::SessionInfo::close_reason: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::closed_ms: core::option::Option<i64>
 pub krishiv_session::SessionInfo::created_ms: i64
+pub krishiv_session::SessionInfo::current_catalog: alloc::string::String
+pub krishiv_session::SessionInfo::current_namespace: alloc::string::String
 pub krishiv_session::SessionInfo::delegated_by: core::option::Option<alloc::string::String>
+pub krishiv_session::SessionInfo::idle_timeout_ms: core::option::Option<i64>
 pub krishiv_session::SessionInfo::last_active_ms: i64
 pub krishiv_session::SessionInfo::principal: alloc::string::String
 pub krishiv_session::SessionInfo::queries_running: i64
@@ -3790,6 +3890,7 @@ pub fn krishiv_session::resource_groups::ResourceGroups::queued_group(&self, &kr
 pub fn krishiv_session::resource_groups::ResourceGroups::uses_estimate(&self) -> bool
 pub trait krishiv_session::SourcePlanner: core::marker::Send + core::marker::Sync
 pub fn krishiv_session::SourcePlanner::plan(&self, &[krishiv_exec::operators::scan_decide::SourceFilter]) -> core::result::Result<krishiv_session::PlannedRead, krishiv_common::error::KrishivError>
+pub fn krishiv_session::build_info() -> krishiv_session::BuildInfo
 pub fn krishiv_session::capabilities() -> alloc::vec::Vec<[alloc::string::String; 4]>
 pub fn krishiv_session::dot_of_plan(&krishiv_exec::planner::explain::ExplainNode) -> alloc::string::String
 pub fn krishiv_session::dot_of_profile(&krishiv_exec::profile::QueryProfile) -> alloc::string::String
@@ -3798,6 +3899,7 @@ pub fn krishiv_session::mermaid_of_profile(&krishiv_exec::profile::QueryProfile)
 pub async fn krishiv_session::python_source_call<T: core::marker::Send + 'static>(impl core::ops::function::FnOnce() -> core::result::Result<T, krishiv_common::error::KrishivError> + core::marker::Send + 'static) -> core::result::Result<T, krishiv_common::error::KrishivError>
 pub fn krishiv_session::read_profile_history(&std::path::Path) -> core::result::Result<alloc::vec::Vec<krishiv_session::StoredProfile>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::register_build_features(&[(&str, bool)])
+pub fn krishiv_session::register_console_view(&str, &str, &str)
 pub fn krishiv_session::register_format(&str, &str, &str)
 pub fn krishiv_session::register_surface(&str, &str, &str)
 pub fn krishiv_session::run_python_source_call<T: core::marker::Send + 'static>(impl core::ops::function::FnOnce() -> core::result::Result<T, krishiv_common::error::KrishivError> + core::marker::Send + 'static) -> core::result::Result<T, krishiv_common::error::KrishivError>

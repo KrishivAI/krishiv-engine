@@ -45,6 +45,8 @@ Every row is `(kind, name, value, detail)`, all text:
   check that a build can open what another one wrote, before an upgrade or a rollback. See [below](#stored-formats).
 - `surface` rows name an interface the server offers and the revision it speaks, for example `system_tables` and the
   admin API ([Admin API](admin-api.md)). A client reads these to find out which interfaces it can use.
+- `console` rows name an administrator view that the server can fill, for example `query.plan`: `value` is the interface
+  that serves it and `detail` the call. A console in front of several servers reads these to know what each one can show.
 - `feature` rows name a compiled-in feature (for example `cloud`) and whether it is on.
 
 The admin API's `GetCapabilities` returns the same rows.

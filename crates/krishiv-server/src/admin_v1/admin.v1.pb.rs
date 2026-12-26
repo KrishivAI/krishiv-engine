@@ -15,6 +15,12 @@ pub struct GetVersionResponse {
     /// True until the first release that ships admin.v1 (design D8): the surface may still change.
     #[prost(bool, tag = "3")]
     pub preview: bool,
+    /// The commit the server was built from; empty when the build did not record one.
+    #[prost(string, tag = "4")]
+    pub commit: ::prost::alloc::string::String,
+    /// The build is not a release: `version` alone does not say what it holds.
+    #[prost(bool, tag = "5")]
+    pub development_build: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetCapabilitiesRequest {}
@@ -73,6 +79,14 @@ pub struct Session {
     pub queries_running: i64,
     #[prost(int64, tag = "13")]
     pub queries_started: i64,
+    /// Where an unqualified table name is looked up.
+    #[prost(string, tag = "14")]
+    pub current_catalog: ::prost::alloc::string::String,
+    #[prost(string, tag = "15")]
+    pub current_namespace: ::prost::alloc::string::String,
+    /// The session ends after this long without a request; unset when it never does.
+    #[prost(int64, optional, tag = "16")]
+    pub idle_timeout_ms: ::core::option::Option<i64>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListSessionsRequest {
@@ -138,6 +152,40 @@ pub struct Query {
         ::prost::alloc::string::String,
         ::prost::alloc::string::String,
     >,
+    /// The numbers below are unset while they are not known, never 0 for "unknown".
+    /// Time spent waiting for admission.
+    #[prost(int64, optional, tag = "13")]
+    pub queued_ns: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "14")]
+    pub planning_ns: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "15")]
+    pub wall_ns: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "16")]
+    pub cpu_ns: ::core::option::Option<i64>,
+    /// The most memory it had reserved at once.
+    #[prost(int64, optional, tag = "17")]
+    pub peak_memory_bytes: ::core::option::Option<i64>,
+    /// Rows it returned.
+    #[prost(int64, optional, tag = "18")]
+    pub rows_produced: ::core::option::Option<i64>,
+    /// What its scans read.
+    #[prost(int64, optional, tag = "19")]
+    pub rows_read: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "20")]
+    pub bytes_read: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "21")]
+    pub files_read: ::core::option::Option<i64>,
+    /// What it wrote to a table or path.
+    #[prost(int64, optional, tag = "22")]
+    pub rows_written: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "23")]
+    pub bytes_written: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "24")]
+    pub files_written: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "25")]
+    pub spill_bytes: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "26")]
+    pub spill_files: ::core::option::Option<i64>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListQueriesRequest {
@@ -682,6 +730,154 @@ pub struct ListStreamsResponse {
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
 }
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetQueryRequest {
+    #[prost(string, tag = "1")]
+    pub query_id: ::prost::alloc::string::String,
+    /// A client chooses its operation ids, so two sessions can use the same one: keeps the run of this
+    /// session. Empty means the newest run the caller may see.
+    #[prost(string, tag = "2")]
+    pub session_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetQueryResponse {
+    /// Every literal in its `text` is replaced by `?`.
+    #[prost(message, optional, tag = "1")]
+    pub query: ::core::option::Option<Query>,
+    /// By operator id. Empty until the query ends, and for one that was refused before it ran.
+    #[prost(message, repeated, tag = "2")]
+    pub operators: ::prost::alloc::vec::Vec<QueryOperator>,
+    /// The operator with the most compute time.
+    #[prost(int32, optional, tag = "3")]
+    pub hot_operator_id: ::core::option::Option<i32>,
+    /// The physical plan, the root first. Empty when the server keeps no query history.
+    #[prost(message, repeated, tag = "4")]
+    pub plan: ::prost::alloc::vec::Vec<QueryPlanNode>,
+    /// The query just ended and its plan is about to be stored: ask again in a second.
+    #[prost(bool, tag = "5")]
+    pub plan_pending: bool,
+    /// The plan is left out because another session the caller may see used the same query id, and a
+    /// stored plan does not say which session it belongs to.
+    #[prost(bool, tag = "6")]
+    pub plan_withheld: bool,
+    /// What would make the query faster. Look at `hints_ready` before reading "none" from an empty list.
+    #[prost(message, repeated, tag = "7")]
+    pub hints: ::prost::alloc::vec::Vec<QueryHint>,
+    /// The hints were worked out, so an empty list means that there are none.
+    #[prost(bool, tag = "8")]
+    pub hints_ready: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct QueryOperator {
+    #[prost(int32, tag = "1")]
+    pub operator_id: i32,
+    /// The plan node it runs, if one.
+    #[prost(int32, optional, tag = "2")]
+    pub node_id: ::core::option::Option<i32>,
+    #[prost(string, tag = "3")]
+    pub name: ::prost::alloc::string::String,
+    /// The part it has in its node, such as `build` or `probe`.
+    #[prost(string, tag = "4")]
+    pub role: ::prost::alloc::string::String,
+    /// How many threads of work ran it.
+    #[prost(int64, tag = "5")]
+    pub drivers: i64,
+    #[prost(int64, tag = "6")]
+    pub rows_in: i64,
+    #[prost(int64, tag = "7")]
+    pub rows_out: i64,
+    #[prost(int64, tag = "8")]
+    pub batches_in: i64,
+    #[prost(int64, tag = "9")]
+    pub batches_out: i64,
+    /// Summed over the drivers.
+    #[prost(int64, tag = "10")]
+    pub compute_ns: i64,
+    /// The busiest driver: far above `compute_ns / drivers` means skew.
+    #[prost(int64, tag = "11")]
+    pub max_driver_compute_ns: i64,
+    #[prost(int64, tag = "12")]
+    pub blocked_io_ns: i64,
+    #[prost(int64, tag = "13")]
+    pub blocked_memory_ns: i64,
+    #[prost(int64, tag = "14")]
+    pub blocked_sink_ns: i64,
+    #[prost(int64, tag = "15")]
+    pub peak_reserved_bytes: i64,
+    #[prost(int64, tag = "16")]
+    pub spills: i64,
+    /// Bytes of memory it spilled, before encoding.
+    #[prost(int64, tag = "17")]
+    pub spilled_bytes: i64,
+    #[prost(int64, tag = "18")]
+    pub spill_files: i64,
+    /// Bytes it wrote to spill files.
+    #[prost(int64, tag = "19")]
+    pub spill_write_bytes: i64,
+}
+/// A node's name and its place in the tree, nothing of the plan's own text: that can hold literals.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct QueryPlanNode {
+    #[prost(int32, tag = "1")]
+    pub node_id: i32,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(int32, repeated, tag = "3")]
+    pub children: ::prost::alloc::vec::Vec<i32>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct QueryHint {
+    /// A stable code, such as `MISSING_STATISTICS`.
+    #[prost(string, tag = "1")]
+    pub code: ::prost::alloc::string::String,
+    #[prost(int32, optional, tag = "2")]
+    pub node_id: ::core::option::Option<i32>,
+    #[prost(int32, optional, tag = "3")]
+    pub operator_id: ::core::option::Option<i32>,
+    #[prost(string, tag = "4")]
+    pub message: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListPartitionAdviceRequest {
+    #[prost(int32, tag = "1")]
+    pub page_size: i32,
+    #[prost(string, tag = "2")]
+    pub page_token: ::prost::alloc::string::String,
+    /// Keeps the advice for this table, named as the advice names it.
+    #[prost(string, tag = "3")]
+    pub table: ::prost::alloc::string::String,
+}
+/// By table, the best column first. Empty when the server keeps no query history.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListPartitionAdviceResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub advice: ::prost::alloc::vec::Vec<PartitionAdvice>,
+    #[prost(string, tag = "2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
+/// One column worth partitioning a table by.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PartitionAdvice {
+    #[prost(string, tag = "1")]
+    pub table: ::prost::alloc::string::String,
+    /// The queries on that table the advice was drawn from.
+    #[prost(int64, tag = "2")]
+    pub table_queries: i64,
+    /// The column's place among the table's columns, from 1 (the best).
+    #[prost(int32, tag = "3")]
+    pub rank: i32,
+    #[prost(string, tag = "4")]
+    pub column: ::prost::alloc::string::String,
+    /// The queries that filtered on it.
+    #[prost(int64, tag = "5")]
+    pub queries: i64,
+    /// Its distinct values, as estimated.
+    #[prost(int64, tag = "6")]
+    pub distinct_values: i64,
+    /// The share of the rows partitioning would have skipped, from 0 to 1.
+    #[prost(double, tag = "7")]
+    pub pruned_fraction: f64,
+}
 /// Generated server implementations.
 pub mod admin_service_server {
     #![allow(
@@ -884,6 +1080,24 @@ pub mod admin_service_server {
             request: tonic::Request<super::ListStreamsRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ListStreamsResponse>,
+            tonic::Status,
+        >;
+        /// One query with its operators, its plan and its hints. The caller's own query; with `Monitor`,
+        /// anybody's. A query the caller may not see answers like one that does not exist.
+        async fn get_query(
+            &self,
+            request: tonic::Request<super::GetQueryRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetQueryResponse>,
+            tonic::Status,
+        >;
+        /// The columns worth partitioning each table by, drawn from the kept history of everybody's
+        /// queries. Needs `Monitor`.
+        async fn list_partition_advice(
+            &self,
+            request: tonic::Request<super::ListPartitionAdviceRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListPartitionAdviceResponse>,
             tonic::Status,
         >;
     }
@@ -2011,6 +2225,97 @@ pub mod admin_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListStreamsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/GetQuery" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetQuerySvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::GetQueryRequest>
+                    for GetQuerySvc<T> {
+                        type Response = super::GetQueryResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetQueryRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::get_query(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetQuerySvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/ListPartitionAdvice" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListPartitionAdviceSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::ListPartitionAdviceRequest>
+                    for ListPartitionAdviceSvc<T> {
+                        type Response = super::ListPartitionAdviceResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListPartitionAdviceRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::list_partition_advice(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListPartitionAdviceSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

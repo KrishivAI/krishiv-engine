@@ -477,6 +477,94 @@
         }
       }
     },
+    "GetQueryRequest": {
+      "fields": {
+        "query_id": {
+          "jsonName": "queryId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "session_id": {
+          "jsonName": "sessionId",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "GetQueryResponse": {
+      "fields": {
+        "hints": {
+          "jsonName": "hints",
+          "label": "repeated",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "message:QueryHint"
+        },
+        "hints_ready": {
+          "jsonName": "hintsReady",
+          "label": "singular",
+          "number": 8,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "hot_operator_id": {
+          "jsonName": "hotOperatorId",
+          "label": "singular",
+          "number": 3,
+          "oneof": "_hot_operator_id",
+          "optional": true,
+          "type": "int32"
+        },
+        "operators": {
+          "jsonName": "operators",
+          "label": "repeated",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "message:QueryOperator"
+        },
+        "plan": {
+          "jsonName": "plan",
+          "label": "repeated",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "message:QueryPlanNode"
+        },
+        "plan_pending": {
+          "jsonName": "planPending",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "plan_withheld": {
+          "jsonName": "planWithheld",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "query": {
+          "jsonName": "query",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Query"
+        }
+      }
+    },
     "GetReadinessRequest": {
       "fields": {}
     },
@@ -551,6 +639,22 @@
           "oneof": null,
           "optional": false,
           "type": "int64"
+        },
+        "commit": {
+          "jsonName": "commit",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "development_build": {
+          "jsonName": "developmentBuild",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
         },
         "preview": {
           "jsonName": "preview",
@@ -639,6 +743,54 @@
           "oneof": null,
           "optional": false,
           "type": "int32"
+        }
+      }
+    },
+    "ListPartitionAdviceRequest": {
+      "fields": {
+        "page_size": {
+          "jsonName": "pageSize",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "page_token": {
+          "jsonName": "pageToken",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "table": {
+          "jsonName": "table",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "ListPartitionAdviceResponse": {
+      "fields": {
+        "advice": {
+          "jsonName": "advice",
+          "label": "repeated",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:PartitionAdvice"
+        },
+        "next_page_token": {
+          "jsonName": "nextPageToken",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
         }
       }
     },
@@ -926,8 +1078,92 @@
         }
       }
     },
+    "PartitionAdvice": {
+      "fields": {
+        "column": {
+          "jsonName": "column",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "distinct_values": {
+          "jsonName": "distinctValues",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "pruned_fraction": {
+          "jsonName": "prunedFraction",
+          "label": "singular",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "double"
+        },
+        "queries": {
+          "jsonName": "queries",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "rank": {
+          "jsonName": "rank",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "table": {
+          "jsonName": "table",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "table_queries": {
+          "jsonName": "tableQueries",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        }
+      }
+    },
     "Query": {
       "fields": {
+        "bytes_read": {
+          "jsonName": "bytesRead",
+          "label": "singular",
+          "number": 20,
+          "oneof": "_bytes_read",
+          "optional": true,
+          "type": "int64"
+        },
+        "bytes_written": {
+          "jsonName": "bytesWritten",
+          "label": "singular",
+          "number": 23,
+          "oneof": "_bytes_written",
+          "optional": true,
+          "type": "int64"
+        },
+        "cpu_ns": {
+          "jsonName": "cpuNs",
+          "label": "singular",
+          "number": 16,
+          "oneof": "_cpu_ns",
+          "optional": true,
+          "type": "int64"
+        },
         "ended": {
           "jsonName": "ended",
           "label": "singular",
@@ -943,6 +1179,38 @@
           "oneof": null,
           "optional": false,
           "type": "string"
+        },
+        "files_read": {
+          "jsonName": "filesRead",
+          "label": "singular",
+          "number": 21,
+          "oneof": "_files_read",
+          "optional": true,
+          "type": "int64"
+        },
+        "files_written": {
+          "jsonName": "filesWritten",
+          "label": "singular",
+          "number": 24,
+          "oneof": "_files_written",
+          "optional": true,
+          "type": "int64"
+        },
+        "peak_memory_bytes": {
+          "jsonName": "peakMemoryBytes",
+          "label": "singular",
+          "number": 17,
+          "oneof": "_peak_memory_bytes",
+          "optional": true,
+          "type": "int64"
+        },
+        "planning_ns": {
+          "jsonName": "planningNs",
+          "label": "singular",
+          "number": 14,
+          "oneof": "_planning_ns",
+          "optional": true,
+          "type": "int64"
         },
         "principal": {
           "jsonName": "principal",
@@ -960,6 +1228,14 @@
           "optional": false,
           "type": "string"
         },
+        "queued_ns": {
+          "jsonName": "queuedNs",
+          "label": "singular",
+          "number": 13,
+          "oneof": "_queued_ns",
+          "optional": true,
+          "type": "int64"
+        },
         "resource_group": {
           "jsonName": "resourceGroup",
           "label": "singular",
@@ -968,6 +1244,30 @@
           "optional": false,
           "type": "string"
         },
+        "rows_produced": {
+          "jsonName": "rowsProduced",
+          "label": "singular",
+          "number": 18,
+          "oneof": "_rows_produced",
+          "optional": true,
+          "type": "int64"
+        },
+        "rows_read": {
+          "jsonName": "rowsRead",
+          "label": "singular",
+          "number": 19,
+          "oneof": "_rows_read",
+          "optional": true,
+          "type": "int64"
+        },
+        "rows_written": {
+          "jsonName": "rowsWritten",
+          "label": "singular",
+          "number": 22,
+          "oneof": "_rows_written",
+          "optional": true,
+          "type": "int64"
+        },
         "session_id": {
           "jsonName": "sessionId",
           "label": "singular",
@@ -975,6 +1275,22 @@
           "oneof": null,
           "optional": false,
           "type": "string"
+        },
+        "spill_bytes": {
+          "jsonName": "spillBytes",
+          "label": "singular",
+          "number": 25,
+          "oneof": "_spill_bytes",
+          "optional": true,
+          "type": "int64"
+        },
+        "spill_files": {
+          "jsonName": "spillFiles",
+          "label": "singular",
+          "number": 26,
+          "oneof": "_spill_files",
+          "optional": true,
+          "type": "int64"
         },
         "started": {
           "jsonName": "started",
@@ -1023,6 +1339,14 @@
           "oneof": null,
           "optional": false,
           "type": "string"
+        },
+        "wall_ns": {
+          "jsonName": "wallNs",
+          "label": "singular",
+          "number": 15,
+          "oneof": "_wall_ns",
+          "optional": true,
+          "type": "int64"
         }
       }
     },
@@ -1046,6 +1370,226 @@
         }
       },
       "mapEntry": true
+    },
+    "QueryHint": {
+      "fields": {
+        "code": {
+          "jsonName": "code",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "message": {
+          "jsonName": "message",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "node_id": {
+          "jsonName": "nodeId",
+          "label": "singular",
+          "number": 2,
+          "oneof": "_node_id",
+          "optional": true,
+          "type": "int32"
+        },
+        "operator_id": {
+          "jsonName": "operatorId",
+          "label": "singular",
+          "number": 3,
+          "oneof": "_operator_id",
+          "optional": true,
+          "type": "int32"
+        }
+      }
+    },
+    "QueryOperator": {
+      "fields": {
+        "batches_in": {
+          "jsonName": "batchesIn",
+          "label": "singular",
+          "number": 8,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "batches_out": {
+          "jsonName": "batchesOut",
+          "label": "singular",
+          "number": 9,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "blocked_io_ns": {
+          "jsonName": "blockedIoNs",
+          "label": "singular",
+          "number": 12,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "blocked_memory_ns": {
+          "jsonName": "blockedMemoryNs",
+          "label": "singular",
+          "number": 13,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "blocked_sink_ns": {
+          "jsonName": "blockedSinkNs",
+          "label": "singular",
+          "number": 14,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "compute_ns": {
+          "jsonName": "computeNs",
+          "label": "singular",
+          "number": 10,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "drivers": {
+          "jsonName": "drivers",
+          "label": "singular",
+          "number": 5,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "max_driver_compute_ns": {
+          "jsonName": "maxDriverComputeNs",
+          "label": "singular",
+          "number": 11,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "name": {
+          "jsonName": "name",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "node_id": {
+          "jsonName": "nodeId",
+          "label": "singular",
+          "number": 2,
+          "oneof": "_node_id",
+          "optional": true,
+          "type": "int32"
+        },
+        "operator_id": {
+          "jsonName": "operatorId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "peak_reserved_bytes": {
+          "jsonName": "peakReservedBytes",
+          "label": "singular",
+          "number": 15,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "role": {
+          "jsonName": "role",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "rows_in": {
+          "jsonName": "rowsIn",
+          "label": "singular",
+          "number": 6,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "rows_out": {
+          "jsonName": "rowsOut",
+          "label": "singular",
+          "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "spill_files": {
+          "jsonName": "spillFiles",
+          "label": "singular",
+          "number": 18,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "spill_write_bytes": {
+          "jsonName": "spillWriteBytes",
+          "label": "singular",
+          "number": 19,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "spilled_bytes": {
+          "jsonName": "spilledBytes",
+          "label": "singular",
+          "number": 17,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        },
+        "spills": {
+          "jsonName": "spills",
+          "label": "singular",
+          "number": 16,
+          "oneof": null,
+          "optional": false,
+          "type": "int64"
+        }
+      }
+    },
+    "QueryPlanNode": {
+      "fields": {
+        "children": {
+          "jsonName": "children",
+          "label": "repeated",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        },
+        "name": {
+          "jsonName": "name",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "node_id": {
+          "jsonName": "nodeId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "int32"
+        }
+      }
     },
     "ReadinessCheck": {
       "fields": {
@@ -1493,6 +2037,22 @@
           "optional": false,
           "type": "message:google.protobuf.Timestamp"
         },
+        "current_catalog": {
+          "jsonName": "currentCatalog",
+          "label": "singular",
+          "number": 14,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "current_namespace": {
+          "jsonName": "currentNamespace",
+          "label": "singular",
+          "number": 15,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
         "delegated_by": {
           "jsonName": "delegatedBy",
           "label": "singular",
@@ -1500,6 +2060,14 @@
           "oneof": null,
           "optional": false,
           "type": "string"
+        },
+        "idle_timeout_ms": {
+          "jsonName": "idleTimeoutMs",
+          "label": "singular",
+          "number": 16,
+          "oneof": "_idle_timeout_ms",
+          "optional": true,
+          "type": "int64"
         },
         "last_active": {
           "jsonName": "lastActive",
@@ -1932,6 +2500,17 @@
       "response": "GetLoadResponse",
       "serverStreaming": false
     },
+    "GetQuery": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/queries/{query_id}"
+      },
+      "privilege": "authenticated",
+      "request": "GetQueryRequest",
+      "response": "GetQueryResponse",
+      "serverStreaming": false
+    },
     "GetReadiness": {
       "clientStreaming": false,
       "http": {
@@ -1985,6 +2564,17 @@
       "privilege": "authenticated",
       "request": "LiftRevocationRequest",
       "response": "LiftRevocationResponse",
+      "serverStreaming": false
+    },
+    "ListPartitionAdvice": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/partitionAdvice"
+      },
+      "privilege": "authenticated",
+      "request": "ListPartitionAdviceRequest",
+      "response": "ListPartitionAdviceResponse",
       "serverStreaming": false
     },
     "ListQueries": {
@@ -2110,5 +2700,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 5
+  "revision": 7
 }

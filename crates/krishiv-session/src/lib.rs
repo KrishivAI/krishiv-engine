@@ -49,6 +49,7 @@ mod admission;
 mod analyze;
 mod arrow_values;
 pub mod auth;
+mod build_info;
 mod cache;
 mod call;
 mod cancel;
@@ -148,13 +149,18 @@ pub use access::{
     StageWatch, StatementContext, StatementInfo, SystemOnlyPolicy,
 };
 pub use admin_groups::{ResourceGroupDocument, ResourceGroupInfo};
-pub use admin_view::{QueryInfo, SessionInfo};
+pub use admin_view::{
+    HintInfo, OperatorInfo, PartitionAdviceInfo, QueryDetail, QueryInfo, SessionInfo,
+};
 pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
 pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
+pub use build_info::{BuildInfo, build_info};
 pub use config_defaults::{ConfigListing, ConfigSource};
 pub use sessions::Transport;
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
-pub use system::{capabilities, register_build_features, register_format, register_surface};
+pub use system::{
+    capabilities, register_build_features, register_console_view, register_format, register_surface,
+};
 
 pub mod agent;
 
