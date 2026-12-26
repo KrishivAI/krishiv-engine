@@ -82,9 +82,9 @@ fn plain(key: &str, value: &str) -> Result<String> {
 }
 
 /// One option of a call. A token limit is the one sensitive-looking key let through, and only with a count for its
-/// value.
+/// value (spaces around it are fine, as in the planner).
 fn option(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
-    if key == MAX_TOKENS && value.parse::<u64>().is_ok() {
+    if key == MAX_TOKENS && value.trim().parse::<u64>().is_ok() {
         return Ok(pb::MapLiteralEntry {
             key: key.to_owned(),
             value: value.to_owned(),

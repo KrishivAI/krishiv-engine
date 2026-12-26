@@ -54,6 +54,17 @@ pub(crate) struct Step {
     pub(crate) guard: Option<Arc<Expr>>,
 }
 
+impl Step {
+    /// `condition`, this step's boolean expression, evaluated only on the rows that reach it and
+    /// NULL on the others: an outer condition can be what keeps it from raising.
+    pub(crate) fn where_reached(&self, condition: Arc<Expr>) -> Arc<Expr> {
+        match &self.guard {
+            None => condition,
+            Some(guard) => boolean_call(Builtin::When, vec![Arc::clone(guard), condition], true),
+        }
+    }
+}
+
 /// What must hold of a condition for a row to go on.
 #[derive(Clone, Copy, Debug)]
 enum Test {
@@ -378,6 +389,12 @@ fn boolean(value: bool) -> Arc<Expr> {
 }
 
 fn predicate(op: Builtin, args: Vec<Arc<Expr>>) -> Arc<Expr> {
+    // A `CASE` of a guard ends in a literal, and `IS NOT NULL` is never NULL.
+    boolean_call(op, args, op == Builtin::Not)
+}
+
+pub(super) fn boolean_call(op: Builtin, args: Vec<Arc<Expr>>, nullable: bool) -> Arc<Expr> {
+    let deterministic = args.iter().all(|e| is_deterministic(e));
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             id: FunctionId::Builtin(op),
@@ -387,9 +404,8 @@ fn predicate(op: Builtin, args: Vec<Arc<Expr>>) -> Arc<Expr> {
             filter: None,
             within_group: Vec::new(),
             data_type: DataType::Boolean,
-            // `CASE` here ends in a literal, and `IS NOT NULL` is never NULL.
-            nullable: op == Builtin::Not,
-            deterministic: true,
+            nullable,
+            deterministic,
         },
     ))))
 }

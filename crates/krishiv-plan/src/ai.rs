@@ -6,9 +6,10 @@
 //! runs the call resolves the model name through its own provider registry.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
+use krishiv_common::secret::SecretUrl;
 use krishiv_types::DataType;
 
 use crate::{Expr, ExprNode, FunctionId, FunctionKind, ResolvedExpr, ResolvedFunction};
@@ -26,7 +27,9 @@ pub enum AiFunction {
 }
 
 /// One call of a model: everything a request depends on except its input.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// `Debug` hides the credentials of a URL in the texts, as the display of a string literal does.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AiCall {
     /// What is asked.
     pub function: AiFunction,
@@ -40,6 +43,26 @@ pub struct AiCall {
     pub response_format: Option<String>,
     /// The named options, passed to the provider unchanged.
     pub options: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for AiCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown =
+            |s: &String| SecretUrl::parse(s).map_or_else(|| s.clone(), |url| url.to_string());
+        let options: BTreeMap<String, String> = self
+            .options
+            .iter()
+            .map(|(k, v)| (shown(k), shown(v)))
+            .collect();
+        f.debug_struct("AiCall")
+            .field("function", &self.function)
+            .field("is_try", &self.is_try)
+            .field("model", &shown(&self.model))
+            .field("template_version", &self.template_version)
+            .field("response_format", &self.response_format.as_ref().map(shown))
+            .field("options", &options)
+            .finish()
+    }
 }
 
 impl AiCall {
@@ -87,7 +110,7 @@ impl AiCall {
     }
 
     /// Everything but the name, as one text two different calls never share: strings are quoted
-    /// and escaped. Keys and identity strings hold it.
+    /// and escaped. It holds the options as written: compare it, never show or log it.
     #[must_use]
     pub fn identity(&self) -> String {
         let mut out = format!("model={:?},template={}", self.model, self.template_version);

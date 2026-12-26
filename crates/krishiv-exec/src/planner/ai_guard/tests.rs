@@ -330,6 +330,28 @@ fn a_random_condition_is_computed_once_for_the_guard_and_the_case() {
 }
 
 #[test]
+fn a_condition_runs_only_on_the_rows_that_reach_it() {
+    let inner = random(&col(1));
+    let root = case(vec![col(0), case(vec![Arc::clone(&inner), ai(&col(3))])]);
+    let step = exact(&[root]).remove(0);
+    assert!(Arc::ptr_eq(&step.expr, &inner));
+    let reached = step.where_reached(Arc::clone(&inner));
+    for row in rows() {
+        let mut seen = HashSet::new();
+        let value = eval(&reached, &row, &mut seen);
+        let runs = row[0] == Some(true);
+        assert_eq!(value, if runs { row[1] } else { None }, "{row:?}");
+        assert_eq!(seen.contains(&Arc::as_ptr(&inner)), runs, "{row:?}");
+    }
+
+    let step = Step {
+        guard: None,
+        ..step
+    };
+    assert!(Arc::ptr_eq(&step.where_reached(Arc::clone(&inner)), &inner));
+}
+
+#[test]
 fn a_random_value_that_decides_nothing_stays_where_it_is() {
     let call = ai(&col(3));
     let root = case(vec![col(0), Arc::clone(&call), random(&col(1))]);

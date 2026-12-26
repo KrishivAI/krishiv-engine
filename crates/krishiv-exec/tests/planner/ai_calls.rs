@@ -87,18 +87,32 @@ fn two_equal_calls_stay_two() {
 
 #[test]
 fn a_call_in_a_branch_carries_its_condition() {
-    for sql in [
+    let guards = [
         "SELECT CASE WHEN b > 50 THEN upper(s) END FROM t",
         "SELECT if(b > 50, upper(s), s) FROM t",
         "SELECT b > 50 AND upper(s) = 'x' FROM t",
         "SELECT b > 50 OR upper(s) = 'x' FROM t",
         "SELECT coalesce(if(b > 50, s, NULL), upper(s)) FROM t",
-    ] {
+    ]
+    .map(|sql| {
         let lines = explained(sql);
         let ai = ai_lines(&lines);
         assert_eq!(ai.len(), 1, "{sql}\n{lines:#?}");
-        assert!(ai[0].contains(" WHEN "), "{sql}: {}", ai[0]);
-    }
+        let (_, guard) = ai[0]
+            .split_once(" WHEN ")
+            .unwrap_or_else(|| panic!("{sql}: no guard in {}", ai[0]));
+        assert!(guard.contains("50"), "{sql}: {guard}");
+        guard.to_owned()
+    });
+    // `ai_guard`'s own tests compare each guard with Spark's evaluation row by row. Here: the right one is in the plan.
+    let [case, if_, and, or, coalesce] = guards;
+    assert_eq!(case, if_);
+    assert_ne!(or, case, "OR calls where the condition is not true");
+    assert_ne!(or, and, "OR calls where the condition is not true");
+    assert_ne!(
+        coalesce, case,
+        "coalesce calls where the first argument is NULL"
+    );
 }
 
 #[test]
@@ -111,6 +125,28 @@ fn a_random_condition_is_computed_once_below_the_call() {
         .collect();
     assert_eq!(random.len(), 1, "{lines:#?}");
     assert!(random[0] > ai, "{lines:#?}");
+}
+
+#[test]
+fn a_nested_random_condition_is_computed_only_where_the_outer_one_is_true() {
+    let lines = explained(
+        "SELECT CASE WHEN rand() > 0.5 THEN CASE WHEN rand() > 0.2 THEN upper(s) END END AS r FROM t",
+    );
+    let ai = at(&lines, "AiEval");
+    let random: Vec<_> = (0..lines.len())
+        .filter(|i| lines[*i].contains("rand("))
+        .collect();
+    let [inner, outer] = random[..] else {
+        panic!("two steps draw one value each\n{lines:#?}")
+    };
+    assert!(ai < inner && inner < outer, "{lines:#?}");
+    assert!(
+        lines[inner].contains("0.2") && lines[outer].contains("0.5"),
+        "{lines:#?}"
+    );
+    let guarded = |i: usize| lines[i].contains("WHEN") || lines[i].contains("when(");
+    assert!(guarded(inner), "{}", lines[inner]);
+    assert!(!guarded(outer), "{}", lines[outer]);
 }
 
 #[test]

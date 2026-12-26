@@ -137,3 +137,41 @@ fn inline_secrets_are_part_of_the_key() {
     assert!(contains(&with(plain("visible-value")), "visible-value"));
     assert_ne!(with(plain("a")), with(plain("b")));
 }
+
+/// A URL with credentials in a model call's texts: they never show or enter a key as written, and
+/// calls that differ only in them have different keys.
+#[test]
+fn a_model_calls_urls_keep_their_credentials() {
+    let call = |secret: &str| {
+        let url = format!("https://user:{secret}@h/v1");
+        let mut call = crate::AiCall::new(crate::AiFunction::Complete, "m");
+        call.response_format = Some(url.clone());
+        call.options.insert("base".to_owned(), url);
+        call.options
+            .insert("max_tokens".to_owned(), "64".to_owned());
+        call
+    };
+    let shown = format!("{:?}", call(CANARY));
+    assert!(!shown.contains(CANARY), "{shown}");
+    assert!(shown.contains(r#""max_tokens": "64""#), "{shown}");
+
+    let plan = |call: crate::AiCall| {
+        let call = call.over(
+            vec![Expr::column(["a"]).into()],
+            krishiv_types::DataType::String,
+        );
+        let e = Expr::new(crate::ExprNode::Resolved(crate::ResolvedExpr::Function(
+            call,
+        )));
+        Plan::try_new(LogicalPlan::table(["t"]).filter(e)).unwrap()
+    };
+    let key = |c| plan(c).structural_hash();
+    assert!(!contains(&plan(call(CANARY)).canonical_encoding(), CANARY));
+    assert_eq!(key(call(CANARY)), key(call(CANARY)));
+    assert_ne!(key(call(CANARY)), key(call("Canary-7f3a9d")));
+    let mut other = call(CANARY);
+    other
+        .options
+        .insert("max_tokens".to_owned(), "65".to_owned());
+    assert_ne!(key(call(CANARY)), key(other));
+}

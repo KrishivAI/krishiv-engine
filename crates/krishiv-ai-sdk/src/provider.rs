@@ -94,8 +94,10 @@ impl CallContext {
 /// A service that runs models.
 ///
 /// Every method returns its answers in the order of the rows, one per row. A method sends each request once and
-/// does not retry: the caller counts requests against the query's budget. It stops at the context's deadline and
-/// size limit, and dropping its future ends the request.
+/// does not retry: the caller counts requests against the query's budget. One exception: a request the service refused
+/// for its credential never reached the model, so a provider that can get a new credential may send it once more,
+/// inside the same deadline. A method stops at the context's deadline and size limit, and dropping its future ends the
+/// request.
 #[async_trait]
 pub trait ModelProvider: Send + Sync {
     /// The provider's name in the configuration, such as `local`.

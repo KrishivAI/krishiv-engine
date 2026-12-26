@@ -149,7 +149,10 @@ impl ModelProvider for Fake {
         Ok(batch
             .texts
             .iter()
-            .map(|t| u32::try_from(t.len()).unwrap())
+            .map(|t| match t.as_str() {
+                "endless" => u32::MAX,
+                t => u32::try_from(t.len()).unwrap(),
+            })
             .collect())
     }
 }
@@ -684,7 +687,7 @@ async fn no_retry_starts_after_the_deadline() {
 async fn a_request_ends_at_the_deadline() {
     let r = rig(Setup {
         open: false,
-        time: Some(Duration::from_millis(50)),
+        time: Some(Duration::from_secs(1)),
         ..Setup::default()
     });
     let run = r.run(vec![texts(0, &["a"])]);
@@ -693,6 +696,7 @@ async fn a_request_ends_at_the_deadline() {
         .expect("the request outlived the deadline")
         .unwrap_err();
     assert_eq!(e.error_class().name(), "KRISHIV_AI_PROVIDER_UNAVAILABLE");
+    assert_eq!(r.provider.seen(), [["a"]]);
     assert_eq!(r.provider.running.load(Ordering::SeqCst), 0);
     r.assert_released();
 }
@@ -736,4 +740,108 @@ async fn an_echoed_credential_is_in_no_error() {
     let errors = out[0].column(3).as_struct().column(1).as_struct();
     let message = strings(errors.column(1))[0].clone().unwrap();
     assert!(!message.contains(credential), "{message}");
+}
+
+#[tokio::test]
+async fn a_call_that_waits_for_its_turn_ends_at_the_deadline() {
+    for is_try in [false, true] {
+        let r = rig(Setup {
+            open: false,
+            is_try,
+            output: if is_try {
+                try_type()
+            } else {
+                ArrowType::Utf8View
+            },
+            per_task: 1,
+            time: Some(Duration::from_secs(1)),
+            ..Setup::default()
+        });
+        let run = r.run(vec![texts(0, &["a", "b"])]);
+        let out = tokio::time::timeout(Duration::from_secs(20), run)
+            .await
+            .expect("a waiting call outlived the deadline");
+        let class = "KRISHIV_AI_PROVIDER_UNAVAILABLE";
+        if is_try {
+            let out = out.unwrap();
+            let errors = out[0].column(3).as_struct().column(1).as_struct();
+            assert_eq!(strings(errors.column(0)), some(&[class, class]));
+        } else {
+            assert_eq!(out.unwrap_err().error_class().name(), class);
+        }
+        assert_eq!(r.provider.seen().len(), 1, "try: {is_try}");
+        r.assert_released();
+    }
+}
+
+#[tokio::test]
+async fn a_try_row_outside_the_guard_has_no_result() {
+    let r = rig(Setup {
+        is_try: true,
+        guarded: true,
+        output: try_type(),
+        ..Setup::default()
+    });
+    let input = rows(
+        0,
+        &[
+            (Some("a"), Some(true)),
+            (Some("b"), Some(false)),
+            (Some("c"), None),
+            (None, Some(true)),
+        ],
+    );
+    let out = r.run(vec![input]).await.unwrap();
+    let column = out[0].column(3);
+    // The NULL input was called with, so its result is a struct of NULLs.
+    assert_eq!(
+        (0..4).map(|i| column.is_valid(i)).collect::<Vec<_>>(),
+        [true, false, false, true]
+    );
+    assert_eq!(r.provider.seen(), [["a"]]);
+    r.assert_released();
+}
+
+#[tokio::test]
+async fn a_token_count_an_int_cannot_hold_is_an_error() {
+    let r = rig(Setup {
+        function: AiFunction::CountTokens,
+        output: ArrowType::Int32,
+        ..Setup::default()
+    });
+    let e = r.run(vec![texts(0, &["endless"])]).await.unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_AI_FUNCTION_CALL_FAILED");
+    r.assert_released();
+}
+
+#[tokio::test]
+async fn an_output_there_is_no_memory_for_waits_and_is_kept() {
+    // One answer, which 768 rows repeat: 12 MiB of output.
+    let long = "x".repeat(16 << 10);
+    let input = crate::operators::owned_rows(texts(0, &[long.as_str(); 768])).unwrap();
+    // The request may take 4 MiB, so it fits and the output does not.
+    let r = rig(Setup {
+        memory: input.data().get_array_memory_size() + (8 << 20),
+        ..Setup::default()
+    });
+    let g = r.sink.global_state(&r.ctx).unwrap();
+    let mut l = r.sink.local_state(&r.ctx, &g).unwrap();
+    let mut next = input;
+    let asked = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let SinkStatus::NeedMemory { bytes } = r.sink.sink(next, &mut l, &g).unwrap() {
+                return bytes;
+            }
+            next = rows(0, &[]);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the output was built without memory for it");
+    assert!(asked >= 12 << 20, "{asked}");
+    let kept = local_mut::<EvalLocal>(&mut l, NAME).unwrap();
+    assert_eq!(lock(&kept.pending).slices.len(), 1);
+    assert_eq!(r.provider.seen().len(), 1);
+    drop((l, g));
+    r.assert_released();
 }

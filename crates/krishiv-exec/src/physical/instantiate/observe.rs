@@ -26,6 +26,13 @@ pub(crate) fn collect_metrics_op(
         }
         .into());
     }
+    // Nor does it run a model call.
+    if has_ai_eval(measure) {
+        return Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "an AI function in an observed metric (Dataset.observe)".to_owned(),
+        }
+        .into());
+    }
     let PhysNode::Project {
         input: aggregate,
         layout: post_layout,
@@ -67,20 +74,6 @@ pub(crate) fn collect_metrics_op(
             let p = project_op(schema, layout, items, nullable.as_deref(), v)?;
             let s = p.schema();
             (Some(p), s)
-        }
-        // A registered Python UDF in a metric's argument plans a `PythonEval` stage under the
-        // projection; the observing operator folds rows in place and does not run stages.
-        other if has_python_eval(other) => {
-            return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                feature: "a Python UDF in an observed metric (Dataset.observe)".to_owned(),
-            }
-            .into());
-        }
-        other if has_ai_eval(other) => {
-            return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                feature: "an AI function in an observed metric (Dataset.observe)".to_owned(),
-            }
-            .into());
         }
         _ => return Err(bad()),
     };

@@ -62,7 +62,7 @@ The query reached its limit for AI functions: <config> allows <limit>, and the n
 SQLSTATE `38000`.
 
 ~~~text
-<functionName> failed with the model <model>: <reason>.
+<functionName> failed with the model <model>: <reason>. Check the settings of the model (krishiv.ai.models.*) and of its provider (krishiv.ai.provider.*).
 ~~~
 
 ## KRISHIV_AI_PROVIDER_UNAVAILABLE
@@ -70,7 +70,7 @@ SQLSTATE `38000`.
 SQLSTATE `08001`.
 
 ~~~text
-<functionName> got no answer from the provider of the model <model> after <attempts> attempts: <reason>.
+<functionName> got no answer from the provider of the model <model> after <attempts> attempts: <reason>. Check that the provider runs and that its address (krishiv.ai.provider.*) is right, then run the query again.
 ~~~
 
 ## KRISHIV_ARTIFACT_LIMIT

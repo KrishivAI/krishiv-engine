@@ -87,7 +87,7 @@ impl Planner<'_> {
             if !conditions.is_empty() {
                 let computed: Vec<Arc<Expr>> = conditions
                     .iter()
-                    .map(|s| in_mode(&s.expr, s.ansi, &DataType::Boolean))
+                    .map(|s| s.where_reached(in_mode(&s.expr, s.ansi, &DataType::Boolean)))
                     .collect();
                 let (with, indices) = self.with_columns(input, &computed)?;
                 for (step, index) in conditions.into_iter().zip(indices) {

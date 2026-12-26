@@ -1102,8 +1102,15 @@ fn null_aware_key(e: &Expr) -> Option<(&Arc<Expr>, &Arc<Expr>)> {
     (il.to_string() == l.to_string() && ir.to_string() == r.to_string()).then_some((l, r))
 }
 
-/// The attributes `e` reads.
+/// The attributes `e` reads. A node the expression shares is read once.
 pub(super) fn reads(e: &Expr, out: &mut HashSet<AttrId>) {
+    reads_new(e, out, &mut HashSet::new());
+}
+
+fn reads_new(e: &Expr, out: &mut HashSet<AttrId>, seen: &mut HashSet<*const Expr>) {
+    if !seen.insert(std::ptr::from_ref(e)) {
+        return;
+    }
     if let ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::OuterColumn(c)) = &e.node {
         out.insert(c.id);
     }
@@ -1111,7 +1118,7 @@ pub(super) fn reads(e: &Expr, out: &mut HashSet<AttrId>) {
         // A subquery is not a join key.
         out.insert(AttrId(u64::MAX));
     }
-    e.for_each_child(&mut |c| reads(c, out));
+    e.for_each_child(&mut |c| reads_new(c, out, seen));
 }
 
 /// `(probe side, build side)` of an equality, when each operand reads only
@@ -1145,7 +1152,29 @@ mod tests {
 
     use arrow_schema::{DataType as T, Field, Fields, Schema};
 
-    use super::{default_size, estimated_bytes};
+    use krishiv_plan::{AttrId, BoundColumn, Builtin, Expr, ExprNode, ResolvedExpr};
+
+    use super::{default_size, estimated_bytes, reads};
+    use crate::planner::ai_guard::boolean_call;
+
+    /// 2^60 paths lead to the column: a walk that takes each of them does not end.
+    #[test]
+    fn a_shared_operand_is_read_once() {
+        let mut e = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
+            BoundColumn {
+                id: AttrId(7),
+                name: "c".to_owned(),
+                data_type: krishiv_types::DataType::Boolean,
+                nullable: true,
+            },
+        ))));
+        for _ in 0..60 {
+            e = boolean_call(Builtin::And, vec![Arc::clone(&e), e], true);
+        }
+        let mut ids = std::collections::HashSet::new();
+        reads(&e, &mut ids);
+        assert_eq!(ids.into_iter().collect::<Vec<_>>(), [AttrId(7)]);
+    }
 
     #[test]
     fn sizes_follow_sparks_default_sizes() {

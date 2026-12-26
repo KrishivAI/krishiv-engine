@@ -114,7 +114,21 @@ pub(super) async fn answer_all(
 ) -> Result<Answers> {
     // Every input is held twice at most: here, and in the request in flight.
     let mut texts = env.memory.reservation();
-    grow(&mut texts, inputs.iter().map(|i| 2 * i.len() + 64).sum()).await?;
+    let bytes = inputs.iter().map(|i| 2 * i.len() + 64).sum();
+    match before(env.deadline, grow(&mut texts, bytes)).await {
+        Some(grown) => grown?,
+        None => {
+            queue.started();
+            let error = call.unavailable(0, &out_of_time());
+            if !call.is_try {
+                return Err(error);
+            }
+            return Ok(Answers {
+                rows: inputs.iter().map(|_| Err(error.clone())).collect(),
+                reservation: env.memory.reservation(),
+            });
+        }
+    }
     let mut held = env.memory.reservation();
 
     let mut rows: Vec<Option<Result<Answer>>> = Vec::with_capacity(inputs.len());
@@ -179,19 +193,29 @@ async fn request(
     mut open: Vec<Row>,
 ) -> Result<Answered> {
     // Held through the retries: a provider that fails gets fewer requests.
-    let _task = permit(&env.task).await?;
+    let task = before(env.deadline, permit(&env.task)).await.transpose()?;
     queue.started();
 
     let mut kept = env.memory.reservation();
     let mut answered = Vec::with_capacity(open.len());
     let mut attempt = 0;
     loop {
-        attempt += 1;
         // Reserved before the session permit is taken, so that a task short of
         // memory does not hold up the other tasks.
         let mut headroom = env.memory.reservation();
-        grow(&mut headroom, env.limits.max_response_bytes).await?;
-        let sent = send(&call, &env, &open).await?;
+        let fits = match &task {
+            Some(_) => {
+                let grown = grow(&mut headroom, env.limits.max_response_bytes);
+                before(env.deadline, grown).await.transpose()?.is_some()
+            }
+            None => false,
+        };
+        let sent = if fits {
+            attempt += 1;
+            send(&call, &env, &open).await?
+        } else {
+            Err(out_of_time())
+        };
 
         let mut bytes = 0;
         let mut fatal = None;
@@ -265,15 +289,24 @@ async fn send(
 ) -> Result<std::result::Result<Vec<Outcome<Answer>>, ProviderError>> {
     let sent = async {
         let _session = permit(&env.session).await?;
+        // `before` polls the work ahead of its timer, so a permit freed at the
+        // deadline is still handed over. Nothing may be sent then.
+        if env.deadline.is_some_and(|d| Instant::now() >= d) {
+            return Ok(Err(out_of_time()));
+        }
         Ok(call.send(env, rows).await)
     };
-    before(env.deadline, sent).await.unwrap_or_else(|| {
-        Ok(Err(ProviderError::new(
-            ProviderErrorKind::Timeout,
-            "the query reached its deadline",
-            &[],
-        )))
-    })
+    before(env.deadline, sent)
+        .await
+        .unwrap_or_else(|| Ok(Err(out_of_time())))
+}
+
+fn out_of_time() -> ProviderError {
+    ProviderError::new(
+        ProviderErrorKind::Timeout,
+        "the query reached its deadline",
+        &[],
+    )
 }
 
 /// The output of `work`, or `None` when `deadline` comes first.
@@ -373,7 +406,16 @@ impl CallSpec {
             AiFunction::CountTokens => {
                 let batch = TokenBatch::new(model, texts);
                 let counts = check_rows(rows.len(), provider.count_tokens(batch, &context).await?)?;
-                Ok(counts.into_iter().map(|n| Ok(Answer::Tokens(n))).collect())
+                // The column is an INT: a count it cannot hold is no answer.
+                let fits = |n| match i32::try_from(n) {
+                    Ok(_) => Ok(Answer::Tokens(n)),
+                    Err(_) => Err(ProviderError::new(
+                        ProviderErrorKind::InvalidResponse,
+                        "the token count is too large",
+                        &[],
+                    )),
+                };
+                Ok(counts.into_iter().map(fits).collect())
             }
             _ => Err(ProviderError::new(
                 ProviderErrorKind::Unsupported,

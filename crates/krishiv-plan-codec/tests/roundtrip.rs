@@ -1881,5 +1881,12 @@ fn a_secret_in_a_model_call_is_refused_without_naming_it() {
         let err = encode(&plan).unwrap_err();
         assert!(!format!("{err} {err:?}").contains(canary));
     }
+    // The planner accepts spaces around the count.
+    for count in ["64", " 64 "] {
+        let plan = model_call_with(|c| {
+            c.options.insert("max_tokens".to_owned(), count.to_owned());
+        });
+        assert!(encode(&plan).is_ok(), "{count:?}");
+    }
     assert!(encode(&model_call_with(|_| ())).is_ok());
 }

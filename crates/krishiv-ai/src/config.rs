@@ -122,7 +122,7 @@ impl AiDeclarations {
                 };
                 let (id, field) = split(key, rest, fields)?;
                 if !PROVIDERS.contains(&id) {
-                    return Err(unknown_provider(key, id));
+                    return Err(unknown_provider(key));
                 }
                 providers.entry(id).or_default().set(field, key, value)?;
             }
@@ -138,7 +138,11 @@ impl AiDeclarations {
         if let Some((key, name)) = default
             && !models.contains_key(name)
         {
-            return Err(invalid(key, name, "no model with this name is declared"));
+            return Err(invalid(
+                key,
+                REDACTED,
+                "no model with this name is declared",
+            ));
         }
         Ok(Self {
             models,
@@ -229,7 +233,7 @@ fn model(
     providers: &BTreeMap<String, ProviderDecl>,
 ) -> Result<ModelDecl, KrishivError> {
     let (key, provider) = match fields.get("provider") {
-        Some((key, id)) if !PROVIDERS.contains(&id) => return Err(unknown_provider(key, id)),
+        Some((key, id)) if !PROVIDERS.contains(&id) => return Err(unknown_provider(key)),
         Some((key, id)) => (key.to_owned(), id),
         None => (format!("{MODELS_PREFIX}{name}.provider"), LOCAL),
     };
@@ -260,7 +264,7 @@ fn dimension(key: &str, value: &str) -> Result<usize, KrishivError> {
         .ok_or_else(|| {
             invalid(
                 key,
-                value,
+                REDACTED,
                 &format!("a whole number from 1 to {MAX_DIMENSION} is required"),
             )
         })
@@ -339,10 +343,11 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
-fn unknown_provider(key: &str, id: &str) -> KrishivError {
+/// The value is not shown: a key pasted into the wrong setting must not reach a log.
+fn unknown_provider(key: &str) -> KrishivError {
     invalid(
         key,
-        id,
+        REDACTED,
         &format!("the provider must be one of {}", PROVIDERS.join(", ")),
     )
 }
@@ -509,6 +514,9 @@ mod tests {
                 "http://localhost/?key=hunter2",
             ),
             ("krishiv.ai.provider.local.token", "hunter2"),
+            (DEFAULT_MODEL_KEY, "hunter2"),
+            ("krishiv.ai.models.m.provider", "hunter2"),
+            ("krishiv.ai.models.m.dimension", "hunter2"),
         ] {
             let e = error(&[(key, value)]);
             assert!(!e.contains("hunter2"), "{e}");
