@@ -69,6 +69,11 @@ pub struct OfferedConjunct {
     pub filter: PushedFilter,
     /// Its state in Spark's data source filter translation.
     pub source: SourceConjunct,
+    /// The conjunct as a typed tree keeping exactly the rows it keeps, or `None` when any part of it has no
+    /// typed form. `filter.expr` is the pruning form (a superset: an untranslatable part of an `OR` widens it),
+    /// which a scan that takes a conjunct `Exact`ly must never be shown, since the planner then drops the
+    /// written conjunct.
+    pub exact: Option<krishiv_io::PushdownExpr>,
 }
 
 /// What a scan decided: which conjuncts it honours, and the read bound to the decision.

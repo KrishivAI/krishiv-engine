@@ -794,6 +794,27 @@ pub trait FileSchemaResolver: Send + Sync {
     }
 }
 
+/// Names the columns of a read through a registered connector (IE-11d). The session implements
+/// it over its connector registry and checks `krishiv.experimental.connectorSdk` there, so the
+/// analyzer stays free of the SDK. A plan that reads through a connector depends on what the
+/// connector reports, which no context input captures: it is marked like a read of files
+/// ([`super::AnalyzedPlan::reads_files`]) and never served from a cache.
+pub trait ConnectorResolver: Send + Sync {
+    /// The columns of reading connector `name` with `options` (and the user's `schema`, when
+    /// one was given).
+    ///
+    /// # Errors
+    /// `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED` when the key is off, `DATA_SOURCE_NOT_FOUND`
+    /// for a name nobody registered, and the connector's own failures
+    /// (`KRISHIV_CONNECTOR_*`).
+    fn schema<'a>(
+        &'a self,
+        name: &'a str,
+        options: &'a BTreeMap<String, OptionValue>,
+        schema: Option<&'a krishiv_types::StructType>,
+    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>>;
+}
+
 /// Tables in memory, by namespace and name, stored lower-case like Spark's
 /// session catalog: lookups fold case unless `case_sensitive`.
 #[derive(Debug, Clone, Default)]

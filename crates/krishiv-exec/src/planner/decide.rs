@@ -53,6 +53,7 @@ impl<'a> Planner<'a> {
                     offered.push(OfferedConjunct {
                         filter: scan_filter(table, &layout, &inferred, scan, &self.env)?,
                         source: super::source_filter::classify(&inferred, &scan.output),
+                        exact: super::pushdown::translate_exact(&inferred, &scan.output),
                     });
                     exprs.push(inferred);
                     group.push(groups);
@@ -66,6 +67,7 @@ impl<'a> Planner<'a> {
                 continue;
             }
             let filter = scan_filter(table, &layout, c, scan, &self.env)?;
+            let exact = super::pushdown::translate_exact(c, &scan.output);
             // A split `LIKE` is two leaves plus Spark's `length(x) >= n` guard, which is no leaf: the
             // `LIKE` itself stays above the scan as that guard.
             let mut sources = match super::source_filter::split_like(c, &scan.output) {
@@ -81,6 +83,7 @@ impl<'a> Planner<'a> {
                 offered.push(OfferedConjunct {
                     filter: filter.clone(),
                     source,
+                    exact: exact.clone(),
                 });
                 exprs.push(c.clone());
                 group.push(this);

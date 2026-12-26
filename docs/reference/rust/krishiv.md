@@ -406,3 +406,12 @@ Spark SQL data types, for [`Column::cast`].
 ```rust
 pub use krishiv_types::DataType;
 ```
+
+### Re-export `krishiv_connector_sdk`
+
+The connector SDK (experimental, `krishiv.experimental.connectorSdk`): write a source or sink in Rust and
+register it with [`Session::with_connector`].
+
+```rust
+pub use krishiv_connector_sdk as connector;
+```

@@ -48,6 +48,7 @@ pub use krishiv::UdfInputType
 pub use krishiv::UdfLibrary
 pub use krishiv::UdfProperties
 pub use krishiv::agent
+pub use krishiv::connector
 pub use krishiv::dot_of_profile
 pub use krishiv::functions
 pub use krishiv::mermaid_of_profile

@@ -219,7 +219,9 @@ impl Walk {
                     }
                     // Paths are checked as path securables; a local relation is data the client
                     // sent with the request. Neither reads a catalog table's columns.
-                    ReadSource::Files { .. } | ReadSource::Local(_) => {}
+                    ReadSource::Files { .. }
+                    | ReadSource::Local(_)
+                    | ReadSource::Connector { .. } => {}
                 },
                 PlanNode::OneRowRelation
                 | PlanNode::Range { .. }

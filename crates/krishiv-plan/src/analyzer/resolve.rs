@@ -1233,7 +1233,9 @@ impl Resolver<'_> {
             } => self.metric_view_read(p, input, name, dimensions, measures, output, *ansi, env),
             // Listed, not wildcarded: a new `PlanNode` variant must be
             // placed here or in `leaf_node` to compile.
-            PlanNode::Read(ReadSource::Files { .. } | ReadSource::Local(_))
+            PlanNode::Read(
+                ReadSource::Files { .. } | ReadSource::Local(_) | ReadSource::Connector { .. },
+            )
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
             | PlanNode::CteRef(_)
@@ -1280,6 +1282,13 @@ impl Resolver<'_> {
                 }
             }
             PlanNode::Read(ReadSource::Local(l)) => self.local(p, l),
+            // Resolved through the session's connector registry (IE-11d E-3).
+            PlanNode::Read(source @ ReadSource::Connector { .. }) => {
+                match self.b.connectors.iter().position(|c| c.source == *source) {
+                    Some(i) => Ok(self.connector(p, i)),
+                    None => Err(unsupported("reading through a connector", o)),
+                }
+            }
             PlanNode::Sql { .. } => {
                 let root = self.b.sql.get(&addr(&**p)).cloned();
                 let env0 = self.root_env.clone();
@@ -1293,7 +1302,9 @@ impl Resolver<'_> {
             PlanNode::Scan(s) => {
                 let name = match &s.source {
                     ReadSource::Table { name, .. } => name.clone(),
-                    ReadSource::Files { .. } | ReadSource::Local(_) => Vec::new(),
+                    ReadSource::Files { .. }
+                    | ReadSource::Local(_)
+                    | ReadSource::Connector { .. } => Vec::new(),
                 };
                 let source = self.b.scans.get(&name).copied();
                 // Bind checked every scan of a table; one it did not bind

@@ -3,6 +3,7 @@ krishiv-arrow-bridge
 krishiv-types
 krishiv-kernels
 krishiv-udf-sdk
+krishiv-connector-sdk
 krishiv-udf-sandbox
 krishiv-memory
 krishiv-store

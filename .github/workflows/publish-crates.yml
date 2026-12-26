@@ -79,9 +79,12 @@ jobs:
           # above built the same tree) so no dependency build code runs while a token exists.
           oidc="$OIDC_TOKEN"; first_upload="$FIRST_UPLOAD_TOKEN"
           unset OIDC_TOKEN FIRST_UPLOAD_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
-          version=$(cargo metadata --no-deps --format-version 1 | python3 -I -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "krishiv"))')
+          # Each crate's own version: every crate has the workspace version but the experimental SDK, whose 0.0.x is its own.
+          versions=$(cargo metadata --no-deps --format-version 1 | python3 -I -c 'import json, sys; print("\n".join(p["name"] + " " + p["version"] for p in json.load(sys.stdin)["packages"]))')
           while read -r crate; do
             [ -n "$crate" ] || continue
+            version=$(printf '%s\n' "$versions" | awk -v c="$crate" '$1 == c { print $2 }')
+            if [ -z "$version" ]; then echo "::error::$crate has no version in the workspace"; exit 1; fi
             there=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -A "krishiv-release (github.com/KrishivAI/krishiv-engine)" "https://crates.io/api/v1/crates/$crate/$version") || there=000
             case "$there" in
               200) echo "$crate $version is already on crates.io: skipped"; continue ;;
