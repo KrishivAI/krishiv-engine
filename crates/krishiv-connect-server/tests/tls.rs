@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
 use krishiv_common::config::Config;
@@ -57,6 +58,14 @@ async fn start() -> (SocketAddr, oneshot::Sender<()>, tempfile::TempDir) {
 async fn start_with(
     edit: impl FnOnce(ConnectServer) -> ConnectServer,
 ) -> (SocketAddr, oneshot::Sender<()>, tempfile::TempDir) {
+    start_configured(ConnectServerConfig::default(), edit).await
+}
+
+/// [`start_with`] with the listener's `config`.
+async fn start_configured(
+    config: ConnectServerConfig,
+    edit: impl FnOnce(ConnectServer) -> ConnectServer,
+) -> (SocketAddr, oneshot::Sender<()>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let token = dir.path().join("token");
     std::fs::write(&token, VIEWER).expect("write");
@@ -90,7 +99,7 @@ async fn start_with(
     let manager = Arc::new(SessionManager::new(factory, SessionLimits::default()));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = ConnectServer::new(manager, ConnectServerConfig::default())
+    let server = ConnectServer::new(manager, config)
         .with_auth(ConnectAuth::new(auth))
         .with_tls(&tls.server_config());
     let server = edit(server);
@@ -249,5 +258,66 @@ async fn http1_is_offered_after_h2_only_when_asked_for() {
     assert!(
         http1_ping(addr, &[b"http/1.1"]).await.is_none(),
         "an HTTP/2-only listener accepted an HTTP/1.1-only client"
+    );
+}
+
+/// The TLS handshake is not the end of the deadline: the HTTP/2 preface must arrive within it
+/// too, or the connection loses its slot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tls_client_that_sends_no_preface_loses_its_slot() {
+    let deadline = Duration::from_secs(2);
+    let config = ConnectServerConfig {
+        max_connections: 1,
+        handshake_timeout: deadline,
+        ..ConnectServerConfig::default()
+    };
+    let (addr, _stop, _dir) = start_configured(config, |s| s).await;
+    let started = tokio::time::Instant::now();
+    let tcp = TcpStream::connect(addr).await.expect("tcp");
+    let name = ServerName::try_from("localhost").expect("name");
+    let _stalled = connector(None, &[b"h2"])
+        .connect(name, tcp)
+        .await
+        .expect("handshake");
+    // The connect waits for the slot too, so it is under the timeout: a permit that is never
+    // freed fails the test instead of hanging it.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let channel = tls_channel(addr, None).await;
+        release(&channel, Some(VIEWER)).await
+    })
+    .await
+    .expect("the slot was freed")
+    .expect("release");
+    assert!(
+        started.elapsed() >= deadline,
+        "the second client waited for the slot"
+    );
+}
+
+/// An HTTP/1.1 request whose header block never ends is closed by the header read timeout
+/// (hyper's 30 s).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_http1_request_is_closed() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (addr, _stop, _dir) = start_with(ConnectServer::with_http1).await;
+    let tcp = TcpStream::connect(addr).await.expect("tcp");
+    let name = ServerName::try_from("localhost").expect("name");
+    let mut tls = connector(None, &[b"http/1.1"])
+        .connect(name, tcp)
+        .await
+        .expect("handshake");
+    tls.write_all(b"GET /api/sql/v1/ping HTTP/1.1\r\nHost: localhost\r\n")
+        .await
+        .expect("write");
+    let started = tokio::time::Instant::now();
+    let mut out = Vec::new();
+    tokio::time::timeout(Duration::from_secs(45), tls.read_to_end(&mut out))
+        .await
+        .expect("the server closed the connection")
+        .ok();
+    assert!(
+        started.elapsed() >= Duration::from_secs(29),
+        "closed by the header read timeout, not before it: {:?}",
+        started.elapsed()
     );
 }

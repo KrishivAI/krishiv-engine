@@ -146,7 +146,7 @@ thrift = { version = "0.25", default-features = false }
 # The embedded SQLite catalog (P3 PB-07, `krishiv-catalogs` feature `sqlite`): the bundled C amalgamation, so no system libsqlite3.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 tokio = { version = "1.53", default-features = false }
-tonic = { version = "0.14.6", default-features = false }
+tonic = { version = "0.14.11", default-features = false }
 # Test clients of the Connect server only (dev-dependency).
 tonic-prost = { version = "0.14.8", default-features = false }
 prost = { version = "0.14.4", default-features = false }

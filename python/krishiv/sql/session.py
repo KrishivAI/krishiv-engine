@@ -573,6 +573,7 @@ class SparkSession:
                     names=table.column_names,
                 )
         table = _rowconv.normalize_arrow_table(table, pa, _session_zone(self), targets, ntz, ambiguous)
+        table = _truncated_times(table, targets, pa)
         if isinstance(schema, list | tuple):
             _refuse_duplicate_names([str(n) for n in schema])
         elif schema is None:
@@ -1229,3 +1230,14 @@ def _glob_match(pattern: str, name: str) -> bool:
     import fnmatch
 
     return any(fnmatch.fnmatchcase(name.lower(), p.strip().lower()) for p in pattern.split("|"))
+
+
+def _truncated_times(table: Any, targets: list[DataType | None], pa: Any) -> Any:
+    """``table`` with its times cut to the precision of the explicit schema's type at each position."""
+    import pyarrow.compute as pc
+
+    for index, target in enumerate(targets):
+        if target is not None:
+            column = _rowconv.truncate_times(table.column(index), target, pa, pc)
+            table = table.set_column(index, table.schema.field(index), column)
+    return table

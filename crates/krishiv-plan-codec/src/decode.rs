@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use krishiv_common::error::ErrorSite;
 use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, AggregateOutput};
@@ -853,6 +854,11 @@ impl Decoder {
                     })?,
                     data_type: type_from(&s.data_type)?,
                     plan: self.take(s.plan, self.slots.len())?,
+                    site: s.site.map(|e| ErrorSite {
+                        source: e.source,
+                        start: e.start,
+                        end: e.end,
+                    }),
                 })
             })
             .collect()
@@ -1131,8 +1137,15 @@ impl Decoder {
                 eval_type: PythonEvalType::from_code(u.eval_type)
                     .ok_or_else(|| corrupt("an unknown Python UDF eval type"))?,
                 thread_safe: u.thread_safe,
+                arg_names: u.arg_names.iter().map(|n| n.name.clone()).collect(),
             },
         };
+        let names = id.arg_names().len();
+        if names != 0 && names != f.args.len() {
+            return Err(corrupt(
+                "a Python UDF call whose argument names do not match its arguments",
+            ));
+        }
         Ok(ResolvedFunction {
             id,
             kind: enum_map!(pb::FunctionKind, f.kind, "function kind", {
@@ -1370,6 +1383,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         Corr => AggregateFunction::Corr,
         CovarSamp => AggregateFunction::CovarSamp,
         CovarPop => AggregateFunction::CovarPop,
+        Product => AggregateFunction::Product,
         AnyValue => AggregateFunction::AnyValue { ignore_nulls: ignore },
         MaxBy => AggregateFunction::MaxBy,
         MinBy => AggregateFunction::MinBy,
@@ -1923,6 +1937,9 @@ fn day_time_field(v: i32) -> Result<DayTimeField> {
 /// A Python relation node's UDF, frame sides and declared result.
 fn python_relation(p: &pb::PythonRelation) -> Result<krishiv_exec::physical::PythonRelationPlan> {
     let u = required(&p.udf, "a Python relation UDF identity")?;
+    if !u.arg_names.is_empty() {
+        return Err(corrupt("a Python relation UDF with argument names"));
+    }
     let udf = krishiv_plan::PythonUdfRef {
         name: u.name.clone(),
         version: u32::try_from(u.version)

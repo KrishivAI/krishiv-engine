@@ -187,6 +187,16 @@ enum ClockPrecision {
     Nanos(u8),
 }
 
+/// Whether the call `parts`, found as `found`, passes named arguments to the function itself: a Python UDF that
+/// takes them, from Spark 4.0 (3.5 accepts such a query but its worker then fails, so it is refused here).
+pub(in crate::analyzer) fn passes_names(
+    found: &FunctionLookup,
+    profile: crate::analyzer::SparkProfile,
+) -> bool {
+    profile >= crate::analyzer::SparkProfile::V4_0
+        && matches!(found, FunctionLookup::Found(entry) if entry.id.takes_named_arguments())
+}
+
 /// Spark's `NamedParametersSupport.splitAndCheckNamedArguments`: positional arguments come first, then named ones; a
 /// positional argument after a named one, and a name given twice (compared as the session resolves names), are errors.
 pub(in crate::analyzer) fn check_argument_order(

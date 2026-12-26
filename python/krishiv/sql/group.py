@@ -187,6 +187,8 @@ class GroupedData:
                     raise not_expected_type("value", "str", func)
                 if key == "*" and func == "count":
                     columns.append(F.count("*"))
+                elif func.lower() == "product":
+                    columns.append(F.product(key))  # DataFrame only: SQL has no `product`
                 else:
                     columns.append(F.call_function(func, F.col(key)))
             return DataFrame(self._grouped.agg([c._c for c in columns]), self._source._session)
