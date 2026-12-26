@@ -150,6 +150,17 @@ fn export_error(what: &str, why: &str) -> KrishivError {
     .into()
 }
 
+/// The client both exporters send with. It follows no redirect: every request
+/// carries the configured headers (API keys), and a redirect would send them
+/// to a host nobody configured. Build and drop it off any async runtime.
+fn http_client(timeout: Duration) -> Option<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .ok()
+}
+
 /// Runs `f` on a thread of its own: the blocking HTTP client may not be
 /// built or dropped on a thread that drives an async runtime.
 fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
@@ -180,15 +191,19 @@ impl OtlpTracing {
             .map(|(k, v)| (k.clone(), v.replace('%', "%25")))
             .collect();
         let built = off_runtime(|| {
-            SpanExporter::builder()
+            let client = http_client(config.timeout)?;
+            let exporter = SpanExporter::builder()
                 .with_http()
+                .with_http_client(client)
                 .with_protocol(Protocol::HttpBinary)
                 .with_endpoint(config.url("traces"))
                 .with_headers(headers)
                 .with_timeout(config.timeout)
-                .build()
+                .build();
+            Some(exporter)
         })
-        .ok_or_else(|| export_error("exporter", "the exporter thread panicked"))?;
+        .ok_or_else(|| export_error("exporter", "the exporter thread panicked"))?
+        .ok_or_else(|| export_error("client", "the HTTP client could not be built"))?;
         // A fixed message: the library's text may repeat the endpoint.
         let exporter =
             built.map_err(|_| export_error("exporter", "the span exporter could not be built"))?;
@@ -507,11 +522,9 @@ impl OtlpMetrics {
             .spawn(move || {
                 // Built here, never on the caller's thread: the blocking
                 // client may not be built or dropped on an async runtime.
-                let client = reqwest::blocking::Client::builder()
-                    .timeout(config.timeout)
-                    .build();
-                let _ = ready_tx.send(client.is_ok());
-                let Ok(client) = client else { return };
+                let client = http_client(config.timeout);
+                let _ = ready_tx.send(client.is_some());
+                let Some(client) = client else { return };
                 loop {
                     let stopped = matches!(
                         rx.recv_timeout(interval),

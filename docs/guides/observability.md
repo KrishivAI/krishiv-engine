@@ -54,7 +54,8 @@ tracing_subscriber::registry().with(tracing.layer()).init();
 tracing.flush()?; // before the process exits
 ```
 
-`OtlpConfig` also takes `headers` (for an API key) and a timeout. `otlp::OtlpMetrics` pushes the session's metrics
+`OtlpConfig` also takes `headers` (for an API key) and a timeout. Neither exporter follows a redirect, so the headers go only to
+the configured endpoint. `otlp::OtlpMetrics` pushes the session's metrics
 snapshot to the collector on an interval. The module exposes OpenTelemetry types, so it is not covered by semver.
 
 ## Metrics

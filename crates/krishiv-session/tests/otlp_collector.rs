@@ -22,6 +22,9 @@ use tracing_subscriber::layer::SubscriberExt as _;
 /// What the collector received: (path, headers lowercased, body).
 type Requests = Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>;
 
+const OK: &str =
+    "HTTP/1.1 200 OK\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\n\r\n";
+
 /// A collector that answers every POST with 200 and keeps the requests.
 fn collector() -> (String, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -31,13 +34,13 @@ fn collector() -> (String, Requests) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let store = Arc::clone(&store);
-            std::thread::spawn(move || serve(stream, &store));
+            std::thread::spawn(move || serve(stream, &store, OK));
         }
     });
     (url, seen)
 }
 
-fn serve(mut stream: std::net::TcpStream, store: &Requests) {
+fn serve(mut stream: std::net::TcpStream, store: &Requests, answer: &str) {
     let Ok(read) = stream.try_clone() else { return };
     let mut reader = BufReader::new(read);
     // Keep-alive: answer requests until the client closes.
@@ -73,12 +76,28 @@ fn serve(mut stream: std::net::TcpStream, store: &Requests) {
         if let Ok(mut s) = store.lock() {
             s.push((path, headers, body));
         }
-        let ok =
-            "HTTP/1.1 200 OK\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\n\r\n";
-        if stream.write_all(ok.as_bytes()).is_err() {
+        if stream.write_all(answer.as_bytes()).is_err() {
             return;
         }
     }
+}
+
+/// A collector that answers every POST with a 307 to `target`.
+fn redirecting_collector(target: String) -> (String, Requests) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let seen = Requests::default();
+    let store = Arc::clone(&seen);
+    let answer = format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nlocation: {target}/elsewhere\r\ncontent-length: 0\r\n\r\n"
+    );
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (store, answer) = (Arc::clone(&store), answer.clone());
+            std::thread::spawn(move || serve(stream, &store, &answer));
+        }
+    });
+    (url, seen)
 }
 
 /// Waits until `pick` finds something in the requests.
@@ -359,4 +378,33 @@ fn two_pushers_are_two_series() {
         assert!(Instant::now() < deadline, "saw instances {instances:?}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn a_redirect_is_not_followed() {
+    let (target, redirected) = collector();
+    let (url, seen) = redirecting_collector(target);
+    let mut config = OtlpConfig::new(&url);
+    config.headers.push(("x-api-key".into(), "k".into()));
+
+    let session = Session::new().expect("session");
+    let pusher = OtlpMetrics::start(&config, Duration::from_millis(20), move || {
+        session.metrics()
+    })
+    .expect("pusher");
+    wait_for(&seen, |path, _| (path == "/v1/metrics").then_some(()));
+    // The drop pushes once more and joins the thread.
+    drop(pusher);
+
+    let tracing = OtlpTracing::new(&config).expect("exporter");
+    let subscriber = tracing_subscriber::registry().with(tracing.layer());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info_span!("redirected").in_scope(|| {});
+    });
+    // The refused export may or may not surface as a flush error.
+    let _ = tracing.flush();
+    wait_for(&seen, |path, _| (path == "/v1/traces").then_some(()));
+    drop(tracing);
+
+    assert_eq!(redirected.lock().expect("lock").len(), 0);
 }
