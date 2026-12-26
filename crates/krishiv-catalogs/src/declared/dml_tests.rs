@@ -6,13 +6,13 @@
 //! files it touches.
 
 use futures::executor::block_on;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
 use krishiv_session::Session;
 
 use super::read_tests::{pairs, rows, session_with};
 use super::tests::path;
-use super::write_tests::catalog;
+use super::write_tests::{Fault, LEASE_LOST, catalog};
 use crate::iceberg_rest::test_server::Server;
 
 /// An embedded session with the writable declared catalog `lake` on `server`.
@@ -154,4 +154,27 @@ fn a_delete_with_a_subquery_in_its_condition_is_never_metadata_only() {
             operations(&server)
         );
     }
+}
+
+/// The catalog refuses an `INSERT`'s commit with a class (ADR 0075 A point 8): the statement
+/// fails with that class and the status after one request, and the table is as it was.
+#[test]
+fn an_insert_refused_with_a_class_names_it_after_one_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[Fault::RefusedWithClass]);
+    let s = writable(&server);
+    let e = run(&s, "INSERT INTO lake.db.t VALUES (4, 'd')").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitRefused,
+        "{e}"
+    );
+    assert_eq!(e.sql_state(), Some("40000"));
+    let text = e.to_string();
+    assert!(text.contains(LEASE_LOST), "{text}");
+    assert!(text.contains("HTTP 403"), "{text}");
+    // One commit request reached the catalog.
+    assert_eq!(operations(&server), ["append"]);
+    assert_eq!(read_back(&s), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
 }

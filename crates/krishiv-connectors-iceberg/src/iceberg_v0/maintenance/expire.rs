@@ -13,7 +13,7 @@ use krishiv_common::error::{
     KrishivIcebergProcedureGcDisabled,
 };
 
-use super::super::commit::{CommitClock, CommitOutcome, CommitTable};
+use super::super::commit::{CommitClock, CommitOutcome, CommitTable, refused_error};
 use super::super::scan::{parse_manifest, read_capped, read_manifest_files, snapshot_refs};
 use crate::plan::entry::{ContentKind, EntryStatus};
 
@@ -819,7 +819,12 @@ pub(crate) async fn expire(
                 .await?;
                 return Ok(Expired { deleted });
             }
-            CommitOutcome::Conflict { .. } => last = "a conflicting commit".to_owned(),
+            CommitOutcome::Conflict { class, .. } => {
+                last = class.map_or_else(
+                    || "a conflicting commit".to_owned(),
+                    |c| format!("a conflicting commit, class {c}"),
+                );
+            }
             CommitOutcome::Unknown(reason) => {
                 // It may have landed: it did when the planned snapshots are gone.
                 let unknown = |reason: String| -> KrishivError {
@@ -854,6 +859,9 @@ pub(crate) async fn expire(
                 )
                 .await?;
                 return Ok(Expired { deleted });
+            }
+            CommitOutcome::Refused { class, status } => {
+                return Err(refused_error(table.name(), class, status));
             }
             CommitOutcome::Failed(e) => return Err(e),
         }

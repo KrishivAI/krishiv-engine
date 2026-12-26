@@ -225,7 +225,10 @@ impl CommitTable for MetastoreCommit {
             .iter()
             .any(|r| r.check(Some(&metadata)).is_err())
         {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         let base_metadata = metadata.clone();
         // A stale sequence number, row id or timestamp is another writer's commit, as on the REST
@@ -233,7 +236,10 @@ impl CommitTable for MetastoreCommit {
         let refused = |e: &iceberg::Error| {
             let text = e.to_string();
             if STALE.iter().any(|s| text.contains(s)) {
-                CommitOutcome::Conflict { stale: true }
+                CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                }
             } else {
                 self.failed(&updates, format!("an update was refused ({text})"))
             }
@@ -299,7 +305,10 @@ impl CommitTable for MetastoreCommit {
             }
             SwapOutcome::Conflict => {
                 self.delete(&new).await;
-                CommitOutcome::Conflict { stale: false }
+                CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                }
             }
             SwapOutcome::Failed(e) => {
                 self.delete(&new).await;

@@ -423,7 +423,10 @@ impl<F: Fn() + Send + Sync> CommitTable for ForeignFirst<F> {
             std::thread::scope(|t| {
                 t.spawn(|| (self.foreign)());
             });
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         self.inner.commit(r, u).await
     }

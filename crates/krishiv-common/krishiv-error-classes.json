@@ -249,6 +249,12 @@
     ],
     "sqlState" : "40001"
   },
+  "KRISHIV_ICEBERG_COMMIT_REFUSED" : {
+    "message" : [
+      "The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again."
+    ],
+    "sqlState" : "40000"
+  },
   "KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN" : {
     "message" : [
       "The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> may or may not have been applied: <reason>. Look for the snapshot id or the \"krishiv.write-id\" summary value in the table's snapshots before writing the data again.",

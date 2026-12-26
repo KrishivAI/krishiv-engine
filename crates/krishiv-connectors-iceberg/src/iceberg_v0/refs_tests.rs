@@ -39,16 +39,25 @@ enum Before {
     Unknown,
     /// A conflict with a commit the table no longer shows.
     Refused,
+    /// Refused with a class: final.
+    Classed,
+    /// The request applies, but its duplicate is refused with a class.
+    LandedClassed,
     /// The request applies, but its duplicate answers a conflict.
     Duplicated,
     /// Another table takes the name.
     Replaced,
+    /// The request applies, its duplicate is refused with a class, and another table takes the
+    /// name before the next load.
+    LandedClassedThenReplaced,
 }
 
 struct Memory {
     meta: Mutex<TableMetadata>,
     script: Mutex<VecDeque<Before>>,
     requests: Mutex<u32>,
+    /// Every load after the first request fails.
+    unreadable: bool,
     /// The manifest lists of the snapshots requests added.
     lists: Mutex<Vec<String>>,
     io: FileIO,
@@ -60,6 +69,7 @@ impl Memory {
             meta: Mutex::new(meta),
             script: Mutex::default(),
             requests: Mutex::default(),
+            unreadable: false,
             lists: Mutex::default(),
             io: FileIO::new_with_memory(),
         }
@@ -120,10 +130,40 @@ impl CommitTable for Memory {
             None => {}
             Some(Before::Other(other)) => *meta = updated(&meta, other),
             Some(Before::Unknown) => return CommitOutcome::Unknown("a reset".to_owned()),
-            Some(Before::Refused) => return CommitOutcome::Conflict { stale: true },
+            Some(Before::Refused) => {
+                return CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                };
+            }
+            Some(Before::Classed) => {
+                return CommitOutcome::Refused {
+                    class: "KRISHIV_LEASE_LOST".to_owned(),
+                    status: 403,
+                };
+            }
+            Some(Before::LandedClassed) => {
+                *meta = updated(&meta, updates);
+                return CommitOutcome::Refused {
+                    class: "KRISHIV_LEASE_LOST".to_owned(),
+                    status: 403,
+                };
+            }
+            Some(Before::LandedClassedThenReplaced) => {
+                let mut json = serde_json::to_value(&*meta).unwrap();
+                json["table-uuid"] = json!("00000000-0000-4000-8000-000000000001");
+                *meta = serde_json::from_value(json).unwrap();
+                return CommitOutcome::Refused {
+                    class: "KRISHIV_LEASE_LOST".to_owned(),
+                    status: 403,
+                };
+            }
             Some(Before::Duplicated) => {
                 *meta = updated(&meta, updates);
-                return CommitOutcome::Conflict { stale: false };
+                return CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                };
             }
             Some(Before::Replaced) => {
                 let mut json = serde_json::to_value(&*meta).unwrap();
@@ -132,13 +172,22 @@ impl CommitTable for Memory {
             }
         }
         if requirements.iter().any(|r| r.check(Some(&meta)).is_err()) {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         *meta = updated(&meta, updates);
         CommitOutcome::Committed(Box::new(meta.clone()))
     }
 
     async fn load(&self, _all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        if self.unreadable && self.requests() > 0 {
+            return Err(krishiv_common::error::InternalError {
+                message: "the catalog is unreachable".to_owned(),
+            }
+            .into());
+        }
         Ok(self.metadata())
     }
 }
@@ -777,7 +826,8 @@ fn a_raced_empty_branch_keeps_only_the_list_that_landed() {
     let t = empty().then(Before::Replaced);
     let e = run(&t, &change).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivCatalogTableUnsupported);
-    assert_eq!(t.kept_lists(), [false]);
+    // The first table may still reference the list under another name.
+    assert_eq!(t.kept_lists(), [true]);
 }
 
 /// Conflicts until the budget runs out delete every attempt's list; one that clears leaves the
@@ -797,4 +847,57 @@ fn a_retried_empty_branch_writes_a_list_per_attempt() {
     assert_eq!(e.error_class(), ErrorClass::KrishivIcebergRefsCommitFailed);
     assert_eq!(t.kept_lists(), [false; 5]);
     assert_eq!(refs_rows(&t.metadata()), json!([]));
+}
+
+/// A classed refusal may answer a duplicate of a request that applied: the table is read before
+/// the snapshot's files go, and they stay when it cannot be read.
+#[test]
+fn a_classed_refusal_keeps_the_files_of_a_branch_that_may_have_landed() {
+    let change = create(RefKind::Branch, "b");
+    let t = Memory::new(table(&[], json!({}))).then(Before::LandedClassed);
+    let moved = run(&t, &change).unwrap();
+    assert_eq!(t.requests(), 1);
+    assert_eq!(t.kept_lists(), [true]);
+    let id = moved.after.unwrap().to_string();
+    assert_eq!(refs_rows(&t.metadata())[0][2], json!(id));
+
+    for before in [Before::LandedClassed, Before::Classed] {
+        let mut t = Memory::new(table(&[], json!({}))).then(before);
+        t.unreadable = true;
+        let e = run(&t, &change).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivIcebergRefsCommitStateUnknown
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains("KRISHIV_LEASE_LOST") && text.contains("unreachable"),
+            "{e}"
+        );
+        assert_eq!(t.requests(), 1);
+        assert_eq!(t.kept_lists(), [true]);
+    }
+}
+
+/// A table that took the name since the request says nothing about the one the request reached.
+#[test]
+fn a_classed_refusal_keeps_the_files_when_another_table_took_the_name() {
+    let t = Memory::new(table(&[], json!({}))).then(Before::LandedClassedThenReplaced);
+    let e = run(&t, &create(RefKind::Branch, "b")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergRefsCommitStateUnknown
+    );
+    assert_eq!(t.kept_lists(), [true]);
+}
+
+/// A refusal with a class sends one request, names the class and removes the snapshot's files.
+#[test]
+fn a_classed_refusal_ends_the_ref_change() {
+    let t = Memory::new(table(&[], json!({}))).then(Before::Classed);
+    let e = run(&t, &create(RefKind::Branch, "b")).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivIcebergCommitRefused);
+    assert!(e.to_string().contains("KRISHIV_LEASE_LOST"), "{e}");
+    assert_eq!(t.requests(), 1);
+    assert_eq!(t.kept_lists(), [false]);
 }
