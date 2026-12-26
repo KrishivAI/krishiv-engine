@@ -326,9 +326,10 @@ impl Signer {
             .iter()
             .map(|token| ("x-amz-security-token", *token))
             .collect();
+        let path = canonical_path(&self.service, url.path());
         let authorization = sigv4::Signing {
             method,
-            path: url.path(),
+            path: &path,
             query: &query.join("&"),
             host: &host,
             service: &self.service,
@@ -356,6 +357,15 @@ impl Signer {
         }
         Ok(out)
     }
+}
+
+/// The path SigV4 signs: every service but S3 encodes the already encoded segments again.
+#[cfg(feature = "iceberg-rest")]
+fn canonical_path(service: &str, path: &str) -> String {
+    if service == "s3" {
+        return path.to_owned();
+    }
+    path.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
 
 /// Percent-encodes all but the unreserved characters, as SigV4 reads a query.
@@ -492,4 +502,16 @@ async fn send(
         cache_private,
         body,
     })
+}
+
+#[cfg(all(test, feature = "iceberg-rest"))]
+mod tests {
+    use super::canonical_path;
+
+    #[test]
+    fn s3_signs_the_path_as_sent_and_other_services_encode_it_again() {
+        assert_eq!(canonical_path("s3", "/a%1F/b"), "/a%1F/b");
+        assert_eq!(canonical_path("glue", "/a%1F/b"), "/a%251F/b");
+        assert_eq!(canonical_path("execute-api", "/v1/ns"), "/v1/ns");
+    }
 }

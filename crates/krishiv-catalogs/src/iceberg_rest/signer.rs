@@ -21,8 +21,11 @@ const CACHE_TTL: Duration = Duration::from_secs(30);
 /// The most answers held.
 const CACHE_ENTRIES: usize = 100;
 
-/// Method, region and URI of a signed request.
-type CacheKey = (String, String, String);
+/// The header that dates a signature; it differs between otherwise equal requests.
+const DATE_HEADER: &str = "x-amz-date";
+
+/// Method, region, URI and headers (without the date) of a signed request.
+type CacheKey = (String, String, String, BTreeMap<String, Vec<String>>);
 
 struct Answer {
     uri: String,
@@ -95,10 +98,13 @@ impl Inner {
     fn sign_blocking(&self, request: &SignRequest) -> Result<SignedRequest, RestError> {
         // A request with a body (a multi-object delete) is signed for that body only.
         let key = request.body.is_none().then(|| {
+            let mut headers = request.headers.clone();
+            headers.remove(DATE_HEADER);
             (
                 request.method.clone(),
                 request.region.clone(),
                 request.uri.clone(),
+                headers,
             )
         });
         if let Some(key) = &key {
@@ -125,13 +131,20 @@ impl Inner {
             self.client
                 .sign_storage(&self.caller, &self.url, json.to_string().as_bytes())?;
         // The error does not quote the answer, which holds a signature.
-        let answer = Answer::parse(&body)
+        let mut answer = Answer::parse(&body)
             .ok_or_else(|| RestError::Protocol("the signer's answer does not parse".to_owned()))?;
         let signed = SignedRequest {
             uri: answer.uri.clone(),
             headers: answer.headers.clone(),
         };
         if let Some(key) = key.filter(|_| private) {
+            // A reused signature goes out with the date it was made for.
+            let dated = |name: &String| name.eq_ignore_ascii_case(DATE_HEADER);
+            if !answer.headers.keys().any(dated)
+                && let Some(date) = request.headers.get(DATE_HEADER)
+            {
+                answer.headers.insert(DATE_HEADER.to_owned(), date.clone());
+            }
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             cache.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
             if cache.len() < CACHE_ENTRIES {

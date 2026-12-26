@@ -38,7 +38,8 @@ pub struct SignRequest {
 pub struct SignedRequest {
     /// The URI to send the request to.
     pub uri: String,
-    /// The signature headers. A header the request already carries keeps its own value.
+    /// The signature headers. A header the request already carries keeps its own value, except
+    /// `x-amz-date`: the signature covers the date the signer answers with.
     pub headers: BTreeMap<String, Vec<String>>,
 }
 
@@ -141,9 +142,12 @@ async fn sign(
     parts.uri = signed.uri.parse().map_err(failed)?;
     for (name, values) in &signed.headers {
         let name: http::HeaderName = name.parse().map_err(failed)?;
-        if name == http::header::CACHE_CONTROL || parts.headers.contains_key(&name) {
+        if name == http::header::CACHE_CONTROL
+            || (name != DATE_HEADER && parts.headers.contains_key(&name))
+        {
             continue;
         }
+        parts.headers.remove(&name);
         for value in values {
             let mut value = http::HeaderValue::from_str(value).map_err(failed)?;
             value.set_sensitive(true);
@@ -175,6 +179,7 @@ mod tests {
                         header(request.body.as_deref().unwrap_or("-")),
                     ),
                     (PAYLOAD_HEADER.to_owned(), header("replaced")),
+                    (DATE_HEADER.to_owned(), header("20150830T123600Z")),
                 ]),
             })
         }
@@ -204,6 +209,8 @@ mod tests {
             assert_eq!(signed.headers()["authorization"], "eu-west-1");
             assert_eq!(signed.headers()["x-body"], body);
             assert_eq!(signed.headers()[PAYLOAD_HEADER], UNSIGNED_PAYLOAD);
+            let dates: Vec<_> = signed.headers().get_all(DATE_HEADER).iter().collect();
+            assert_eq!(dates, ["20150830T123600Z"]);
         }
     }
 }

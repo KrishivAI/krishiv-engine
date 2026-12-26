@@ -1655,8 +1655,6 @@ fn s3_store(
     } else {
         None
     };
-    #[cfg(feature = "remote-signing")]
-    let signing_region = region.as_ref().map(ToString::to_string);
     if let Some(region) = region {
         builder = builder.with_region(region);
     }
@@ -1670,9 +1668,12 @@ fn s3_store(
     #[cfg(feature = "remote-signing")]
     if let Some(signer) = signer {
         let inner: Arc<dyn object_store::client::HttpConnector> = match clients {
-            Some(clients) => Arc::new(clients.clone()),
+            Some(clients) => Arc::new(clients.data_only()),
             None => Arc::new(object_store::client::ReqwestConnector::default()),
         };
+        // The region object_store itself signs for: the settings, else `AWS_REGION`.
+        let signing_region =
+            builder.get_config_value(&object_store::aws::AmazonS3ConfigKey::Region);
         builder = builder.with_http_connector(remote_signing::SigningConnector {
             inner,
             signer: Arc::clone(signer),
