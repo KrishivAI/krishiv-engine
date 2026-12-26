@@ -954,7 +954,8 @@ impl Session {
                 }
                 let table = self.table_for_write(&name, "INSERT", &env)?;
                 // Spark refuses an append whose format, schema, partitioning or bucketing differs from
-                // the table's (`PreprocessTableCreation`), in this order: 1159, 1161, 1162, 1163, 1164.
+                // the table's (`PreprocessTableCreation`), in this order: 1159, 1160, 1161, 1162, 1163,
+                // 1164.
                 // The writer's source is compared always: a writer that names none uses
                 // `spark.sql.sources.default`.
                 let asked_provider = self.written_provider(spec.provider.clone());
@@ -973,19 +974,18 @@ impl Session {
                     .find(|(k, _)| k.eq_ignore_ascii_case("path"))
                     .and_then(|(_, v)| v.as_plain())
                 {
-                    let bare = |p: &str| {
-                        p.strip_prefix("file://")
-                            .or_else(|| p.strip_prefix("file:"))
-                            .unwrap_or(p)
-                            .trim_end_matches('/')
-                            .to_owned()
-                    };
-                    let have = table.location.display().to_string();
-                    if bare(asked) != bare(&have) {
+                    // Both in the qualified form, so spellings of one location are equal.
+                    let have = self.qualify_path(&table.location.display().to_string())?;
+                    // A path no store here can place is another location. Its text may
+                    // hold credentials, which is one reason to refuse it.
+                    let asked = self
+                        .qualify_path(asked)
+                        .unwrap_or_else(|_| krishiv_common::redact::redact(asked).into_owned());
+                    if asked != have {
                         return Err(krishiv_common::error::LegacyErrorTemp1160 {
                             identifier: spark_name(&name),
-                            existing_table_loc: format!("file:{}", bare(&have)),
-                            table_desc_loc: format!("file:{}", bare(asked)),
+                            existing_table_loc: have,
+                            table_desc_loc: asked,
                         }
                         .into());
                     }

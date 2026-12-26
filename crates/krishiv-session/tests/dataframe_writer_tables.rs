@@ -1191,7 +1191,91 @@ fn an_append_with_no_format_is_checked_against_the_tables_format() {
     assert_eq!(param(&e, "specifiedProvider"), "ParquetDataSourceV2");
 }
 
-/// Spark's check order is 1159, 1161, 1162, 1163, 1164: a partitioned table with an append of an extra
+/// An append's `path` is compared as a location, not as text: every spelling of the table's own
+/// location is accepted.
+#[test]
+fn an_append_accepts_every_spelling_of_the_tables_location() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().replace('\\', "/");
+    let slash = if root.starts_with('/') { "" } else { "/" };
+    for (table, created) in [
+        ("t1", format!("{root}/t1")),
+        ("t2", format!("file://{slash}{root}/./t2")),
+    ] {
+        block_on(
+            s.table("people")
+                .write()
+                .option("path", &created)
+                .save_as_table(table),
+        )
+        .unwrap();
+        let spellings = [
+            format!("{root}/{table}"),
+            format!("{root}/{table}/"),
+            format!("{root}//{table}"),
+            format!("{root}/./{table}"),
+            format!("{root}/other/../{table}"),
+            format!("file:{slash}{root}/{table}"),
+            format!("file://{slash}{root}/{table}"),
+        ];
+        for (n, path) in spellings.iter().enumerate() {
+            block_on(
+                s.table("people")
+                    .write()
+                    .mode("append")
+                    .option("path", path)
+                    .save_as_table(table),
+            )
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+            assert_eq!(count(&s, table), 3 * (n + 2), "{path}");
+        }
+    }
+}
+
+/// An append whose `path` is another location is refused and writes nothing. A path no store can
+/// place is another location too, and its credentials stay out of the message.
+#[test]
+fn an_append_to_another_location_is_1160() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().replace('\\', "/");
+    let slash = if root.starts_with('/') { "" } else { "/" };
+    block_on(
+        s.table("people")
+            .write()
+            .option("path", &format!("{root}/t"))
+            .save_as_table("t"),
+    )
+    .unwrap();
+    let refused = |path: &str| {
+        let e = block_on(
+            s.table("people")
+                .write()
+                .mode("append")
+                .option("path", path)
+                .save_as_table("t"),
+        )
+        .unwrap_err();
+        assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1160", "{path}");
+        assert_eq!(
+            param(&e, "existingTableLoc"),
+            format!("file:{slash}{root}/t")
+        );
+        param(&e, "tableDescLoc")
+    };
+    assert_eq!(
+        refused(&format!("{root}/./u/")),
+        format!("file:{slash}{root}/u")
+    );
+    assert_eq!(refused("hdfs://nn/t"), "hdfs://nn/t");
+    let shown = refused("s3://someuser:hunter2@bucket/t");
+    assert!(!shown.contains("hunter2"), "{shown}");
+    assert!(!std::path::Path::new(&format!("{root}/u")).exists());
+    assert_eq!(count(&s, "t"), 3);
+}
+
+/// Spark's check order is 1159, 1160, 1161, 1162, 1163, 1164: a partitioned table with an append of an extra
 /// column and no `partitionBy` is 1161 (not 1163), and one with other names is 1162.
 #[test]
 fn append_refusals_come_in_spark_order_and_1164_prints_spark_text() {
