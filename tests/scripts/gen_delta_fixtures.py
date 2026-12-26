@@ -3014,12 +3014,12 @@ def ddl_table_state(spark: SparkSession, name: str) -> dict:
     return state
 
 
-def ddl_cases(spark: SparkSession, out: str) -> None:
+def ddl_cases(spark: SparkSession, out: str, suite: str = "ddl") -> None:
     """``DDL.json`` (DBT-E3): the DDL dbt's ``persist_docs`` and ``on_schema_change`` send to a
     Delta table. Each case creates a catalog table ``dN`` of its own at ``<path>`` (the ``setup``
     statements), runs its ``steps`` in order, and records per step the oracle's error or success,
     the commits it wrote (``log_actions`` of the new versions) and the table as read back."""
-    root = os.path.join(out, "ddl")
+    root = os.path.join(out, suite)
     os.makedirs(root)
     wide = (
         "id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, "
@@ -3051,7 +3051,14 @@ def ddl_cases(spark: SparkSession, out: str) -> None:
             before = len(log_actions(path))
             entry: dict = {"sql": sql.replace(path, "<path>")}
             try:
-                spark.sql(sql).collect()
+                if sql.startswith("DF:"):
+                    # ``DF:<mode>:<option>:<select>``: a DataFrame write of the select to the table's path.
+                    _, mode, option, select = sql.split(":", 3)
+                    writer = spark.sql(select).write.format("delta").mode(mode)
+                    writer = writer.option(option, "true") if option else writer
+                    writer.save(path)
+                else:
+                    spark.sql(sql).collect()
                 entry["error"] = None
             except Exception as e:  # the oracle's error is the record
                 entry["error"] = oracle_error(e, path)
@@ -3063,6 +3070,10 @@ def ddl_cases(spark: SparkSession, out: str) -> None:
             record["steps"].append(entry)
         cases.append(record)
 
+    if suite == "schema-evolution":
+        schema_evolution_steps(case)
+        write_ddl_record(spark, out, "SCHEMA-EVOLUTION.json", cases)
+        return
     # Table comments.
     case(
         "create_with_comments",
@@ -3222,7 +3233,11 @@ def ddl_cases(spark: SparkSession, out: str) -> None:
             "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING)",
         ],
     )
-    with open(os.path.join(out, "DDL.json"), "w") as f:
+    write_ddl_record(spark, out, "DDL.json", cases)
+
+
+def write_ddl_record(spark: SparkSession, out: str, name: str, cases: list[dict]) -> None:
+    with open(os.path.join(out, name), "w") as f:
         json.dump(
             {
                 "format_version": FORMAT_VERSION,
@@ -3239,10 +3254,211 @@ def ddl_cases(spark: SparkSession, out: str) -> None:
         f.write("\n")
 
 
+def schema_evolution_steps(case) -> None:
+    """The cases of ``SCHEMA-EVOLUTION.json`` (D4, DF-6): column mapping, RENAME / DROP COLUMN,
+    column positions, type widening, and schema evolution on write (``mergeSchema``, ``overwriteSchema``,
+    ``autoMerge``, MERGE). Each runs on the ``wide`` table of ``ddl_cases``."""
+    cm = "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name', 'delta.minReaderVersion' = '2', 'delta.minWriterVersion' = '5')"  # noqa: E501
+    reset = "SET spark.databricks.delta.schema.autoMerge.enabled = false"
+    case("rename_without_mapping", ["ALTER TABLE {T} RENAME COLUMN name TO nm", "ALTER TABLE {T} DROP COLUMN name"])
+    case(
+        "enable_column_mapping",
+        [
+            "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')",
+            cm,
+            "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'id')",
+            "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'none')",
+        ],
+    )
+    case(
+        "rename_column",
+        [
+            cm,
+            "ALTER TABLE {T} RENAME COLUMN name TO nm",
+            "ALTER TABLE {T} RENAME COLUMN nm TO NM",
+            "ALTER TABLE {T} RENAME COLUMN nm TO id",
+            "ALTER TABLE {T} RENAME COLUMN NM TO ID",
+            "ALTER TABLE {T} RENAME COLUMN missing TO x",
+            "ALTER TABLE {T} RENAME COLUMN s.x TO xx",
+            "ALTER TABLE {T} RENAME COLUMN s.xx TO y",
+            "ALTER TABLE {T} RENAME COLUMN arr.element.a TO aa",
+            "ALTER TABLE {T} RENAME COLUMN m.value.v TO vv",
+            "ALTER TABLE {T} RENAME COLUMN p TO part",
+            "INSERT INTO {T} VALUES (3, 'c', named_struct('xx', 3, 'y', 'w'), NULL, NULL, 'z')",
+            "UPDATE {T} SET NM = 'u' WHERE id = 1",
+            "ALTER TABLE {T} RENAME COLUMN nm TO nm",
+        ],
+    )
+    case(
+        "drop_column",
+        [
+            cm,
+            "ALTER TABLE {T} DROP COLUMN name",
+            "ALTER TABLE {T} DROP COLUMN name",
+            "ALTER TABLE {T} DROP COLUMN IF EXISTS name",
+            "ALTER TABLE {T} DROP COLUMN s.y",
+            "ALTER TABLE {T} DROP COLUMN arr.element.a",
+            "ALTER TABLE {T} DROP COLUMNS (m, id)",
+            "ALTER TABLE {T} DROP COLUMN p",
+            "ALTER TABLE {T} DROP COLUMN s.x",
+            "ALTER TABLE {T} DROP COLUMN s",
+            "ALTER TABLE {T} ADD COLUMNS (name INT)",
+            "ALTER TABLE {T} DROP COLUMN missing",
+        ],
+    )
+    case(
+        "drop_every_column",
+        [cm, "ALTER TABLE {T} DROP COLUMNS (id, name, s, arr, m)", "ALTER TABLE {T} DROP COLUMN p"],
+        create="CREATE TABLE {T} (id BIGINT, name STRING, s STRUCT<x: INT>, arr ARRAY<INT>, m MAP<STRING, INT>, p STRING) USING delta PARTITIONED BY (p) LOCATION '{PATH}'",  # noqa: E501
+    )
+    case(
+        "column_positions",
+        [
+            "ALTER TABLE {T} ALTER COLUMN id FIRST",
+            "ALTER TABLE {T} ALTER COLUMN name FIRST",
+            "ALTER TABLE {T} ALTER COLUMN name AFTER p",
+            "ALTER TABLE {T} ALTER COLUMN id AFTER name",
+            "ALTER TABLE {T} CHANGE COLUMN p p STRING AFTER id",
+            "ALTER TABLE {T} ALTER COLUMN s.y FIRST",
+            "ALTER TABLE {T} ALTER COLUMN s.x AFTER y",
+            "ALTER TABLE {T} ALTER COLUMN name AFTER missing",
+            "ALTER TABLE {T} ALTER COLUMN name AFTER name",
+            "ALTER TABLE {T} ALTER COLUMN NAME AFTER ID",
+        ],
+    )
+    case(
+        "change_column_full_form",
+        [
+            "ALTER TABLE {T} CHANGE COLUMN name name STRING COMMENT 'full form'",
+            "ALTER TABLE {T} CHANGE COLUMN name name STRING",
+            "ALTER TABLE {T} CHANGE COLUMN name nm STRING",
+            "ALTER TABLE {T} CHANGE COLUMN id id INT",
+            "ALTER TABLE {T} CHANGE COLUMN id id BIGINT COMMENT 'same type' FIRST",
+            "ALTER TABLE {T} CHANGE COLUMN id id BIGINT NOT NULL",
+        ],
+    )
+    case(
+        "replace_columns",
+        [
+            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING)",
+            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING)",  # noqa: E501
+            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING, extra INT)",  # noqa: E501
+            "ALTER TABLE {T} REPLACE COLUMNS (id STRING, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING)",  # noqa: E501
+        ],
+    )
+    tw = "ALTER TABLE {T} SET TBLPROPERTIES ('delta.enableTypeWidening' = 'true')"
+    narrow = "CREATE TABLE {T} (b TINYINT, sh SMALLINT, i INT, l BIGINT, f FLOAT, d DECIMAL(10, 2), dt DATE, s STRING) USING delta LOCATION '{PATH}'"  # noqa: E501
+    case(
+        "type_widening",
+        [
+            "ALTER TABLE {T} ALTER COLUMN i TYPE BIGINT",
+            tw,
+            "ALTER TABLE {T} ALTER COLUMN b TYPE SMALLINT",
+            "ALTER TABLE {T} ALTER COLUMN b TYPE INT",
+            "ALTER TABLE {T} ALTER COLUMN sh TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN i TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN i TYPE DOUBLE",
+            "ALTER TABLE {T} ALTER COLUMN f TYPE DOUBLE",
+            "ALTER TABLE {T} ALTER COLUMN d TYPE DECIMAL(12, 2)",
+            "ALTER TABLE {T} ALTER COLUMN d TYPE DECIMAL(12, 4)",
+            "ALTER TABLE {T} ALTER COLUMN d TYPE DECIMAL(8, 2)",
+            "ALTER TABLE {T} ALTER COLUMN dt TYPE TIMESTAMP_NTZ",
+            "ALTER TABLE {T} ALTER COLUMN l TYPE INT",
+            "ALTER TABLE {T} ALTER COLUMN s TYPE INT",
+            "ALTER TABLE {T} ALTER COLUMN i TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN l TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN l TYPE DECIMAL(20, 0)",
+            "SELECT b, sh, i, l, f, d, dt FROM {T}",
+        ],
+        create=narrow,
+        setup=[
+            "INSERT INTO {T} VALUES (1, 2, 3, 4, CAST(1.5 AS FLOAT), 1.25, DATE'2020-01-02', 'a')",
+        ],
+    )
+    case(
+        "type_widening_nested",
+        [
+            tw,
+            "ALTER TABLE {T} ALTER COLUMN s.x TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN arr.element.a TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN m.value.v TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN p TYPE INT",
+        ],
+    )
+    mg = "SELECT CAST(7 AS BIGINT) AS id, 'q' AS name, named_struct('x', 7, 'y', 'v') AS s, array(named_struct('a', 7)) AS arr, map('k', named_struct('v', 7)) AS m, 'x' AS p"  # noqa: E501
+    case(
+        "merge_schema_append",
+        [
+            "DF:append::" + mg + ", 70 AS extra",
+            "DF:append:mergeSchema:" + mg + ", 70 AS extra",
+            "DF:append:mergeSchema:" + mg + ", 'str' AS extra",
+            "DF:append:mergeSchema:" + mg + ", 71 AS Extra",
+            "DF:append:mergeSchema:SELECT CAST(8 AS BIGINT) AS id, 'r' AS name",
+            "DF:append:mergeSchema:SELECT CAST(9 AS INT) AS id, 'r' AS name, 'x' AS p",
+            "DF:append:mergeSchema:SELECT 'text' AS id, 'r' AS name, 'x' AS p",
+            "DF:append:mergeSchema:SELECT CAST(10 AS BIGINT) AS id, 'r' AS name, 'x' AS p, 1 AS n1, 2 AS n2",
+            "DF:append:mergeSchema:SELECT CAST(11 AS BIGINT) AS id, 'r' AS name, named_struct('x', 1, 'y', 'u', 'z', 5) AS s, 'x' AS p",  # noqa: E501
+            "DF:append:mergeSchema:SELECT CAST(12 AS BIGINT) AS id, 'r' AS name, named_struct('x', CAST(1 AS BIGINT), 'y', 'u') AS s, 'x' AS p",  # noqa: E501
+        ],
+    )
+    case(
+        "auto_merge_conf",
+        [
+            "SET spark.databricks.delta.schema.autoMerge.enabled = true",
+            "DF:append::" + mg + ", 70 AS extra",
+            "INSERT INTO {T} " + mg.replace("SELECT", "SELECT", 1) + ", 70 AS extra",
+            "INSERT INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra2",
+            "INSERT INTO {T} SELECT 6, 'q', named_struct('x', 7, 'y', 'v'), array(named_struct('a', 7)), map('k', named_struct('v', 7)), 'x', 1",  # noqa: E501
+            "SET spark.databricks.delta.schema.autoMerge.enabled = false",
+            "INSERT INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 98 AS extra3",
+        ],
+    )
+    case(
+        "merge_into_auto_merge",
+        [
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'z' AS name, 'x' AS p, 5 AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "SET spark.databricks.delta.schema.autoMerge.enabled = true",
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'z' AS name, 'x' AS p, 5 AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "MERGE INTO {T} t USING (SELECT CAST(9 AS BIGINT) AS id, 'n' AS name, 'x' AS p, 6 AS extra, 7 AS extra2) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 'e' AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra3) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.extra3 = s.extra3",  # noqa: E501
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra4) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",  # noqa: E501
+            reset,
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra5) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",  # noqa: E501
+        ],
+    )
+    case(
+        "insert_with_schema_evolution",
+        [
+            "INSERT WITH SCHEMA EVOLUTION INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra",  # noqa: E501
+        ],
+    )
+    case(
+        "overwrite_schema",
+        [
+            "DF:overwrite::SELECT CAST(1 AS BIGINT) AS id, 'a' AS other",
+            "DF:overwrite:overwriteSchema:SELECT CAST(1 AS BIGINT) AS id, 'a' AS other",
+            "DF:overwrite:overwriteSchema:SELECT CAST(1 AS BIGINT) AS id, 'a' AS other, 'x' AS p",
+            "DF:overwrite:mergeSchema:SELECT CAST(2 AS BIGINT) AS id, 'b' AS other, 'y' AS third",
+        ],
+    )
+    case(
+        "overwrite_schema_partitioned",
+        [
+            "DF:overwrite:overwriteSchema:" + mg,
+            "DF:overwrite:overwriteSchema:SELECT CAST(1 AS BIGINT) AS id, 'x' AS p",
+        ],
+    )
+    reset_case = ["SET spark.databricks.delta.schema.autoMerge.enabled = false"]
+    case("conf_reset", reset_case)
+
+
 def main(out: str, which: str = "checkpoint", src: str = "") -> None:
     spark = session()
     if which == "ddl":
         ddl_cases(spark, out)
+    elif which == "schema-evolution":
+        ddl_cases(spark, out, "schema-evolution")
         spark.stop()
         return
     if which == "dml-user-metadata":

@@ -884,8 +884,8 @@ fn cache_keys_separate_principals_policies_and_pins() {
     assert_eq!(CacheKey::of(&analyzed("a", 7)), base, "same inputs");
 }
 
-/// Every `ColumnNamesOp` is part of the plan's normalized hash (a change of any field changes
-/// it) and prints as one line naming its fields.
+/// Every `ColumnNamesOp` hashes apart from the others
+/// (each field alone: `column_names_each_field_changes_the_hash_alone`) and prints as one line naming its fields.
 #[test]
 fn column_names_operations_hash_apart_and_display_their_fields() {
     use crate::ColumnNamesOp as Op;
@@ -1029,6 +1029,7 @@ fn the_fingerprint_leaves_out_a_python_registration_version() {
             version,
             eval_type: crate::PythonEvalType::ArrowBatched,
             thread_safe: true,
+            arg_names: Vec::new(),
         },
         kind: FunctionKind::Scalar,
         args: Vec::new(),
@@ -1056,6 +1057,7 @@ fn the_fingerprint_keeps_how_a_python_udf_is_called() {
                 version: 1,
                 eval_type,
                 thread_safe,
+                arg_names: Vec::new(),
             },
             kind: FunctionKind::Scalar,
             args: Vec::new(),
@@ -1073,4 +1075,118 @@ fn the_fingerprint_keeps_how_a_python_udf_is_called() {
     assert_ne!(base, call(ScalarPandas, true, true));
     assert_ne!(base, call(ArrowBatched, false, true));
     assert_ne!(base, call(ArrowBatched, true, false));
+}
+
+/// `f(a => k, b => v)` and `f(b => k, a => v)` are two calls: neither key may take one for the other.
+#[test]
+fn the_keys_tell_calls_by_name_apart() {
+    let call = |names: &[Option<&str>]| {
+        let mut f = ResolvedFunction {
+            id: py(crate::PythonEvalType::ArrowBatched).function_id(),
+            kind: FunctionKind::Scalar,
+            args: Vec::new(),
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: DataType::Integer,
+            nullable: true,
+            deterministic: true,
+        };
+        if let FunctionId::PythonUdf { arg_names, .. } = &mut f.id {
+            *arg_names = names.iter().map(|n| n.map(str::to_owned)).collect();
+        }
+        let e = Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f.clone())));
+        let plan = Plan::try_new(project(scan(&[1], &["a"]), &[Arc::new(e)])).unwrap();
+        (
+            fingerprint_bytes(|e| e.function(&f, 0)),
+            plan.structural_hash(),
+        )
+    };
+    let calls = [
+        call(&[]),
+        call(&[Some("a"), Some("b")]),
+        call(&[Some("b"), Some("a")]),
+        call(&[None, Some("b")]),
+        call(&[Some(""), Some("b")]),
+    ];
+    for (i, a) in calls.iter().enumerate() {
+        for b in &calls[i + 1..] {
+            assert_ne!(a.0, b.0);
+            assert_ne!(a.1, b.1);
+        }
+    }
+}
+
+/// Each field of a `ColumnNamesOp` changes the normalized hash on its own: every case differs from
+/// its base in one field only, so an encoder that drops a field fails here.
+#[test]
+fn column_names_each_field_changes_the_hash_alone() {
+    use crate::ColumnNamesOp as Op;
+    let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let lit = |v: i32| Arc::new(Expr::literal(Literal::Integer(v)));
+    let hash = |op: Op| {
+        normalized_subtree_hash(&LogicalPlan::new(PlanNode::ColumnNames {
+            input: Arc::new(scan(&[1, 2], &["a", "b"])),
+            op,
+        }))
+    };
+    let drop_na = |subset: &[&str], min: Option<u32>| Op::DropNa {
+        subset: names(subset),
+        min_non_nulls: min,
+    };
+    let fill = |cols: &[&str], v: i32| Op::FillNa {
+        cols: names(cols),
+        values: vec![lit(v)],
+    };
+    let replace = |cols: &[&str], from: i32, to: i32| Op::Replace {
+        cols: names(cols),
+        pairs: vec![lit(from), lit(to)],
+    };
+    let rename = |from: &str, to: &str| Op::Rename(vec![(from.to_owned(), to.to_owned())]);
+    let drop_cols = |n: &[&str], c: &[&str]| Op::Drop {
+        names: names(n),
+        columns: names(c),
+    };
+    let pairs = [
+        (
+            "dropna min",
+            drop_na(&["a"], Some(2)),
+            drop_na(&["a"], Some(3)),
+        ),
+        (
+            "dropna none vs zero",
+            drop_na(&["a"], None),
+            drop_na(&["a"], Some(0)),
+        ),
+        (
+            "dropna subset",
+            drop_na(&["a"], Some(2)),
+            drop_na(&["b"], Some(2)),
+        ),
+        ("fillna value", fill(&["a"], 7), fill(&["a"], 8)),
+        ("fillna cols", fill(&["a"], 7), fill(&["b"], 7)),
+        ("replace cols", replace(&["a"], 1, 2), replace(&["b"], 1, 2)),
+        ("replace to", replace(&["a"], 1, 2), replace(&["a"], 1, 3)),
+        ("replace from", replace(&["a"], 1, 2), replace(&["a"], 4, 2)),
+        ("rename to", rename("a", "b"), rename("a", "c")),
+        ("rename from", rename("a", "b"), rename("c", "b")),
+        (
+            "drop names",
+            drop_cols(&["a"], &["b"]),
+            drop_cols(&["c"], &["b"]),
+        ),
+        (
+            "drop columns",
+            drop_cols(&["a"], &["b"]),
+            drop_cols(&["a"], &["c"]),
+        ),
+        (
+            "todf",
+            Op::ToDf(names(&["x", "y"])),
+            Op::ToDf(names(&["x", "z"])),
+        ),
+    ];
+    for (what, base, other) in pairs {
+        assert_ne!(hash(base), hash(other), "{what}");
+    }
 }

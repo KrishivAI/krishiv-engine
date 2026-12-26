@@ -11,10 +11,11 @@
 //! change (`CHANGE COLUMN`) and of the comment (`SET TBLPROPERTIES`, `UNSET TBLPROPERTIES`).
 //! The names a statement writes are resolved as Spark's analyzer resolves them, with its errors.
 //!
-//! Not here: a column-mapped table's `ADD COLUMNS` (the new column needs a physical name and
-//! an id), a new column whose type needs a table feature the table does not have, in-commit
+//! Not here: a new column whose type needs a table feature the table does not have, in-commit
 //! timestamps, and every other `ALTER`: all refused by name.
 
+mod declared;
+mod mapping;
 mod tree;
 
 #[cfg(test)]
@@ -110,6 +111,22 @@ pub enum AlterAction {
         /// What to change.
         change: ColumnChange,
     },
+    /// `SET TBLPROPERTIES (..)` of the column mapping mode and the protocol versions beside it.
+    SetProperties(Vec<(String, String)>),
+    /// `RENAME COLUMN path TO to` (column mapping only).
+    RenameColumn {
+        /// The column path as written.
+        path: Vec<String>,
+        /// The new name.
+        to: String,
+    },
+    /// `DROP COLUMN [IF EXISTS] ..` (column mapping only), each path as written.
+    DropColumns {
+        /// The columns.
+        columns: Vec<Vec<String>>,
+        /// Whether a column that does not exist is skipped.
+        if_exists: bool,
+    },
 }
 
 /// A metadata-only change of a table.
@@ -131,8 +148,30 @@ struct Plan {
     parameters: Map<String, Value>,
     description: Option<Option<String>>,
     schema: Option<StructType>,
+    /// The new `configuration`, whole.
+    configuration: Option<std::collections::HashMap<String, String>>,
     /// The body of the `protocol` action the commit writes too.
     protocol: Option<Value>,
+    /// The new `partitionColumns`.
+    partition_columns: Option<Vec<String>>,
+    /// Nothing changes: no commit.
+    skip: bool,
+}
+
+impl Plan {
+    /// A statement that changes nothing (`DROP COLUMN IF EXISTS` of a missing column).
+    fn nothing() -> Self {
+        Self {
+            operation: "",
+            parameters: Map::new(),
+            description: None,
+            schema: None,
+            configuration: None,
+            protocol: None,
+            partition_columns: None,
+            skip: true,
+        }
+    }
 }
 
 impl DeltaTable {
@@ -164,6 +203,9 @@ impl DeltaTable {
         let column_mapped =
             snapshot.table_configuration().column_mapping_mode() != ColumnMappingMode::None;
         let plan = plan(request, snapshot, column_mapped)?;
+        if plan.skip {
+            return Ok(snapshot.version());
+        }
         let tc = snapshot.table_configuration();
         let mut metadata = serde_json::to_value(tc.metadata())
             .map_err(|e| from_kernel(&delta_kernel::KernelError::generic(e.to_string()), table))?;
@@ -185,6 +227,15 @@ impl DeltaTable {
                 from_kernel(&delta_kernel::KernelError::generic(e.to_string()), table)
             })?;
             body.insert("schemaString".to_owned(), Value::from(text));
+        }
+        if let Some(configuration) = &plan.configuration {
+            body.insert(
+                "configuration".to_owned(),
+                serde_json::to_value(configuration).unwrap_or(Value::Null),
+            );
+        }
+        if let Some(columns) = &plan.partition_columns {
+            body.insert("partitionColumns".to_owned(), Value::from(columns.clone()));
         }
         // The commit must stay within what the reader parses: a schema past the limits would be
         // durable and unreadable.
@@ -227,7 +278,10 @@ fn plan(
                 parameters,
                 description: Some(Some(text.clone())),
                 schema: None,
+                configuration: None,
                 protocol: None,
+                partition_columns: None,
+                skip: false,
             })
         }
         AlterAction::UnsetDescription => {
@@ -239,7 +293,10 @@ fn plan(
                 parameters,
                 description: Some(None),
                 schema: None,
+                configuration: None,
                 protocol: None,
+                partition_columns: None,
+                skip: false,
             })
         }
         AlterAction::SupportColumnDefaults(key) => {
@@ -263,18 +320,13 @@ fn plan(
                 parameters,
                 description: None,
                 schema: None,
+                configuration: None,
                 protocol,
+                partition_columns: None,
+                skip: false,
             })
         }
         AlterAction::AddColumns(columns) => {
-            if column_mapped {
-                return Err(UnsupportedFeatureTableOperation {
-                    table_name: request.table.clone(),
-                    operation: "ALTER TABLE ... ADD COLUMNS on a Delta table with column mapping"
-                        .to_owned(),
-                }
-                .into());
-            }
             let writer_features = WriteProtocol::of(snapshot).read.writer_features;
             let mut fields = of_struct(&snapshot.schema());
             let parameters = add_columns(
@@ -282,8 +334,59 @@ fn plan(
                 columns,
                 request,
                 writer_features.as_deref().unwrap_or_default(),
+                column_mapped,
             )?;
-            finish("ADD COLUMNS", parameters, &fields, &request.table)
+            let mut plan = finish("ADD COLUMNS", parameters, &fields, &request.table)?;
+            if column_mapped && let Some(schema) = plan.schema.take() {
+                // New fields get the next ids and fresh physical names.
+                let mut configuration = snapshot
+                    .table_configuration()
+                    .metadata()
+                    .configuration()
+                    .clone();
+                let schema =
+                    crate::commit::column_mapping::assign_new_fields(schema, &mut configuration)
+                        .map_err(|e| {
+                            from_kernel(
+                                &delta_kernel::KernelError::generic(e.to_string()),
+                                &request.table,
+                            )
+                        })?;
+                plan.schema = Some(schema);
+                plan.configuration = Some(configuration);
+            }
+            Ok(plan)
+        }
+        AlterAction::SetProperties(properties) => {
+            mapping::set_properties(request, snapshot, properties)
+        }
+        AlterAction::RenameColumn { path, to } => {
+            let mut fields = of_struct(&snapshot.schema());
+            mapping::rename(
+                request,
+                &mut fields,
+                snapshot
+                    .table_configuration()
+                    .metadata()
+                    .partition_columns(),
+                column_mapped,
+                path,
+                to,
+            )
+        }
+        AlterAction::DropColumns { columns, if_exists } => {
+            let mut fields = of_struct(&snapshot.schema());
+            mapping::drop_columns(
+                request,
+                &mut fields,
+                snapshot
+                    .table_configuration()
+                    .metadata()
+                    .partition_columns(),
+                column_mapped,
+                columns,
+                *if_exists,
+            )
         }
         AlterAction::ChangeColumn { path, change } => {
             let mut fields = of_struct(&snapshot.schema());
@@ -307,7 +410,10 @@ fn finish(
         parameters,
         description: None,
         schema: Some(schema),
+        configuration: None,
         protocol: None,
+        partition_columns: None,
+        skip: false,
     })
 }
 
@@ -373,6 +479,7 @@ fn add_columns(
     columns: &[NewColumn],
     request: &AlterRequest,
     writer_features: &[String],
+    column_mapped: bool,
 ) -> Result<Map<String, Value>, KrishivError> {
     let cs = request.case_sensitive;
     let table = request.table.as_str();
@@ -418,9 +525,11 @@ fn add_columns(
             .into());
         }
     }
-    // delta-spark checks the characters of every name of the schema it commits.
+    // delta-spark checks the characters of every name of the schema it commits, unless the
+    // table is column mapped (the files then hold physical names).
     let invalid: Vec<String> = columns
         .iter()
+        .filter(|_| !column_mapped)
         .flat_map(|c| invalid_names(&full(c), &c.field))
         .collect();
     if !invalid.is_empty() {

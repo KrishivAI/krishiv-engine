@@ -596,6 +596,11 @@ impl Encoder {
                     } as i32,
                     data_type: arrow_bytes(&s.data_type, &self.nested),
                     plan: self.node_index(&s.plan)?,
+                    site: s.site.map(|e| pb::SqlSpan {
+                        source: e.source,
+                        start: e.start,
+                        end: e.end,
+                    }),
                 })
             })
             .collect()
@@ -1053,6 +1058,7 @@ impl Encoder {
                 version: u64::from(r.udf.version),
                 eval_type: r.udf.eval_type.code(),
                 thread_safe: r.udf.thread_safe,
+                arg_names: Vec::new(),
             }),
             deterministic: r.udf.deterministic,
             sides: r
@@ -1100,11 +1106,16 @@ impl Encoder {
                 version,
                 eval_type,
                 thread_safe,
+                arg_names,
             } => pb::function::Id::PythonUdf(pb::PythonUdfFunction {
                 name: name.clone(),
                 version: u64::from(*version),
                 eval_type: eval_type.code(),
                 thread_safe: *thread_safe,
+                arg_names: arg_names
+                    .iter()
+                    .map(|n| pb::PythonUdfArgName { name: n.clone() })
+                    .collect(),
             }),
             _ => return Err(unresolved("a function identity this version does not know")),
         };
@@ -1525,6 +1536,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         AggregateFunction::Corr => (pb::AggregateFunction::Corr, false),
         AggregateFunction::CovarSamp => (pb::AggregateFunction::CovarSamp, false),
         AggregateFunction::CovarPop => (pb::AggregateFunction::CovarPop, false),
+        AggregateFunction::Product => (pb::AggregateFunction::Product, false),
         AggregateFunction::AnyValue { ignore_nulls } => {
             (pb::AggregateFunction::AnyValue, *ignore_nulls)
         }

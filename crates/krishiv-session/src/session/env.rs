@@ -165,6 +165,8 @@ pub(crate) struct QueryEnv {
     /// policy ([`Self::set_quiet_denials`]), so a trial's `Usage` check before a Python UDTF's `analyze`
     /// tells the policy nothing either.
     pub(crate) udtfs: Arc<crate::python_udfs::SessionTableFunctions>,
+    /// In a session limited to built-in functions, the first other function the query named.
+    pub(crate) refused: Option<Arc<super::builtins_only::RefusedFunction>>,
     /// Why this query's spill directory could not be set up, if it could not (PY-078): the query
     /// then reports its memory error as that failure. Shared by the clones of one statement's env.
     pub(crate) spill_failure: Arc<std::sync::Mutex<Option<KrishivError>>>,
@@ -272,7 +274,8 @@ impl QueryEnv {
             Arc::clone(policy)
         };
         let udtfs = Arc::new(self.udtfs.with_policy(&self.analysis.policy));
-        self.analysis.table_functions = Arc::clone(&udtfs) as _;
+        self.analysis.table_functions =
+            super::builtins_only::table_functions(self.refused.as_ref(), Arc::clone(&udtfs) as _);
         self.udtfs = udtfs;
     }
 }
@@ -330,6 +333,13 @@ pub(crate) fn read_files(
 }
 
 impl Session {
+    /// The version of the access policy this session runs under.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn access_policy_version(&self) -> u64 {
+        self.state.policy.version().0
+    }
+
     /// What a query's plans are instantiated with in this process: the
     /// query's tables, its UDFs, and its spill scope under the session's
     /// spill directory (created at instantiation). Writes build their sink

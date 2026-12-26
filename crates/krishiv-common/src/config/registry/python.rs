@@ -195,7 +195,8 @@ pub static PYTHON_WORKER_MEMORY_LIMIT: ConfigEntry = ConfigEntry {
     value_type: ValueType::Size,
     default: Some(ConfigValue::Size(1 << 30)),
     doc: "Address-space limit of each Python UDF worker (`RLIMIT_AS`). A UDF that allocates \
-          past it gets a `MemoryError` or ends its worker; the server is not affected.",
+          past it gets a `MemoryError` or ends its worker; the server is not affected. Unset, the \
+          workers of a free-threaded interpreter get 2GB: they can fail to start in 1GB.",
     scope: Scope::Cluster,
     version_added: "0.2.0",
     spark_alias: None,
