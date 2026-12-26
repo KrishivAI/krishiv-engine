@@ -21,6 +21,8 @@ Paths are relative to this crate.
   (with the file splits the coordinator dealt, `Coordinator::deal_scans`; relation batches are refused)
 - `tests/tpch_sim.rs` TPC-H on two workers with dealt scans equals one worker; same seed, same trace; a killed map
   task reruns; a two-worker write names files as Spark does and commits once; a file changed after listing fails; a nested grouping key is refused before any task runs; `krishiv.exec.join.sharedBroadcastBytes` reaches the workers (shared builds uncapped, every build falls back under a one-byte cap); a grouped aggregate under a 2 or 4 MiB limit spills (the one-worker breaker and the cluster's root stage, the final aggregate, counted by a spill-writer hook) and matches the unlimited rows on one worker and on the cluster; `the_scan_limit_sums_the_reads_of_every_workers_tasks` (AGN2: the coordinator's budget equals what the hosts read, and a quarter of it fails the query with `KRISHIV_QUERY_SCAN_LIMIT`)
+- `tests/nested_split_sim.rs` split nested-loop joins (right/full outer, right semi/anti) on two workers equal one
+  worker, and a killed task of the join's local stage reruns with the same rows
 
 ## Extension points
 - New scenario: a test calling `simulate` with its own `HostSetup` (which must share nothing between hosts but the object store, and write-only observers such as a log `HostSetup::released` appends to: per released job and host, the broadcast builds and fallbacks).

@@ -79,11 +79,13 @@ variants!(
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
+    UnmatchedBuild,
 );
 
 fn variant_of(node: &PhysNode) -> Variant {
     match node {
         PhysNode::Scan(_) => Variant::Scan,
+        PhysNode::UnmatchedBuild(_) => Variant::UnmatchedBuild,
         PhysNode::OneRow => Variant::OneRow,
         PhysNode::Range(_) => Variant::Range,
         PhysNode::Filter { .. } => Variant::Filter,
@@ -854,6 +856,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "nested_loop_existence"
             | "exchange_hash_key_group"
             | "exchange_filters"
+            | "nested_loop_split"
+            | "unmatched_build"
             | "window_frames"
             | "window_offset_values"
             | "window_counter_diff"

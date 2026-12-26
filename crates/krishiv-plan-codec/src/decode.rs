@@ -18,8 +18,8 @@ use krishiv_exec::physical::{
     SubqueryPlan, SubqueryValueKind, WritePlan,
 };
 use krishiv_exec::physical::{
-    ExchangeFilterPlan, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage, ProbeSelect,
-    SharedId, SharedPlan, TableWriteRequest,
+    ExchangeFilterPlan, MarksId, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage,
+    ProbeSelect, SharedId, SharedPlan, TableWriteRequest, UnmatchedBuildPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest,
@@ -753,6 +753,15 @@ impl Decoder {
                 build: self.boxed(j.build)?,
                 join_type: join_type(j.join_type)?,
                 residual: self.residual(j.residual.as_ref())?,
+                marks: j.marks.map(MarksId),
+                probe_schema: j.probe_schema.as_deref().map(schema_from).transpose()?,
+            }),
+            Kind::UnmatchedBuild(u) => PhysNode::UnmatchedBuild(UnmatchedBuildPlan {
+                marks: MarksId(u.marks),
+                join_type: join_type(u.join_type)?,
+                exchange: ExchangeId(u.exchange),
+                probe_schema: schema_from(&u.probe_schema)?,
+                build_schema: schema_from(&u.build_schema)?,
             }),
             Kind::Union(u) => PhysNode::Union {
                 inputs: u

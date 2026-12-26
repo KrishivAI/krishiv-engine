@@ -17,6 +17,14 @@ Paths are relative to this crate.
   (`HashScheme::routes`: nested, 256-bit decimal, time of day, day-time and month-day-nano intervals; checked when
   the plan is cut, so no map task fails on it), and a nondeterministic shared plan read by several stages. `Stage::dealable` lists the scans its tasks may split (`streaming_scans`: probe sides only);
   `stage_tasks` refuses splits dealt for any other scan.
+- `src/split.rs` `split_nested_loops` (design P2-T052b, 2026-11-06): before fragmenting, a nested-loop join returning
+  build rows over a broadcast becomes `Union[Exchange(RoundRobin)(NLJ{marks}), Exchange(RoundRobin)(UnmatchedBuild)]`;
+  its local stage runs N tasks, each publishing a build-match bitmap; the runner ORs them (`merge_partials`, a missing one
+  fails the query) and ships them in `TaskSpec::marks` to the one-task `UnmatchedBuild` stage. Needs `plan_schemas`
+  (probe columns). `tests/nested_split.rs`.
+  `plan_data_schemas`: the exchange and probe columns the planner wrote into the plan (`ExchangePlan::schema`,
+  `NestedLoopPlan::probe_schema`); the runner and the simulated coordinator instantiate the plan unrun only when some
+  are missing (a plan written without them). `tests/tpch_stages.rs` checks they equal the instantiated ones.
 - `src/deal.rs` `TableDealer`: a `StageSplits` dealing the listed files of named tables (P2-T178), used by the tests
   and the simulation's coordinator.
 - `src/stages.rs` `StageRunner`: a `krishiv_exec::Scheduler` running the stages bottom-up over a `LocalShuffle`

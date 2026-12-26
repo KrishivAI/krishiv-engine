@@ -59,6 +59,44 @@ async fn finalize_keeps_unwritable_memory_rows_on_a_full_pool() {
     assert_eq!(after, before, "the kept rows' reservation changed");
 }
 
+/// Build rows are numbered in the order they came, also when the refused
+/// write leaves the later rows in memory after a spilled file: a split join's
+/// unmatched-build half counts them in exchange order.
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime via #[tokio::test]; never runs on a compute worker"
+)]
+async fn rows_kept_after_a_spill_are_numbered_after_it() {
+    let rig = Rig::new();
+    let sink = rig.join.build_sink();
+    let ctx = rig.ctx(1);
+    let g = sink.global_state(&ctx).unwrap_or_else(|e| panic!("{e}"));
+    let mut l = sink.local_state(&ctx, &g).unwrap_or_else(|e| panic!("{e}"));
+    assert!(sink.sink(rig.batch(0), &mut l, &g).is_ok());
+    let freed = sink
+        .spill(&mut l, 1, &ctx)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(freed > 0, "the first batch was not spilled");
+    assert!(sink.sink(rig.batch(5_000), &mut l, &g).is_ok());
+    sink.combine(l, &g).unwrap_or_else(|e| panic!("{e}"));
+    let full = fill(&rig.ctx(9), 0);
+    sink.finalize(&g, &ctx)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ready = super::ready(&g).unwrap_or_else(|e| panic!("{e}"));
+    let file_bases: Vec<u64> = ready.files.iter().map(|(_, base)| *base).collect();
+    assert_eq!(file_bases, [0], "the spilled rows came first");
+    assert_eq!(&ready.memory_bases[..], [5_000]);
+    drop((ready, g, full, ctx, sink));
+    assert_eq!(
+        rig.query.pool().reserved(),
+        0,
+        "the query pool is not empty"
+    );
+}
+
 /// Builds a nested-loop build whose finalizing driver spilled one batch and
 /// holds one, beside `in_memory - 1` other drivers' combined batches; fills
 /// the query pool with an unspillable holder, leaving `left` bytes of the
@@ -212,6 +250,7 @@ impl Rig {
             build_schema: Arc::clone(&schema),
             filter: None,
             spill: Some(scope),
+            publish: None,
         })
         .unwrap_or_else(|e| panic!("{e}"));
         let root = TreePool::new(&MemoryConfig::default());

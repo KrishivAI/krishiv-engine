@@ -107,6 +107,7 @@ impl Detached {
                 shared_plans: Arc::clone(&self.shared_plans),
                 loops,
                 schemas: BTreeMap::new(),
+                probes: BTreeMap::new(),
                 unit_weights: HashSet::new(),
                 output_filters: HashMap::new(),
                 output_bounds: HashMap::new(),
