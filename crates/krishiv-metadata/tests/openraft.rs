@@ -6,6 +6,7 @@
 //! cluster, elect it without `initialize`, and add two members to it. The
 //! store here is the part of 0.5 that turns our entries into openraft's; it
 //! holds them in memory.
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -45,6 +46,7 @@ impl fmt::Display for Data {
 }
 
 openraft::declare_raft_types!(
+    /// The types of 0.5's log.
     pub Types:
         D = Data,
         R = (),
@@ -204,6 +206,7 @@ impl Facts {
                             cluster_id,
                             incarnation,
                         } => self.origin = Some((cluster_id, incarnation)),
+                        other => panic!("not a record of 0.4: {other:?}"),
                     }
                 }
             }

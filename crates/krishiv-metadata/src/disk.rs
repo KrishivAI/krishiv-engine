@@ -88,22 +88,17 @@ impl Inode {
         let Some(range) = self.written.clone() else {
             return all;
         };
-        // The new length, with only these bytes of the write.
-        let with = |parts: &[Range<usize>]| {
+        // The new length, with only this part of the write.
+        let with = |part: Range<usize>| {
             let mut bytes = self.durable.to_vec();
             bytes.resize(self.seen.len(), 0);
-            for part in parts {
-                let part = part.start.max(range.start)..part.end.min(range.end);
-                if part.start < part.end {
-                    bytes[part.clone()].copy_from_slice(&self.seen[part]);
-                }
-            }
+            bytes[part.clone()].copy_from_slice(&self.seen[part]);
             Rc::new(bytes)
         };
-        add(with(&[]));
+        add(with(range.start..range.start));
         let middle = usize::midpoint(range.start, range.end);
-        add(with(&[range.start..middle]));
-        add(with(&[middle..range.end]));
+        add(with(range.start..middle));
+        add(with(middle..range.end));
         if self.seen.len() > self.durable.len() && middle > self.durable.len() {
             add(Rc::new(self.seen[..middle].to_vec()));
         }
@@ -111,8 +106,8 @@ impl Inode {
             // The first block boundary in the write: one side of it arrived.
             let boundary = range.start.next_multiple_of(block);
             if boundary > range.start && boundary < range.end {
-                add(with(&[range.start..boundary]));
-                add(with(&[boundary..range.end]));
+                add(with(range.start..boundary));
+                add(with(boundary..range.end));
             }
         }
         all
@@ -131,7 +126,7 @@ pub(crate) struct Disk {
 
 impl Disk {
     /// A disk with an empty folder [`DIR`].
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             folders: RefCell::new(BTreeMap::from([(PathBuf::from(DIR), Folder::default())])),
             inodes: RefCell::default(),
@@ -141,7 +136,7 @@ impl Disk {
     }
 
     /// A disk after some starts, with the number of the start in its ids.
-    pub fn after(starts: u8, roll: u64) -> Self {
+    pub(crate) fn after(starts: u8, roll: u64) -> Self {
         let disk = Self::new();
         for n in 1..=starts {
             disk.start(n, roll).unwrap();
@@ -149,23 +144,23 @@ impl Disk {
         disk
     }
 
-    pub fn names() -> Names {
+    pub(crate) fn names() -> Names {
         Names::new(Path::new(DIR))
     }
 
     /// One start.
-    pub fn start(&self, n: u8, roll: u64) -> Result<Started, LogError> {
+    pub(crate) fn start(&self, n: u8, roll: u64) -> Result<Started, LogError> {
         start(self, &Self::names(), &ids(n), VERSION, roll)
     }
 
     /// The log as a reader sees it.
-    pub fn view(&self) -> Result<Option<LogView>, LogError> {
+    pub(crate) fn view(&self) -> Result<Option<LogView>, LogError> {
         crate::coordinator::read_with(self, Path::new(DIR))
     }
 
     /// A start that stops before step `stop`. `None` when it had no more
     /// steps than that.
-    pub fn start_until(&self, stop: usize, n: u8, roll: u64) -> Option<Self> {
+    pub(crate) fn start_until(&self, stop: usize, n: u8, roll: u64) -> Option<Self> {
         let disk = self.clone();
         disk.steps.set(0);
         disk.stop.set(Some(stop));
@@ -178,7 +173,7 @@ impl Disk {
     }
 
     /// Every disk that a power loss can leave of this one.
-    pub fn after_power_loss(&self) -> Vec<Self> {
+    pub(crate) fn after_power_loss(&self) -> Vec<Self> {
         let folders = self.folders.borrow();
         let inodes = self.inodes.borrow();
         let mut contents: Vec<Vec<Inode>> = vec![Vec::new()];
@@ -254,7 +249,7 @@ impl Disk {
     }
 
     /// All files and their bytes.
-    pub fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+    pub(crate) fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let inodes = self.inodes.borrow();
         let mut files = BTreeMap::new();
         for (path, folder) in self.folders.borrow().iter() {
@@ -268,7 +263,7 @@ impl Disk {
     }
 
     /// Puts a durable file on the disk, or takes it away, without a step.
-    pub fn put(&self, path: &Path, bytes: Option<Vec<u8>>) {
+    pub(crate) fn put(&self, path: &Path, bytes: Option<Vec<u8>>) {
         let mut folders = self.folders.borrow_mut();
         let mut inodes = self.inodes.borrow_mut();
         let folder = folders.get_mut(path.parent().unwrap()).unwrap();
@@ -411,7 +406,7 @@ impl Fs for Disk {
     fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
         let inode = self.inode(path)?;
         self.step()?;
-        let start = usize::try_from(offset).unwrap();
+        let start = usize::try_from(offset).map_err(io::Error::other)?;
         let end = start + bytes.len();
         self.change(inode, start..end, |b| {
             if b.len() < end {
@@ -425,8 +420,9 @@ impl Fs for Disk {
     fn truncate(&self, path: &Path, length: u64) -> io::Result<()> {
         let inode = self.inode(path)?;
         self.step()?;
+        let length = usize::try_from(length).map_err(io::Error::other)?;
         let mut inodes = self.inodes.borrow_mut();
-        Rc::make_mut(&mut inodes[inode].seen).truncate(usize::try_from(length).unwrap());
+        Rc::make_mut(&mut inodes[inode].seen).truncate(length);
         drop(inodes);
         self.sync(inode)
     }

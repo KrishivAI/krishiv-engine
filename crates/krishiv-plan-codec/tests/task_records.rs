@@ -5,7 +5,7 @@
 //! The bytes in `tests/golden-task/` are on users' disks. They are never
 //! written again: `KRISHIV_BLESS_GOLDEN=1` writes only a file that is
 //! missing.
-#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
+#![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::path::Path;
 
@@ -118,6 +118,24 @@ fn another_release_is_told_from_damage() {
     let mut field = good();
     field.extend([0x78, 1]);
     assert!(!refused(&field).is_other_release());
+}
+
+/// `task.proto`: a later field that is not named in `required_features` is
+/// one that an older reader may skip.
+#[test]
+fn a_later_field_in_a_body_is_skipped() {
+    let record = Record::ClusterVersion { protocol: PROTOCOL };
+    let mut bytes = encode_record(&record, PROTOCOL, 3).unwrap();
+    // The body is the last field of the envelope: its tag, its length, and
+    // two bytes.
+    assert_eq!(bytes[6..8], [0x32, 2]);
+    bytes[7] += 2;
+    // Field 15.
+    bytes.extend([0x78, 1]);
+    assert_eq!(
+        decode_record(&bytes, SUPPORTED).unwrap(),
+        StoredRecord { term: 3, record }
+    );
 }
 
 #[test]

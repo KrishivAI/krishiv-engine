@@ -189,11 +189,11 @@ fn unfinished(files: &Files, names: &Names, volume_id: Option<[u8; 16]>) -> Resu
 
 /// Reads a file that is there.
 fn file<F: FileFormat>(bytes: &[u8], path: &Path) -> Result<F, LogError> {
-    F::decode_file(bytes).map_err(|bad| refusal(bad, path))
+    F::decode_file(bytes).map_err(|bad| refusal(&bad, path))
 }
 
-fn refusal(bad: Bad, path: &Path) -> LogError {
-    match bad {
+fn refusal(bad: &Bad, path: &Path) -> LogError {
+    match *bad {
         Bad::Damaged(what) => LogError::damaged(path, what),
         Bad::Newer(version) => LogError::newer(path, format!("it has format version {version}")),
     }
@@ -277,7 +277,7 @@ fn read_last(bytes: &[u8], path: &Path) -> Result<(Slots, Last), LogError> {
     for (slot, offset) in slots.iter_mut().zip(LAST_SLOTS) {
         match last_slot(bytes, offset) {
             SlotState::Good(last) => *slot = Some(last),
-            SlotState::Bad(Bad::Newer(version)) => return Err(refusal(Bad::Newer(version), path)),
+            SlotState::Bad(Bad::Newer(version)) => return Err(refusal(&Bad::Newer(version), path)),
             // One good slot is enough: a crash can tear the other.
             SlotState::Bad(Bad::Damaged(_)) | SlotState::Absent => {}
         }
@@ -332,7 +332,7 @@ impl Scan {
                         .collect();
                     break;
                 }
-                Err(bad) => return Err(refusal(bad, &path)),
+                Err(bad) => return Err(refusal(&bad, &path)),
             };
             if header.volume_id != mark.volume_id {
                 return Err(LogError::damaged(

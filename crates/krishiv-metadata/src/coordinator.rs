@@ -292,7 +292,7 @@ pub(crate) fn start(
     disk.remove_temporary(&files)?;
     match decision {
         Decision::First { volume_id } => disk.first_start(&files, volume_id),
-        Decision::Later(log) => disk.later_start(*log),
+        Decision::Later(log) => disk.later_start(&log),
     }
 }
 
@@ -364,7 +364,7 @@ impl Disk<'_> {
             first_index: 0,
         }
         .encode();
-        log.extend(self.frame(Entry {
+        log.extend(self.frame(&Entry {
             index: 0,
             term: 0,
             payload: Payload::Membership(Membership {
@@ -427,7 +427,7 @@ impl Disk<'_> {
         })
     }
 
-    fn later_start(&self, log: Checked) -> Result<Started, LogError> {
+    fn later_start(&self, log: &Checked) -> Result<Started, LogError> {
         let names = self.names;
         let mut tail = names.segment(log.tail);
         let tail_len = log.tail_len;
@@ -526,7 +526,7 @@ impl Disk<'_> {
     }
 
     fn campaign(&self, index: u64, term: u64, next_at: u64) -> Result<Vec<u8>, LogError> {
-        self.frame(Entry {
+        self.frame(&Entry {
             index,
             term,
             payload: Payload::Campaign(Campaign {
@@ -550,7 +550,7 @@ impl Disk<'_> {
             .map(|record| encode_record(record, protocol, term))
             .collect::<Result<_, TaskError>>()
             .map_err(|e| self.cannot_encode(e.to_string()))?;
-        self.frame(Entry {
+        self.frame(&Entry {
             index,
             term,
             payload: Payload::Batch(Batch {
@@ -562,8 +562,8 @@ impl Disk<'_> {
         })
     }
 
-    fn frame(&self, entry: Entry) -> Result<Vec<u8>, LogError> {
-        encode_frame(&entry).ok_or_else(|| self.cannot_encode("the entry is too large"))
+    fn frame(&self, entry: &Entry) -> Result<Vec<u8>, LogError> {
+        encode_frame(entry).ok_or_else(|| self.cannot_encode("the entry is too large"))
     }
 
     fn cannot_encode(&self, what: impl Into<String>) -> LogError {

@@ -6,7 +6,7 @@
 //! A start either refuses and changes nothing, or keeps every entry that was
 //! durable. It never reads a changed entry as a good one.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::LogError;
 use crate::disk::{Disk, ids};
@@ -27,7 +27,7 @@ fn bytes(disk: &Disk, path: &PathBuf) -> Vec<u8> {
 }
 
 /// `disk` with other bytes in one file.
-fn with(disk: &Disk, path: &PathBuf, bytes: Vec<u8>) -> Disk {
+fn with(disk: &Disk, path: &Path, bytes: Vec<u8>) -> Disk {
     let disk = disk.clone();
     disk.put(path, Some(bytes));
     disk
