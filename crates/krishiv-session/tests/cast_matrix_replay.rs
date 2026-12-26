@@ -43,7 +43,7 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_else(|| panic!("{key}: {v}"))
 }
 
-fn session(mode: &str, tz: &str, extra: Option<&Value>) -> Result<Session, String> {
+pub(super) fn session(mode: &str, tz: &str, extra: Option<&Value>) -> Result<Session, String> {
     let s = Session::new().unwrap_or_else(|e| panic!("{e}"));
     let ansi = if mode == "ansi_off" { "false" } else { "true" };
     let mut conf = vec![
@@ -72,7 +72,7 @@ fn cast_of(mode: &str, expr: &str, tgt: &str) -> String {
     format!("{f}({expr} AS {tgt})")
 }
 
-fn render(mode: &str, expr: &str, src: &str, tgt: &str) -> String {
+pub(super) fn render(mode: &str, expr: &str, src: &str, tgt: &str) -> String {
     let inner = cast_of(mode, expr, tgt);
     if tgt == "binary" {
         format!("hex({inner})")
@@ -84,7 +84,7 @@ fn render(mode: &str, expr: &str, src: &str, tgt: &str) -> String {
 }
 
 /// The first row's string columns, or the error in the fixture's shape.
-fn first_row(s: &Session, sql: &str) -> Result<Vec<Value>, Value> {
+pub(super) fn first_row(s: &Session, sql: &str) -> Result<Vec<Value>, Value> {
     let run = || -> Result<Vec<Value>, Value> {
         let error = |e: krishiv_common::error::KrishivError| {
             let params: BTreeMap<_, _> = e.message_parameters().iter().cloned().collect();
@@ -120,7 +120,7 @@ fn first_row(s: &Session, sql: &str) -> Result<Vec<Value>, Value> {
 }
 
 /// Whether the engine's error is the recorded one: class, SQLSTATE and parameters.
-fn same_error(want: &Value, got: &Value) -> bool {
+pub(super) fn same_error(want: &Value, got: &Value) -> bool {
     // Spark lets a Java exception with no error class through (a long overflow):
     // any error of the engine's, short of a panic, stands for it.
     if want["class"].is_null() {

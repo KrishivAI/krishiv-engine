@@ -874,5 +874,7 @@ fn every_test_file_is_listed() {
         "test files never built (add `#[path = \"<file>\"] mod <name>;` to tests/it.rs): {unlisted:?}"
     );
 }
+#[path = "cast_exhaustive_replay.rs"]
+mod cast_exhaustive_replay;
 #[path = "cast_matrix_replay.rs"]
 mod cast_matrix_replay;
