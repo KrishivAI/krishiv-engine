@@ -104,13 +104,35 @@ pub(crate) fn read_private_file(
     path: &std::path::Path,
     most: usize,
 ) -> Result<SecretString, KrishivError> {
+    read_checked(key, path, most, check_private)
+}
+
+/// The contents of the TLS private key file `path`, at most `most` bytes: as [`read_private_file`],
+/// and a file of root that its group may read is accepted too. That is how Kubernetes mounts a
+/// Secret for a pod that does not run as root, and it renews such a file in place.
+#[cfg(feature = "tls")]
+pub(crate) fn read_key_file(
+    key: &str,
+    path: &std::path::Path,
+    most: usize,
+) -> Result<SecretString, KrishivError> {
+    read_checked(key, path, most, check_key)
+}
+
+/// The contents of `path`, which `check` accepts both before and after it is opened.
+fn read_checked(
+    key: &str,
+    path: &std::path::Path,
+    most: usize,
+    check: fn(&str, &str, &std::fs::Metadata) -> Result<(), KrishivError>,
+) -> Result<SecretString, KrishivError> {
     use std::io::Read as _;
     let shown = format!("file:{}", path.display());
     let unreadable =
         |e: std::io::Error| invalid(key, &shown, &format!("cannot be read: {}", e.kind()));
-    check_private(key, &shown, &std::fs::metadata(path).map_err(unreadable)?)?;
+    check(key, &shown, &std::fs::metadata(path).map_err(unreadable)?)?;
     let file = std::fs::File::open(path).map_err(unreadable)?;
-    check_private(key, &shown, &file.metadata().map_err(unreadable)?)?;
+    check(key, &shown, &file.metadata().map_err(unreadable)?)?;
     let mut bytes = Vec::new();
     file.take(most as u64 + 1)
         .read_to_end(&mut bytes)
@@ -186,6 +208,37 @@ fn check_private(_key: &str, _shown: &str, _meta: &std::fs::Metadata) -> Result<
     Ok(())
 }
 
+/// Refuses a TLS key file that [`key_mode_is_safe`] does not accept.
+#[cfg(all(unix, feature = "tls"))]
+fn check_key(key: &str, shown: &str, meta: &std::fs::Metadata) -> Result<(), KrishivError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if !meta.is_file() {
+        return Err(invalid(key, shown, "not a regular file"));
+    }
+    if key_mode_is_safe(meta.uid(), meta.permissions().mode()) {
+        return Ok(());
+    }
+    Err(invalid(
+        key,
+        shown,
+        "the key file is readable by group or others; make it mode 0600 or 0400 (a file of root may be \
+         0440: for a Kubernetes Secret volume set `defaultMode: 0440`)",
+    ))
+}
+
+#[cfg(all(not(unix), feature = "tls"))]
+fn check_key(key: &str, shown: &str, meta: &std::fs::Metadata) -> Result<(), KrishivError> {
+    check_private(key, shown, meta)
+}
+
+/// Whether a TLS key file of `owner` with `mode` is private enough: nothing for group and others,
+/// or, when root owns it, at most read for the group. Only root can put a user in root's group or
+/// change such a file, so the group is one the machine's administrator chose.
+#[cfg(all(unix, feature = "tls"))]
+fn key_mode_is_safe(owner: u32, mode: u32) -> bool {
+    mode & 0o077 == 0 || (owner == 0 && mode & 0o037 == 0)
+}
+
 /// `KRISHIV_INVALID_CONFIG_VALUE` for `key`; `shown` must never be a secret.
 pub(crate) fn invalid(key: &str, shown: &str, reason: &str) -> KrishivError {
     KrishivInvalidConfigValue {
@@ -194,4 +247,39 @@ pub(crate) fn invalid(key: &str, shown: &str, reason: &str) -> KrishivError {
         reason: reason.to_owned(),
     }
     .into()
+}
+
+#[cfg(all(test, unix, feature = "tls"))]
+mod tests {
+    use super::key_mode_is_safe;
+
+    #[test]
+    fn a_tls_key_may_be_group_readable_only_when_root_owns_it() {
+        for (owner, mode) in [
+            (0, 0o440),
+            (0, 0o400),
+            (0, 0o640),
+            (1000, 0o600),
+            (1000, 0o400),
+        ] {
+            assert!(
+                key_mode_is_safe(owner, 0o100_000 | mode),
+                "{owner} {mode:o}"
+            );
+        }
+        for (owner, mode) in [
+            (1000, 0o440),
+            (1000, 0o640),
+            (0, 0o460),
+            (0, 0o450),
+            (0, 0o444),
+            (0, 0o644),
+            (0, 0o441),
+        ] {
+            assert!(
+                !key_mode_is_safe(owner, 0o100_000 | mode),
+                "{owner} {mode:o}"
+            );
+        }
+    }
 }

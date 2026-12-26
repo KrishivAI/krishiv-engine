@@ -1,0 +1,451 @@
+{
+  "apiVersion": "apiextensions.k8s.io/v1",
+  "kind": "CustomResourceDefinition",
+  "metadata": {
+    "annotations": {
+      "helm.sh/resource-policy": "keep",
+      "krishiv.ai/crd-revision": "4"
+    },
+    "name": "krishivclusters.cluster.krishiv.ai"
+  },
+  "spec": {
+    "group": "cluster.krishiv.ai",
+    "names": {
+      "kind": "KrishivCluster",
+      "plural": "krishivclusters",
+      "singular": "krishivcluster"
+    },
+    "scope": "Namespaced",
+    "versions": [
+      {
+        "additionalPrinterColumns": [
+          {
+            "jsonPath": ".status.conditions[?(@.type=='Ready')].status",
+            "name": "Ready",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".status.conditions[?(@.type=='Ready')].reason",
+            "name": "Reason",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".status.coordinators[0].version",
+            "name": "Version",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".metadata.creationTimestamp",
+            "name": "Age",
+            "type": "date"
+          }
+        ],
+        "name": "v1alpha1",
+        "schema": {
+          "openAPIV3Schema": {
+            "description": "A Krishiv cluster, run by krishiv-cluster-operator.",
+            "properties": {
+              "spec": {
+                "description": "One Krishiv cluster. In this version it is one server pod, coordinator and worker in one process.",
+                "properties": {
+                  "authSecret": {
+                    "description": "The Secret with the administrator's token. Without it no bearer token opens the server, and `trustSecret` and the\nsettings say who may.",
+                    "nullable": true,
+                    "properties": {
+                      "key": {
+                        "default": "token",
+                        "description": "The key; its value is a token of at least 32 characters.",
+                        "maxLength": 253,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "name": {
+                        "description": "The Secret's name.",
+                        "maxLength": 253,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "coordinators": {
+                    "default": 1,
+                    "description": "How many coordinators run. This version accepts only 1.",
+                    "format": "int32",
+                    "maximum": 1.0,
+                    "minimum": 1.0,
+                    "type": "integer"
+                  },
+                  "drainGraceSeconds": {
+                    "default": 300,
+                    "description": "How long running queries may finish when the server stops, before they are cancelled.",
+                    "format": "int64",
+                    "maximum": 86400.0,
+                    "minimum": 1.0,
+                    "type": "integer"
+                  },
+                  "embeddedWorker": {
+                    "default": true,
+                    "description": "Whether a coordinator also does the work of a worker. This version accepts only `true`.",
+                    "type": "boolean",
+                    "x-kubernetes-validations": [
+                      {
+                        "message": "this version has no other workers, so it must be true",
+                        "rule": "self"
+                      }
+                    ]
+                  },
+                  "environmentSecrets": {
+                    "description": "Secrets whose keys become environment variables of the server, for example object store credentials.",
+                    "items": {
+                      "maxLength": 253,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  },
+                  "image": {
+                    "description": "The full image reference to run instead of the operator's image repository with `version` as its tag. The image\nmust hold that version.",
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "memberTokenSecret": {
+                    "description": "A Secret whose keys are files in `/run/krishiv/member-token`, for the setting\n`krishiv.platform.accessCheck.tokenFile`. A renewed token is read without a restart.",
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "resources": {
+                    "description": "The CPU, memory and node disk of each coordinator pod.",
+                    "properties": {
+                      "cpu": {
+                        "description": "CPU, as a Kubernetes quantity.",
+                        "maxLength": 32,
+                        "type": "string",
+                        "x-kubernetes-validations": [
+                          {
+                            "message": "must be a quantity above 0",
+                            "rule": "isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))"
+                          }
+                        ]
+                      },
+                      "ephemeralStorage": {
+                        "description": "Disk of the node, as a Kubernetes quantity: spill files, temporary files, logs, and `/data` when there is no\n`storage`. Kubernetes stops a pod that uses more. Without it there is no limit.",
+                        "maxLength": 32,
+                        "nullable": true,
+                        "type": "string",
+                        "x-kubernetes-validations": [
+                          {
+                            "message": "must be a quantity above 0",
+                            "rule": "isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))"
+                          }
+                        ]
+                      },
+                      "memory": {
+                        "description": "Memory, as a Kubernetes quantity.",
+                        "maxLength": 32,
+                        "type": "string",
+                        "x-kubernetes-validations": [
+                          {
+                            "message": "must be a quantity above 0",
+                            "rule": "isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "cpu",
+                      "memory"
+                    ],
+                    "type": "object"
+                  },
+                  "settings": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Server settings, `krishiv.*` and `spark.*`. Authentication, TLS and `krishiv.server.shutdownTimeout` are the\noperator's and are refused here, except the authentication settings that the operator was started to allow. Do\nnot put secrets in it.",
+                    "maxProperties": 256,
+                    "type": "object"
+                  },
+                  "settingsConfigMap": {
+                    "description": "A ConfigMap whose keys are files in `/etc/krishiv/settings`. Its key `engine.conf` is required: one `NAME=VALUE`\non each line, under the rules of `settings`, which win over it. It is read when the server starts; a change of it\nrestarts nothing. Another key, such as `resource-groups.json`, is there for a setting that names its file.",
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "storage": {
+                    "description": "The volume of each coordinator, mounted at `/data`. It cannot be added or removed, and only its `whenDeleted` can\nbe changed. Without it `/data` is on the node's disk and its content is lost with the pod: on every\nupgrade, suspend and move to another node.",
+                    "nullable": true,
+                    "properties": {
+                      "className": {
+                        "description": "The storage class; the Kubernetes cluster's default when unset.",
+                        "maxLength": 253,
+                        "minLength": 1,
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "size": {
+                        "description": "Size, as a Kubernetes quantity.",
+                        "maxLength": 32,
+                        "type": "string",
+                        "x-kubernetes-validations": [
+                          {
+                            "message": "must be a quantity above 0",
+                            "rule": "isQuantity(self) && quantity(self).isGreaterThan(quantity('0'))"
+                          }
+                        ]
+                      },
+                      "whenDeleted": {
+                        "description": "What happens to the volume when the cluster is deleted. A suspended cluster keeps it in either case.",
+                        "enum": [
+                          "Retain",
+                          "Delete"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "size"
+                    ],
+                    "type": "object",
+                    "x-kubernetes-validations": [
+                      {
+                        "message": "the size and class of storage cannot be changed",
+                        "rule": "self.size == oldSelf.size && has(self.className) == has(oldSelf.className) && (!has(self.className) || self.className == oldSelf.className)"
+                      }
+                    ]
+                  },
+                  "suspend": {
+                    "default": false,
+                    "description": "Stop the server and keep its volume.",
+                    "type": "boolean"
+                  },
+                  "suspendReason": {
+                    "description": "Why `suspend` is set, as one word such as `IdleStop`. It is shown in the `Ready` condition and changes nothing.",
+                    "maxLength": 63,
+                    "nullable": true,
+                    "pattern": "^[A-Z][A-Za-z0-9]*$",
+                    "type": "string"
+                  },
+                  "trustSecret": {
+                    "description": "A Secret with the server's certificate `cert.pem` and its key `key.pem`, used instead of a certificate that the\nserver makes for itself. All its keys are files in `/run/krishiv/trust`, for settings that name one, such as\n`client-ca.pem`. The server takes a renewed certificate, key and client CA within minutes and is not restarted.",
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "version": {
+                    "description": "The Krishiv version to run. It is also the image tag, unless `image` is set.",
+                    "maxLength": 63,
+                    "pattern": "^[0-9A-Za-z]([0-9A-Za-z_.-]*[0-9A-Za-z])?$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "resources",
+                  "version"
+                ],
+                "type": "object"
+              },
+              "status": {
+                "description": "What the operator last saw. It is only shown: the operator never decides on it.",
+                "nullable": true,
+                "properties": {
+                  "clusterId": {
+                    "description": "The identity of the cluster. In this version it is the resource's UID; a later version takes it from the data\nvolume and it then changes once, so do not store it.",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "conditions": {
+                    "default": [],
+                    "description": "`Ready`, `Upgrading` and `Degraded`. The reasons `InvalidSpec`, `ImageNotAllowed`, `VersionNotSupported` and\n`NameNotAllowed` with an `observedGeneration` equal to `metadata.generation` are final: they change only when the\nspec or the options of the operator do.",
+                    "items": {
+                      "description": "Condition contains details for one aspect of the current state of this API Resource.",
+                      "properties": {
+                        "lastTransitionTime": {
+                          "description": "lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.",
+                          "format": "date-time",
+                          "type": "string"
+                        },
+                        "message": {
+                          "description": "message is a human readable message indicating details about the transition. This may be an empty string.",
+                          "type": "string"
+                        },
+                        "observedGeneration": {
+                          "description": "observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.",
+                          "format": "int64",
+                          "type": "integer"
+                        },
+                        "reason": {
+                          "description": "reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.",
+                          "type": "string"
+                        },
+                        "status": {
+                          "description": "status of the condition, one of True, False, Unknown.",
+                          "type": "string"
+                        },
+                        "type": {
+                          "description": "type of condition in CamelCase or in foo.example.com/CamelCase.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "lastTransitionTime",
+                        "message",
+                        "reason",
+                        "status",
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "coordinators": {
+                    "default": [],
+                    "description": "The coordinators whose pods exist.",
+                    "items": {
+                      "description": "One coordinator.",
+                      "properties": {
+                        "adminAddress": {
+                          "description": "Its own host and port for probes, metrics and the admin API, with TLS.",
+                          "type": "string"
+                        },
+                        "connectAddress": {
+                          "description": "Its own host and port for Spark Connect and Flight SQL, with TLS.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "The pod's name.",
+                          "type": "string"
+                        },
+                        "process": {
+                          "description": "Which run of the server this is: the pod's UID, `/`, and how often its container was restarted. It differs after\nevery start, and is absent while no server runs.",
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "ready": {
+                          "description": "Whether this coordinator answers.",
+                          "type": "boolean"
+                        },
+                        "readyAt": {
+                          "description": "When this run of the server first answered. It stays while the server drains.",
+                          "format": "date-time",
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "The version the pod was made for.",
+                          "nullable": true,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "adminAddress",
+                        "connectAddress",
+                        "name",
+                        "ready"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "endpoint": {
+                    "description": "The Spark Connect address for clients inside the Kubernetes cluster.",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "lastEnd": {
+                    "description": "The last end of a server that the operator saw. It stays when the server starts again, in the same pod or in a\nnew one, and while the cluster is suspended. If the pod was gone before the operator could read how the server\nended, for example with its node, it has no `exitCode`. Several ends between two looks of the operator leave only\nthe last one: compare `process`.",
+                    "nullable": true,
+                    "properties": {
+                      "exitCode": {
+                        "description": "The exit code: 0 after a drain that finished. Absent if the pod was gone before the operator could read it.",
+                        "format": "int32",
+                        "nullable": true,
+                        "type": "integer"
+                      },
+                      "finishedAt": {
+                        "description": "When it ended.",
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "process": {
+                        "description": "The run that ended, as `process` of its coordinator named it.",
+                        "type": "string"
+                      },
+                      "readyAt": {
+                        "description": "When it first answered. Absent if the operator did not see it answer.",
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "reason": {
+                        "description": "The reason Kubernetes gives, such as `Completed`, `Error` or `OOMKilled`.",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "startedAt": {
+                        "description": "When its container started.",
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "process"
+                    ],
+                    "type": "object"
+                  },
+                  "observedGeneration": {
+                    "description": "The `metadata.generation` this status describes.",
+                    "format": "int64",
+                    "nullable": true,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "spec"
+            ],
+            "title": "KrishivCluster",
+            "type": "object",
+            "x-kubernetes-validations": [
+              {
+                "message": "the name must start with a letter, hold only a-z, 0-9 and '-', and have at most 48 characters",
+                "rule": "size(self.metadata.name) <= 48 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')"
+              },
+              {
+                "message": "the name must not end in '-nodes' or in '-n' and a number: other clusters use such names for their objects",
+                "rule": "!self.metadata.name.matches('-n(odes|[0-9]+)$')"
+              },
+              {
+                "message": "storage cannot be changed",
+                "rule": "has(self.spec.storage) == has(oldSelf.spec.storage)"
+              },
+              {
+                "message": "authSecret or trustSecret must be given: without both no client could be authenticated",
+                "rule": "has(self.spec.authSecret) || has(self.spec.trustSecret)"
+              }
+            ]
+          }
+        },
+        "served": true,
+        "storage": true,
+        "subresources": {
+          "status": {}
+        }
+      }
+    ]
+  }
+}

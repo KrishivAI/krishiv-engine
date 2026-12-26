@@ -55,7 +55,8 @@ Clients connect with `sc://localhost:15002/;use_ssl=true;token=change-me-to-32-o
 
 The key must not be readable by group or others (a token file is copied, so its mode does not matter). To configure authentication yourself (several
 tokens, OIDC, client certificates) pass your own `--conf krishiv.auth.*` or `krishiv.server.tls.*` settings after
-`server` (also `--conf=...` and `spark.connect.authenticate.*`): the entrypoint adds nothing but `--host 0.0.0.0` (pass your own `--host` to override). The health check probes port 8080, so keep the admin port. `.github/scripts/docker-smoke.sh` runs the one-variable start with PySpark 4.x
+`server` (also `--conf=...` and `spark.connect.authenticate.*`): the entrypoint adds nothing but `--host 0.0.0.0` (pass your own `--host` to override).
+With `KRISHIV_KEEP_SECURITY=true` it still adds its token and certificate, before your settings. `KRISHIV_SETTINGS_FILE` names a file with more settings, one `KEY=VALUE` a line (`#` starts a comment line); a setting on the command line wins over the file's. With `KRISHIV_SETTINGS_ALLOWED` set, even to nothing, the file may set authentication, TLS and the shutdown time only as that variable lists, one `NAME`, `NAME=VALUE` or `PREFIX.*` a line, and never a token. `KRISHIV_TLS_NAMES` adds comma-separated names to the generated certificate. The health check probes port 8080, so keep the admin port. `.github/scripts/docker-smoke.sh` runs the one-variable start with PySpark 4.x
 on both architectures in CI.
 
 For a throwaway loopback-only run, publish no port and use `docker exec`, or run `--network host` with

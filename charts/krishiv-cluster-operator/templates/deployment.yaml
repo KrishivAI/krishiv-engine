@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+{{- $name := .Values.name }}
+{{- if and (ne $name "krishiv-cluster-operator") (not .Values.clusterLabel) }}
+{{- fail "name needs a clusterLabel: two operators must not run the same cluster" }}
+{{- end }}
+{{- /*
+An older definition is refused here, before the running operator is replaced by one that would not start. A missing one is
+not: `helm template` cannot look at the cluster. Without the ClusterRole the installer may not be allowed to look either.
+*/ -}}
+{{- if .Values.clusterRole }}
+{{- $needed := index .Chart.Annotations "krishiv.ai/crd-revision" | int }}
+{{- $crd := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "krishivclusters.cluster.krishiv.ai" }}
+{{- if $crd }}
+{{- $found := index ($crd.metadata.annotations | default dict) "krishiv.ai/crd-revision" | default "0" | int }}
+{{- if lt $found $needed }}
+{{- fail (printf "the cluster's KrishivCluster definition is at revision %d and this operator needs %d: upgrade the krishiv-crds chart first" $found $needed) }}
+{{- end }}
+{{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/name: {{ $name }} }
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: {{ $name }} }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: {{ $name }} }
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toJson . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: operator
+          image: {{ printf "%s:%s" .Values.image.repository (required "image.tag is required" (default .Chart.AppVersion .Values.image.tag)) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --image-repository
+            - {{ .Values.serverImageRepository | quote }}
+            - --lease
+            - {{ $name | quote }}
+            {{- with .Values.clusterLabel }}
+            - --cluster-label
+            - {{ . | quote }}
+            {{- end }}
+            {{- range .Values.allowedSettings }}
+            - --allow-setting
+            - {{ . | quote }}
+            {{- end }}
+            {{- range .Values.copiedLabels }}
+            - --copy-label
+            - {{ . | quote }}
+            {{- end }}
+            {{- range .Values.allowedImages }}
+            - --allow-image
+            - {{ . | quote }}
+            {{- end }}
+            {{- with .Values.lowestVersion }}
+            - --lowest-version
+            - {{ . | quote }}
+            {{- end }}
+            {{- if .Values.bindNames }}
+            - --bind-names
+            {{- end }}
+          resources: {{ toJson .Values.resources }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }

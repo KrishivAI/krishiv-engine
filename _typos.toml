@@ -73,6 +73,8 @@ extend-ignore-re = [
     '"(tru|t\\u\{1d400\}ue)"',
     # crate hashes in the mangled Rust symbol names of pgo/*.provenance.toml (base-62, generated)
     '"Cs[0-9A-Za-z]{10,14}_[0-9]+krishiv_[a-z0-9_]+"',
+    # the operator's spec hash (16 hex digits) in its golden objects
+    '"cluster\.krishiv\.ai/spec-hash": "[0-9a-f]{16}"',
 ]
 
 [default.extend-identifiers]

@@ -1457,11 +1457,12 @@ fn release_publishing_is_manual_and_gated() {
         [
             "publish-crates.yml",
             "publish-docker.yml",
+            "publish-operator.yml",
             "publish-pypi.yml",
             "publish-release-assets.yml",
             "publish-testpypi.yml"
         ],
-        "only the five gated publishing workflows may publish"
+        "only the six gated publishing workflows may publish"
     );
 
     for (file, env) in [
@@ -1642,6 +1643,52 @@ fn release_publishing_is_manual_and_gated() {
         docker.matches("environment:\n      name: ghcr\n").count() == 3
             && !docker.contains("secrets."),
         "publish-docker.yml: every pushing job declares the ghcr environment; the run token is the only credential"
+    );
+
+    // The operator's image and charts: the same gates as the server's image.
+    let operator = read(".github/workflows/publish-operator.yml");
+    let triggers: Vec<&str> = operator
+        .lines()
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch:"],
+        "publish-operator.yml must run on manual dispatch only"
+    );
+    assert!(
+        job(&operator, "ci").contains("startsWith(github.ref, 'refs/tags/v')")
+            && !operator.contains("refs/heads/main"),
+        "publish-operator.yml: only a v* tag may publish"
+    );
+    assert!(
+        job(&operator, "ci").contains("    uses: $/.github/workflows/ci.yml\n"),
+        "publish-operator.yml: the `ci` job must call ci.yml on this ref"
+    );
+    for (name, needs) in [
+        ("build-amd64", "ci"),
+        ("build-arm64", "ci"),
+        ("publish", "[build-amd64, build-arm64]"),
+    ] {
+        let body = job(&operator, name);
+        assert!(
+            body.contains(&format!("    needs: {needs}\n"))
+                && body.contains("    environment:\n      name: ghcr\n")
+                && body.contains("      packages: write\n"),
+            "publish-operator.yml: {name} needs `{needs}`, declares the ghcr environment and may push"
+        );
+    }
+    assert!(
+        operator
+            .lines()
+            .filter(|l| l.trim() == "packages: write")
+            .count()
+            == 3
+            && !operator.contains("secrets."),
+        "publish-operator.yml: only the two builds and `publish` may push; the run token is the only credential"
     );
 
     // The CLI binaries on the GitHub Release (owner 2026-11-23): manual dispatch, a `v*` tag only, the `release`

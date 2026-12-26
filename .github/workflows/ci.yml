@@ -730,7 +730,7 @@ jobs:
           fi
           if in_scope krishiv-cli; then
             cargo nextest run -p krishiv-cli --features server,ui --test server --test doctor --locked
-            cargo nextest run -p krishiv-cli --features server,ui --bin krishiv -E 'test(/^doctor::/)' --locked
+            cargo nextest run -p krishiv-cli --features server,ui --bin krishiv -E 'test(/^doctor::/) | test(/^tls_watch::/)' --locked
             # `krishiv auth mcp-token` and `mcp-revoke` (`mcp-http`, off by default).
             cargo nextest run -p krishiv-cli --features mcp-http --bin krishiv --test mcp_auth -E 'binary(mcp_auth) | test(/^mcp_auth::/)' --locked
             # A build without the default feature `platform` has no login, whoami or logout command.

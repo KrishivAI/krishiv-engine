@@ -1,0 +1,356 @@
+[
+  {
+    "apiVersion": "v1",
+    "kind": "Service",
+    "metadata": {
+      "annotations": {
+        "cluster.krishiv.ai/hash": "221b6722872c6a36"
+      },
+      "labels": {
+        "app.kubernetes.io/component": "coordinator",
+        "app.kubernetes.io/instance": "a",
+        "app.kubernetes.io/managed-by": "krishiv-cluster-operator",
+        "app.kubernetes.io/name": "krishiv"
+      },
+      "name": "a-nodes",
+      "namespace": "team",
+      "ownerReferences": [
+        {
+          "apiVersion": "cluster.krishiv.ai/v1alpha1",
+          "controller": true,
+          "kind": "KrishivCluster",
+          "name": "a",
+          "uid": "uid-a"
+        }
+      ]
+    },
+    "spec": {
+      "clusterIP": "None",
+      "ports": [
+        {
+          "name": "connect",
+          "port": 15002,
+          "targetPort": "connect"
+        },
+        {
+          "name": "admin",
+          "port": 8080,
+          "targetPort": "admin"
+        }
+      ],
+      "publishNotReadyAddresses": true,
+      "selector": {
+        "app.kubernetes.io/component": "coordinator",
+        "app.kubernetes.io/instance": "a",
+        "app.kubernetes.io/name": "krishiv"
+      }
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Service",
+    "metadata": {
+      "annotations": {
+        "cluster.krishiv.ai/hash": "880aab2764396ffd"
+      },
+      "labels": {
+        "app.kubernetes.io/component": "coordinator",
+        "app.kubernetes.io/instance": "a",
+        "app.kubernetes.io/managed-by": "krishiv-cluster-operator",
+        "app.kubernetes.io/name": "krishiv"
+      },
+      "name": "a",
+      "namespace": "team",
+      "ownerReferences": [
+        {
+          "apiVersion": "cluster.krishiv.ai/v1alpha1",
+          "controller": true,
+          "kind": "KrishivCluster",
+          "name": "a",
+          "uid": "uid-a"
+        }
+      ]
+    },
+    "spec": {
+      "ports": [
+        {
+          "name": "connect",
+          "port": 15002,
+          "targetPort": "connect"
+        },
+        {
+          "name": "admin",
+          "port": 8080,
+          "targetPort": "admin"
+        }
+      ],
+      "selector": {
+        "app.kubernetes.io/component": "coordinator",
+        "app.kubernetes.io/instance": "a",
+        "app.kubernetes.io/name": "krishiv"
+      }
+    }
+  },
+  {
+    "apiVersion": "apps/v1",
+    "kind": "StatefulSet",
+    "metadata": {
+      "annotations": {
+        "cluster.krishiv.ai/hash": "1f1e64b94ed210db"
+      },
+      "labels": {
+        "app.kubernetes.io/component": "coordinator",
+        "app.kubernetes.io/instance": "a",
+        "app.kubernetes.io/managed-by": "krishiv-cluster-operator",
+        "app.kubernetes.io/name": "krishiv",
+        "cluster.krishiv.ai/coordinator": "0"
+      },
+      "name": "a",
+      "namespace": "team",
+      "ownerReferences": [
+        {
+          "apiVersion": "cluster.krishiv.ai/v1alpha1",
+          "controller": true,
+          "kind": "KrishivCluster",
+          "name": "a",
+          "uid": "uid-a"
+        }
+      ]
+    },
+    "spec": {
+      "persistentVolumeClaimRetentionPolicy": {
+        "whenDeleted": "Retain",
+        "whenScaled": "Retain"
+      },
+      "podManagementPolicy": "Parallel",
+      "replicas": 1,
+      "selector": {
+        "matchLabels": {
+          "app.kubernetes.io/component": "coordinator",
+          "app.kubernetes.io/instance": "a",
+          "app.kubernetes.io/name": "krishiv",
+          "cluster.krishiv.ai/coordinator": "0"
+        }
+      },
+      "serviceName": "a-nodes",
+      "template": {
+        "metadata": {
+          "annotations": {
+            "cluster.krishiv.ai/spec-hash": "7149872dbe428c68",
+            "cluster.krishiv.ai/template-hash": "52a7f805cfc707d9",
+            "cluster.krishiv.ai/version": "0.4.0"
+          },
+          "labels": {
+            "app.kubernetes.io/component": "coordinator",
+            "app.kubernetes.io/instance": "a",
+            "app.kubernetes.io/managed-by": "krishiv-cluster-operator",
+            "app.kubernetes.io/name": "krishiv",
+            "cluster.krishiv.ai/coordinator": "0"
+          }
+        },
+        "spec": {
+          "automountServiceAccountToken": false,
+          "containers": [
+            {
+              "args": [
+                "server",
+                "--conf",
+                "krishiv.server.shutdownTimeout=300s",
+                "--conf",
+                "krishiv.a=$$(B) $$c"
+              ],
+              "env": [
+                {
+                  "name": "KRISHIV_AUTH_TOKEN_FILE",
+                  "value": "/run/krishiv/auth/token"
+                },
+                {
+                  "name": "KRISHIV_AUTH_TOKEN",
+                  "value": ""
+                },
+                {
+                  "name": "KRISHIV_TLS_DIR",
+                  "value": "/var/lib/krishiv/tls"
+                },
+                {
+                  "name": "KRISHIV_TLS_NAMES",
+                  "value": "a,a.team,a.team.svc,a.team.svc.cluster.local,a-0.a-nodes,a-0.a-nodes.team,a-0.a-nodes.team.svc,a-0.a-nodes.team.svc.cluster.local"
+                },
+                {
+                  "name": "KRISHIV_SETTINGS_FILE",
+                  "value": ""
+                },
+                {
+                  "name": "KRISHIV_SETTINGS_ALLOWED",
+                  "value": ""
+                }
+              ],
+              "envFrom": [
+                {
+                  "secretRef": {
+                    "name": "store"
+                  }
+                }
+              ],
+              "image": "registry.example/krishiv:0.4.0",
+              "livenessProbe": {
+                "failureThreshold": 3,
+                "httpGet": {
+                  "path": "/healthz",
+                  "port": "admin",
+                  "scheme": "HTTPS"
+                },
+                "periodSeconds": 10,
+                "timeoutSeconds": 3
+              },
+              "name": "krishiv",
+              "ports": [
+                {
+                  "containerPort": 15002,
+                  "name": "connect"
+                },
+                {
+                  "containerPort": 8080,
+                  "name": "admin"
+                }
+              ],
+              "readinessProbe": {
+                "failureThreshold": 2,
+                "httpGet": {
+                  "path": "/readyz",
+                  "port": "admin",
+                  "scheme": "HTTPS"
+                },
+                "periodSeconds": 5,
+                "timeoutSeconds": 3
+              },
+              "resources": {
+                "limits": {
+                  "cpu": "2",
+                  "memory": "8Gi"
+                },
+                "requests": {
+                  "cpu": "2",
+                  "memory": "8Gi"
+                }
+              },
+              "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "readOnlyRootFilesystem": true
+              },
+              "startupProbe": {
+                "failureThreshold": 150,
+                "httpGet": {
+                  "path": "/healthz",
+                  "port": "admin",
+                  "scheme": "HTTPS"
+                },
+                "periodSeconds": 2,
+                "timeoutSeconds": 3
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/data",
+                  "name": "data",
+                  "subPath": "data"
+                },
+                {
+                  "mountPath": "/var/lib/krishiv",
+                  "name": "home"
+                },
+                {
+                  "mountPath": "/var/lib/krishiv/tls",
+                  "name": "tls"
+                },
+                {
+                  "mountPath": "/tmp",
+                  "name": "tmp"
+                },
+                {
+                  "mountPath": "/run/krishiv/auth",
+                  "name": "auth",
+                  "readOnly": true
+                }
+              ]
+            }
+          ],
+          "enableServiceLinks": false,
+          "securityContext": {
+            "fsGroup": 10001,
+            "fsGroupChangePolicy": "OnRootMismatch",
+            "runAsGroup": 10001,
+            "runAsNonRoot": true,
+            "runAsUser": 10001,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "terminationGracePeriodSeconds": 330,
+          "volumes": [
+            {
+              "emptyDir": {},
+              "name": "home"
+            },
+            {
+              "emptyDir": {
+                "medium": "Memory"
+              },
+              "name": "tls"
+            },
+            {
+              "emptyDir": {},
+              "name": "tmp"
+            },
+            {
+              "name": "auth",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "token",
+                    "path": "token"
+                  }
+                ],
+                "secretName": "a-token"
+              }
+            }
+          ]
+        }
+      },
+      "updateStrategy": {
+        "type": "OnDelete"
+      },
+      "volumeClaimTemplates": [
+        {
+          "apiVersion": "v1",
+          "kind": "PersistentVolumeClaim",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/component": "coordinator",
+              "app.kubernetes.io/instance": "a",
+              "app.kubernetes.io/managed-by": "krishiv-cluster-operator",
+              "app.kubernetes.io/name": "krishiv",
+              "cluster.krishiv.ai/coordinator": "0"
+            },
+            "name": "data"
+          },
+          "spec": {
+            "accessModes": [
+              "ReadWriteOnce"
+            ],
+            "resources": {
+              "requests": {
+                "storage": "10Gi"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+]
