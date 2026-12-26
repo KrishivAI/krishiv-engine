@@ -2,7 +2,7 @@
 //! What `ALTER TABLE` and its column forms refuse while parsing: classes, positions and precedence.
 
 use super::*;
-use crate::ast::{AlterTableAction, ChangeColumnAction};
+use crate::ast::{AlterTableAction, ChangeColumnAction, DataTypeKind};
 
 /// `ALTER TABLE` errors, positions and precedence as Spark 4.2 raises them.
 #[test]
@@ -142,9 +142,10 @@ fn alter_column_refusals() {
         panic!("{sql}: {action:?}");
     };
     assert!(
-        sql.get(data_type.span.range()) == Some("INT"),
+        matches!(&data_type.kind, DataTypeKind::Primitive { name, args } if name == "int" && args.is_empty()),
         "{data_type:?}"
     );
+    assert_eq!(sql.get(data_type.span.range()), Some("INT"));
     let sensitive = ParserOptions {
         case_sensitive: true,
         ..ParserOptions::default()

@@ -5,7 +5,7 @@
 //! `probe11.py`, `probe12.py` in krishiv-internal).
 
 use super::*;
-use crate::ast::AlterTableAction;
+use crate::ast::{AlterTableAction, ExprKind, Literal};
 use krishiv_common::error::ErrorClass;
 
 fn err(sql: &str) -> ParseError {
@@ -467,7 +467,10 @@ fn reserved_table_properties_are_refused() {
             panic!("{sql}: {options:?}");
         };
         assert_eq!(part.value, key, "{sql}");
-        let written = option.value.as_ref().map(|v| &sql[v.span.range()]);
-        assert_eq!(written, Some(format!("'{value}'").as_str()), "{sql}");
+        let written = option.value.as_ref().map(|v| &v.kind);
+        assert!(
+            matches!(written, Some(ExprKind::Literal(Literal::String(s))) if s == value),
+            "{sql}: {written:?}"
+        );
     }
 }
