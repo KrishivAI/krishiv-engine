@@ -60,6 +60,9 @@ Delta write options delta-spark reads from the DataFrame writers of a catalog ta
 ``commitInfo.userMetadata`` delta-spark gives ``DELETE``, ``UPDATE`` and ``MERGE`` commits from that
 session conf, and ``insertInto``'s error for a frame with an extra column.
 
+``... /out sat-schema`` writes ``SAT-SCHEMA.json`` (``save_as_table_schema``): ``saveAsTable``
+overwrite with ``overwriteSchema`` on a catalog table.
+
 ``... /out ddl`` writes ``DDL.json`` (``ddl_cases``, DBT-E3): the ``COMMENT``, ``ALTER TABLE ... ADD
 COLUMNS``, ``ALTER COLUMN ... SET | DROP NOT NULL`` and ``COMMENT ON`` statements dbt-spark sends
 (``persist_docs``, ``on_schema_change``), each on a catalog table of its own: the oracle's error, the
@@ -864,6 +867,67 @@ def run_steps(spark: SparkSession, path: str, steps: list[tuple[str, Any]]) -> l
             record["rows"] = [[typed(r[i]) for i in range(len(r))] for r in df.orderBy("id").collect()]
         out.append(record)
     return out
+
+
+def save_as_table_schema(spark: SparkSession, out: str) -> None:
+    """``SAT-SCHEMA.json``: v1 ``saveAsTable(mode="overwrite")`` with ``overwriteSchema`` on a
+    partitioned catalog table that carries a comment and a property: another schema, another
+    partitioning, none, a missing partition column, ``overwriteSchema=false``, and beside
+    ``mergeSchema``. Each step records the oracle's error or its commit and rows, and then the
+    catalog's columns, partition columns and comment."""
+    path = os.path.join(out, "write-sat-schema")
+    spark.sql(
+        f"CREATE TABLE satschema (id BIGINT, v STRING, p STRING) USING delta PARTITIONED BY (p) "
+        f"LOCATION '{path}' COMMENT 'kept?' TBLPROPERTIES ('user.key' = 'u')"
+    )
+    spark.sql("INSERT INTO satschema VALUES (1, 'a', 'x')")
+
+    def save(query: str, options: dict[str, str], partition_by: tuple[str, ...] = ()):
+        def step(s: SparkSession) -> None:
+            writer = s.sql(query).write.format("delta").mode("overwrite").options(**options)
+            if partition_by:
+                writer = writer.partitionBy(*partition_by)
+            writer.saveAsTable("satschema")
+
+        return step
+
+    ws = {"overwriteSchema": "true"}
+    other = "SELECT CAST(2 AS BIGINT) AS id, 2 AS other, 'y' AS p"
+    cases = [
+        ("same_schema", save("SELECT CAST(2 AS BIGINT) AS id, 'b' AS v, 'y' AS p", ws, ("p",))),
+        ("other_schema", save(other, ws, ("p",))),
+        ("other_partitioning", save("SELECT CAST(3 AS BIGINT) AS id, 'z' AS q", ws, ("q",))),
+        ("no_partition_by_keeps_column", save("SELECT CAST(4 AS BIGINT) AS id, 'w' AS q", ws)),
+        ("no_partition_by_drops_column", save("SELECT CAST(5 AS BIGINT) AS id, 'n' AS r", ws)),
+        ("partition_column_missing", save("SELECT CAST(6 AS BIGINT) AS id", ws, ("p",))),
+        ("false_other_schema", save(other, {"overwriteSchema": "false"})),
+        ("with_merge_schema", save(other, {**ws, "mergeSchema": "true"}, ("p",))),
+    ]
+    steps = []
+    for name, step in cases:
+        record = run_steps(spark, path, [(name, step)])[0]
+        table = spark.catalog.getTable("satschema")
+        record["catalog_columns"] = [
+            [c.name, c.dataType, c.nullable, c.isPartition] for c in spark.catalog.listColumns("satschema")
+        ]
+        record["catalog_comment"] = table.description
+        steps.append(record)
+    spark.sql("DROP TABLE IF EXISTS satschema")
+    shutil.rmtree(path, ignore_errors=True)
+    with open(os.path.join(out, "SAT-SCHEMA.json"), "w") as f:
+        json.dump(
+            {
+                "format_version": FORMAT_VERSION,
+                "generator": "tests/scripts/gen_delta_fixtures.py",
+                "spark": spark.version,
+                "delta_spark": "4.4.1",
+                "save_as_table": steps,
+            },
+            f,
+            indent=1,
+            sort_keys=True,
+        )
+        f.write("\n")
 
 
 def write_modes(spark: SparkSession, out: str) -> None:
@@ -3622,6 +3686,10 @@ def main(out: str, which: str = "checkpoint", src: str = "") -> None:
         write_modes(spark, out)
         write_feature_tables(spark, out)
         drop_hadoop_crc(out)
+        spark.stop()
+        return
+    if which == "sat-schema":
+        save_as_table_schema(spark, out)
         spark.stop()
         return
     if which == "insert-path":

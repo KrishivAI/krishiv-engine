@@ -1,0 +1,593 @@
+{
+ "delta_spark": "4.4.1",
+ "format_version": 1,
+ "generator": "tests/scripts/gen_delta_fixtures.py",
+ "save_as_table": [
+  {
+   "catalog_columns": [
+    [
+     "id",
+     "bigint",
+     true,
+     false
+    ],
+    [
+     "v",
+     "string",
+     true,
+     false
+    ],
+    [
+     "p",
+     "string",
+     true,
+     true
+    ]
+   ],
+   "catalog_comment": "kept?",
+   "commits": [
+    {
+     "adds": [
+      {
+       "partitionValues": {
+        "p": "y"
+       },
+       "path": "p=y/part-00000-9651ac6f-3616-4889-b73c-e462b308a00d.c000.snappy.parquet",
+       "stats": {
+        "maxValues": {
+         "id": 2,
+         "v": "b"
+        },
+        "minValues": {
+         "id": 2,
+         "v": "b"
+        },
+        "nullCount": {
+         "id": 0,
+         "v": 0
+        },
+        "numRecords": 1
+       }
+      }
+     ],
+     "commitInfo": {
+      "isBlindAppend": false,
+      "isolationLevel": "Serializable",
+      "operation": "CREATE OR REPLACE TABLE AS SELECT",
+      "operationMetrics": {
+       "numFiles": "1",
+       "numOutputBytes": "900",
+       "numOutputRows": "1",
+       "numRemovedBytes": "900",
+       "numRemovedFiles": "1"
+      },
+      "operationParameters": {
+       "canOverwriteSchema": true,
+       "clusterBy": "[]",
+       "description": "kept?",
+       "isManaged": "false",
+       "isV1SaveAsTableOverwrite": true,
+       "partitionBy": "[\"p\"]",
+       "properties": "{\"user.key\":\"u\"}"
+      },
+      "readVersion": 1
+     },
+     "removes": [
+      {
+       "partitionValues": {
+        "p": "x"
+       },
+       "path": "p=x/part-00000-29c3491e-60e0-4c1d-8bb5-b3f02085bc1c.c000.snappy.parquet"
+      }
+     ],
+     "version": 2
+    }
+   ],
+   "error": null,
+   "rows": [
+    [
+     2,
+     "b",
+     "y"
+    ]
+   ],
+   "step": "same_schema"
+  },
+  {
+   "catalog_columns": [
+    [
+     "id",
+     "bigint",
+     true,
+     false
+    ],
+    [
+     "other",
+     "int",
+     true,
+     false
+    ],
+    [
+     "p",
+     "string",
+     true,
+     true
+    ]
+   ],
+   "catalog_comment": "kept?",
+   "commits": [
+    {
+     "adds": [
+      {
+       "partitionValues": {
+        "p": "y"
+       },
+       "path": "p=y/part-00000-eafb43a6-262c-4d47-a7c2-f62ca2fe1bf0.c000.snappy.parquet",
+       "stats": {
+        "maxValues": {
+         "id": 2,
+         "other": 2
+        },
+        "minValues": {
+         "id": 2,
+         "other": 2
+        },
+        "nullCount": {
+         "id": 0,
+         "other": 0
+        },
+        "numRecords": 1
+       }
+      }
+     ],
+     "commitInfo": {
+      "isBlindAppend": false,
+      "isolationLevel": "Serializable",
+      "operation": "CREATE OR REPLACE TABLE AS SELECT",
+      "operationMetrics": {
+       "numFiles": "1",
+       "numOutputBytes": "919",
+       "numOutputRows": "1",
+       "numRemovedBytes": "900",
+       "numRemovedFiles": "1"
+      },
+      "operationParameters": {
+       "canOverwriteSchema": true,
+       "clusterBy": "[]",
+       "description": "kept?",
+       "isManaged": "false",
+       "isV1SaveAsTableOverwrite": true,
+       "partitionBy": "[\"p\"]",
+       "properties": "{\"user.key\":\"u\"}"
+      },
+      "readVersion": 2
+     },
+     "partitionColumns": [
+      "p"
+     ],
+     "removes": [
+      {
+       "partitionValues": {
+        "p": "y"
+       },
+       "path": "p=y/part-00000-9651ac6f-3616-4889-b73c-e462b308a00d.c000.snappy.parquet"
+      }
+     ],
+     "version": 3
+    }
+   ],
+   "error": null,
+   "rows": [
+    [
+     2,
+     2,
+     "y"
+    ]
+   ],
+   "step": "other_schema"
+  },
+  {
+   "catalog_columns": [
+    [
+     "id",
+     "bigint",
+     true,
+     false
+    ],
+    [
+     "q",
+     "string",
+     true,
+     true
+    ]
+   ],
+   "catalog_comment": "kept?",
+   "commits": [
+    {
+     "adds": [
+      {
+       "partitionValues": {
+        "q": "z"
+       },
+       "path": "q=z/part-00000-31328096-12ea-4cf7-8870-65f0199d6623.c000.snappy.parquet",
+       "stats": {
+        "maxValues": {
+         "id": 3
+        },
+        "minValues": {
+         "id": 3
+        },
+        "nullCount": {
+         "id": 0
+        },
+        "numRecords": 1
+       }
+      }
+     ],
+     "commitInfo": {
+      "isBlindAppend": false,
+      "isolationLevel": "Serializable",
+      "operation": "CREATE OR REPLACE TABLE AS SELECT",
+      "operationMetrics": {
+       "numFiles": "1",
+       "numOutputBytes": "691",
+       "numOutputRows": "1",
+       "numRemovedBytes": "919",
+       "numRemovedFiles": "1"
+      },
+      "operationParameters": {
+       "canOverwriteSchema": true,
+       "clusterBy": "[]",
+       "description": "kept?",
+       "isManaged": "false",
+       "isV1SaveAsTableOverwrite": true,
+       "partitionBy": "[\"q\"]",
+       "properties": "{\"user.key\":\"u\"}"
+      },
+      "readVersion": 3
+     },
+     "partitionColumns": [
+      "q"
+     ],
+     "removes": [
+      {
+       "partitionValues": {
+        "p": "y"
+       },
+       "path": "p=y/part-00000-eafb43a6-262c-4d47-a7c2-f62ca2fe1bf0.c000.snappy.parquet"
+      }
+     ],
+     "version": 4
+    }
+   ],
+   "error": null,
+   "rows": [
+    [
+     3,
+     "z"
+    ]
+   ],
+   "step": "other_partitioning"
+  },
+  {
+   "catalog_columns": [
+    [
+     "id",
+     "bigint",
+     true,
+     false
+    ],
+    [
+     "q",
+     "string",
+     true,
+     false
+    ]
+   ],
+   "catalog_comment": "kept?",
+   "commits": [
+    {
+     "adds": [
+      {
+       "partitionValues": {},
+       "path": "part-00000-894c0608-b0a1-4e3f-aa47-b7a8f5b7b18f-c000.snappy.parquet",
+       "stats": {
+        "maxValues": {
+         "id": 4,
+         "q": "w"
+        },
+        "minValues": {
+         "id": 4,
+         "q": "w"
+        },
+        "nullCount": {
+         "id": 0,
+         "q": 0
+        },
+        "numRecords": 1
+       }
+      }
+     ],
+     "commitInfo": {
+      "isBlindAppend": false,
+      "isolationLevel": "Serializable",
+      "operation": "CREATE OR REPLACE TABLE AS SELECT",
+      "operationMetrics": {
+       "numFiles": "1",
+       "numOutputBytes": "691",
+       "numOutputRows": "1",
+       "numRemovedBytes": "691",
+       "numRemovedFiles": "1"
+      },
+      "operationParameters": {
+       "canOverwriteSchema": true,
+       "clusterBy": "[]",
+       "description": "kept?",
+       "isManaged": "false",
+       "isV1SaveAsTableOverwrite": true,
+       "partitionBy": "[]",
+       "properties": "{\"user.key\":\"u\"}"
+      },
+      "readVersion": 4
+     },
+     "partitionColumns": [],
+     "removes": [
+      {
+       "partitionValues": {
+        "q": "z"
+       },
+       "path": "q=z/part-00000-31328096-12ea-4cf7-8870-65f0199d6623.c000.snappy.parquet"
+      }
+     ],
+     "version": 5
+    }
+   ],
+   "error": null,
+   "rows": [
+    [
+     4,
+     "w"
+    ]
+   ],
+   "step": "no_partition_by_keeps_column"
+  },
+  {
+   "catalog_columns": [
+    [
+     "id",
+     "bigint",
+     true,
+     false
+    ],
+    [
+     "r",
+     "string",
+     true,
+     false
+    ]
+   ],
+   "catalog_comment": "kept?",
+   "commits": [
+    {
+     "adds": [
+      {
+       "partitionValues": {},
+       "path": "part-00000-16a9bd84-a995-4580-b7b2-0cb8403c2288-c000.snappy.parquet",
+       "stats": {
+        "maxValues": {
+         "id": 5,
+         "r": "n"
+        },
+        "minValues": {
+         "id": 5,
+         "r": "n"
+        },
+        "nullCount": {
+         "id": 0,
+         "r": 0
+        },
+        "numRecords": 1
+       }
+      }
+     ],
+     "commitInfo": {
+      "isBlindAppend": false,
+      "isolationLevel": "Serializable",
+      "operation": "CREATE OR REPLACE TABLE AS SELECT",
+      "operationMetrics": {
+       "numFiles": "1",
+       "numOutputBytes": "691",
+       "numOutputRows": "1",
+       "numRemovedBytes": "691",
+       "numRemovedFiles": "1"
+      },
+      "operationParameters": {
+       "canOverwriteSchema": true,
+       "clusterBy": "[]",
+       "description": "kept?",
+       "isManaged": "false",
+       "isV1SaveAsTableOverwrite": true,
+       "partitionBy": "[]",
+       "properties": "{\"user.key\":\"u\"}"
+      },
+      "readVersion": 5
+     },
+     "partitionColumns": [],
+     "removes": [
+      {
+       "partitionValues": {},
+       "path": "part-00000-894c0608-b0a1-4e3f-aa47-b7a8f5b7b18f-c000.snappy.parquet"
+      }
+     ],
+     "version": 6
+    }
+   ],
+   "error": null,
+   "rows": [
+    [
+     5,
+     "n"
+    ]
+   ],
+   "step": "no_partition_by_drops_column"
+  },
+  {
+   "catalog_columns": [
+    [
+     "id",
+     "bigint",
+     true,
+     false
+    ],
+    [
+     "r",
+     "string",
+     true,
+     false
+    ]
+   ],
+   "catalog_comment": "kept?",
+   "commits": [],
+   "error": {
+    "condition": "_LEGACY_ERROR_TEMP_3060",
+    "message": "Couldn't find column p in:",
+    "parameters": {
+     "i": "p",
+     "schema": "root\n |-- id: long (nullable = false)\n"
+    },
+    "sqlstate": null
+   },
+   "rows": [
+    [
+     5,
+     "n"
+    ]
+   ],
+   "step": "partition_column_missing"
+  },
+  {
+   "catalog_columns": [
+    [
+     "id",
+     "bigint",
+     true,
+     false
+    ],
+    [
+     "r",
+     "string",
+     true,
+     false
+    ]
+   ],
+   "catalog_comment": "kept?",
+   "commits": [],
+   "error": {
+    "condition": "DELTA_METADATA_MISMATCH",
+    "message": "[DELTA_METADATA_MISMATCH] A metadata mismatch was detected when writing to the Delta table.",
+    "parameters": {},
+    "sqlstate": "42KDG"
+   },
+   "rows": [
+    [
+     5,
+     "n"
+    ]
+   ],
+   "step": "false_other_schema"
+  },
+  {
+   "catalog_columns": [
+    [
+     "id",
+     "bigint",
+     true,
+     false
+    ],
+    [
+     "other",
+     "int",
+     true,
+     false
+    ],
+    [
+     "p",
+     "string",
+     true,
+     true
+    ]
+   ],
+   "catalog_comment": "kept?",
+   "commits": [
+    {
+     "adds": [
+      {
+       "partitionValues": {
+        "p": "y"
+       },
+       "path": "p=y/part-00000-4762b6a6-6271-4390-be82-c5c5323e24b6.c000.snappy.parquet",
+       "stats": {
+        "maxValues": {
+         "id": 2,
+         "other": 2
+        },
+        "minValues": {
+         "id": 2,
+         "other": 2
+        },
+        "nullCount": {
+         "id": 0,
+         "other": 0
+        },
+        "numRecords": 1
+       }
+      }
+     ],
+     "commitInfo": {
+      "isBlindAppend": false,
+      "isolationLevel": "Serializable",
+      "operation": "CREATE OR REPLACE TABLE AS SELECT",
+      "operationMetrics": {
+       "numFiles": "1",
+       "numOutputBytes": "919",
+       "numOutputRows": "1",
+       "numRemovedBytes": "691",
+       "numRemovedFiles": "1"
+      },
+      "operationParameters": {
+       "canMergeSchema": true,
+       "canOverwriteSchema": true,
+       "clusterBy": "[]",
+       "description": "kept?",
+       "isManaged": "false",
+       "isV1SaveAsTableOverwrite": true,
+       "partitionBy": "[\"p\"]",
+       "properties": "{\"user.key\":\"u\"}"
+      },
+      "readVersion": 6
+     },
+     "partitionColumns": [
+      "p"
+     ],
+     "removes": [
+      {
+       "partitionValues": {},
+       "path": "part-00000-16a9bd84-a995-4580-b7b2-0cb8403c2288-c000.snappy.parquet"
+      }
+     ],
+     "version": 7
+    }
+   ],
+   "error": null,
+   "rows": [
+    [
+     2,
+     2,
+     "y"
+    ]
+   ],
+   "step": "with_merge_schema"
+  }
+ ],
+ "spark": "4.2.0"
+}
