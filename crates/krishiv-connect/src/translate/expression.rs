@@ -3,8 +3,8 @@
 //! `SparkConnectPlanner.transformExpression`.
 //!
 //! Supported: literals, attributes (with their `plan_id`), functions and
-//! operators (canonical names), `Alias`, `Cast`, `*`, and sort orders in
-//! `Sort`. SQL strings (`selectExpr`, `where("...")`, `expr()`) need the
+//! operators (canonical names), `Alias`, `Cast`, `*`, field, element and key
+//! access (`UnresolvedExtractValue`), and sort orders in `Sort`. SQL strings (`selectExpr`, `where("...")`, `expr()`) need the
 //! lowering of the SQL parser's syntax tree into the IR, which comes with the
 //! analyzer (P2-T071a): until then they fail with
 //! `KRISHIV_UNSUPPORTED_FEATURE`.
@@ -212,6 +212,36 @@ impl Translator<'_> {
                     mode,
                 }
             }
+            // `col["k"]`, `getItem`, `getField`: the call SQL lowering writes for `base[index]`,
+            // so the analyzer picks a struct field, array element or map value by the child's type.
+            ExprType::UnresolvedExtractValue(x) => ExprNode::Function(FunctionCall {
+                sql_operator: Some("unresolvedextractvalue".to_owned()),
+                name: "__subscript".to_owned(),
+                qualifier: Vec::new(),
+                arg_names: Vec::new(),
+                args: vec![
+                    self.required_expression(x.child.as_deref())?,
+                    self.required_expression(x.extraction.as_deref())?,
+                ],
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+            }),
+            // `withField` (with a value) and `dropFields` (without), one field per message.
+            ExprType::UpdateFields(u) => {
+                let base = self.required_expression(u.struct_expression.as_deref())?;
+                let base = (*base).clone();
+                // Spark's `UpdateFields.nameParts`: an empty name is a field named "".
+                let parts = if u.field_name.is_empty() {
+                    vec![String::new()]
+                } else {
+                    parse_multipart_identifier(&u.field_name)?
+                };
+                return Ok(Arc::new(match u.value_expression.as_deref() {
+                    Some(value) => base.with_field(&parts, (*self.expression(value)?).clone()),
+                    None => base.drop_field(&parts),
+                }));
+            }
             ExprType::Extension(any) => match resolve(any, Slot::Expression)? {
                 Extension::Echo(echo) => ExprNode::Literal(Literal::String(echo.message)),
                 // Registered for the command slot only: `resolve` has refused it here.
@@ -302,8 +332,14 @@ impl Translator<'_> {
                 collate
             }
             _ => {
-                let canonical = Builtin::from_name(name)
-                    .map_or_else(|| name.to_owned(), |b| b.name().to_owned());
+                // `F.product` and `agg({"x": "product"})`: SQL has no such function, so the DataFrame call
+                // takes the internal registry name (printed as `product`).
+                let canonical = if name.eq_ignore_ascii_case("product") && args.len() == 1 {
+                    "__product".to_owned()
+                } else {
+                    Builtin::from_name(name)
+                        .map_or_else(|| name.to_owned(), |b| b.name().to_owned())
+                };
                 ExprNode::Function(call(&canonical, args, f.is_distinct))
             }
         })
@@ -362,16 +398,13 @@ impl Translator<'_> {
         f: &crate::proto::v4_3::CommonInlineUserDefinedFunction,
     ) -> Result<ExprNode> {
         let udf = super::python_udf(f, &self.conf.parser)?;
-        let mut args = Vec::with_capacity(f.arguments.len());
-        for a in &f.arguments {
-            args.push(self.expression(a)?);
-        }
+        let (args, arg_names) = self.call_args(&f.arguments)?;
         let name = self.inline_python_udf(&udf)?;
         Ok(ExprNode::Function(FunctionCall {
             sql_operator: None,
             name: name.name,
             qualifier: name.qualifier,
-            arg_names: Vec::new(),
+            arg_names,
             args,
             distinct: false,
             filter: None,

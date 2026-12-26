@@ -30,8 +30,8 @@ use krishiv_common::error::{
     FailedReadFileCannotReadFileFooter, FailedReadFileFileNotExist, FailedReadFileNoHint,
     FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String,
     KrishivCompressedChunkTooLarge, KrishivError, KrishivFileChangedDuringRead,
-    KrishivFileNotDecoded, KrishivObjectStoreRequestFailed, KrishivRowTooLargeToRead,
-    KrishivUnsupportedFeature, OperationCanceled, TaskWriteFailed,
+    KrishivFileNotDecoded, KrishivObjectStoreAccessDenied, KrishivObjectStoreRequestFailed,
+    KrishivRowTooLargeToRead, KrishivUnsupportedFeature, OperationCanceled, TaskWriteFailed,
 };
 
 /// Result alias for this crate.
@@ -235,6 +235,29 @@ pub(crate) fn store_failed(path: &str, attempts: u32, reason: &str) -> KrishivEr
         reason: reason.into_owned(),
     }
     .into()
+}
+
+/// The error of a request the store did not complete. A refused request (HTTP 401 or 403) is
+/// `KRISHIV_OBJECT_STORE_ACCESS_DENIED`, which has no parameters, so a client learns the kind of
+/// failure and nothing else; its path and reason are logged. Any other failure is [`store_failed`].
+pub(crate) fn request_error(
+    path: &str,
+    attempts: u32,
+    error: &object_store::Error,
+    reason: &str,
+) -> KrishivError {
+    if matches!(
+        error,
+        object_store::Error::PermissionDenied { .. } | object_store::Error::Unauthenticated { .. }
+    ) {
+        tracing::warn!(
+            path,
+            reason = &*krishiv_common::redact::redact(reason),
+            "object store denied access"
+        );
+        return KrishivObjectStoreAccessDenied {}.into();
+    }
+    store_failed(path, attempts, reason)
 }
 
 /// `FAILED_READ_FILE.FILE_NOT_EXIST`.

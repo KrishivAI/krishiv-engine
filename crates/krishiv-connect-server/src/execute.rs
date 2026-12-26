@@ -36,9 +36,9 @@
 //! (`crate::auth::check_command`): a caller without the privilege a command
 //! needs is refused with 42501. The exception is `ml_command.clean_cache`:
 //! PySpark sends it when its process exits, and with no ML cache there is
-//! nothing to clean, so it is an operation with no response but
-//! `result_complete` (when reattachable). Spark sends an `ml_command_result`
-//! whose shape is unverified; Krishiv sends none.
+//! nothing to clean, so it answers as Spark does when it removed nothing: an
+//! `ml_command_result` with the integer 0, then `result_complete` (when
+//! reattachable).
 //!
 //! The core is protocol-neutral where it is cheap: the plan is decoded into
 //! a `krishiv_plan::Plan`, run as a `DataFrame` and encoded as Arrow IPC;
@@ -363,7 +363,7 @@ pub async fn execute_plan(
     let plan = request.plan.as_ref().unwrap_or(&empty);
     let conf = session.conf();
     let (work, registered) = if is_ml_clean_cache(plan) {
-        (Work::NoResult, registered)
+        (Work::CleanCache, registered)
     } else {
         let prepared = until_cancelled(&op, async {
             #[cfg(test)]
@@ -451,13 +451,6 @@ pub async fn execute_plan(
                 _ => None,
             };
             if let Some(shown) = show_string::of(unpacked.as_ref().unwrap_or(plan)) {
-                if shown.html {
-                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                        feature: "html_string (no Spark golden for its HTML escaping yet)"
-                            .to_owned(),
-                    }
-                    .into());
-                }
                 if let Some(style) = session.conf().get("spark.sql.binaryOutputStyle")
                     && !style.is_empty()
                 {
@@ -702,6 +695,19 @@ fn is_ml_clean_cache(plan: &pb::Plan) -> bool {
                 if matches!(ml.command, Some(MlCommand::CleanCache(_)))
         ) && check_command(command) == Check::OwnSession
     )
+}
+
+/// Spark's answer to `ml_command.clean_cache`: a literal integer, the number of objects it removed.
+/// A PySpark process that gets no result can hang when it exits.
+fn cleaned_cache() -> pb::MlCommandResult {
+    pb::MlCommandResult {
+        result_type: Some(pb::ml_command_result::ResultType::Param(
+            pb::expression::Literal {
+                literal_type: Some(pb::expression::literal::LiteralType::Integer(0)),
+                ..Default::default()
+            },
+        )),
+    }
 }
 
 /// What [`translate_plan`] made of a plan.
@@ -1474,6 +1480,9 @@ fn encode_settings(
         ),
         chunk_size,
         time_zone: conf.get("spark.sql.session.timeZone").map(Arc::from),
+        time_type: conf
+            .get(krishiv_common::config::TIME_TYPE_ENABLED)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
     }
 }
 
@@ -1587,6 +1596,8 @@ enum Work {
     /// `register_function` that ran): only `result_complete`, when
     /// reattachable.
     NoResult,
+    /// `ml_command.clean_cache`: there is no ML cache to clean.
+    CleanCache,
 }
 
 /// The answer of a `show_string` / `html_string`.
@@ -1634,6 +1645,13 @@ impl Work {
                 let mut metrics = sender.response(None);
                 metrics.metrics = Some(Metrics::default());
                 sender.send(metrics).await?;
+                complete(sender).await
+            }
+            Self::CleanCache => {
+                sender.admit().await?;
+                let mut cleaned = sender.response(None);
+                cleaned.response_type = Some(ResponseType::MlCommandResult(cleaned_cache()));
+                sender.send(cleaned).await?;
                 complete(sender).await
             }
             Self::NoResult => {
@@ -1743,6 +1761,7 @@ async fn produce(
     let mut first = sender.response(None);
     first.schema = Some(schema_response);
     sender.send(first).await?;
+    arrow::check_time_gate(schema, settings)?;
     #[cfg(test)]
     hooks::encoding(sender.op.id().as_str());
     let mut stream: RecordBatchStream = df.execute_stream_boxed().await?;

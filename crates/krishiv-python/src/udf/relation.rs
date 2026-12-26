@@ -35,6 +35,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, PythonException,
 };
+use krishiv_exec::python_eval::ARG_NAMES_CONF;
 use krishiv_exec::python_relation::{
     Frame, PreparedRelationUdf, RelationCallSpec, RelationSlot, RelationSlots, SchemaCheck,
     UdfTask, VALIDATE_SCHEMA,
@@ -103,6 +104,10 @@ impl PyUdfRuntime {
         // A window aggregate's frame kind, which the planner puts in the call's own conf.
         if let Some(bound) = spec.conf.settings.get(WINDOW_BOUND_TYPES) {
             runner.push((WINDOW_BOUND_TYPES, bound.clone()));
+        }
+        // The names of an aggregate call's arguments, there too.
+        if let Some(names) = spec.conf.settings.get(ARG_NAMES_CONF) {
+            runner.push((ARG_NAMES_CONF, names.clone()));
         }
         Ok(Arc::new(PreparedRelation {
             registered,

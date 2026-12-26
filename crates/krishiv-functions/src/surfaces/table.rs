@@ -110,6 +110,10 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
         "internal: array_distinct, union, intersect and except by collation keys",
     ),
     Exclusion::all(
+        "__product",
+        "internal: Spark Connect renames the DataFrame `product` to it; SQL has no `product`",
+    ),
+    Exclusion::all(
         "__window_time",
         "internal: `window_time(w)`, which the analyzer renames the calls to",
     ),

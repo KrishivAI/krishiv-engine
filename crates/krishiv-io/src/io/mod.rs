@@ -104,7 +104,8 @@ pub use self::stores::{
 };
 pub use self::upload::Upload;
 use crate::error::{
-    Result, cancelled, changed, internal, not_found, read_failed, store_failed, write_failed,
+    Result, cancelled, changed, internal, not_found, read_failed, request_error, store_failed,
+    write_failed,
 };
 use crate::format::{FileFormat, FileMetadata, MetadataNeeds, ReadAt};
 use crate::options::{FormatOptions, NoSecrets};
@@ -779,7 +780,7 @@ fn classify(e: &object_store::Error, file: &FileRef) -> Attempt {
             Some(retry_after) => Attempt::Retry(retry_after),
             None => Attempt::Fail(store_failed(&path, 1, &store_reason(e))),
         },
-        other => Attempt::Fail(store_failed(&path, 1, &store_reason(other))),
+        other => Attempt::Fail(request_error(&path, 1, other, &store_reason(other))),
     }
 }
 
@@ -1789,7 +1790,12 @@ impl IoContext {
                         Ok(Some(Err(e))) => match transient(&e) {
                             Some(ra) => break (ra, store_reason(&e)),
                             None => {
-                                return Err(store_failed(&display, attempt + 1, &store_reason(&e)));
+                                return Err(request_error(
+                                    &display,
+                                    attempt + 1,
+                                    &e,
+                                    &store_reason(&e),
+                                ));
                             }
                         },
                         Err(_elapsed) => break (None, "the listing timed out".to_owned()),
@@ -1859,7 +1865,9 @@ impl IoContext {
                 }
                 Ok(Err(e)) => match transient(&e) {
                     Some(ra) => (ra, store_reason(&e)),
-                    None => return Err(store_failed(&display, attempt + 1, &store_reason(&e))),
+                    None => {
+                        return Err(request_error(&display, attempt + 1, &e, &store_reason(&e)));
+                    }
                 },
                 Err(_elapsed) => (None, "the request timed out".to_owned()),
             };
