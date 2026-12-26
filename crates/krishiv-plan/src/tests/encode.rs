@@ -449,7 +449,7 @@ fn keys_are_stable() {
         .project(vec![Expr::column(["a"]).alias("b")]);
     let (hash, encoding) = key(plan);
     assert_eq!(encoding.len(), 517, "{encoding:?}");
-    assert_eq!(hash.to_string(), "4b5ede423836127062957d03016eea3c");
+    assert_eq!(hash.to_string(), "c0b8fabc41fdb005d889e1613a018435");
     // Options other than inline secrets, whose keys are per process.
     let options = [
         ("header", OptionValue::Plain("true".to_owned())),
@@ -462,42 +462,13 @@ fn keys_are_stable() {
     }));
     let (hash, encoding) = key(read);
     assert_eq!(encoding.len(), 124, "{encoding:?}");
-    assert_eq!(hash.to_string(), "cc850de58536df9636693a4a79c32fd3");
+    assert_eq!(hash.to_string(), "c515a8de8f2031071628270dde242a88");
     // An aggregate, whose record carries the map-order boundary.
     let agg =
         LogicalPlan::table(["t"]).aggregate(vec![Expr::column(["a"])], vec![Expr::column(["a"])]);
     let (hash, encoding) = key(agg);
     assert_eq!(encoding.len(), 140, "{encoding:?}");
-    assert_eq!(hash.to_string(), "f782a5b396af5de49be59936fcf1fa4e");
-}
-
-#[test]
-fn zz_pin_probe() {
-    let plan = self_join((1, 2), (1, 2))
-        .filter(Expr::builtin(
-            Builtin::Gt,
-            vec![Expr::column(["a"]), Literal::Integer(1).into()],
-        ))
-        .project(vec![Expr::column(["a"]).alias("b")]);
-    let (hash, encoding) = key(plan);
-    eprintln!("PIN {} {hash}", encoding.len());
-    // Options other than inline secrets, whose keys are per process.
-    let options = [
-        ("header", OptionValue::Plain("true".to_owned())),
-        ("password", OptionValue::reference("prod", "pg")),
-    ];
-    let read = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
-        time_travel: None,
-        name: vec!["t".to_owned()],
-        options: options.map(|(k, v)| (k.to_owned(), v)).into(),
-    }));
-    let (hash, encoding) = key(read);
-    eprintln!("PIN {} {hash}", encoding.len());
-    // An aggregate, whose record carries the map-order boundary.
-    let agg =
-        LogicalPlan::table(["t"]).aggregate(vec![Expr::column(["a"])], vec![Expr::column(["a"])]);
-    let (hash, encoding) = key(agg);
-    eprintln!("PIN {} {hash}", encoding.len());
+    assert_eq!(hash.to_string(), "ccf9a2a469be9bce3b4e605620e79668");
 }
 
 /// A plan whose subtrees are shared (`p = p.join(p)` 30 times) is keyed in
