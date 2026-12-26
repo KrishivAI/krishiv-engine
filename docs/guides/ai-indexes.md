@@ -60,17 +60,27 @@ DROP AI INDEX docs_ix ON docs;
 
 | Option | Values | Default |
 |---|---|---|
-| `index_type` | `auto`, `ivf_flat`, `none` | `auto`: no lists under 100,000 vectors, `ivf_flat` from there |
+| `index_type` | `auto`, `ivf_flat`, `ivf_pq`, `none` | `auto`: no lists under 100,000 vectors, `ivf_flat` from there |
 | `metric` | `cosine`, `l2`, `inner_product` | `cosine` |
+| `keyword` | `none`, `bm25` | `none` |
 | `refresh` | `manual` | `manual` |
 
+- **`ivf_pq` reads less per search.** It keeps a short code beside each vector (one byte for four numbers, 1/16 of the
+  vector, when the length is a multiple of four). A search reads the codes of the nearest lists, takes the ten times `top_k`
+  rows that look best, and scores those again from the table, so the returned scores are exact, but a row whose code is a poor
+  match can be missed. `auto` never picks it. The index still stores the full vectors, so it is a little larger than
+  `ivf_flat`, not smaller.
+- **`keyword 'bm25'` indexes the words of a text column.** Name the `STRING` column last, after the vector column, as in
+  `ON docs (embedding, body)`, or alone, as in `ON docs (body)`. An index over text only takes no `metric` and no `ivf`
+  type. A word is a run of letters and digits, in lower case; there is no stemming and no list of words to leave out. No
+  search function reads this part yet.
 - **One index per table.** `KEY` is optional. When it is given, its columns must have no NULL and no duplicate, and both
   `CREATE` and `REFRESH` check that.
 - **The table is not changed by a refresh.** `CREATE` and `DROP` write one table property, `krishiv.ai-index`. `REFRESH` builds
   the whole index again from the table's current version and commits nothing to the table.
 - **Where the files are.** In a folder `__ai_index_<name>-<id>` next to the table's folder, not inside it, so that a table's
   own clean-up (`remove_orphan_files`, `VACUUM`) does not delete them. Tables named by path have no index.
-- **Who can build one.** The index holds a copy of the vectors, so with [grants](access-control.md) only the table's owner or an
+- **Who can build one.** The index holds a copy of the vectors and words, so with [grants](access-control.md) only the table's owner or an
   administrator can create, refresh or drop it. For a table without a recorded owner that is an administrator.
 - **Two refreshes at once.** One of them wins; the other fails with `KRISHIV_AI_INDEX.CONFLICT` and removes its files.
 - **Dropping the table** deletes the index of a managed table. An external table keeps its files and its index unless you

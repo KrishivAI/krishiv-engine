@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a `CREATE AI INDEX` asks for: its options checked, and everything version 1 does not
+//! What a `CREATE AI INDEX` asks for: its options checked, and everything the engine does not
 //! build refused by name.
 
 use krishiv_common::error::{KrishivAiIndexUnsupportedOption, KrishivError};
@@ -14,10 +14,13 @@ pub(super) enum Kind {
     None,
     /// Inverted lists over k-means centroids, whole vectors.
     IvfFlat,
+    /// The same lists with a short code per vector (product quantization): a search reads the
+    /// codes, then the best rows' whole vectors from the table.
+    IvfPq,
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Auto, Self::None, Self::IvfFlat];
+    const ALL: [Self; 4] = [Self::Auto, Self::None, Self::IvfFlat, Self::IvfPq];
 
     /// Its name in SQL and in the manifest.
     pub(super) fn name(self) -> &'static str {
@@ -25,6 +28,7 @@ impl Kind {
             Self::Auto => "auto",
             Self::None => "none",
             Self::IvfFlat => "ivf_flat",
+            Self::IvfPq => "ivf_pq",
         }
     }
 
@@ -69,7 +73,10 @@ impl Metric {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct IndexSpec {
     pub(super) name: String,
+    /// The column of vectors, or of an index over text only that column.
     pub(super) column: String,
+    /// The text column of a keyword index.
+    pub(super) keyword: Option<String>,
     /// The columns the statement calls unique; checked at every build, empty when not given.
     pub(super) key: Vec<String>,
     pub(super) kind: Kind,
@@ -77,6 +84,11 @@ pub(super) struct IndexSpec {
 }
 
 impl IndexSpec {
+    /// Whether `column` holds vectors.
+    pub(super) fn has_vectors(&self) -> bool {
+        self.keyword.as_ref() != Some(&self.column)
+    }
+
     /// The index `name` of `table` a statement describes.
     ///
     /// # Errors
@@ -99,13 +111,19 @@ impl IndexSpec {
             }
             .into()
         };
-        let column = match columns {
+        let (column, second) = match columns {
             AiIndexColumns::Auto => {
                 return Err(refuse("AUTO COLUMNS", "Name one ARRAY<FLOAT> column."));
             }
             AiIndexColumns::Named(named) => match named.as_slice() {
-                [one] => one.clone(),
-                _ => return Err(refuse("several columns", "Name one ARRAY<FLOAT> column.")),
+                [one] => (one, None),
+                [one, two] => (one, Some(two)),
+                _ => {
+                    return Err(refuse(
+                        "more than two columns",
+                        "Name one ARRAY<FLOAT> column and one STRING column.",
+                    ));
+                }
             },
         };
         if model.is_some() {
@@ -115,6 +133,7 @@ impl IndexSpec {
             ));
         }
         let (mut kind, mut metric) = (Kind::Auto, Metric::Cosine);
+        let mut bm25 = false;
         let mut seen: Vec<String> = Vec::new();
         for o in options {
             let parts: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
@@ -131,7 +150,7 @@ impl IndexSpec {
                     kind = Kind::of(value).ok_or_else(|| {
                         refuse(
                             &format!("index_type '{value}'"),
-                            "Use 'auto', 'none' or 'ivf_flat'.",
+                            "Use 'auto', 'none', 'ivf_flat' or 'ivf_pq'.",
                         )
                     })?;
                 }
@@ -143,6 +162,14 @@ impl IndexSpec {
                         )
                     })?;
                 }
+                "keyword" if value.eq_ignore_ascii_case("bm25") => bm25 = true,
+                "keyword" if value.eq_ignore_ascii_case("none") => {}
+                "keyword" => {
+                    return Err(refuse(
+                        &format!("keyword '{value}'"),
+                        "Use 'none' or 'bm25'.",
+                    ));
+                }
                 "refresh" if value.eq_ignore_ascii_case("manual") => {}
                 "refresh" => {
                     return Err(refuse(
@@ -153,12 +180,43 @@ impl IndexSpec {
                 other => {
                     return Err(refuse(
                         other,
-                        "The options are index_type, metric and refresh.",
+                        "The options are index_type, metric, keyword and refresh.",
                     ));
                 }
             }
             seen.push(option);
         }
+        let keyword = match second {
+            Some(_) if !bm25 => {
+                return Err(refuse(
+                    "several columns",
+                    "Name one ARRAY<FLOAT> column, or add a STRING column with OPTIONS (keyword 'bm25').",
+                ));
+            }
+            Some(text) if text.eq_ignore_ascii_case(column) => {
+                return Err(refuse(
+                    &format!("the column {text} twice"),
+                    "Name one ARRAY<FLOAT> column and one STRING column.",
+                ));
+            }
+            Some(text) => Some(text.clone()),
+            None if bm25 => {
+                let lists = matches!(kind, Kind::IvfFlat | Kind::IvfPq)
+                    .then(|| format!("index_type '{}'", kind.name()));
+                let metric = seen
+                    .iter()
+                    .any(|o| o == "metric")
+                    .then(|| "metric".to_owned());
+                if let Some(option) = lists.or(metric) {
+                    return Err(refuse(
+                        &format!("{option} for an index over text only"),
+                        "Name an ARRAY<FLOAT> column before the STRING column.",
+                    ));
+                }
+                Some(column.clone())
+            }
+            None => None,
+        };
         for (i, k) in key.iter().enumerate() {
             if key.iter().take(i).any(|p| p.eq_ignore_ascii_case(k)) {
                 return Err(refuse(
@@ -169,7 +227,8 @@ impl IndexSpec {
         }
         Ok(Self {
             name: name.to_owned(),
-            column,
+            column: column.clone(),
+            keyword,
             key: key.to_vec(),
             kind,
             metric,
@@ -224,22 +283,56 @@ mod tests {
     }
 
     #[test]
+    fn a_keyword_index_has_its_text_column_last() {
+        let s = spec("CREATE AI INDEX i ON t (v, s) OPTIONS (keyword 'BM25')").unwrap();
+        assert_eq!((s.column.as_str(), s.keyword.as_deref()), ("v", Some("s")));
+        assert!(s.has_vectors());
+        let s = spec("CREATE AI INDEX i ON t (s) OPTIONS (keyword 'bm25', index_type 'none')");
+        let s = s.unwrap();
+        assert_eq!((s.column.as_str(), s.keyword.as_deref()), ("s", Some("s")));
+        assert!(!s.has_vectors());
+        let s = spec("CREATE AI INDEX i ON t (v) OPTIONS (keyword 'none')").unwrap();
+        assert_eq!(s.keyword, None);
+        assert!(s.has_vectors());
+    }
+
+    #[test]
     fn what_version_1_does_not_build_is_refused_by_name() {
         for (sql, named) in [
             ("CREATE AI INDEX i ON t AUTO COLUMNS", "AUTO COLUMNS"),
             ("CREATE AI INDEX i ON t (a, b)", "several columns"),
             ("CREATE AI INDEX i ON t (v) USING MODEL 'm'", "USING MODEL"),
             (
-                "CREATE AI INDEX i ON t (v) OPTIONS (index_type 'ivf_pq')",
-                "ivf_pq",
+                "CREATE AI INDEX i ON t (v) OPTIONS (index_type 'hnsw')",
+                "hnsw",
             ),
             (
                 "CREATE AI INDEX i ON t (v) OPTIONS (refresh 'on_commit')",
                 "on_commit",
             ),
             (
-                "CREATE AI INDEX i ON t (v) OPTIONS (keyword 'bm25')",
-                "keyword",
+                "CREATE AI INDEX i ON t (v) OPTIONS (keyword 'tfidf')",
+                "keyword 'tfidf'",
+            ),
+            (
+                "CREATE AI INDEX i ON t (a, b) OPTIONS (keyword 'none')",
+                "several columns",
+            ),
+            (
+                "CREATE AI INDEX i ON t (a, b, c) OPTIONS (keyword 'bm25')",
+                "more than two columns",
+            ),
+            (
+                "CREATE AI INDEX i ON t (a, A) OPTIONS (keyword 'bm25')",
+                "the column A twice",
+            ),
+            (
+                "CREATE AI INDEX i ON t (s) OPTIONS (keyword 'bm25', index_type 'ivf_pq')",
+                "index_type 'ivf_pq' for an index over text only",
+            ),
+            (
+                "CREATE AI INDEX i ON t (s) OPTIONS (metric 'l2', keyword 'bm25')",
+                "metric for an index over text only",
             ),
             (
                 "CREATE AI INDEX i ON t (v) OPTIONS (metric 'dot')",

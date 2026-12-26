@@ -24,6 +24,7 @@ const SHOW: &[CommandColumn] = &[
     CommandColumn::nullable("version"),
     CommandColumn::nullable("rows"),
     CommandColumn::nullable("lists"),
+    CommandColumn::nullable("keyword"),
     CommandColumn::nullable("reason"),
 ];
 
@@ -110,15 +111,17 @@ impl Session {
         };
         let reason = match current {
             Ok(Some((_, Loaded::Ready(m)))) if m.table_uuid == state.uuid => {
+                let metric = m.has_vectors().then(|| m.metric.name().to_owned());
                 return Ok(Some(vec![
                     Some(pointer.name),
                     Some(on.shown.clone()),
                     Some(m.column),
                     Some(m.kind.name().to_owned()),
-                    Some(m.metric.name().to_owned()),
+                    metric,
                     Some(m.version),
                     Some(m.rows.to_string()),
                     Some(m.lists.to_string()),
+                    m.keyword.map(|k| k.column),
                     None,
                 ]));
             }

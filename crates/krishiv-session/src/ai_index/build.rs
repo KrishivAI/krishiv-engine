@@ -6,6 +6,8 @@
 //! sorts and grouping run under the query's own memory budget and spill. A vector travels
 //! through them as `BINARY` (little-endian `f32`s) and is a list again only in the file.
 
+mod keyword;
+
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -14,8 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, Int32Type, Int64Type};
 use arrow_array::{
-    Array, ArrayRef, BinaryViewArray, BooleanArray, FixedSizeListArray, Float32Array, Int32Array,
-    Int64Array, RecordBatch, StringArray,
+    Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, FixedSizeListArray, Float32Array,
+    Int32Array, Int64Array, RecordBatch, StringArray,
 };
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use futures::StreamExt;
@@ -31,6 +33,7 @@ use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_io::ColumnPath;
 use krishiv_io::io::Upload;
 use krishiv_kernels::kmeans;
+use krishiv_kernels::pq::ProductQuantizer;
 use krishiv_memory::{ConsumerId, MemoryPool, Reservation};
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_sql::ParserOptions;
@@ -39,8 +42,9 @@ use parquet::arrow::ArrowWriter;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use sha2::{Digest as _, Sha256};
 
-use super::manifest::{Folder, StoredFile};
+use super::manifest::{Folder, Keyword, Pq, StoredFile};
 use super::options::{IndexSpec, Kind, Metric};
+use super::pq::{self, Encoder};
 use crate::dataframe::DataFrame;
 use crate::functions::{col, expr_with};
 use crate::session::{Session, internal};
@@ -55,6 +59,8 @@ const ITERATIONS: u32 = 10;
 const SEED: u64 = 42;
 /// A row group ends with its list, or at this size.
 const BLOCK_BYTES: usize = 8 << 20;
+/// Codes are small, and a search reads a few lists of them: their row groups are smaller.
+const CODE_BLOCK_BYTES: usize = 1 << 20;
 /// Vector bytes given to the Parquet writer at once.
 const CHUNK_BYTES: usize = 1 << 20;
 /// Row groups after which the next list starts a new file (Parquet numbers them with 16 bits).
@@ -87,6 +93,8 @@ pub(super) struct Built {
     pub(super) centroids: Option<StoredFile>,
     pub(super) list_files: Vec<StoredFile>,
     pub(super) files: Option<StoredFile>,
+    pub(super) pq: Option<Pq>,
+    pub(super) keyword: Option<Keyword>,
 }
 
 /// Unregisters the build's memory consumer on every path, a dropped future included.
@@ -110,6 +118,50 @@ impl Drop for StopOnDrop {
     }
 }
 
+/// The centroids of the lists, and of an `ivf_pq` index its quantizer.
+type Trained = (Arc<Vec<f32>>, Option<Arc<ProductQuantizer>>);
+
+/// The memory [`train_quantizer`] takes for `rows` vectors, its codebook included.
+fn quantizer_bytes(rows: usize, dim: usize) -> usize {
+    let parts = pq::subspaces(dim).max(1);
+    let width = dim / parts;
+    // The list of each row; one part of every row; the codebook, which grows by doubling.
+    rows.saturating_mul(4)
+        .saturating_add(rows.saturating_mul(width).saturating_mul(4))
+        .saturating_add(dim.saturating_mul(pq::CENTROIDS).saturating_mul(4 * 2))
+        .saturating_add(kmeans::train_bytes(rows, width, pq::CENTROIDS))
+}
+
+/// A quantizer for what is left of each vector of `data` without its list's centroid; `data`
+/// holds that afterwards.
+fn train_quantizer(
+    data: &mut [f32],
+    dim: usize,
+    centroids: &[f32],
+    lists: &kmeans::KMeansOptions,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<ProductQuantizer>, kmeans::KMeansError> {
+    let rows = data.len() / dim;
+    let mut list_of = vec![0_u32; rows];
+    kmeans::assign(data, dim, centroids, &mut list_of);
+    for (vector, list) in data.chunks_exact_mut(dim).zip(list_of) {
+        if let Some(centroid) = centroids.chunks_exact(dim).nth(list as usize) {
+            pq::subtract(vector, centroid);
+        }
+    }
+    let (parts, k) = (pq::subspaces(dim), rows.min(pq::CENTROIDS));
+    ProductQuantizer::train(data, dim, parts, k, |part, width, k| {
+        let options = kmeans::KMeansOptions {
+            k,
+            iterations: ITERATIONS,
+            seed: SEED,
+            spherical: false,
+            threads: lists.threads,
+        };
+        kmeans::train(part, width, &options, stop)
+    })
+}
+
 /// What the first pass finds.
 struct Found {
     dimension: Option<usize>,
@@ -122,6 +174,37 @@ impl Source<'_> {
     /// build leaves what it wrote to the caller, which removes the build's folder.
     pub(super) async fn build(&self, folder: &Folder, build: &str) -> Result<Built, KrishivError> {
         self.check_key().await?;
+        let mut built = if self.spec.has_vectors() {
+            self.vectors(folder, build).await?
+        } else {
+            Built {
+                kind: Kind::None,
+                dimension: None,
+                rows: 0,
+                lists: 0,
+                seed: SEED,
+                centroids: None,
+                list_files: Vec::new(),
+                files: None,
+                pq: None,
+                keyword: None,
+            }
+        };
+        if let Some(column) = &self.spec.keyword {
+            let keyword = self.keyword(folder, build, column).await?;
+            if !self.spec.has_vectors() {
+                built.rows = keyword.documents;
+            }
+            if built.files.is_none() {
+                built.files = Some(store(folder, build, "files", &self.files_batch()?).await?);
+            }
+            built.keyword = Some(keyword);
+        }
+        Ok(built)
+    }
+
+    /// The vector part of a build.
+    async fn vectors(&self, folder: &Folder, build: &str) -> Result<Built, KrishivError> {
         let found = self.measure().await?;
         let none = Built {
             kind: Kind::None,
@@ -132,11 +215,13 @@ impl Source<'_> {
             centroids: None,
             list_files: Vec::new(),
             files: None,
+            pq: None,
+            keyword: None,
         };
         let lists = match self.spec.kind {
             Kind::None => return Ok(none),
             Kind::Auto if found.rows < LISTS_FROM => return Ok(none),
-            Kind::Auto | Kind::IvfFlat => list_count(found.rows),
+            Kind::Auto | Kind::IvfFlat | Kind::IvfPq => list_count(found.rows),
         };
         let Some(dim) = found.dimension.filter(|_| lists > 0) else {
             return Ok(none);
@@ -148,12 +233,20 @@ impl Source<'_> {
             consumer,
         };
         let mut held = Reservation::new(memory, consumer);
-        let Some(centroids) = self.train(dim, lists, found.rows, &mut held).await? else {
+        let Some((centroids, product)) = self.train(dim, lists, found.rows, &mut held).await?
+        else {
             return Ok(none);
         };
         let lists = centroids.len() / dim;
         held.grow(BLOCK_BYTES.saturating_mul(2)).await?;
         let mut writer = ListWriter::new(folder, build, dim, lists, held)?;
+        if let Some(product) = &product {
+            writer.encode_with(Encoder {
+                product: Arc::clone(product),
+                centroids: Arc::clone(&centroids),
+                normalise: self.spec.metric == Metric::Cosine,
+            });
+        }
         let mut rows = self
             .assigned(dim, Arc::clone(&centroids))?
             .execute_stream()
@@ -161,15 +254,24 @@ impl Source<'_> {
         while let Some(batch) = rows.next().await {
             writer.write(&batch?).await?;
         }
-        let (list_files, places) = writer.finish().await?;
+        let (list_files, code_files, places) = writer.finish().await?;
+        let pq = match &product {
+            None => None,
+            Some(product) => Some(codebook(folder, build, product, code_files).await?),
+        };
         let centroids_file = places.batch(&centroids, dim)?;
         let files = self.files_batch()?;
         Ok(Built {
-            kind: Kind::IvfFlat,
+            kind: if pq.is_some() {
+                Kind::IvfPq
+            } else {
+                Kind::IvfFlat
+            },
             lists: u32::try_from(lists).map_err(|_| internal("too many lists".to_owned()))?,
             centroids: Some(store(folder, build, "centroids", &centroids_file).await?),
             files: Some(store(folder, build, "files", &files).await?),
             list_files,
+            pq,
             ..none
         })
     }
@@ -232,6 +334,7 @@ impl Source<'_> {
         ]);
         let out = Arc::clone(&schema);
         let frame = self.mapped(
+            &self.spec.column,
             &[
                 ("dim", DataType::Integer),
                 ("scored", DataType::Boolean),
@@ -301,15 +404,23 @@ impl Source<'_> {
     }
 
     /// The centroids of a sample: the rows with the smallest hash of their place, so a build of
-    /// the same files takes the same rows. `None` when no vector is finite.
+    /// the same files takes the same rows. `None` when no vector is finite. For `ivf_pq` the same
+    /// sample trains the product quantizer.
     async fn train(
         &self,
         dim: usize,
         lists: usize,
         rows: u64,
         held: &mut Reservation,
-    ) -> Result<Option<Arc<Vec<f32>>>, KrishivError> {
-        let sample = u64::try_from(lists)
+    ) -> Result<Option<Trained>, KrishivError> {
+        let coded = self.spec.kind == Kind::IvfPq;
+        // The quantizer clusters each part of the vectors into its own centroids.
+        let clusters = if coded {
+            lists.max(pq::CENTROIDS)
+        } else {
+            lists
+        };
+        let sample = u64::try_from(clusters)
             .unwrap_or(u64::MAX)
             .saturating_mul(SAMPLE_PER_LIST)
             .min(rows);
@@ -320,7 +431,8 @@ impl Source<'_> {
         let bytes = values
             .saturating_add(lists.saturating_mul(dim))
             .saturating_mul(4)
-            .saturating_add(kmeans::train_bytes(most, dim, lists));
+            .saturating_add(kmeans::train_bytes(most, dim, lists))
+            .saturating_add(if coded { quantizer_bytes(most, dim) } else { 0 });
         held.grow(bytes).await?;
         let mut data: Vec<f32> = Vec::with_capacity(values);
         let mut taken = self
@@ -365,19 +477,35 @@ impl Source<'_> {
             .runtime
             .executor
             .spawn_blocking(Box::new(move || {
-                let out = kmeans::train(&data, dim, &options, &|| stop.load(Ordering::Relaxed));
+                let stop = || stop.load(Ordering::Relaxed);
+                let out = kmeans::train(&data, dim, &options, &stop).and_then(|centroids| {
+                    let product = if coded {
+                        train_quantizer(&mut data, dim, &centroids, &options, &stop)?
+                    } else {
+                        None
+                    };
+                    Ok((centroids, product))
+                });
                 drop(data);
                 drop(tx.send((out, scratch)));
             }))
             .await?;
-        let (centroids, mut scratch) = rx.await.map_err(|_| {
+        let (trained, mut scratch) = rx.await.map_err(|_| {
             internal("the training of an AI index ended without a result".to_owned())
         })?;
-        let centroids =
-            centroids.map_err(|e| internal(format!("training the lists of an AI index: {e}")))?;
-        scratch.shrink(bytes.saturating_sub(centroids.len().saturating_mul(4)));
+        let (centroids, product) =
+            trained.map_err(|e| internal(format!("training the lists of an AI index: {e}")))?;
+        if coded && product.is_none() {
+            return Err(internal(
+                "an AI index's vectors gave no codebook".to_owned(),
+            ));
+        }
+        let kept = centroids
+            .len()
+            .saturating_add(product.as_ref().map_or(0, |p| p.codebook().len()));
+        scratch.shrink(bytes.saturating_sub(kept.saturating_mul(4)));
         held.absorb(scratch)?;
-        Ok(Some(Arc::new(centroids)))
+        Ok(Some((Arc::new(centroids), product.map(Arc::new))))
     }
 
     /// The finite vectors that have a score, with the hash that orders the sample.
@@ -387,6 +515,7 @@ impl Source<'_> {
         let schema = placed("hash", ArrowType::Int64);
         let out = Arc::clone(&schema);
         Ok(self.mapped(
+            &self.spec.column,
             &placed_columns("hash", DataType::Long),
             schema,
             Arc::new(move |batch| {
@@ -414,6 +543,7 @@ impl Source<'_> {
         let schema = placed("list", ArrowType::Int32);
         let out = Arc::clone(&schema);
         let frame = self.mapped(
+            &self.spec.column,
             &placed_columns("list", DataType::Integer),
             schema,
             Arc::new(move |batch| {
@@ -447,9 +577,15 @@ impl Source<'_> {
         Ok(frame.order_by([col("list"), col("file"), col("pos")]))
     }
 
-    /// The indexed column of every row with its place, through `map`.
-    fn mapped(&self, columns: &[(&str, DataType)], schema: SchemaRef, map: BatchMap) -> DataFrame {
-        let read = [ROW_FILE_COLUMN, ROW_POSITION_COLUMN, &self.spec.column]
+    /// The column `column` of every row with its place, through `map`.
+    fn mapped(
+        &self,
+        column: &str,
+        columns: &[(&str, DataType)],
+        schema: SchemaRef,
+        map: BatchMap,
+    ) -> DataFrame {
+        let read = [ROW_FILE_COLUMN, ROW_POSITION_COLUMN, column]
             .map(ColumnPath::new)
             .to_vec();
         let columns = columns
@@ -498,7 +634,7 @@ impl Source<'_> {
             .iter()
             .map(|f| i64::try_from(f.file.size).map_err(|_| internal("a file's size".to_owned())))
             .collect::<Result<Vec<_>, _>>()?;
-        let paths = files.iter().map(|f| f.file.path.as_ref().to_owned());
+        let paths = files.iter().map(|f| f.name.clone());
         let deletes = files.iter().map(|f| f.deletes.clone());
         record(
             &schema([
@@ -797,6 +933,36 @@ async fn store(
     sink.finish().await
 }
 
+/// Writes the codebook of `product`, and describes it and the files of its codes.
+async fn codebook(
+    folder: &Folder,
+    build: &str,
+    product: &ProductQuantizer,
+    code_files: Vec<StoredFile>,
+) -> Result<Pq, KrishivError> {
+    let parts = product.code_len();
+    let width = product.dim() / parts.max(1);
+    let centroids = product.codebook().len() / product.dim().max(1);
+    let (part, code): (Vec<i32>, Vec<i32>) = (0..length(parts)?)
+        .flat_map(|part| (0..i32::try_from(centroids).unwrap_or(0)).map(move |code| (part, code)))
+        .unzip();
+    let batch = record(
+        &pq::codebook_schema(width)?,
+        vec![
+            Arc::new(Int32Array::from(part)),
+            Arc::new(Int32Array::from(code)),
+            vectors(product.codebook().to_vec(), width)?,
+        ],
+    )?;
+    let small = |n: usize| u32::try_from(n).map_err(|_| internal("too many codes".to_owned()));
+    Ok(Pq {
+        subspaces: small(parts)?,
+        centroids: small(centroids)?,
+        codebook: store(folder, build, "codebook", &batch).await?,
+        code_files,
+    })
+}
+
 /// `values` as vectors of `dim` numbers.
 fn vectors(values: Vec<f32>, dim: usize) -> Result<ArrayRef, KrishivError> {
     let item = Arc::new(Field::new("item", ArrowType::Float32, false));
@@ -806,7 +972,7 @@ fn vectors(values: Vec<f32>, dim: usize) -> Result<ArrayRef, KrishivError> {
         .map_err(|e| internal(format!("the vectors of an AI index: {e}")))
 }
 
-fn vector_type(dim: usize) -> Result<ArrowType, KrishivError> {
+pub(super) fn vector_type(dim: usize) -> Result<ArrowType, KrishivError> {
     let item = Arc::new(Field::new("item", ArrowType::Float32, false));
     Ok(ArrowType::FixedSizeList(item, length(dim)?))
 }
@@ -851,13 +1017,88 @@ struct OpenFile {
     groups: i32,
 }
 
-/// Writes rows sorted by list as `lists-<n>.parquet`.
+/// Writes the codes of an `ivf_pq` index as `codes-<n>.parquet`, one file per list file.
+struct CodeWriter {
+    encoder: Encoder,
+    schema: SchemaRef,
+    open: Option<(ArrowWriter<Vec<u8>>, Sink)>,
+    done: Vec<StoredFile>,
+}
+
+impl CodeWriter {
+    fn start_file(
+        &mut self,
+        folder: &Folder,
+        build: &str,
+        file: usize,
+    ) -> Result<(), KrishivError> {
+        let writer = ArrowWriter::try_new(Vec::new(), Arc::clone(&self.schema), Some(properties()))
+            .map_err(parquet_failed)?;
+        self.open = Some((writer, Sink::open(folder, build, &format!("codes-{file}"))?));
+        Ok(())
+    }
+
+    /// Writes the codes of `values`, vectors of the list `list` whose list, file and position
+    /// are `ids`.
+    fn write(
+        &mut self,
+        list: usize,
+        ids: [ArrayRef; 3],
+        values: Vec<f32>,
+    ) -> Result<(), KrishivError> {
+        let codes = self
+            .encoder
+            .encode(list, values)
+            .ok_or_else(|| internal("a vector of an AI index has no code".to_owned()))?;
+        let codes = codes.chunks_exact(self.encoder.product.code_len().max(1));
+        let mut columns = ids.to_vec();
+        columns.push(Arc::new(BinaryArray::from_iter_values(codes)));
+        let batch = record(&self.schema, columns)?;
+        let (writer, _) = self
+            .open
+            .as_mut()
+            .ok_or_else(|| internal("the codes of an AI index have no file".to_owned()))?;
+        writer.write(&batch).map_err(parquet_failed)
+    }
+
+    /// Ends the open row group once it is large enough.
+    async fn end_group(&mut self) -> Result<(), KrishivError> {
+        if let Some((writer, sink)) = &mut self.open
+            && writer.in_progress_size() >= CODE_BLOCK_BYTES
+        {
+            writer.flush().map_err(parquet_failed)?;
+            sink.write(std::mem::take(writer.inner_mut())).await?;
+        }
+        Ok(())
+    }
+
+    async fn end_file(&mut self) -> Result<(), KrishivError> {
+        if let Some((writer, mut sink)) = self.open.take() {
+            sink.write(writer.into_inner().map_err(parquet_failed)?)
+                .await?;
+            self.done.push(sink.finish().await?);
+        }
+        Ok(())
+    }
+
+    /// Bytes of the row group being filled and of the upload.
+    fn held_bytes(&self) -> usize {
+        self.open.as_ref().map_or(0, |(writer, sink)| {
+            usize::try_from(sink.upload.held_bytes())
+                .unwrap_or(usize::MAX)
+                .saturating_add(writer.memory_size())
+        })
+    }
+}
+
+/// Writes rows sorted by list as `lists-<n>.parquet`, and their codes if the index has them.
 struct ListWriter<'a> {
     folder: &'a Folder,
     build: &'a str,
     dim: usize,
     schema: SchemaRef,
     open: Option<OpenFile>,
+    codes: Option<CodeWriter>,
     list: Option<i32>,
     /// Vector bytes in the row group being filled.
     pending: usize,
@@ -887,6 +1128,7 @@ impl<'a> ListWriter<'a> {
                 ("vector", vector_type(dim)?),
             ]),
             open: None,
+            codes: None,
             list: None,
             pending: 0,
             done: Vec::new(),
@@ -898,6 +1140,16 @@ impl<'a> ListWriter<'a> {
             base: held.size(),
             held,
         })
+    }
+
+    /// Writes the code of every vector too.
+    fn encode_with(&mut self, encoder: Encoder) {
+        self.codes = Some(CodeWriter {
+            encoder,
+            schema: pq::code_schema(),
+            open: None,
+            done: Vec::new(),
+        });
     }
 
     async fn write(&mut self, batch: &RecordBatch) -> Result<(), KrishivError> {
@@ -923,19 +1175,21 @@ impl<'a> ListWriter<'a> {
             for i in start..end {
                 values.extend(floats(bytes.value(i)));
             }
-            let chunk = record(
-                &self.schema,
-                vec![
-                    Arc::new(lists.slice(start, rows)),
-                    files.slice(start, rows),
-                    positions.slice(start, rows),
-                    vectors(values, self.dim)?,
-                ],
-            )?;
+            let at = usize::try_from(list).map_err(|_| wrong())?;
+            let ids: [ArrayRef; 3] = [
+                Arc::new(lists.slice(start, rows)),
+                files.slice(start, rows),
+                positions.slice(start, rows),
+            ];
+            if let Some(codes) = &mut self.codes {
+                codes.write(at, ids.clone(), values.clone())?;
+            }
+            let mut columns = ids.to_vec();
+            columns.push(vectors(values, self.dim)?);
+            let chunk = record(&self.schema, columns)?;
             let open = self.open.as_mut().ok_or_else(wrong)?;
             open.writer.write(&chunk).map_err(parquet_failed)?;
             self.pending += rows * row_bytes;
-            let at = usize::try_from(list).map_err(|_| wrong())?;
             let count = self.places.rows.get_mut(at).ok_or_else(wrong)?;
             *count += i64::from(length(rows)?);
             if self.pending >= BLOCK_BYTES {
@@ -968,6 +1222,9 @@ impl<'a> ListWriter<'a> {
                 sink: Sink::open(self.folder, self.build, &format!("lists-{file}"))?,
                 groups: 0,
             });
+            if let Some(codes) = &mut self.codes {
+                codes.start_file(self.folder, self.build, file)?;
+            }
         }
         let group = self.open.as_ref().map_or(0, |f| f.groups);
         let place = usize::try_from(list)
@@ -990,10 +1247,16 @@ impl<'a> ListWriter<'a> {
         self.pending = 0;
         let bytes = std::mem::take(open.writer.inner_mut());
         open.sink.write(bytes).await?;
-        // The upload's own bytes follow what it holds now.
+        let mut coded = 0;
+        if let Some(codes) = &mut self.codes {
+            codes.end_group().await?;
+            coded = codes.held_bytes();
+        }
+        // The uploads' own bytes follow what they hold now.
         let want = self
             .base
-            .saturating_add(usize::try_from(open.sink.upload.held_bytes()).unwrap_or(usize::MAX));
+            .saturating_add(usize::try_from(open.sink.upload.held_bytes()).unwrap_or(usize::MAX))
+            .saturating_add(coded);
         let now = self.held.size();
         if want > now {
             self.held.grow(want - now).await?;
@@ -1009,13 +1272,18 @@ impl<'a> ListWriter<'a> {
             open.sink.write(bytes).await?;
             self.done.push(open.sink.finish().await?);
         }
+        if let Some(codes) = &mut self.codes {
+            codes.end_file().await?;
+        }
         Ok(())
     }
 
-    async fn finish(mut self) -> Result<(Vec<StoredFile>, Places), KrishivError> {
+    /// The list files, the files of their codes, and where each list lies.
+    async fn finish(mut self) -> Result<(Vec<StoredFile>, Vec<StoredFile>, Places), KrishivError> {
         self.end_group().await?;
         self.end_file().await?;
-        Ok((self.done, self.places))
+        let codes = self.codes.map(|c| c.done).unwrap_or_default();
+        Ok((self.done, codes, self.places))
     }
 }
 

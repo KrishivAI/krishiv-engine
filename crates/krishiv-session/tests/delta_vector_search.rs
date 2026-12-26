@@ -162,6 +162,7 @@ struct Counters {
 
 const COLUMNS: &str = "(id INT, v ARRAY<FLOAT>)";
 const LISTS: &str = "OPTIONS (index_type 'ivf_flat', metric 'l2')";
+const CODES: &str = "OPTIONS (index_type 'ivf_pq', metric 'l2')";
 
 /// Row `i`'s vector: 2 floats, no two rows equally far from [`Q`].
 fn vector(i: usize) -> String {
@@ -346,11 +347,11 @@ fn views_and_subqueries_search_the_rows_they_show() {
 }
 
 /// Every change of the table between two refreshes, with and without deletion vectors.
-fn model(props: &str) {
+fn model(index: &str, props: &str) {
     let w = World::new();
     let s = w.open();
     table(&s, 300, props);
-    ok(&s, &format!("CREATE AI INDEX i ON t (v) {LISTS}"));
+    ok(&s, &format!("CREATE AI INDEX i ON t (v) {index}"));
     same_rows(&s, "t", "built");
     let steps = [
         // Beside the best rows, so a missed file or a deleted row shows.
@@ -383,12 +384,107 @@ fn model(props: &str) {
 
 #[test]
 fn an_index_and_the_exact_search_agree_after_every_change() {
-    model("");
+    model(LISTS, "");
 }
 
 #[test]
 fn an_index_and_the_exact_search_agree_with_deletion_vectors() {
-    model("TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')");
+    model(
+        LISTS,
+        "TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')",
+    );
+}
+
+#[test]
+fn an_index_of_codes_and_the_exact_search_agree_after_every_change() {
+    model(CODES, "");
+}
+
+#[test]
+fn an_index_of_codes_and_the_exact_search_agree_with_deletion_vectors() {
+    model(
+        CODES,
+        "TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')",
+    );
+}
+
+#[test]
+fn an_index_of_codes_returns_exact_scores() {
+    let w = World::new();
+    let s = w.open();
+    table(&s, 400, "");
+    ok(&s, &format!("CREATE AI INDEX i ON t (v) {CODES}"));
+    let sql = search("t", 5, "");
+    let plan = ok(&s, &format!("EXPLAIN {sql}")).join("\n");
+    assert!(plan.contains("index=i, approximate, top_k=5"), "{plan}");
+    let (found, counters) = searched(&s, &sql);
+    let c = counters.unwrap();
+    // The codes choose which rows are read; the scores come from the rows.
+    assert!(c.lists < 20 && c.exact == 0, "{c:?}");
+    assert!((5..400).contains(&c.fetched), "{c:?}");
+    assert_eq!(found, ok(&s, &search("t", 5, ", exact => true")));
+}
+
+#[test]
+fn an_index_of_codes_searches_with_every_metric() {
+    for metric in ["cosine", "inner_product"] {
+        let w = World::new();
+        let s = w.open();
+        table(&s, 300, "");
+        // Neither a zero vector nor NULL has a cosine.
+        ok(
+            &s,
+            "INSERT INTO t VALUES (1000, array(0f, 0f)), (1001, NULL)",
+        );
+        ok(
+            &s,
+            &format!("CREATE AI INDEX i ON t (v) OPTIONS (index_type 'ivf_pq', metric '{metric}')"),
+        );
+        ok(&s, "SET krishiv.aiIndex.nprobe = 1000000");
+        let (found, counters) = searched(&s, &search("t", 5, ""));
+        assert_eq!(counters.unwrap().exact, 0, "{metric}");
+        let exact = ok(&s, &search("t", 5, ", exact => true"));
+        // Some of the best cosines are the same number, so the ids are not compared.
+        let scores = |rows: &[String]| -> Vec<String> {
+            rows.iter()
+                .map(|r| r.split('|').nth(1).unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(scores(&found), scores(&exact), "{metric}");
+        // A query without a direction is answered as the exact search answers it.
+        let zero = "SELECT id, score FROM vector_search(TABLE t, 'v', array(0, 0), top_k => 5";
+        assert_eq!(
+            ok(&s, &format!("{zero})")).len(),
+            ok(&s, &format!("{zero}, exact => true)")).len(),
+            "{metric}"
+        );
+    }
+}
+
+#[test]
+fn an_index_whose_codes_are_gone_leaves_the_exact_search() {
+    for damaged in ["codebook", "codes-"] {
+        let w = World::new();
+        let s = w.open();
+        table(&s, 300, "");
+        ok(&s, &format!("CREATE AI INDEX i ON t (v) {CODES}"));
+        let want = ok(&s, &search("t", 5, ", exact => true"));
+        let mut removed = 0;
+        for build in children(&w.folder()) {
+            if !build.is_dir() || build.ends_with("log") {
+                continue;
+            }
+            for file in children(&build) {
+                let name = file.file_name().unwrap().to_string_lossy().into_owned();
+                if name.starts_with(damaged) {
+                    std::fs::remove_file(file).unwrap();
+                    removed += 1;
+                }
+            }
+        }
+        assert!(removed > 0, "{damaged}: no such file");
+        assert_eq!(ok(&w.open(), &search("t", 5, "")), want, "{damaged}");
+    }
 }
 
 #[test]
@@ -501,7 +597,7 @@ fn made(s: &Session, data: &[Vec<f32>]) {
 
 /// Recall@10 of at least 0.95 with the default `nprobe` (design §8). A miss changes the default
 /// or the training, never the limit.
-fn recall(metric: &str) {
+fn recall(kind: &str, metric: &str) {
     let mut rng = Normal(42);
     let centers: Vec<Vec<f32>> = (0..200)
         .map(|_| (0..DIM).map(|_| rng.next()).collect())
@@ -522,7 +618,7 @@ fn recall(metric: &str) {
     ok(&s, "INSERT INTO t SELECT * FROM made");
     ok(
         &s,
-        &format!("CREATE AI INDEX i ON t (v) OPTIONS (index_type 'ivf_flat', metric '{metric}')"),
+        &format!("CREATE AI INDEX i ON t (v) OPTIONS (index_type '{kind}', metric '{metric}')"),
     );
     let mut hits = 0;
     for q in &queries {
@@ -543,22 +639,37 @@ fn recall(metric: &str) {
             .count();
     }
     // 200 queries of 10 rows: 0.95 is 1,900 rows.
-    assert!(hits >= 1_900, "{metric}: {hits} of 2000");
+    assert!(hits >= 1_900, "{kind}, {metric}: {hits} of 2000");
 }
 
 #[test]
 fn recall_with_l2() {
-    recall("l2");
+    recall("ivf_flat", "l2");
 }
 
 #[test]
 fn recall_with_cosine() {
-    recall("cosine");
+    recall("ivf_flat", "cosine");
 }
 
 #[test]
 fn recall_with_inner_product() {
-    recall("inner_product");
+    recall("ivf_flat", "inner_product");
+}
+
+#[test]
+fn recall_of_codes_with_l2() {
+    recall("ivf_pq", "l2");
+}
+
+#[test]
+fn recall_of_codes_with_cosine() {
+    recall("ivf_pq", "cosine");
+}
+
+#[test]
+fn recall_of_codes_with_inner_product() {
+    recall("ivf_pq", "inner_product");
 }
 
 /// 100,000 rows of [`DIM`] floats in a Delta table, about 25 MB, and a query near one of them.

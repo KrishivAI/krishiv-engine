@@ -39,7 +39,7 @@ use krishiv_exec::{
     TaskContext,
 };
 use krishiv_io::{
-    ByteRange, ColumnPath, FileRef, FormatOptions, MetadataCols, MetadataNeeds, RowLevel,
+    ByteRange, ColumnPath, FileRef, FormatOptions, MetadataCols, MetadataNeeds, RowFile, RowLevel,
     RowSelection, ScanRequest, ScanStream, SchemaMapper, VersionToken,
 };
 use krishiv_memory::Reservation;
@@ -63,6 +63,8 @@ pub struct DeltaScan {
     inner: Arc<Inner>,
     /// The scan of a row-level statement, which says it [`supports_take`](ScanPushdown::supports_take),
     /// so [`krishiv_exec::planner::RowIdScan`] can wrap it (it never takes rows by position).
+    /// Its row ids name a file by its path in the log, which the statement writes back to the
+    /// log; every other scan names it as the engine's scans do, by the encoded [`RowFile`].
     row_ids: bool,
 }
 
@@ -193,7 +195,7 @@ impl DeltaScan {
         }
         if p.row_id {
             // The file scan's row id types (`FileScan::with_row_id`), appended last: the file
-            // as the log names it, then the decoder's row index (the decoded batch's last column).
+            // (see `DeltaScan::row_ids` for its two names), then the decoder's row index (the decoded batch's last column).
             fields.push(Arc::new(Field::new(
                 ROW_FILE_COLUMN,
                 ArrowType::BinaryView,
@@ -215,6 +217,7 @@ impl DeltaScan {
             pushed: self.kernel_predicate(&p.filters).map(Arc::new),
             runtime: p.dynamic.clone(),
             chosen: p.selection.clone(),
+            log_paths: self.row_ids,
         })
     }
 }
@@ -314,6 +317,8 @@ pub struct DeltaScanSource {
     /// The rows to read of each file (a search through an index); a file it doesn't know is
     /// read whole.
     chosen: Option<Arc<dyn FileSelections>>,
+    /// Row ids name a file by its path in the log, not by its [`RowFile`].
+    log_paths: bool,
 }
 
 impl DeltaScanSource {
@@ -485,6 +490,11 @@ impl DeltaScanSource {
                 ))
             })
             .collect::<Result<Vec<_>, KrishivError>>()?;
+        let row_file = if self.log_paths {
+            unit.path.as_bytes().to_vec()
+        } else {
+            RowFile::encode(&file)
+        };
         let stream = ScanStream::open(
             engine.io(),
             fmt.as_ref(),
@@ -500,7 +510,7 @@ impl DeltaScanSource {
         Ok(Current {
             stream,
             partitions,
-            row_file: Buffer::from(unit.path.as_bytes().to_vec()),
+            row_file: Buffer::from(row_file),
             _dv_memory: dv_memory,
         })
     }
