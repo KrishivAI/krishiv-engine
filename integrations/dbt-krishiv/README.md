@@ -30,7 +30,7 @@ shop:
       threads: 4
 ```
 
-`token` and `query_timeout` (seconds) can be left out. With a `token`, set `tls: true`:
+`token` and `query_timeout` (seconds) can be left out. So can `catalog` (the catalog of `schema`). With a `token`, set `tls: true`:
 without it the profile is refused, unless `host` is `localhost` or a loopback address.
 
 ANSI mode is off in every session, as dbt-spark sets it. What the server must be set to, and what does not work yet:

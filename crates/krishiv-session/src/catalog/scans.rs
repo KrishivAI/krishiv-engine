@@ -18,6 +18,13 @@ pub(crate) fn scans_more_than_once(plan: &LogicalPlan) -> bool {
     scans.len() > 1
 }
 
+/// What each scan of the analyzed `plan`, its subqueries and views included, reads.
+pub(crate) fn scan_sources(plan: &LogicalPlan) -> Vec<&ReadSource> {
+    let mut scans = Vec::new();
+    collect_scans(plan, &mut scans);
+    scans.into_iter().map(|scan| &scan.source).collect()
+}
+
 /// Whether the analyzed `plan` reads the permanent table `namespace.name` (directly, or through a view or a
 /// subquery): `INSERT OVERWRITE` of a table that is also read would delete what it reads.
 pub(crate) fn reads_stored_table(

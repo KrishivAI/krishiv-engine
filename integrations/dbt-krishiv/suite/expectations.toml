@@ -22,6 +22,13 @@ tests = [
 waits_for = "CREATE TABLE .. SHALLOW CLONE on a Delta table"
 tests = ["dbt_clone/test_dbt_clone.py::TestSparkClonePossible::test_can_clone_true"]
 
+[[expected_failure]]
+waits_for = "namespace commands and table writes in a declared catalog"
+tests = [
+    "test_krishiv.py::TestSecondRunInACatalog",
+    "test_krishiv.py::TestSecondRunOfPythonModelsInACatalog",
+]
+
 # `not_applicable`: the test is about another connection or product, and is not run.
 
 [[not_applicable]]

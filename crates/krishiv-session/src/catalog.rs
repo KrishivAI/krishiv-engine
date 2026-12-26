@@ -69,6 +69,7 @@ pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 use self::file_tables::{FileScanOf, reference_key};
 pub(crate) use self::scans::reads_source;
 pub(crate) use self::scans::reads_stored_table;
+pub(crate) use self::scans::scan_sources;
 pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};

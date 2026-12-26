@@ -72,7 +72,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - uses: $/.github/actions/setup-mold
       - name: Build the server
-        run: cargo build -p krishiv-cli --features server,delta,flight-sql --locked
+        run: cargo build -p krishiv-cli --features server,delta,flight-sql,catalog-sql --locked
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
       - name: Run dbt-spark's tests
         run: integrations/dbt-krishiv/suite/run.sh --server-bin target/debug/krishiv --out target/dbt-suite

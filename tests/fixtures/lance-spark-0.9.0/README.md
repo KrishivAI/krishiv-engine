@@ -13,6 +13,8 @@ Docker command. Never edit a file here by hand: run the script again.
 | `DML.json` | `dml` | DELETE, UPDATE and MERGE, with and without stable row ids, and metadata columns |
 | `MAINTAIN.json` | `maintain` | OPTIMIZE, VACUUM and indexes |
 | `STREAM.json` | `stream` | Structured Streaming reads and writes |
+| `SEARCH.json` | `search` | full-text indexes, `SEARCH` and the text predicates |
+| `VECTOR.json` | `vector` | `VECTOR_SEARCH`, `HYBRID_SEARCH` and the vector index methods refused |
 
 Each file maps a case to its steps. A step has the statement, then `schema` and `rows` or `error`, and the table's
 `state` where it names one. The script replaces text that changes from run to run by a mark such as `<volatile>`,
