@@ -29,7 +29,7 @@ pub(crate) fn factory(
     name: &str,
 ) -> Result<Option<Arc<dyn StreamSourceFactory>>, KrishivError> {
     if let Some(factory) = session.runtime().stream_sources.get(name) {
-        return Ok(Some(factory.clone()));
+        return Ok(Some(Arc::clone(factory)));
     }
     if super::is_known(name) {
         return Ok(None);
@@ -92,7 +92,7 @@ impl SdkStreamFactory {
         user_schema: Option<&StructType>,
     ) -> Result<Arc<dyn SdkStreamSource>, KrishivError> {
         let checked = sdk_options(&self.name, options)?;
-        let redact = error_redactions(&*self.connector, checked.clone());
+        let redact = error_redactions(&*self.connector, checked);
         let (request_options, paths) = open_arguments(&self.name, options, Vec::new())?;
         let user_schema = user_schema.map(|schema| {
             Arc::new(Schema::new(
@@ -115,7 +115,7 @@ impl SdkStreamFactory {
         });
         opened
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            .map_err(|e| krishiv_error(&self.name, &redact, &e).into())
+            .map_err(|e| krishiv_error(&self.name, &redact, &e))
     }
 }
 
