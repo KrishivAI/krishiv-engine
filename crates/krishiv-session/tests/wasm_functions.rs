@@ -28,7 +28,7 @@ fn module(body: &str) -> String {
     ))
     .unwrap();
     let mut text = BinaryStyle::Base64.render(&wasm);
-    while text.len() % 4 != 0 {
+    while !text.len().is_multiple_of(4) {
         text.push('=');
     }
     text
@@ -140,15 +140,19 @@ fn replace_and_drop() {
 }
 
 #[test]
-fn a_sql_function_and_a_module_replace_each_other() {
-    let s = with_echo();
-    sql(
-        &s,
-        "CREATE OR REPLACE TEMPORARY FUNCTION f(x BIGINT) RETURNS BIGINT RETURN x * 10",
-    )
-    .unwrap();
+fn a_module_replaces_a_sql_function_but_not_the_reverse() {
+    let s = Session::new().unwrap();
+    let in_sql = "CREATE OR REPLACE TEMPORARY FUNCTION f(x BIGINT) RETURNS BIGINT RETURN x * 10";
+    sql(&s, in_sql).unwrap();
     assert_eq!(rows(&s, "SELECT f(id) FROM range(1, 2)"), ["10"]);
     sql(&s, &create("OR REPLACE TEMPORARY", &module(ECHO))).unwrap();
+    assert_eq!(rows(&s, "SELECT f(id) FROM range(1, 2)"), ["1"]);
+    // Spark refuses a SQL function over one that is not SQL.
+    refused(
+        &s,
+        in_sql,
+        ErrorClass::UserDefinedFunctionsCannotReplaceNonSqlUdfWithSqlUdf,
+    );
     assert_eq!(rows(&s, "SELECT f(id) FROM range(1, 2)"), ["1"]);
 }
 
