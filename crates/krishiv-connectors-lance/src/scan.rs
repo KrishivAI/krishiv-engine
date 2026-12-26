@@ -459,6 +459,9 @@ impl LanceSource {
         if self.schemas.view.fields.is_empty() && self.schemas.metadata.is_empty() {
             let ids = self.row_ids.then(|| row_ids(&batch)).transpose()?;
             let ids = ids.map_or_else(Vec::new, Vec::from);
+            // The row ids are all this batch holds, and they are charged too.
+            let held = array_bytes(&ids);
+            share.resize(open.ahead.saturating_add(held)).await?;
             let rows = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
             return RecordBatch::try_new_with_options(Arc::clone(&self.output), ids, &rows)
                 .map(Some)
@@ -488,8 +491,11 @@ impl LanceSource {
             batch = stored_only(&batch)?;
         }
         // Measured here: past the bridge a slice hides the page it keeps alive.
+        // The metadata columns and row ids are not in `batch`, so they are added.
+        let row_ids_bytes = ids.as_ref().map_or(0, |ids| array_bytes(ids));
+        let hidden = array_bytes(&metadata).saturating_add(row_ids_bytes);
         let held = open.ahead.saturating_add(batch.get_array_memory_size());
-        share.resize(held).await?;
+        share.resize(held.saturating_add(hidden)).await?;
         let batch = self.schemas.engine_batch(&record_batch_59_to_60(&batch)?)?;
         let batch = if metadata.is_empty() {
             batch
@@ -505,6 +511,13 @@ impl LanceSource {
             .map(Some)
             .map_err(|e| internal(&e.to_string()))
     }
+}
+
+fn array_bytes(arrays: &[ArrayRef]) -> usize {
+    arrays
+        .iter()
+        .map(|a| arrow_array::Array::get_array_memory_size(a))
+        .sum()
 }
 
 impl Source for LanceSource {

@@ -73,7 +73,7 @@ impl CatalogStores {
     ///
     /// # Errors
     /// `KRISHIV_INVALID_CONFIG_VALUE` naming `key` for a local path that is relative, holds `..` or does not resolve,
-    /// and for a root outside the server's allowed places; the store registry's refusals (a scheme this build does
+    /// for a root outside the server's allowed places, and for any local path of a server off Unix; the store registry's refusals (a scheme this build does
     /// not read, invalid store settings).
     pub fn open(&self, key: &str, uri: &str) -> Result<CatalogRoot, KrishivError> {
         let refused = |reason: &str| {
@@ -97,6 +97,10 @@ impl CatalogStores {
                 path: opened.key,
                 display: opened.display,
             });
+        }
+        // Off Unix a listing follows directory links, so a purge could delete outside the allowed roots.
+        if cfg!(not(unix)) && self.allowed.is_some() {
+            return Err(refused("a server opens a local directory only on Unix"));
         }
         let written = native_path(uri);
         // `..` is refused, not folded: across a link the two readings name different directories.
