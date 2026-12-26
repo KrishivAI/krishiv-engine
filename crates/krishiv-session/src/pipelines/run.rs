@@ -191,14 +191,27 @@ struct Events(mpsc::Sender<RunEvent>);
 
 impl Events {
     async fn send(&self, member: Option<&DatasetName>, message: String) {
+        self.reserve().await.send(member, message);
+    }
+
+    /// Waits for room for one event.
+    async fn reserve(&self) -> Slot<'_> {
         // The caller may be gone; its run is then being cancelled.
-        let _ = self
-            .0
-            .send(RunEvent {
+        Slot(self.0.reserve().await.ok())
+    }
+}
+
+/// Room for one event; none when the caller is gone.
+struct Slot<'a>(Option<mpsc::Permit<'a, RunEvent>>);
+
+impl Slot<'_> {
+    fn send(self, member: Option<&DatasetName>, message: String) {
+        if let Some(permit) = self.0 {
+            permit.send(RunEvent {
                 member: member.cloned(),
                 message,
-            })
-            .await;
+            });
+        }
     }
 }
 
@@ -530,18 +543,18 @@ async fn drive(
             continue;
         };
         let store = &state.runtime.catalog_store;
-        if !store.pipelines(|catalog| catalog.run_may_continue(run)) {
-            return Ok(Driven::Stopped);
-        }
         let name = quoted(&member.ident);
         let how = match kind {
             RefreshKind::Initial => "first refresh",
             RefreshKind::Incremental => "refresh",
             RefreshKind::Full => "full refresh",
         };
-        events
-            .send(Some(&member.ident), format!("{how} of {name} started"))
-            .await;
+        // Wait for a slow caller first: a `stop` recorded during the wait keeps the member from starting.
+        let slot = events.reserve().await;
+        if !store.pipelines(|catalog| catalog.run_may_continue(run)) {
+            return Ok(Driven::Stopped);
+        }
+        slot.send(Some(&member.ident), format!("{how} of {name} started"));
         let refreshed = refresher
             .refresh(RefreshJob {
                 session: &owner,
