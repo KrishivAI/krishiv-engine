@@ -163,14 +163,22 @@ fn step_columns(e: &Arc<Expr>, ansi: bool) -> Option<HashSet<AttrId>> {
 }
 
 /// Whether a second read of the scan gives the rows of the first, and a read of fewer columns no
-/// fewer rows.
-fn repeatable(scan: &ScanNode) -> bool {
-    scan.scan.variant_requests.is_empty()
+/// fewer rows. A JSON/CSV corrupt-record column depends on which other columns are read, so a
+/// scan of one is not read again.
+fn repeatable(planner: &Planner<'_>, scan: &ScanNode) -> Result<bool> {
+    let factory = planner.cx.tables.provider(&scan.scan)?.scan()?;
+    let corrupt = scan
+        .scan
+        .output
+        .iter()
+        .any(|c| factory.only_reads_corrupt_record(&[c.name.as_str()]));
+    Ok(!corrupt
+        && scan.scan.variant_requests.is_empty()
         && scan.scan.output.len() == scan.projection.len()
         && matches!(
             scan.scan.source,
             ReadSource::Table { .. } | ReadSource::Files { .. } | ReadSource::Local(_)
-        )
+        ))
 }
 
 /// A scan in the transfer graph.
@@ -215,23 +223,29 @@ pub(super) fn plan_steps(planner: &mut Planner<'_>, root: &PhysNode) -> Result<V
         if !(scans.contains_key(&e.a.scan) && scans.contains_key(&e.b.scan)) {
             continue;
         }
-        let [a, b] = [&e.a, &e.b].map(|end| {
-            *index.entry(end.scan).or_insert_with(|| {
-                let found = scans[&end.scan];
-                let usable =
-                    |e: Option<&Arc<Expr>>| e.is_some_and(|e| step_columns(e, ansi).is_some());
-                nodes.push(Node {
-                    found,
-                    rows: end.rows,
-                    name: end.name.clone(),
-                    repeatable: repeatable(found.scan),
-                    filtered: usable(found.above)
-                        || usable(found.scan.filter.as_ref().map(|f| &f.predicate)),
-                    incoming: Vec::new(),
-                });
-                nodes.len() - 1
-            })
-        });
+        let mut ends = [0; 2];
+        for (slot, end) in ends.iter_mut().zip([&e.a, &e.b]) {
+            *slot = match index.get(&end.scan) {
+                Some(&n) => n,
+                None => {
+                    let found = scans[&end.scan];
+                    let usable =
+                        |e: Option<&Arc<Expr>>| e.is_some_and(|e| step_columns(e, ansi).is_some());
+                    nodes.push(Node {
+                        found,
+                        rows: end.rows,
+                        name: end.name.clone(),
+                        repeatable: repeatable(planner, found.scan)?,
+                        filtered: usable(found.above)
+                            || usable(found.scan.filter.as_ref().map(|f| &f.predicate)),
+                        incoming: Vec::new(),
+                    });
+                    index.insert(end.scan, nodes.len() - 1);
+                    nodes.len() - 1
+                }
+            };
+        }
+        let [a, b] = ends;
         links.push((a, b, e));
     }
     let mut steps = Vec::new();
