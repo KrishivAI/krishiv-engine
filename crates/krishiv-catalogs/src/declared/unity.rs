@@ -242,8 +242,13 @@ impl UnityDeclared {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return call(catalog);
         };
+        // A statement that is cancelled is not ended while this call runs.
+        let kept = krishiv_exec::kept();
         handle
-            .spawn_blocking(move || call(catalog))
+            .spawn_blocking(move || {
+                let _kept = kept;
+                call(catalog)
+            })
             .await
             .map_err(|_| -> KrishivError {
                 // The panic text stays out of the user's error.

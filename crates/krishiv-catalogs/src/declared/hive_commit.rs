@@ -798,7 +798,10 @@ impl PointerStore for HmsPointerStore {
         // Dropping the future (a cancelled query) stops a task that has not yet sent the alter.
         let _on_drop = StopOnDrop(Arc::clone(&stop));
         let task_stop = Arc::clone(&stop);
+        // A statement that is cancelled is not ended while this call runs.
+        let kept = krishiv_exec::kept();
         let joined = tokio::task::spawn_blocking(move || {
+            let _kept = kept;
             let proposed = Proposed::new(&location, &metadata, &base_metadata);
             let done = this.swap_blocking(&base_location, &proposed, lock, &task_stop);
             // Invalidate here, not after the await: a dropped swap future must still

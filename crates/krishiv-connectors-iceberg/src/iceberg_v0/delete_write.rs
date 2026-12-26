@@ -430,7 +430,10 @@ impl Drop for Pending {
             return;
         };
         let (io, location) = (self.io.clone(), std::mem::take(&mut self.location));
+        // A statement that is cancelled is not ended while its write and delete run.
+        let kept = krishiv_exec::kept();
         self.rt.spawn(async move {
+            let _kept = kept;
             // Best effort: a file left behind is in no manifest.
             let _ = task.await;
             let _ = io.delete(&location).await;

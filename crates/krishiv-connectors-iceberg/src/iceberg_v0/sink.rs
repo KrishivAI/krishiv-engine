@@ -674,7 +674,12 @@ impl Drop for Written {
             .clone()
             .or_else(|| tokio::runtime::Handle::try_current().ok());
         if let Some(h) = handle {
-            h.spawn(async move { delete_paths(&io, paths).await });
+            // A statement that is cancelled is not ended while its files go.
+            let kept = krishiv_exec::kept();
+            h.spawn(async move {
+                let _kept = kept;
+                delete_paths(&io, paths).await;
+            });
         }
     }
 }
