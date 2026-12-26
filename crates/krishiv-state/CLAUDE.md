@@ -34,7 +34,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   the handle; `flush` writes them into the instance; reads use the SlateDB snapshot of the last commit (the newest
   `READ_EPOCHS` = 4 epochs stay readable). An instance holds at most
   64 MiB of unflushed (encoded) writes and 256 Ki rows (a tombstone takes far more in the memtable than its encoded
-  bytes), L0 files 16 MiB; its compactions write files of 16 MiB (an open one
+  bytes), L0 files 16 MiB; its compactions write files of 8 MiB (one `put` each; an open one
   holds its key hashes and index in memory), read ahead at most 32 MiB and, through
   `compaction_store.rs` (the compactor's own store), read no further while more than 16 MiB of output is being uploaded. `commit_epoch` = write, memtable flush,
   checkpoint `e<epoch>` with `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call

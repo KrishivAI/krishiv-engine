@@ -92,8 +92,9 @@ const COMPACTION_FETCH_BYTES: usize = 1 << 20;
 /// filter and its whole index in memory until it is closed, and each of the 2 x 2 key ranges can have one file open and
 /// one closing. The size is in encoded bytes, and an eviction's tombstones have no value and share key prefixes, so a
 /// 64 MiB file of them holds millions of keys: a 2 GB key's eviction held 64 MiB of key hashes (SlateDB's default is
-/// 256 MiB). The price is a longer list of files in the manifest: about 60 per GiB of state.
-const COMPACTION_SST_BYTES: usize = 16 << 20;
+/// 256 MiB). Under the 10 MiB at which SlateDB's writer starts a multipart upload, so a file is one `put` and never has
+/// several parts in memory. The price is a longer list of files in the manifest: about 120 per GiB of state.
+const COMPACTION_SST_BYTES: usize = 8 << 20;
 
 /// Keys deleted per write batch by `delete_range`.
 const DELETE_BATCH: usize = 1024;
