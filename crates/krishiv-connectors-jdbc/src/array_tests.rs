@@ -118,7 +118,7 @@ fn sizes_the_bytes_cannot_hold_are_refused() {
         value(&[1], &[None, None]),
         vec![0, 0, 0, 1],
     ] {
-        let dimensions = if field.len() == 28 { 2 } else { 1 };
+        let dimensions = usize::from(field[3]);
         assert_eq!(
             read(Decoder::Int4, dimensions, &[Some(&field)]).unwrap_err(),
             ValueError::Malformed

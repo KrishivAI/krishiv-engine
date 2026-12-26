@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests for the errors a scan raises.
+
+use std::time::Duration;
+
+use krishiv_common::error::ErrorClass;
+
+use super::*;
+use crate::connect::ConnectError;
+use crate::url::SslMode;
+
+fn target() -> Target {
+    Target {
+        host: "db.example".to_owned(),
+        port: 5432,
+        database: Some("sales".to_owned()),
+        user: "reader".to_owned(),
+        password: Some("marker-password".to_owned()),
+        settings: Vec::new(),
+        ssl_mode: SslMode::Disable,
+        roots: Vec::new(),
+        scram_only: false,
+        max_message: 1 << 20,
+        timeout: Duration::from_secs(20),
+    }
+}
+
+#[test]
+fn a_session_that_does_not_open_is_failed_jdbc_connection() {
+    let error = failed(&target(), &ReadError::Session(ConnectError::NoTls));
+    assert_eq!(error.error_class(), ErrorClass::FailedJdbcConnection);
+    let text = error.to_string();
+    assert!(
+        text.contains("jdbc:postgresql://db.example:5432/sales"),
+        "{text}"
+    );
+    assert!(!text.contains("marker-password"), "{text}");
+}
+
+#[test]
+fn any_other_read_error_is_failed_jdbc_unclassified() {
+    let error = failed(&target(), &ReadError::NotRows);
+    assert_eq!(error.error_class(), ErrorClass::FailedJdbcUnclassified);
+    let text = error.to_string();
+    assert!(text.contains("returns no rows"), "{text}");
+    assert!(!text.contains("marker-password"), "{text}");
+}

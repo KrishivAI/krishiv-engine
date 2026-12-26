@@ -25,6 +25,9 @@ pub mod partition;
 pub mod read;
 pub mod signin;
 pub mod sql;
+#[cfg(feature = "postgres")]
+pub mod table;
+pub mod target;
 pub mod tls;
 pub mod types;
 pub mod url;
