@@ -57,7 +57,7 @@ pub struct FeedLimits {
 }
 
 /// What the tables have done with the segments, told to the [`Feed`] over a watch channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Progress {
     /// What the server may forget: the slot record's confirmed position
     /// ([`SlotRecord::confirmed`](super::slot::SlotRecord::confirmed)).
@@ -67,6 +67,8 @@ pub struct Progress {
     /// The end of the last epoch that a table replays. The feed hands over everything up to it, also when the spool
     /// is full: files are deleted only after a commit, and that epoch cannot be committed before it is read.
     pub wanted: Lsn,
+    /// Tables whose query stopped. Their later changes are not written.
+    pub stopped: Arc<BTreeSet<u32>>,
 }
 
 /// Why a table stopped. It needs a new copy; the other tables go on.
@@ -222,9 +224,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Feed<S> {
     /// See [`FeedError`].
     pub async fn next(&mut self) -> Result<Option<Delivery>, FeedError> {
         loop {
+            let Progress {
+                freed,
+                wanted,
+                stopped,
+                ..
+            } = self.link.progress();
+            for &table in stopped.iter() {
+                if self.tables.remove(&table) {
+                    self.schemas.remove(&table);
+                    self.link.during(self.writer.stop(table)).await??;
+                }
+            }
             let due = self.due.filter(|_| !self.boundaries.in_transaction());
             let written = self.writer.written();
-            let Progress { freed, wanted, .. } = self.link.progress();
             let waiting = self.delivered.saturating_sub(freed);
             let full = waiting.saturating_add(written) >= self.limits.spool_bytes;
             if full && due.is_some() && written > 0 {
@@ -434,7 +447,7 @@ struct Link<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
     fn progress(&mut self) -> Progress {
-        *self.progress.borrow_and_update()
+        self.progress.borrow_and_update().clone()
     }
 
     /// Waits for the first event, sending statuses meanwhile. Frames are read only when `read` is set.

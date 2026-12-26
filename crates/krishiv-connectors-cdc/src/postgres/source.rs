@@ -335,7 +335,7 @@ impl Shared {
         let mut owned = self.owned.lock().await;
         self.check(&owned, table, position)?;
         owned.slot.report(self.name(table)?, position)?;
-        if let Some(confirmed) = owned.slot.advance() {
+        if let Some(confirmed) = owned.slot.advance().await? {
             let moved = self.progress.send_if_modified(|p| {
                 let moves = confirmed > p.confirmed;
                 p.confirmed = p.confirmed.max(confirmed);
@@ -492,6 +492,7 @@ impl PostgresReader {
             confirmed: from,
             freed: 0,
             wanted: from,
+            stopped: Arc::default(),
         });
         let mut feed = Feed::new(
             stream,
@@ -569,6 +570,10 @@ impl PostgresReader {
         let mut owned = self.0.owned.lock().await;
         owned.slot.stop(name).await?;
         self.0.log.leave(table);
+        // The feed stops writing its changes: they must not fill the spool.
+        self.0.progress.send_modify(|p| {
+            Arc::make_mut(&mut p.stopped).insert(table);
+        });
         self.0.let_go(&mut owned).await;
         Ok(())
     }

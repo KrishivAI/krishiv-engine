@@ -595,6 +595,9 @@ impl OpenPart {
 }
 
 /// One Arrow IPC file on its way to the store.
+/// The size of a block in an Arrow IPC file's footer.
+const FOOTER_BLOCK: usize = 24;
+
 struct FileUpload {
     path: Path,
     /// Encodes into memory; the bytes are taken out after each batch.
@@ -603,6 +606,8 @@ struct FileUpload {
     size: u64,
     /// The largest piece given to `upload`.
     largest: usize,
+    /// How many batches were written.
+    blocks: usize,
 }
 
 impl std::fmt::Debug for FileUpload {
@@ -630,6 +635,7 @@ impl FileUpload {
             upload,
             size: 0,
             largest: 0,
+            blocks: 0,
         })
     }
 
@@ -637,6 +643,7 @@ impl FileUpload {
         self.ipc
             .write(batch)
             .map_err(|e| SegmentError::rows(&self.path, e))?;
+        self.blocks += 1;
         self.send().await
     }
 
@@ -677,10 +684,12 @@ impl FileUpload {
     }
 
     /// At most one part waits, one is on its way, and the last piece can be over the size of a part.
+    /// The writer also keeps a block of each batch for the footer.
     fn held(&self) -> usize {
         usize::try_from(self.size)
             .unwrap_or(usize::MAX)
             .min(2 * UPLOAD_PART + self.largest)
+            + self.blocks * FOOTER_BLOCK
     }
 }
 

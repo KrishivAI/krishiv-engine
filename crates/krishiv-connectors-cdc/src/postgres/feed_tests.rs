@@ -196,6 +196,7 @@ fn setup_with(limits: FeedLimits, store: Arc<dyn ObjectStore>, memory: Reservati
         confirmed: Lsn(START),
         freed: 0,
         wanted: Lsn(START),
+        stopped: Default::default(),
     });
     let feed = Feed::new(
         ReplicationStream::started(client),
@@ -354,6 +355,7 @@ async fn a_full_spool_stops_the_reading_and_not_the_statuses() {
             confirmed: Lsn(111),
             freed: first.segment.bytes(),
             wanted: Lsn(START),
+            stopped: Default::default(),
         });
         while_full
     };
@@ -426,6 +428,21 @@ async fn a_transaction_larger_than_the_spool_is_an_error() {
         matches!(error, FeedError::SpoolTooSmall { written, limit: 1 } if written > 0),
         "{error}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_table_whose_query_stopped_is_not_written() {
+    let Setup {
+        mut server,
+        mut feed,
+        progress,
+    } = setup(LIMITS);
+    progress.send_modify(|p| p.stopped = Arc::new(BTreeSet::from([2])));
+    server.relation(1, TEXT).await;
+    server.relation(2, TEXT).await;
+    server.transaction(110, &[1, 2]).await;
+    let first = feed.next().await.unwrap().unwrap();
+    assert_eq!(shape(&first), ((START, 111), vec![(1, 1)]));
 }
 
 #[tokio::test(start_paused = true)]

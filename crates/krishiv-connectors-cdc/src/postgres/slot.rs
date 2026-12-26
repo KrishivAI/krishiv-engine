@@ -296,25 +296,40 @@ impl Slot {
     /// The position to confirm to the server now, if it moves the slot: the lowest one over the
     /// set. The caller must send it, and may repeat it (`record().confirmed`) as a keepalive.
     ///
-    /// `None` while an attached table has not reported, after a failed write, and when no table
-    /// is left: an empty set says nothing about what is safe to drop.
-    pub fn advance(&mut self) -> Option<Lsn> {
+    /// `None` while an attached table has not reported, after a failed write, when another owner
+    /// has written the record since, and when no table is left: an empty set says nothing about
+    /// what is safe to drop. A table that another owner adds after this call starts its copy at a
+    /// later position than the one returned.
+    ///
+    /// # Errors
+    /// [`SlotError::Store`] when the record cannot be looked for; nothing moves.
+    pub async fn advance(&mut self) -> Result<Option<Lsn>, SlotError> {
         if self.unsure {
-            return None;
+            return Ok(None);
         }
         let mut lowest: Option<Lsn> = None;
         for (table, state) in &self.record.tables {
             let floor = match state {
                 TableState::Joining { hold, .. } => *hold,
-                TableState::Attached { .. } => *self.reported.get(table)?,
+                TableState::Attached { .. } => match self.reported.get(table) {
+                    Some(&position) => position,
+                    None => return Ok(None),
+                },
                 TableState::Stopped { position } => *position,
                 TableState::Detached => continue,
             };
             lowest = Some(lowest.map_or(floor, |l| l.min(floor)));
         }
-        let lowest = lowest.filter(|l| *l > self.record.confirmed)?;
+        let Some(lowest) = lowest.filter(|l| *l > self.record.confirmed) else {
+            return Ok(None);
+        };
+        // A newer record can have a table whose hold is below `lowest`.
+        if self.root.get(&file_name(self.next)).await?.is_some() {
+            self.unsure = true;
+            return Ok(None);
+        }
         self.record.confirmed = lowest;
-        Some(lowest)
+        Ok(Some(lowest))
     }
 
     /// Starts (or starts again) the first copy of `table`: from here on nothing above the current
