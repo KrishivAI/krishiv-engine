@@ -10,23 +10,41 @@ use crate::proto as pb;
 
 /// The `mode` of a value that its call makes.
 pub(crate) fn mode_built_function(a: &pb::AggregateExpr) -> Result<AggregateFunction> {
-    let value = a.mode_value.as_ref();
-    match built_value(value.ok_or_else(|| corrupt("a built mode without its value"))?)? {
+    match built_value(&a.mode_value)? {
         BuiltValue::Read => Err(corrupt("a built mode of a value that is read")),
         value => Ok(AggregateFunction::ModeBuilt { value }),
     }
 }
 
-fn built_value(v: &pb::ModeValue) -> Result<BuiltValue> {
+/// The value of a `ModeBuilt` from its preorder list.
+fn built_value(nodes: &[pb::ModeValue]) -> Result<BuiltValue> {
+    if nodes.is_empty() {
+        return Err(corrupt("a built mode without its value"));
+    }
+    let mut rest = nodes.iter();
+    let value = built_node(&mut rest, BuiltValue::MAX_DEPTH)?;
+    if rest.next().is_some() {
+        return Err(corrupt("a built mode value with entries left over"));
+    }
+    Ok(value)
+}
+
+/// The next value of `rest`, which may nest `levels` more times.
+fn built_node(rest: &mut std::slice::Iter<'_, pb::ModeValue>, levels: usize) -> Result<BuiltValue> {
     use pb::ModeValueKind as Kind;
-    let kind = Kind::try_from(v.kind).unwrap_or(Kind::Unspecified);
-    match kind {
+    let Some(v) = rest.next() else {
+        return Err(corrupt("a built mode value that ends early"));
+    };
+    match Kind::try_from(v.kind).unwrap_or(Kind::Unspecified) {
         Kind::Parts => {
-            let parts = v.parts.iter().map(built_value);
+            let Some(below) = levels.checked_sub(1) else {
+                return Err(corrupt("a built mode value that nests too deeply"));
+            };
+            let parts = (0..v.parts).map(|_| built_node(rest, below));
             Ok(BuiltValue::Parts(parts.collect::<Result<_>>()?))
         }
-        Kind::Read if v.parts.is_empty() => Ok(BuiltValue::Read),
-        Kind::Literal if v.parts.is_empty() => Ok(BuiltValue::Literal),
+        Kind::Read if v.parts == 0 => Ok(BuiltValue::Read),
+        Kind::Literal if v.parts == 0 => Ok(BuiltValue::Literal),
         _ => Err(corrupt(
             "a built mode value of an unknown kind or with parts",
         )),

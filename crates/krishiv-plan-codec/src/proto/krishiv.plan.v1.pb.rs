@@ -1308,19 +1308,21 @@ pub struct AggregateExpr {
     #[prost(int32, tag = "24")]
     pub top_k_max_items: i32,
     /// feature: mode_built_values (`mode_built` only: how its value is made, never READ itself).
-    #[prost(message, optional, boxed, tag = "25")]
-    pub mode_value: ::core::option::Option<::prost::alloc::boxed::Box<ModeValue>>,
+    /// In preorder: each entry is followed by its parts.
+    #[prost(message, repeated, tag = "25")]
+    pub mode_value: ::prost::alloc::vec::Vec<ModeValue>,
 }
 /// How the value of a `mode` is made in its call: Spark hashes a struct or an
-/// array it has just made otherwise than one it reads.
+/// array it has just made otherwise than one it reads. One entry of
+/// `AggregateExpr.mode_value`; a flat table, so decoding does not recurse.
 /// feature: mode_built_values
-#[derive(Clone, PartialEq, ::prost::Message)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ModeValue {
     #[prost(enumeration = "ModeValueKind", tag = "1")]
     pub kind: i32,
-    /// One a field or an element, PARTS only.
-    #[prost(message, repeated, tag = "2")]
-    pub parts: ::prost::alloc::vec::Vec<ModeValue>,
+    /// How many parts follow, one a field or an element; 0 unless PARTS.
+    #[prost(uint32, tag = "2")]
+    pub parts: u32,
 }
 /// The call of a session aggregate UDF: its implementation by name and
 /// version, and the columns the planner fixed for it. A worker must hold

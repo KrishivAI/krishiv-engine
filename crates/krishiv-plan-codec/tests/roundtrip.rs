@@ -1122,57 +1122,34 @@ fn a_corrupt_built_mode_is_refused() {
         }
         m
     };
-    let of = |kind: i32| {
-        edit(&move |a| {
-            let parts = Vec::new();
-            a.mode_value = Some(Box::new(pb::ModeValue { kind, parts }));
-        })
+    let entry = |kind: Value, parts: u32| pb::ModeValue {
+        kind: kind as i32,
+        parts,
     };
-    corrupt(&edit(&|a| a.mode_value = None), "without its value");
-    corrupt(&of(Value::Read as i32), "a value that is read");
-    corrupt(&of(Value::Unspecified as i32), "an unknown kind");
-    corrupt(&of(99), "an unknown kind");
+    let of = |nodes: Vec<pb::ModeValue>| edit(&move |a| a.mode_value.clone_from(&nodes));
+    corrupt(&of(Vec::new()), "without its value");
+    corrupt(&of(vec![entry(Value::Read, 0)]), "a value that is read");
+    corrupt(&of(vec![entry(Value::Unspecified, 0)]), "an unknown kind");
+    let unknown = pb::ModeValue { kind: 99, parts: 0 };
+    corrupt(&of(vec![unknown]), "an unknown kind");
     // Only a value made of parts has them.
-    corrupt(
-        &edit(&|a| {
-            let value = a.mode_value.as_mut().unwrap();
-            value.kind = Value::Literal as i32;
-            value.parts = vec![pb::ModeValue::default()];
-        }),
-        "with parts",
-    );
+    corrupt(&of(vec![entry(Value::Literal, 1)]), "with parts");
+    corrupt(&of(vec![entry(Value::Parts, u32::MAX)]), "ends early");
+    corrupt(&of(vec![entry(Value::Literal, 0); 2]), "left over");
     corrupt(
         &edit(&|a| a.function = pb::AggregateFunction::Mode as i32),
         "a built mode value on another function",
     );
     // Its parts are those of its type, and nest to a limit.
-    corrupt(
-        &edit(&|a| {
-            let value = a.mode_value.as_mut().unwrap();
-            value.kind = Value::Parts as i32;
-            value.parts = vec![pb::ModeValue {
-                kind: Value::Literal as i32,
-                parts: Vec::new(),
-            }];
-        }),
-        "its type cannot have",
-    );
     let nested = |levels: usize| {
-        let mut value = pb::ModeValue {
-            kind: Value::Read as i32,
-            parts: Vec::new(),
-        };
-        for _ in 0..levels {
-            value = pb::ModeValue {
-                kind: Value::Parts as i32,
-                parts: vec![value],
-            };
-        }
-        edit(&move |a| a.mode_value = Some(Box::new(value.clone())))
+        let mut nodes = vec![entry(Value::Parts, 1); levels];
+        nodes.push(entry(Value::Read, 0));
+        of(nodes)
     };
-    // Deeper than the type (the limit itself: `BuiltValue::fits`'s own test).
-    corrupt(&nested(40), "its type cannot have");
-    corrupt(&nested(200), "malformed protobuf");
+    corrupt(&nested(1), "its type cannot have");
+    corrupt(&nested(32), "its type cannot have");
+    corrupt(&nested(33), "nests too deeply");
+    corrupt(&nested(100_000), "nests too deeply");
 }
 
 #[test]

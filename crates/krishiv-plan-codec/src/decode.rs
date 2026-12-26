@@ -85,8 +85,6 @@ fn check_size(bytes: &[u8], limits: &Limits) -> Result<()> {
 fn parse<M: prost::Message + Default>(bytes: &[u8]) -> Result<M> {
     // The messages are flat tables: protobuf nesting stays under a dozen
     // levels, whatever the plan's depth, so prost's recursion is bounded.
-    // `ModeValue` alone holds itself: the encoder writes at most
-    // `BuiltValue::MAX_DEPTH` levels of it, and prost stops at 100.
     #[expect(
         clippy::disallowed_methods,
         reason = "the plan format has constant nesting depth (flat tables)"
@@ -1450,7 +1448,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
     {
         return Err(corrupt("a listagg payload on another function"));
     }
-    if a.mode_value.is_some() && !matches!(function, AggregateFunction::ModeBuilt { .. }) {
+    if !a.mode_value.is_empty() && !matches!(function, AggregateFunction::ModeBuilt { .. }) {
         return Err(corrupt("a built mode value on another function"));
     }
     let takes_ignore = matches!(

@@ -11,7 +11,7 @@ use crate::proto as pb;
 pub(crate) fn mode_value(
     function: &AggregateFunction,
     arg_type: &DataType,
-) -> Result<Option<Box<pb::ModeValue>>> {
+) -> Result<Vec<pb::ModeValue>> {
     match function {
         // The planner makes a plain `Mode`, and the decoder refuses this.
         AggregateFunction::ModeBuilt {
@@ -22,19 +22,28 @@ pub(crate) fn mode_value(
         AggregateFunction::ModeBuilt { value } if !value.fits(arg_type) => Err(
             CodecError::Unsupported("a built mode value that its type cannot have".to_owned()),
         ),
-        AggregateFunction::ModeBuilt { value } => Ok(Some(Box::new(wire(value)))),
-        _ => Ok(None),
+        AggregateFunction::ModeBuilt { value } => {
+            let mut nodes = Vec::new();
+            wire(value, &mut nodes);
+            Ok(nodes)
+        }
+        _ => Ok(Vec::new()),
     }
 }
 
-fn wire(value: &BuiltValue) -> pb::ModeValue {
+/// Appends `value` in preorder; `fits` above bounds how deep it nests.
+fn wire(value: &BuiltValue, nodes: &mut Vec<pb::ModeValue>) {
     let (kind, parts) = match value {
-        BuiltValue::Read => (pb::ModeValueKind::Read, Vec::new()),
-        BuiltValue::Literal => (pb::ModeValueKind::Literal, Vec::new()),
-        BuiltValue::Parts(parts) => (pb::ModeValueKind::Parts, parts.iter().map(wire).collect()),
+        BuiltValue::Read => (pb::ModeValueKind::Read, &[][..]),
+        BuiltValue::Literal => (pb::ModeValueKind::Literal, &[][..]),
+        BuiltValue::Parts(parts) => (pb::ModeValueKind::Parts, &parts[..]),
     };
-    pb::ModeValue {
+    nodes.push(pb::ModeValue {
         kind: kind as i32,
-        parts,
+        // `fits` has matched them with the fields of an Arrow type.
+        parts: u32::try_from(parts.len()).unwrap_or(u32::MAX),
+    });
+    for part in parts {
+        wire(part, nodes);
     }
 }
