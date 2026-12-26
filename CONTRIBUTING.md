@@ -251,7 +251,7 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
 - **Merge queue:** the whole workspace test suite with `test-extra`, diff coverage of the queued change, the
   build-time and size budgets (the `budget-approved` and `unsafe-reviewed` labels apply as on the pull request), the
   two main wheels (abi3 and free-threaded 3.14t) when the wheels can change, the image and the npm packages (macOS
-  only with the `ci:macos` label), clippy, docs and layering, so `main` stays green. A failing gate takes the pull
+  included), clippy, docs and layering, so `main` stays green. A failing gate takes the pull
   request out of the queue.
 - **Each push to `main`:** CodeQL for every language (`codeql.yml`), CodSpeed, the full wheel matrix and the
   publish dry run (`main-push.yml`).
