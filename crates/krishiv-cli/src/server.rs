@@ -28,6 +28,8 @@
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
 
+mod signals;
+
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,6 +64,7 @@ use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use self::signals::Signals;
 use crate::stderr_report;
 use crate::tls_watch::{SharedWatch, TlsWatch};
 
@@ -1627,43 +1630,6 @@ impl Drainer {
     async fn drive(self: Arc<Self>) {
         while self.drive_once().is_some() {
             tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-}
-
-/// SIGTERM and SIGINT, registered when installed (tokio registers a
-/// handler only when its stream is created, not when it is first polled).
-struct Signals {
-    #[cfg(unix)]
-    term: tokio::signal::unix::Signal,
-    #[cfg(unix)]
-    int: tokio::signal::unix::Signal,
-}
-
-impl Signals {
-    #[cfg(unix)]
-    fn install() -> std::io::Result<Self> {
-        use tokio::signal::unix::{SignalKind, signal};
-        Ok(Self {
-            term: signal(SignalKind::terminate())?,
-            int: signal(SignalKind::interrupt())?,
-        })
-    }
-
-    #[cfg(not(unix))]
-    fn install() -> std::io::Result<Self> {
-        Ok(Self {})
-    }
-
-    async fn next(&mut self) {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = self.term.recv() => {}
-            _ = self.int.recv() => {}
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
         }
     }
 }

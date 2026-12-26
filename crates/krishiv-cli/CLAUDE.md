@@ -19,6 +19,7 @@ Paths are relative to this crate.
 - `src/mcp_http.rs` (feature `mcp-http`) opens the `/mcp` endpoint for `krishiv server`; `src/mcp_auth.rs` `krishiv auth mcp-key init`,
   `mcp-token` (only the token on stdout) and `mcp-revoke` (admin API; the bearer goes over plain HTTP to loopback only)
 - `src/stderr_report.rs` (feature `server`) the `external` access provider's outage lines: handed to a writer thread through a bounded queue, so a stalled standard error delays no check (further lines are dropped)
+- `src/server/signals.rs` (feature `server`): SIGTERM and SIGINT for the server's drain
 - `src/tls_watch.rs` (feature `server`) reloads the TLS certificate, key and client CA when their files change: a look at file metadata every 10 s, then `ServerTls::reload`; files that fail to load are retried and reported once
 - `src/health.rs` (feature `server`) `krishiv health [--port 8080]`: the image's health check; `/healthz` on `127.0.0.1` over HTTP, then HTTPS without certificate verification (loopback only: never add `--host`)
 - `src/container.rs` (feature `server`, unix) the image's entry point `krishiv container-entrypoint` (not in the help): rewrites the command line, adding `--host 0.0.0.0`, a token, a certificate and the settings of `KRISHIV_SETTINGS_FILE` for `server` (the cluster operator uses it); the behaviour is `docker/README.md`'s; `.github/scripts/docker-smoke.sh` checks it on the built image
