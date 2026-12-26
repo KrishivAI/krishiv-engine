@@ -834,13 +834,17 @@ fn the_typed_decoder_counts_in_the_metadata_size() {
         }
     }
     // The parsed descriptor set (64 times the encoded set, which the
-    // decoder keeps whole), 256 bytes per node of the message type, and
-    // its field names twice. The
-    // schema has as many fields as the envelope's (`message` in place of
-    // `payload`).
+    // decoder keeps whole) and the full names it declares (each twice),
+    // 256 bytes per node of the message type, and its field names twice.
+    // The schema has as many fields as the envelope's (`message` in place
+    // of `payload`).
+    let declared = ["Pose", "Vector3", "Mode"]
+        .map(|n| format!("krishiv.sample.{n}").len())
+        .iter()
+        .sum::<usize>();
     assert_eq!(
         typed - envelope,
-        64 * set[0] + 256 * nodes(&message) + 2 * name_bytes(&message),
+        64 * set[0] + 2 * declared + 256 * nodes(&message) + 2 * name_bytes(&message),
         "{typed} vs {envelope}"
     );
 }
