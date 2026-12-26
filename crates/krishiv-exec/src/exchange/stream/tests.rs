@@ -1129,10 +1129,10 @@ async fn scripted_error(inputs: u32, frames: Vec<(u32, StreamFrame)>) -> String 
     }
 }
 
-/// The reader's own barrier checks: barriers 0 and 1 on different inputs, a
-/// skipped epoch, and the epoch after `u64::MAX` (no wrap to 0).
+/// The reader's own barrier checks: barriers 0 and 1 on different inputs, inputs
+/// that start different epochs after a barrier, and the epoch after `u64::MAX` (no wrap to 0).
 #[tokio::test]
-async fn a_scripted_reader_refuses_mismatch_skip_and_rollover() {
+async fn a_scripted_reader_refuses_mismatched_epochs_and_rollover() {
     let e = scripted_error(
         2,
         vec![
@@ -1145,12 +1145,19 @@ async fn a_scripted_reader_refuses_mismatch_skip_and_rollover() {
     .await;
     assert!(e.contains("barrier 1 of input 1 outside its epoch"), "{e}");
     let e = scripted_error(
-        1,
-        vec![(0, epoch_start(0)), (0, barrier(0)), (0, epoch_start(2))],
+        2,
+        vec![
+            (0, epoch_start(0)),
+            (1, epoch_start(0)),
+            (0, barrier(0)),
+            (1, barrier(0)),
+            (0, epoch_start(2)),
+            (1, epoch_start(1)),
+        ],
     )
     .await;
     assert!(
-        e.contains("EpochStart 2 of input 0 where epoch 1 starts"),
+        e.contains("EpochStart 1 of input 1 where epoch 2 starts"),
         "{e}"
     );
     let e = scripted_error(
@@ -1165,6 +1172,38 @@ async fn a_scripted_reader_refuses_mismatch_skip_and_rollover() {
     assert!(
         e.contains(&format!("EpochStart 0 of input 0 after epoch {}", u64::MAX)),
         "{e}"
+    );
+}
+
+/// A replay planned past a damaged checkpoint skips epochs: the channel and the reader carry
+/// `EpochStart(4)` after barrier 1, but not a barrier of another epoch than the one started.
+#[tokio::test]
+async fn the_exchange_carries_a_planned_epoch_gap() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    for frame in [
+        epoch_start(1),
+        barrier(1),
+        epoch_start(4),
+        StreamFrame::Data(batch(10)),
+    ] {
+        tx.send(frame).await.unwrap();
+    }
+    let e = tx.send(barrier(2)).await.unwrap_err();
+    assert!(e.to_string().contains("barrier 2 after barrier 1"), "{e}");
+    tx.send(barrier(4)).await.unwrap();
+    let back = tx.send(epoch_start(3)).await.unwrap_err();
+    assert!(
+        back.to_string().contains("EpochStart(3) after barrier 4"),
+        "{back}"
+    );
+    tx.send(StreamFrame::End).await.unwrap();
+    let got: Vec<_> = drain(&mut rx).await.into_iter().map(|(_, k)| k).collect();
+    assert_eq!(
+        got,
+        ["start", "barrier1", "start", "data10", "barrier4", "end"]
     );
 }
 

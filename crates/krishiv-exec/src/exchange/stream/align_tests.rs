@@ -117,7 +117,7 @@ fn an_ended_input_counts_as_aligned() {
 }
 
 /// T4: data or a watermark before the input's `EpochStart`, or after its barrier before the
-/// next one; a kind that differs between inputs; a skipped epoch; an input out of range.
+/// next one; a kind that differs between inputs; a barrier of another epoch; an input out of range.
 #[test]
 fn t4_frames_outside_an_epoch_and_mixed_kinds_are_internal_errors() {
     for early in [data(), wm(5000, InputState::Active)] {
@@ -156,6 +156,48 @@ fn t4_frames_outside_an_epoch_and_mixed_kinds_are_internal_errors() {
     assert!(internal_text(&e).contains("frame from input 2"), "{e}");
     let e = EpochAligner::new("test", 0).unwrap_err();
     assert!(internal_text(&e).contains("no input"), "{e}");
+}
+
+/// A replay planned past a damaged checkpoint skips epochs: every input starts the same later
+/// epoch, and an input that starts another one, or an epoch not above the last, is refused.
+#[test]
+fn a_planned_epoch_gap_aligns_when_every_input_skips_the_same_epochs() {
+    let k = BarrierKind::EpochOnly;
+    let after_epoch_1 = || {
+        let mut a = EpochAligner::new("test", 2).unwrap();
+        for i in 0..2 {
+            a.accept(i, start(1)).unwrap();
+        }
+        for i in 0..2 {
+            a.accept(i, barrier(1, k)).unwrap();
+        }
+        assert_eq!(drain(&mut a), ["start1", "barrier1"]);
+        assert_eq!(a.release(), [0, 1]);
+        a
+    };
+    let mut a = after_epoch_1();
+    for i in 0..2 {
+        a.accept(i, start(4)).unwrap();
+        a.accept(i, data()).unwrap();
+    }
+    for i in 0..2 {
+        a.accept(i, barrier(4, k)).unwrap();
+    }
+    assert_eq!(drain(&mut a), ["start4", "data", "data", "barrier4"]);
+
+    let mut a = after_epoch_1();
+    a.accept(0, start(4)).unwrap();
+    let e = a.accept(1, start(2)).unwrap_err();
+    assert!(
+        internal_text(&e).contains("EpochStart 2 of input 1 where epoch 4 starts"),
+        "{e}"
+    );
+    let mut a = after_epoch_1();
+    let e = a.accept(0, start(1)).unwrap_err();
+    assert!(
+        internal_text(&e).contains("EpochStart 1 of input 0 after epoch 1"),
+        "{e}"
+    );
 }
 
 /// A falling watermark of one input is refused.
