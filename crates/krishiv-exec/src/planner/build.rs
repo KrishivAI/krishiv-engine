@@ -1323,9 +1323,7 @@ impl<'a> Planner<'a> {
             row_id,
             metadata,
             variant_requests: scan.variant_requests.clone(),
-            variant_predicates: whole
-                .map(|p| field_predicates(scan, p, self.env.ansi))
-                .unwrap_or_default(),
+            variant_predicates: variant::offered(scan, whole, self.env.ansi),
             ..ScanPushdowns::default()
         };
         if let Some(v) = variant::shown(scan) {

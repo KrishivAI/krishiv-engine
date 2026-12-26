@@ -68,6 +68,11 @@ pub(in crate::planner) fn split_filter(
     }
 }
 
+/// [`field_predicates`] of the filter a scan was planned with, or none without one.
+pub(super) fn offered(scan: &Scan, filter: Option<&Arc<Expr>>, ansi: bool) -> Vec<PushdownExpr> {
+    filter.map_or_else(Vec::new, |p| field_predicates(scan, p, ansi))
+}
+
 /// The conjuncts of `filter` on fields of `scan`'s variant requests, which the scan may skip row
 /// groups by (column path: the variant column, then the field's index). The filter above the
 /// scan still evaluates them: these never filter rows. In written order, up to the first conjunct
