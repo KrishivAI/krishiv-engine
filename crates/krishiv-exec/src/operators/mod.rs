@@ -36,6 +36,11 @@ mod limit;
 mod partition_prune;
 mod project;
 mod range;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "table writes use it from the next commit")
+)]
+mod repartition;
 mod replicate;
 mod runtime_filter;
 mod sample;
