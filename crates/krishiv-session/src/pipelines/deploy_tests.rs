@@ -194,14 +194,9 @@ pub(in crate::pipelines) async fn deploy(session: &Session, request: DeployReque
 
 /// The deploy fails with `class`.
 async fn refused(session: &Session, request: DeployRequest, class: &str) -> String {
-    let error = session
-        .pipelines()
-        .deploy(request)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains(class), "expected {class}, got: {error}");
-    error
+    let error = session.pipelines().deploy(request).await.unwrap_err();
+    assert_eq!(error.error_class().name(), class, "{error}");
+    error.to_string()
 }
 
 fn member<'a>(plan: &'a DeployPlan, name: &str) -> &'a crate::pipelines::MemberPlan {
@@ -334,7 +329,13 @@ async fn the_pipelines_own_configuration_decides_changes_before_the_sessions() {
         "KRISHIV_PIPELINE_DEFINITION_CHANGED",
     )
     .await;
-    refused(&f.session, graph("SELECT v FROM src", Some("maybe")), KEY).await;
+    let error = refused(
+        &f.session,
+        graph("SELECT v FROM src", Some("maybe")),
+        "KRISHIV_INVALID_CONFIG_VALUE",
+    )
+    .await;
+    assert!(error.contains(KEY), "{error}");
 
     f.sql(&format!("SET {KEY}=error")).await;
     refused(
