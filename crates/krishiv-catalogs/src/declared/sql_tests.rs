@@ -23,13 +23,13 @@ use super::read_tests::{pairs, rows};
 use super::tests::{FORM, deps, ident};
 use crate::iceberg_sql::IcebergSqlCatalog;
 
-fn ns(parts: &[&str]) -> Vec<String> {
+pub(super) fn ns(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
 /// The catalog file `dir/catalog.db` with namespace `db` and table `db.t` at `metadata_location`, as PyIceberg's
 /// `SqlCatalog("lake", uri=...)` leaves it.
-fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
+pub(super) fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
     let file = IcebergSqlCatalog::open("lake", "lake", &dir.join("catalog.db")).unwrap();
     file.create_namespace(&ns(&["db"]), &BTreeMap::new())
         .unwrap();
@@ -39,7 +39,7 @@ fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
 }
 
 /// The `sqlite:///` URI of `dir/catalog.db`.
-fn uri(dir: &Path) -> String {
+pub(super) fn uri(dir: &Path) -> String {
     format!("sqlite:///{}", dir.join("catalog.db").display())
 }
 
@@ -68,7 +68,7 @@ fn build(
     IcebergSqlFactory.build(&d, deps)
 }
 
-fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
+pub(super) fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
     let u = uri(dir);
     build(
         &[
@@ -81,7 +81,7 @@ fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
     .unwrap()
 }
 
-fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
+pub(super) fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
     let mut setup = CatalogSetup::new(mode).factory(Arc::new(IcebergSqlFactory));
     for (k, v) in pairs {
         setup = setup.setting(*k, *v);
@@ -96,11 +96,11 @@ fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> S
         .unwrap()
 }
 
-fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+pub(super) fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
 
-fn class(e: &KrishivError) -> &'static str {
+pub(super) fn class(e: &KrishivError) -> &'static str {
     e.error_class().name()
 }
 
@@ -345,6 +345,24 @@ fn declarations_the_factory_refuses() {
     .unwrap();
     assert_eq!(d.kind, CatalogType::Sqlite);
     IcebergSqlFactory.validate(&d, &deps_e).unwrap();
+}
+
+#[test]
+fn a_write_option_that_is_no_boolean_is_refused_at_startup() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let check = |write: &str| {
+        let pairs = [
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", "sqlite:////tmp/x.db"),
+            ("krishiv.catalog.lake.option.write", write),
+        ];
+        IcebergSqlFactory.validate(&decl(&pairs, DeclMode::Embedded)?, &deps)
+    };
+    check("true").unwrap();
+    check("false").unwrap();
+    let e = check("yes").unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+    assert!(e.to_string().contains("option.write"), "{e}");
 }
 
 #[test]

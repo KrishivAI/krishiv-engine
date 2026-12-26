@@ -1034,6 +1034,22 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   server's configuration instead. Spark lets a session set `spark.sql.catalog.<name>` at runtime and loads the
   catalog when it is first used. In server mode that would mean fetching from an endpoint the client chose. Embedded
   sessions are unchanged. Registered settings such as `krishiv.catalog.default` are not declaration keys.
+- **A timestamp in a Hive text table is read in UTC.** Spark reads the text in the time zone of its JVM, whatever
+  `spark.sql.session.timeZone` says, so the same file gives other instants on machines in other zones. Krishiv has no JVM
+  zone and takes UTC. A Spark whose JVM runs in UTC gives the same values.
+- **Text tables with `timestamp.formats` or a rare `serialization.encoding` are refused.** A Hive text table that sets
+  `timestamp.formats` and has a timestamp column, or an encoding other than UTF-8, ISO-8859-1 and US-ASCII, fails with
+  `KRISHIV_UNSUPPORTED_FEATURE`. Spark reads both.
+- **`IS NULL` finds no default partition of a Hive text table.** In such a table Spark shows the partition
+  `__HIVE_DEFAULT_PARTITION__` of a string column as that text, not as NULL, and so does Krishiv. A filter treats it as
+  NULL: `k <> 'a'` and `k IS NOT NULL` leave it out in both. For `k IS NULL` alone Spark returns its rows, with the text;
+  Krishiv returns none.
+- **A Hive text partition with a missing or nested directory is read, not refused.** Spark fails when a partition's
+  directory does not exist or has a directory in it. Krishiv reads no rows from the first and skips the nested one, as both
+  do for Parquet and ORC.
+- **Some mixed Hive tables are refused** with `UNSUPPORTED_FEATURE.TABLE_OPERATION`: a table with a partition in another
+  format (Parquet in a text table), an `OpenCSVSerde` partition in a table whose columns are not all `STRING`, and a table with
+  two partitions at one location. Spark reads them.
 
 ## `Dataset.observe`: where the counts differ from Spark's
 

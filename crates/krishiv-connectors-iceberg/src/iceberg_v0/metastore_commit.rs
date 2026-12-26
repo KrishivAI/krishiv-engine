@@ -197,7 +197,7 @@ pub(super) fn encode(
 }
 
 /// The version in a metadata file name (`<version>-<uuid>[.gz].metadata.json`).
-fn version_of(location: &str) -> Option<i32> {
+pub(super) fn version_of(location: &str) -> Option<i32> {
     let name = location.rsplit('/').next()?;
     name.split_once('-')?.0.parse().ok()
 }

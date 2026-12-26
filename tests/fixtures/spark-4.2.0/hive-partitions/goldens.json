@@ -1,0 +1,7590 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_hive_partition_goldens.py",
+ "spark_version": "4.2.0",
+ "cases": {
+  "orc_bad_value": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_bad_value",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1"
+      ],
+      "storage": {
+       "location": "{WH}/orc_bad_value/k=1",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "abc"
+      ],
+      "storage": {
+       "location": "{WH}/orc_bad_value/foreign",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_bad_value",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'abc' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "orc_ds_added_column": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "orc",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extra\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_ds_added_column",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "path": "{WH}/orc_ds_added_column",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ],
+      [
+       "extra",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_added_column/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_added_column",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_added_column/k=b",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_added_column",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "extra",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_ds_added_column",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "extra",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       null,
+       "a"
+      ],
+      [
+       "2",
+       "new",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_ds_escaped": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "orc",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_ds_escaped",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "path": "{WH}/orc_ds_escaped",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "%2F"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_escaped/k=%252F",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "100%"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_escaped/k=100%25",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "A/B"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_escaped/k=A%2FB",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "UP"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_escaped/k=UP",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a b"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_escaped/k=a b",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a=b"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_escaped/k=a%3Db",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "x:y"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_escaped/k=x%3Ay",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "é"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_escaped/k=é",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_ds_escaped",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "A/B"
+      ],
+      [
+       "1",
+       "a=b"
+      ],
+      [
+       "2",
+       "a b"
+      ],
+      [
+       "3",
+       "100%"
+      ],
+      [
+       "4",
+       "é"
+      ],
+      [
+       "5",
+       "x:y"
+      ],
+      [
+       "6",
+       "%2F"
+      ],
+      [
+       "7",
+       "UP"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_ds_ignored_files": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "orc",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_ds_ignored_files",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "path": "{WH}/orc_ds_ignored_files",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_ignored_files/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_ignored_files",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_ds_ignored_files",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "1",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_ds_location": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "orc",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_ds_location",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "path": "{WH}/orc_ds_location",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_location/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_location",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "storage": {
+       "location": "{WH}/elsewhere/orc_ds_location/k=zzz",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_location",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_ds_location",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "2",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM orc_ds_location WHERE k = 'b'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM orc_ds_location WHERE k = 'zzz'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "orc_ds_missing": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "orc",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_ds_missing",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "path": "{WH}/orc_ds_missing",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_missing/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_missing",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "gone"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_missing/k=gone",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_missing",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_ds_missing",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM orc_ds_missing WHERE k = 'gone'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "orc_ds_unregistered": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "orc",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_ds_unregistered",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "path": "{WH}/orc_ds_unregistered",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_ds_unregistered/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "path": "{WH}/orc_ds_unregistered",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_ds_unregistered",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_file_schema": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_file_schema",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ],
+      [
+       "name",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "absent"
+      ],
+      "storage": {
+       "location": "{WH}/orc_file_schema/k=absent",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "case"
+      ],
+      "storage": {
+       "location": "{WH}/orc_file_schema/k=case",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "order"
+      ],
+      "storage": {
+       "location": "{WH}/orc_file_schema/k=order",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "surplus"
+      ],
+      "storage": {
+       "location": "{WH}/orc_file_schema/k=surplus",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_file_schema",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "name",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a",
+       "case"
+      ],
+      [
+       "2",
+       "b",
+       "order"
+      ],
+      [
+       "3",
+       null,
+       "absent"
+      ],
+      [
+       "4",
+       "d",
+       "surplus"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_foreign_values": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_foreign_values",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       " 9"
+      ],
+      "storage": {
+       "location": "{WH}/orc_foreign_values/foreign-2",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "+8"
+      ],
+      "storage": {
+       "location": "{WH}/orc_foreign_values/foreign-1",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "007"
+      ],
+      "storage": {
+       "location": "{WH}/orc_foreign_values/foreign-0",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "1"
+      ],
+      "storage": {
+       "location": "{WH}/orc_foreign_values/k=1",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_foreign_values",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ],
+      [
+       "1",
+       "7"
+      ],
+      [
+       "1",
+       "8"
+      ],
+      [
+       "1",
+       "9"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_hive_added_column": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extra\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_hive_added_column",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ],
+      [
+       "extra",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_added_column/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_added_column/k=b",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "extra",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_hive_added_column",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "extra",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       null,
+       "a"
+      ],
+      [
+       "2",
+       "new",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_hive_escaped": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_hive_escaped",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "%2F"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_escaped/k=%252F",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "100%"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_escaped/k=100%25",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "A/B"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_escaped/k=A%2FB",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "UP"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_escaped/k=UP",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a b"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_escaped/k=a b",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a=b"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_escaped/k=a%3Db",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "x:y"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_escaped/k=x%3Ay",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "é"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_escaped/k=é",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_hive_escaped",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "A/B"
+      ],
+      [
+       "1",
+       "a=b"
+      ],
+      [
+       "2",
+       "a b"
+      ],
+      [
+       "3",
+       "100%"
+      ],
+      [
+       "4",
+       "é"
+      ],
+      [
+       "5",
+       "x:y"
+      ],
+      [
+       "6",
+       "%2F"
+      ],
+      [
+       "7",
+       "UP"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_hive_ignored_files": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_hive_ignored_files",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_ignored_files/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_hive_ignored_files",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "1",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_hive_location": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_hive_location",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_location/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "storage": {
+       "location": "{WH}/elsewhere/orc_hive_location/k=zzz",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_hive_location",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "2",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM orc_hive_location WHERE k = 'b'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM orc_hive_location WHERE k = 'zzz'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "orc_hive_missing": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_hive_missing",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_missing/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "gone"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_missing/k=gone",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_hive_missing",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM orc_hive_missing WHERE k = 'gone'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "orc_hive_unregistered": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_hive_unregistered",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_hive_unregistered/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_hive_unregistered",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_positional": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_positional",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ],
+      [
+       "name",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "all"
+      ],
+      "storage": {
+       "location": "{WH}/orc_positional/k=all",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "fewer"
+      ],
+      "storage": {
+       "location": "{WH}/orc_positional/k=fewer",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "some"
+      ],
+      "storage": {
+       "location": "{WH}/orc_positional/k=some",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_positional WHERE k = 'all'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "name",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a",
+       "all"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM orc_positional WHERE k = 'some'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "name",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       "b",
+       "some"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM orc_positional WHERE k = 'fewer'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "name",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "3",
+       null,
+       "fewer"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_two_keys": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"Year\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"region\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "2",
+     "spark.sql.sources.schema.partCol.0": "Year",
+     "spark.sql.sources.schema.partCol.1": "region"
+    },
+    "partition_keys": [
+     [
+      "year",
+      "int"
+     ],
+     [
+      "region",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_two_keys",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "2023",
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/orc_two_keys/Year=2023/region=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2023",
+       "us"
+      ],
+      "storage": {
+       "location": "{WH}/orc_two_keys/Year=2023/region=us",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2024",
+       "eu"
+      ],
+      "storage": {
+       "location": "{WH}/orc_two_keys/Year=2024/region=eu",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_two_keys",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "Year",
+       "int",
+       true
+      ],
+      [
+       "region",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "2024",
+       "eu"
+      ],
+      [
+       "2",
+       "2023",
+       "us"
+      ],
+      [
+       "3",
+       "2023",
+       null
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT id FROM orc_two_keys WHERE year = 2023 AND region IS NULL",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "orc_wide_file": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/orc_wide_file",
+     "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/orc_wide_file/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.orc.OrcSerde",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM orc_wide_file",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "5",
+       "a"
+      ],
+      [
+       null,
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_bad_value": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_bad_value",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_bad_value/k=1",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "abc"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_bad_value/foreign",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_bad_value",
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'abc' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. SQLSTATE: 22018"
+    }
+   ]
+  },
+  "parquet_ds_added_column": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extra\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_ds_added_column",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/parquet_ds_added_column",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ],
+      [
+       "extra",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_added_column/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_added_column",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_added_column/k=b",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_added_column",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "extra",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_ds_added_column",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "extra",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       null,
+       "a"
+      ],
+      [
+       "2",
+       "new",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_ds_escaped": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_ds_escaped",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/parquet_ds_escaped",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "%2F"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_escaped/k=%252F",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "100%"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_escaped/k=100%25",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "A/B"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_escaped/k=A%2FB",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "UP"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_escaped/k=UP",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a b"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_escaped/k=a b",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a=b"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_escaped/k=a%3Db",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "x:y"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_escaped/k=x%3Ay",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "é"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_escaped/k=é",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_escaped",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_ds_escaped",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "A/B"
+      ],
+      [
+       "1",
+       "a=b"
+      ],
+      [
+       "2",
+       "a b"
+      ],
+      [
+       "3",
+       "100%"
+      ],
+      [
+       "4",
+       "é"
+      ],
+      [
+       "5",
+       "x:y"
+      ],
+      [
+       "6",
+       "%2F"
+      ],
+      [
+       "7",
+       "UP"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_ds_ignored_files": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_ds_ignored_files",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/parquet_ds_ignored_files",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_ignored_files/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_ignored_files",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_ds_ignored_files",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "1",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_ds_location": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_ds_location",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/parquet_ds_location",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_location/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_location",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "storage": {
+       "location": "{WH}/elsewhere/parquet_ds_location/k=zzz",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_location",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_ds_location",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "2",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM parquet_ds_location WHERE k = 'b'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM parquet_ds_location WHERE k = 'zzz'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "parquet_ds_missing": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_ds_missing",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/parquet_ds_missing",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_missing/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_missing",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "gone"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_missing/k=gone",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_missing",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_ds_missing",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM parquet_ds_missing WHERE k = 'gone'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "parquet_ds_unregistered": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_ds_unregistered",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/parquet_ds_unregistered",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_ds_unregistered/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/parquet_ds_unregistered",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_ds_unregistered",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_file_schema": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_file_schema",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ],
+      [
+       "name",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "absent"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_file_schema/k=absent",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "case"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_file_schema/k=case",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "order"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_file_schema/k=order",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "surplus"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_file_schema/k=surplus",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "name",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_file_schema",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "name",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a",
+       "case"
+      ],
+      [
+       "2",
+       "b",
+       "order"
+      ],
+      [
+       "3",
+       null,
+       "absent"
+      ],
+      [
+       "4",
+       "d",
+       "surplus"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_foreign_values": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_foreign_values",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       " 9"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_foreign_values/foreign-2",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "+8"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_foreign_values/foreign-1",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "007"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_foreign_values/foreign-0",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "1"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_foreign_values/k=1",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_foreign_values",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ],
+      [
+       "1",
+       "7"
+      ],
+      [
+       "1",
+       "8"
+      ],
+      [
+       "1",
+       "9"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_hive_added_column": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"extra\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_hive_added_column",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ],
+      [
+       "extra",
+       "string"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_added_column/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_added_column/k=b",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ],
+        [
+         "extra",
+         "string"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_hive_added_column",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "extra",
+       "string",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       null,
+       "a"
+      ],
+      [
+       "2",
+       "new",
+       "b"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_hive_escaped": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_hive_escaped",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "%2F"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_escaped/k=%252F",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "100%"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_escaped/k=100%25",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "A/B"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_escaped/k=A%2FB",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "UP"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_escaped/k=UP",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a b"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_escaped/k=a b",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a=b"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_escaped/k=a%3Db",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "x:y"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_escaped/k=x%3Ay",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "é"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_escaped/k=é",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_hive_escaped",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "A/B"
+      ],
+      [
+       "1",
+       "a=b"
+      ],
+      [
+       "2",
+       "a b"
+      ],
+      [
+       "3",
+       "100%"
+      ],
+      [
+       "4",
+       "é"
+      ],
+      [
+       "5",
+       "x:y"
+      ],
+      [
+       "6",
+       "%2F"
+      ],
+      [
+       "7",
+       "UP"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_hive_ignored_files": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_hive_ignored_files",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_ignored_files/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_hive_ignored_files",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "1",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_hive_location": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_hive_location",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_location/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "b"
+      ],
+      "storage": {
+       "location": "{WH}/elsewhere/parquet_hive_location/k=zzz",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_hive_location",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "2",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM parquet_hive_location WHERE k = 'b'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2",
+       "b"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM parquet_hive_location WHERE k = 'zzz'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "parquet_hive_missing": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_hive_missing",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_missing/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "gone"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_missing/k=gone",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_hive_missing",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT * FROM parquet_hive_missing WHERE k = 'gone'",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "parquet_hive_unregistered": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_hive_unregistered",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_hive_unregistered/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_hive_unregistered",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_two_keys": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"Year\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"region\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "2",
+     "spark.sql.sources.schema.partCol.0": "Year",
+     "spark.sql.sources.schema.partCol.1": "region"
+    },
+    "partition_keys": [
+     [
+      "year",
+      "int"
+     ],
+     [
+      "region",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_two_keys",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "2023",
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_two_keys/Year=2023/region=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2023",
+       "us"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_two_keys/Year=2023/region=us",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2024",
+       "eu"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_two_keys/Year=2024/region=eu",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_two_keys",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "Year",
+       "int",
+       true
+      ],
+      [
+       "region",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "2024",
+       "eu"
+      ],
+      [
+       "2",
+       "2023",
+       "us"
+      ],
+      [
+       "3",
+       "2023",
+       null
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT id FROM parquet_two_keys WHERE year = 2023 AND region IS NULL",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "parquet_wide_file": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/parquet_wide_file",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/parquet_wide_file/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM parquet_wide_file",
+     "error": "Py4JJavaError",
+     "causes": [
+      "org.apache.spark.SparkException",
+      "org.apache.spark.sql.execution.datasources.SchemaColumnConvertNotSupportedException"
+     ]
+    }
+   ]
+  },
+  "type_bigint_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "bigint"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_bigint_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_bigint_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "9223372036854775807"
+      ],
+      "storage": {
+       "location": "{WH}/type_bigint_ds/k=9223372036854775807",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_bigint_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_bigint_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_bigint_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_bigint_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "9223372036854775807"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_bigint_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "bigint"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_bigint_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "9223372036854775807"
+      ],
+      "storage": {
+       "location": "{WH}/type_bigint_hive/k=9223372036854775807",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_bigint_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_bigint_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "9223372036854775807"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_binary_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"binary\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "binary"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_binary_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_binary_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_binary_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_binary_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "ab"
+      ],
+      "storage": {
+       "location": "{WH}/type_binary_ds/k=ab",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_binary_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_binary_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "binary",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "ab"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_binary_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"binary\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "binary"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_binary_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_binary_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "ab"
+      ],
+      "storage": {
+       "location": "{WH}/type_binary_hive/k=ab",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_binary_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "binary",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "ab"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_boolean_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "boolean"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_boolean_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_boolean_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_boolean_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_boolean_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "false"
+      ],
+      "storage": {
+       "location": "{WH}/type_boolean_ds/k=false",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_boolean_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "true"
+      ],
+      "storage": {
+       "location": "{WH}/type_boolean_ds/k=true",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_boolean_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_boolean_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "boolean",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "true"
+      ],
+      [
+       "1",
+       "false"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_boolean_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"boolean\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "boolean"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_boolean_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_boolean_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "false"
+      ],
+      "storage": {
+       "location": "{WH}/type_boolean_hive/k=false",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "true"
+      ],
+      "storage": {
+       "location": "{WH}/type_boolean_hive/k=true",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_boolean_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "boolean",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "true"
+      ],
+      [
+       "1",
+       "false"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_char_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"__CHAR_VARCHAR_TYPE_STRING\":\"char(3)\"}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "char(3)"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_char_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_char_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_char_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_char_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a  "
+      ],
+      "storage": {
+       "location": "{WH}/type_char_ds/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_char_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_char_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a  "
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_char_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"__CHAR_VARCHAR_TYPE_STRING\":\"char(3)\"}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "char(3)"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_char_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_char_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a  "
+      ],
+      "storage": {
+       "location": "{WH}/type_char_hive/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_char_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a  "
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_date_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "date"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_date_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_date_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "0001-01-01"
+      ],
+      "storage": {
+       "location": "{WH}/type_date_ds/k=0001-01-01",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_date_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2024-01-02"
+      ],
+      "storage": {
+       "location": "{WH}/type_date_ds/k=2024-01-02",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_date_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_date_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_date_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_date_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "date",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "2024-01-02"
+      ],
+      [
+       "1",
+       "0001-01-01"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_date_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"date\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "date"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_date_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "0001-01-01"
+      ],
+      "storage": {
+       "location": "{WH}/type_date_hive/k=0001-01-01",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2024-01-02"
+      ],
+      "storage": {
+       "location": "{WH}/type_date_hive/k=2024-01-02",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_date_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_date_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "date",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "2024-01-02"
+      ],
+      [
+       "1",
+       "0001-01-01"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_decimal_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "decimal(10,2)"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_decimal_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_decimal_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "-20.00"
+      ],
+      "storage": {
+       "location": "{WH}/type_decimal_ds/k=-20.00",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_decimal_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "1.50"
+      ],
+      "storage": {
+       "location": "{WH}/type_decimal_ds/k=1.50",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_decimal_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_decimal_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_decimal_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_decimal_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "decimal(10,2)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.50"
+      ],
+      [
+       "1",
+       "-20.00"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_decimal_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "decimal(10,2)"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_decimal_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "-20.00"
+      ],
+      "storage": {
+       "location": "{WH}/type_decimal_hive/k=-20.00",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "1.50"
+      ],
+      "storage": {
+       "location": "{WH}/type_decimal_hive/k=1.50",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_decimal_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_decimal_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "decimal(10,2)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.50"
+      ],
+      [
+       "1",
+       "-20.00"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_double_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"double\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "double"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_double_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_double_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1.0E20"
+      ],
+      "storage": {
+       "location": "{WH}/type_double_ds/k=1.0E20",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_double_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "1.5"
+      ],
+      "storage": {
+       "location": "{WH}/type_double_ds/k=1.5",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_double_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_double_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_double_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_double_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "double",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.5"
+      ],
+      [
+       "1",
+       "1.0E20"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_double_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"double\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "double"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_double_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1.0E20"
+      ],
+      "storage": {
+       "location": "{WH}/type_double_hive/k=1.0E20",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "1.5"
+      ],
+      "storage": {
+       "location": "{WH}/type_double_hive/k=1.5",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_double_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_double_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "double",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.5"
+      ],
+      [
+       "1",
+       "1.0E20"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_float_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"float\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "float"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_float_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_float_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1.5"
+      ],
+      "storage": {
+       "location": "{WH}/type_float_ds/k=1.5",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_float_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_float_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_float_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_float_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "float",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.5"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_float_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"float\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "float"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_float_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1.5"
+      ],
+      "storage": {
+       "location": "{WH}/type_float_hive/k=1.5",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_float_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_float_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "float",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1.5"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_int_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_int_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_int_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "-7"
+      ],
+      "storage": {
+       "location": "{WH}/type_int_ds/k=-7",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_int_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_int_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_int_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_int_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "-7"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_int_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "int"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_int_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "-7"
+      ],
+      "storage": {
+       "location": "{WH}/type_int_hive/k=-7",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_int_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_int_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "-7"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_smallint_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"short\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "smallint"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_smallint_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_smallint_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1"
+      ],
+      "storage": {
+       "location": "{WH}/type_smallint_ds/k=1",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_smallint_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_smallint_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_smallint_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_smallint_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "smallint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_smallint_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"short\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "smallint"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_smallint_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1"
+      ],
+      "storage": {
+       "location": "{WH}/type_smallint_hive/k=1",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_smallint_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_smallint_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "smallint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_string_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_string_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_string_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_string_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_string_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/type_string_ds/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_string_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_string_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ],
+      [
+       "1",
+       null
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_string_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "string"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_string_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_string_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/type_string_hive/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_string_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ],
+      [
+       "1",
+       null
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_timestamp_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"timestamp\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "timestamp"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_timestamp_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_timestamp_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "2024-01-02 03:04:05"
+      ],
+      "storage": {
+       "location": "{WH}/type_timestamp_ds/k=2024-01-02 03%3A04%3A05",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_timestamp_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2024-01-02 03:04:05.123456"
+      ],
+      "storage": {
+       "location": "{WH}/type_timestamp_ds/k=2024-01-02 03%3A04%3A05.123456",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_timestamp_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_timestamp_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_timestamp_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_timestamp_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "timestamp",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "2024-01-02 03:04:05"
+      ],
+      [
+       "1",
+       "2024-01-02 03:04:05.123456"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_timestamp_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"timestamp\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "timestamp"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_timestamp_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "2024-01-02 03:04:05"
+      ],
+      "storage": {
+       "location": "{WH}/type_timestamp_hive/k=2024-01-02 03%3A04%3A05",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "2024-01-02 03:04:05.123456"
+      ],
+      "storage": {
+       "location": "{WH}/type_timestamp_hive/k=2024-01-02 03%3A04%3A05.123456",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_timestamp_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_timestamp_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "timestamp",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "2024-01-02 03:04:05"
+      ],
+      [
+       "1",
+       "2024-01-02 03:04:05.123456"
+      ],
+      [
+       "2",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_timestamp_ntz_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"timestamp_ntz\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "<derived from deserializer>"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_timestamp_ntz_ds",
+     "input_format": "org.apache.hadoop.mapred.SequenceFileInputFormat",
+     "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_timestamp_ntz_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "col",
+       "array<string>"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "2024-01-02 03:04:05.5"
+      ],
+      "storage": {
+       "location": "{WH}/type_timestamp_ntz_ds/k=2024-01-02 03%3A04%3A05.5",
+       "input_format": "org.apache.hadoop.mapred.SequenceFileInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_timestamp_ntz_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "col",
+         "array<string>"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_timestamp_ntz_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.mapred.SequenceFileInputFormat",
+       "serde": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_timestamp_ntz_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "col",
+         "array<string>"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_timestamp_ntz_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "timestamp_ntz",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "2024-01-02 03:04:05.5"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_timestamp_ntz_hive": {
+   "refused": "[INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS] Cannot write to `spark_catalog`.`default`.`type_timestamp_ntz_hive`, the reason is too many data columns:"
+  },
+  "type_tinyint_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"byte\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "tinyint"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_tinyint_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_tinyint_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1"
+      ],
+      "storage": {
+       "location": "{WH}/type_tinyint_ds/k=1",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_tinyint_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_tinyint_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_tinyint_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_tinyint_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "tinyint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_tinyint_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"byte\",\"nullable\":true,\"metadata\":{}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "tinyint"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_tinyint_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "1"
+      ],
+      "storage": {
+       "location": "{WH}/type_tinyint_hive/k=1",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_tinyint_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_tinyint_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "tinyint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_varchar_ds": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.partitionProvider": "catalog",
+     "spark.sql.sources.provider": "parquet",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"__CHAR_VARCHAR_TYPE_STRING\":\"varchar(3)\"}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "varchar(3)"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_varchar_ds",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "path": "{WH}/type_varchar_ds",
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_varchar_ds/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_varchar_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/type_varchar_ds/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "path": "{WH}/type_varchar_ds",
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_varchar_ds",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "type_varchar_hive": {
+   "metastore": {
+    "table_type": "MANAGED_TABLE",
+    "parameters": {
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"__CHAR_VARCHAR_TYPE_STRING\":\"varchar(3)\"}}]}",
+     "spark.sql.sources.schema.numPartCols": "1",
+     "spark.sql.sources.schema.partCol.0": "k"
+    },
+    "partition_keys": [
+     [
+      "k",
+      "varchar(3)"
+     ]
+    ],
+    "storage": {
+     "location": "{WH}/type_varchar_hive",
+     "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+     "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+     "serde_parameters": {
+      "serialization.format": "1"
+     },
+     "columns": [
+      [
+       "id",
+       "int"
+      ]
+     ]
+    },
+    "partitions": [
+     {
+      "values": [
+       "__HIVE_DEFAULT_PARTITION__"
+      ],
+      "storage": {
+       "location": "{WH}/type_varchar_hive/k=__HIVE_DEFAULT_PARTITION__",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     },
+     {
+      "values": [
+       "a"
+      ],
+      "storage": {
+       "location": "{WH}/type_varchar_hive/k=a",
+       "input_format": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+       "serde": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+       "serde_parameters": {
+        "serialization.format": "1"
+       },
+       "columns": [
+        [
+         "id",
+         "int"
+        ]
+       ]
+      }
+     }
+    ]
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM type_varchar_hive",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "k",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "a"
+      ],
+      [
+       "1",
+       null
+      ]
+     ]
+    }
+   ]
+  }
+ }
+}

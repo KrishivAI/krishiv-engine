@@ -154,7 +154,9 @@ mod unpivot;
 mod up_cast;
 mod variables;
 mod variant;
+mod view_catalog;
 mod view_ctes;
+mod view_modes;
 pub mod views;
 mod windows;
 mod written;
@@ -200,6 +202,7 @@ pub use table_change::{
 pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
+pub use view_catalog::{MetastoreViewRules, StoredView, ViewCatalog, ViewDraft, ViewText};
 pub use view_ctes::{inline_view_ctes, unscoped_read};
 
 use crate::{BoundColumn, LogicalPlan, Origin, Plan, PlanNode, StructuralHash, TableVersion};
@@ -772,12 +775,13 @@ pub struct AnalysisContext {
     /// metric-view rule follows from an aggregate to its read, as a permanent view's text does.
     /// Empty for an analysis that inlined none.
     pub temp_view_texts: views::DefinerTexts,
-    /// The `DEFAULT COLLATION` of the permanent views of the plan, one set of inlined queries
-    /// (by node identity, as [`Self::stored_view_texts`]) per collation: the string literals
+    /// What the texts of the views of the plan resolve under in place of the session's settings, one
+    /// set of inlined queries (by node identity, as [`Self::stored_view_texts`]) per scope: the ANSI mode
+    /// of a Hive metastore's view, and the `DEFAULT COLLATION` of a permanent view: the string literals
     /// and plain string casts under one of these subtrees take that collation at `Default`
     /// strength, the innermost view's winning; the rest of the plan takes
-    /// [`ResolutionConf::default_collation`]. Empty when no view has a default of its own.
-    pub view_collations: Vec<(krishiv_types::Collation, views::DefinerTexts)>,
+    /// [`ResolutionConf::default_collation`]. Empty when no view has a scope of its own.
+    pub view_scopes: Vec<(views::ViewScope, views::DefinerTexts)>,
 }
 
 /// The context inputs of a resolution: with the input key and the pins,

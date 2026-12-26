@@ -45,15 +45,48 @@ fn internal(message: String) -> KrishivError {
 /// # Errors
 /// Any failure of the runtime, the catalog or the writes, as `INTERNAL_ERROR`.
 pub fn write_table(dir: &Path) -> Result<WrittenTable, KrishivError> {
+    write_table_with(&krishiv_exec::files::file_url(dir), local_paths(dir))
+}
+
+/// The locator of local files under `dir`, for [`write_table_with`].
+fn local_paths(dir: &Path) -> impl FnOnce(&Arc<IoScheduler>) -> Arc<dyn PathLocator> + use<> {
     let root = dir.to_string_lossy().into_owned();
-    write_table_with(&krishiv_exec::files::file_url(dir), move |sched| {
+    move |sched| {
         let id = StoreId::new("file://");
         sched.register_store(
             id.clone(),
             Arc::new(object_store::local::LocalFileSystem::new()),
         );
         Arc::new(LocalPaths::new(id, root))
-    })
+    }
+}
+
+/// Writes `<namespace>.t` under `dir` with the columns and rows of `batch` (`INT`, `BIGINT` and
+/// `STRING` columns) in one append; the field ids are the column positions from 1. Two tables of
+/// one namespace need two directories.
+///
+/// # Errors
+/// As [`write_table`], and for a column of another type.
+pub fn write_batch(
+    dir: &Path,
+    namespace: &str,
+    batch: &RecordBatch,
+) -> Result<WrittenTable, KrishivError> {
+    let fields: Vec<_> = batch
+        .schema()
+        .fields()
+        .iter()
+        .zip(1..)
+        .map(|(f, id)| column(f.name(), f.data_type().clone(), f.is_nullable(), id))
+        .collect();
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), batch.columns().to_vec())
+        .map_err(|e| internal(format!("a batch: {e}")))?;
+    write_batches(
+        &krishiv_exec::files::file_url(dir),
+        local_paths(dir),
+        namespace,
+        &[batch],
+    )
 }
 
 /// [`write_table`]'s table under `warehouse` (a URL such as `s3://bucket/wh`), every byte written
@@ -65,6 +98,21 @@ pub fn write_table(dir: &Path) -> Result<WrittenTable, KrishivError> {
 pub fn write_table_with(
     warehouse: &str,
     paths: impl FnOnce(&Arc<IoScheduler>) -> Arc<dyn PathLocator>,
+) -> Result<WrittenTable, KrishivError> {
+    let batches = [
+        id_name_batch(&[(1, "a"), (2, "b")])?,
+        id_name_batch(&[(3, "c")])?,
+    ];
+    write_batches(warehouse, paths, "db", &batches)
+}
+
+/// `<namespace>.t` under `warehouse` with one append per batch; the batches share one schema, whose
+/// fields carry their ids.
+fn write_batches(
+    warehouse: &str,
+    paths: impl FnOnce(&Arc<IoScheduler>) -> Arc<dyn PathLocator>,
+    namespace: &str,
+    batches: &[RecordBatch],
 ) -> Result<WrittenTable, KrishivError> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -81,7 +129,7 @@ pub fn write_table_with(
         io,
         paths: paths.as_ref(),
     };
-    rt.block_on(write(&reg, &files, warehouse))
+    rt.block_on(write(&reg, &files, warehouse, namespace, batches))
 }
 
 /// Where [`write`] puts the data files and reads the metadata back from.
@@ -110,6 +158,8 @@ async fn write(
     reg: &StorageRegistration,
     files: &Files<'_>,
     warehouse: &str,
+    namespace: &str,
+    batches: &[RecordBatch],
 ) -> Result<WrittenTable, KrishivError> {
     let catalog = iceberg::memory::MemoryCatalogBuilder::default()
         .with_storage_factory(Arc::new(KrishivStorageFactory {
@@ -126,18 +176,13 @@ async fn write(
         )
         .await
         .map_err(from_iceberg)?;
-    let ns = NamespaceIdent::new("db".to_owned());
+    let ns = NamespaceIdent::new(namespace.to_owned());
     catalog
         .create_namespace(&ns, HashMap::new())
         .await
         .map_err(from_iceberg)?;
     let schema = iceberg::spec::Schema::builder()
-        .with_fields(vec![
-            NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
-            NestedField::optional(2, "name", Type::Primitive(PrimitiveType::String))
-                .with_doc("the name")
-                .into(),
-        ])
+        .with_fields(iceberg_fields(batches)?)
         .build()
         .map_err(from_iceberg)?;
     let mut table = catalog
@@ -152,12 +197,9 @@ async fn write(
         .map_err(from_iceberg)?;
     let data = format!("{}/data", table.metadata().location().trim_end_matches('/'));
     let mut snapshots = Vec::new();
-    for (n, rows) in [vec![(1, "a"), (2, "b")], vec![(3, "c")]]
-        .into_iter()
-        .enumerate()
-    {
+    for (n, batch) in batches.iter().enumerate() {
         let file = format!("{data}/{n}.parquet");
-        let bytes = parquet_bytes(&rows)?;
+        let bytes = parquet_bytes(batch)?;
         let size = bytes.len() as u64;
         files.put(&file, bytes).await?;
         let entry = DataFileBuilder::default()
@@ -165,7 +207,7 @@ async fn write(
             .file_path(file)
             .file_format(DataFileFormat::Parquet)
             .file_size_in_bytes(size)
-            .record_count(rows.len() as u64)
+            .record_count(batch.num_rows() as u64)
             .partition(Struct::empty())
             .partition_spec_id(0)
             .build()
@@ -196,24 +238,60 @@ async fn write(
     })
 }
 
-/// `rows` as one Parquet file with the table's field ids.
-fn parquet_bytes(rows: &[(i64, &str)]) -> Result<Vec<u8>, KrishivError> {
-    let field = |name: &str, ty: DataType, nullable: bool, id: i32| {
-        Field::new(name, ty, nullable)
-            .with_metadata(HashMap::from([(FIELD_ID_KEY.to_owned(), id.to_string())]))
-    };
-    let schema = Arc::new(Schema::new(vec![
-        field("id", DataType::Int64, false, 1),
-        field("name", DataType::Utf8, true, 2),
-    ]));
+/// The metadata key of a column's comment in the batches given to [`write_batches`].
+const DOC_KEY: &str = "comment";
+
+/// A column with its field id.
+fn column(name: &str, ty: DataType, nullable: bool, id: i32) -> Field {
+    Field::new(name, ty, nullable)
+        .with_metadata(HashMap::from([(FIELD_ID_KEY.to_owned(), id.to_string())]))
+}
+
+/// The Iceberg columns of the first batch.
+fn iceberg_fields(batches: &[RecordBatch]) -> Result<Vec<Arc<NestedField>>, KrishivError> {
+    let first = batches
+        .first()
+        .ok_or_else(|| internal("a table needs a batch".to_owned()))?;
+    let mut fields = Vec::new();
+    for f in first.schema().fields() {
+        let ty = match f.data_type() {
+            DataType::Int32 => PrimitiveType::Int,
+            DataType::Int64 => PrimitiveType::Long,
+            DataType::Utf8 => PrimitiveType::String,
+            other => return Err(internal(format!("a test column of type {other}"))),
+        };
+        let id = f
+            .metadata()
+            .get(FIELD_ID_KEY)
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| internal(format!("column {} has no field id", f.name())))?;
+        let field = NestedField::new(id, f.name(), Type::Primitive(ty), !f.is_nullable());
+        fields.push(Arc::new(match f.metadata().get(DOC_KEY) {
+            Some(doc) => field.with_doc(doc),
+            None => field,
+        }));
+    }
+    Ok(fields)
+}
+
+/// `rows` as a batch of [`write_table`]'s columns.
+fn id_name_batch(rows: &[(i64, &str)]) -> Result<RecordBatch, KrishivError> {
+    let mut name = column("name", DataType::Utf8, true, 2);
+    name.metadata_mut()
+        .insert(DOC_KEY.to_owned(), "the name".to_owned());
+    let schema = Schema::new(vec![column("id", DataType::Int64, false, 1), name]);
     let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.0)));
     let names: ArrayRef = Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.1)));
-    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![ids, names])
-        .map_err(|e| internal(format!("a batch: {e}")))?;
+    RecordBatch::try_new(Arc::new(schema), vec![ids, names])
+        .map_err(|e| internal(format!("a batch: {e}")))
+}
+
+/// `batch` as one Parquet file with the table's field ids.
+fn parquet_bytes(batch: &RecordBatch) -> Result<Vec<u8>, KrishivError> {
     let mut out = Vec::new();
-    let mut w = parquet::arrow::ArrowWriter::try_new(&mut out, schema, None)
+    let mut w = parquet::arrow::ArrowWriter::try_new(&mut out, batch.schema(), None)
         .map_err(|e| internal(format!("a Parquet writer: {e}")))?;
-    w.write(&batch)
+    w.write(batch)
         .map_err(|e| internal(format!("a Parquet write: {e}")))?;
     w.close()
         .map_err(|e| internal(format!("a Parquet close: {e}")))?;
@@ -558,4 +636,13 @@ pub fn live_files(metadata: &serde_json::Value) -> Result<Vec<LiveFile>, Krishiv
         }
     }
     Ok(out)
+}
+
+/// The JSON of a metadata file's bytes, gzip or plain.
+///
+/// # Errors
+/// An internal error when the bytes do not decompress or are not JSON.
+pub fn metadata_json(bytes: &[u8]) -> Result<serde_json::Value, KrishivError> {
+    let json = super::maintenance::expire::gunzipped(bytes, 1 << 26).map_err(internal)?;
+    serde_json::from_slice(json.as_deref().unwrap_or(bytes)).map_err(|e| internal(e.to_string()))
 }

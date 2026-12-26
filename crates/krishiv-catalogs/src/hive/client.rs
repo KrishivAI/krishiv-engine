@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A blocking client of the Hive metastore's `ThriftHiveMetastore` service: the four reads a read-only catalog
-//! needs (`get_all_databases`, `get_database`, `get_all_tables`, `get_table`). Method and argument ids are from
-//! `hive_metastore.thrift` (apache/hive master and `rel/release-4.0.0`, identical for these calls).
+//! A blocking client of the Hive metastore's `ThriftHiveMetastore` service: the reads a read-only catalog
+//! needs (`get_all_databases`, `get_database`, `get_all_tables`, `get_table`, `get_partition_names`,
+//! `get_partitions_by_names`). Method and argument ids are from `hive_metastore.thrift` (apache/hive master and
+//! `rel/release-4.0.0`, identical for these calls; the two partition calls also at 2.3.9 and 3.1.3).
 //!
 //! Every call is bounded as a whole ([`limits`](super::limits)): one deadline (`krishiv.catalog.requestTimeout`) that
 //! covers connect, write and every read however slowly they arrive, a budget of bytes read, a budget of decoded
@@ -21,14 +22,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use thrift::protocol::{
-    TBinaryInputProtocol, TBinaryOutputProtocol, TFieldIdentifier, TInputProtocol,
+    TBinaryInputProtocol, TBinaryOutputProtocol, TFieldIdentifier, TInputProtocol, TListIdentifier,
     TMessageIdentifier, TMessageType, TOutputProtocol, TStructIdentifier, TType,
 };
 use thrift::transport::{TBufferedReadTransport, TBufferedWriteTransport};
 use thrift::{ProtocolErrorKind, TConfiguration, new_protocol_error};
 
 use super::limits::{Budget, Limit};
-use super::types::{Database, Table, read_fields, read_strings};
+use super::types::{Database, Partition, Table, read_fields, read_list, read_strings};
 
 /// How to reach a metastore and how much to trust what it sends.
 #[derive(Debug, Clone)]
@@ -395,6 +396,71 @@ impl HmsClient {
         }
     }
 
+    /// `get_partition_names(1: string db_name, 2: string tbl_name, 3: i16 max_parts) -> list<string>`: the name
+    /// (`dt=2026-01-01/hour=3`, escaped) of every partition. The reply is bounded by the call's budget;
+    /// `max_parts` is -1 (all), because a shorter list would look like a smaller table.
+    ///
+    /// # Errors
+    /// [`HmsError`]; every declared exception is [`HmsError::Meta`], a missing table too: id 1 is
+    /// `MetaException` in Hive 2.3 and `NoSuchObjectException` from 3.1 on, so the id does not tell them apart.
+    pub fn get_partition_names(&mut self, db_name: &str, table_name: &str) -> Result<Vec<String>> {
+        self.send("get_partition_names", |o| {
+            string_arg(o, "db_name", 1, db_name)?;
+            string_arg(o, "tbl_name", 2, table_name)?;
+            o.write_field_begin(&TFieldIdentifier::new("max_parts", TType::I16, 3))?;
+            o.write_i16(-1)?;
+            o.write_field_end()
+        })?;
+        let budget = Arc::clone(&self.budget);
+        let reply = self.receive("get_partition_names", |p, t| {
+            (t == TType::List)
+                .then(|| read_strings(p, &budget))
+                .transpose()
+        })?;
+        match reply {
+            Reply::Success(names) => Ok(names),
+            Reply::Declared { message, .. } => Err(HmsError::Meta(message)),
+            Reply::Nothing => Err(no_result("get_partition_names")),
+        }
+    }
+
+    /// `get_partitions_by_names(1: string db_name, 2: string tbl_name, 3: list<string> names) -> list<Partition>`:
+    /// the named partitions, in the metastore's order. One dropped since its name was listed is left out.
+    ///
+    /// # Errors
+    /// [`HmsError`]; every declared exception is [`HmsError::Meta`].
+    pub fn get_partitions_by_names(
+        &mut self,
+        db_name: &str,
+        table_name: &str,
+        names: &[String],
+    ) -> Result<Vec<Partition>> {
+        let count = i32::try_from(names.len())
+            .map_err(|_| HmsError::Failed("too many partition names in one call".to_owned()))?;
+        self.send("get_partitions_by_names", |o| {
+            string_arg(o, "db_name", 1, db_name)?;
+            string_arg(o, "tbl_name", 2, table_name)?;
+            o.write_field_begin(&TFieldIdentifier::new("names", TType::List, 3))?;
+            o.write_list_begin(&TListIdentifier::new(TType::String, count))?;
+            for name in names {
+                o.write_string(name)?;
+            }
+            o.write_list_end()?;
+            o.write_field_end()
+        })?;
+        let budget = Arc::clone(&self.budget);
+        let reply = self.receive("get_partitions_by_names", |p, t| {
+            (t == TType::List)
+                .then(|| read_list(p, &budget, TType::Struct, |p| Partition::read(p, &budget)))
+                .transpose()
+        })?;
+        match reply {
+            Reply::Success(partitions) => Ok(partitions),
+            Reply::Declared { message, .. } => Err(HmsError::Meta(message)),
+            Reply::Nothing => Err(no_result("get_partitions_by_names")),
+        }
+    }
+
     /// The next call must end by `deadline`.
     pub fn within(&mut self, deadline: Instant) {
         self.deadline = Some(deadline);
@@ -710,11 +776,11 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
-    use thrift::protocol::{TListIdentifier, TMessageType};
     use thrift::{ApplicationError, ApplicationErrorKind};
 
     use super::super::test_server::fake::{
-        cfg, exception, field, reply_with, serve, strings_field, struct_field, write_table,
+        cfg, exception, field, map_field, reply_with, serve, string_field, strings_field,
+        struct_field, write_table,
     };
     use super::*;
 
@@ -926,6 +992,74 @@ mod tests {
             client.get_table("web", "x").unwrap_err(),
             HmsError::Meta("metastore is unhappy".to_owned())
         );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn it_lists_partition_names_and_reads_partitions() {
+        let (address, server) = serve(2, |method, seq, o| {
+            reply_with(o, method, seq, |o| {
+                if method == "get_partition_names" {
+                    return strings_field(o, 0, &["dt=a%2Fb/hour=3", "dt=c/hour=4"]);
+                }
+                field(o, TType::List, 0)?;
+                o.write_list_begin(&TListIdentifier::new(TType::Struct, 2))?;
+                for (dt, hour) in [("a/b", "3"), ("c", "4")] {
+                    o.write_struct_begin(&TStructIdentifier::new("Partition"))?;
+                    strings_field(o, 1, &[dt, hour])?;
+                    string_field(o, 2, "web")?;
+                    struct_field(o, 6, |o| {
+                        string_field(o, 2, &format!("s3a://elsewhere/{hour}"))
+                    })?;
+                    map_field(o, 7, &[("numRows", "5")])?;
+                    // Hive 3.1's catName and 4.0's writeId: skipped.
+                    string_field(o, 9, "hive")?;
+                    field(o, TType::I64, 10)?;
+                    o.write_i64(-1)?;
+                    o.write_field_end()?;
+                    o.write_field_stop()?;
+                    o.write_struct_end()?;
+                }
+                o.write_list_end()?;
+                o.write_field_end()
+            })
+        });
+        let mut client = HmsClient::connect(&cfg(&address)).unwrap();
+        let names = client.get_partition_names("web", "events").unwrap();
+        assert_eq!(names, ["dt=a%2Fb/hour=3", "dt=c/hour=4"]);
+        let parts = client
+            .get_partitions_by_names("web", "events", &names)
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].values, ["a/b", "3"]);
+        assert_eq!(parts[0].parameters["numRows"], "5");
+        assert_eq!(
+            parts[1].sd.as_ref().unwrap().location.as_deref(),
+            Some("s3a://elsewhere/4")
+        );
+    }
+
+    /// Id 1 is `MetaException` in Hive 2.3 and `NoSuchObjectException` later: neither is an empty table.
+    #[test]
+    fn a_declared_exception_of_a_partition_call_is_an_error_not_an_empty_list() {
+        let (address, server) = serve(4, |method, seq, o| {
+            let id = if seq % 2 == 1 { 1 } else { 2 };
+            reply_with(o, method, seq, |o| exception(o, id, "refused"))
+        });
+        let mut client = HmsClient::connect(&cfg(&address)).unwrap();
+        let refused = HmsError::Meta("refused".to_owned());
+        for _ in 0..2 {
+            assert_eq!(client.get_partition_names("web", "t").unwrap_err(), refused);
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                client
+                    .get_partitions_by_names("web", "t", &["dt=1".to_owned()])
+                    .unwrap_err(),
+                refused
+            );
+        }
         server.join().unwrap();
     }
 

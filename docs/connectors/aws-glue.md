@@ -38,5 +38,5 @@ startup. A process with no credentials at all starts, and its first query of the
 `krishiv server` refuses it at startup unless the catalog sets `allowInsecure = true`.
 
 Tables read as on the [Hive metastore](hive-metastore.md): Iceberg (`table_type=ICEBERG`) from its `metadata_location` with the metadata file's
-columns (the columns Glue keeps of earlier schemas, `iceberg.field.current = false`, are not the table's), Delta with its log's columns, and unpartitioned
-Parquet; CSV, partitioned Parquet, views, a table whose schema Spark keeps in its table properties and anything else are refused, naming the table.
+columns (the columns Glue keeps of earlier schemas, `iceberg.field.current = false`, are not the table's), Delta with its log's columns, and Parquet,
+ORC and Hive text tables, partitioned or not, by the [same rules](hive-metastore.md). [Views](hive-metastore.md#views) are read as those of a Hive metastore. Spark `csv` tables, a table whose schema Spark keeps in its table properties and anything else are refused, naming the table.

@@ -46,6 +46,7 @@ pub mod avro;
 pub mod csv;
 pub mod data;
 pub mod drive;
+pub mod hive_text;
 pub mod json;
 pub mod mock;
 pub mod parquet;
@@ -722,16 +723,18 @@ pub fn pruning_soundness(fx: &dyn FormatFixture) -> SuiteResult {
         variants.push((name, opts));
     }
     // Table types wider than the file's: literals are re-typed to the file.
+    let ntz = DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None);
+    let wide_date = if fx.supports(&ntz) {
+        ntz
+    } else {
+        DataType::Date32
+    };
     let widened = Arc::new(Schema::new(vec![
         Field::new("i", DataType::Int64, true),
         Field::new("l", DataType::Int64, true),
         Field::new("d", DataType::Float64, true),
         Field::new("s", DataType::Utf8View, true),
-        Field::new(
-            "dt",
-            DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
-            true,
-        ),
+        Field::new("dt", wide_date, true),
     ]));
     let wide_input = krishiv_io::SchemaMapper::new(
         &ScanRequest::all(Arc::clone(&widened)),

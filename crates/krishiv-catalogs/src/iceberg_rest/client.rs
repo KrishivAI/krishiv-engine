@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`RestClient`]: Krishiv's own read client of one Iceberg REST catalog (decision 8, T067 §3.4, owner decision
-//! 2026-11-15): `GET /v1/config`, the namespace and table listings, `loadTable` and `loadCredentials`.
+//! 2026-11-15): `GET /v1/config`, the namespace and table listings, `loadTable` and `loadCredentials`; the view
+//! calls are in `client/views.rs`.
 //!
 //! - **Config.** Fetched once, on first use (with the declared `warehouse`). Only `prefix` and
 //!   `namespace-separator` are taken from it, after a check that neither can leave `/v1/` (they go into the path as
@@ -50,6 +51,9 @@ use super::error::{RestError, RestLimit, quoted};
 use super::transport::{Request, Transport};
 use super::types::{self, CatalogConfig, LoadedTable, Page, StorageCredential, TableIdent};
 use crate::location::{LocationPolicy, check_location, check_scheme};
+
+mod views;
+pub use views::ViewWrite;
 
 /// The endpoint `loadCredentials` is advertised as.
 const LOAD_CREDENTIALS: &str = "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials";

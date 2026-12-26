@@ -54,6 +54,7 @@ use crate::store::{
     StoreColumn, TableLayout, ViewDef, managed_location,
 };
 use crate::table_commands::namespace_names::written_namespace;
+use crate::table_commands::view_query::ViewQuery;
 
 pub(crate) use provider::PROVIDERS;
 
@@ -599,6 +600,12 @@ impl Session {
             !v.columns.is_empty(),
             &env.config,
         );
+        if let Some(done) = self
+            .declared_create_view(v, query, original, (ids, written), &env)
+            .await?
+        {
+            return Ok(done);
+        }
         let name = self.table_name(&v.name, &env)?;
         self.refuse_collated_namespace(&name)?;
         check_new_name(&name.namespace)?;
@@ -640,103 +647,21 @@ impl Session {
         };
         let mut env = env;
         env.analysis.conf.default_collation = collation;
-        let sql = original
-            .get(query.span.start..query.span.end)
-            .unwrap_or_default()
-            .to_owned();
-        let plan = krishiv_sql::lower_identified(
-            query,
-            self.next_source_id(),
-            self.parser_options().case_sensitive,
-            ids,
-        )
-        .map_err(|e| e.error)?;
-        let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
-        let case_sensitive = env.analysis.conf.case_sensitive;
-        let analysis = df.analyzed_in(env.clone()).await?;
-        env.catalog
-            .check_reference_options(analysis.analyzed.plan.root())?;
-        if let Some(temp) = crate::catalog::reads_temporary(
-            &self.state.catalog,
-            plan.root(),
-            env.analysis.conf.case_sensitive,
-            self.session_qualifier(),
-        ) {
-            return Err(crate::view_session_refs::refusal(
-                &name.quoted(),
-                temp.in_view(),
-                "VIEW",
-            ));
-        }
-        self.refuse_session_objects(&name.quoted(), plan.root(), &env)
+        let ViewQuery {
+            sql,
+            root,
+            columns,
+            query_columns,
+            ..
+        } = self
+            .view_query(&name.quoted(), &v.columns, query, original, ids, &env)
             .await?;
-        let query_columns: Vec<String> = analysis
-            .analyzed
-            .output
-            .iter()
-            .map(|c| c.name.clone())
-            .collect();
-        crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
-        let mut columns = crate::char_write::output_columns(&analysis.analyzed, None);
-        if !v.columns.is_empty() {
-            let mut declared = Vec::with_capacity(v.columns.len());
-            for alias in &v.columns {
-                let ColumnName::Ident(ident) = &alias.name else {
-                    return Err(unsupported("IDENTIFIER() column names"));
-                };
-                declared.push(ident.value.clone());
-            }
-            let quote = |n: &str| format!("`{}`", n.replace('`', "``"));
-            let list = |names: &[String]| {
-                names
-                    .iter()
-                    .map(|n| quote(n))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            match declared.len().cmp(&columns.len()) {
-                std::cmp::Ordering::Greater => {
-                    return Err(
-                        krishiv_common::error::CreateViewColumnArityMismatchNotEnoughDataColumns {
-                            view_name: name.quoted(),
-                            view_columns: list(&declared),
-                            data_columns: list(&query_columns),
-                        }
-                        .into(),
-                    );
-                }
-                std::cmp::Ordering::Less => {
-                    return Err(
-                        krishiv_common::error::CreateViewColumnArityMismatchTooManyDataColumns {
-                            view_name: name.quoted(),
-                            view_columns: list(&declared),
-                            data_columns: list(&query_columns),
-                        }
-                        .into(),
-                    );
-                }
-                std::cmp::Ordering::Equal => {}
-            }
-            for (column, alias) in columns.iter_mut().zip(&v.columns) {
-                let ColumnName::Ident(ident) = &alias.name else {
-                    return Err(unsupported("IDENTIFIER() column names"));
-                };
-                ident.value.clone_into(&mut column.name);
-                // Spark's `aliasPlan`: a listed comment replaces the column's; without one the alias keeps the
-                // query column's metadata, its comment included.
-                if alias.comment.is_some() {
-                    column.comment.clone_from(&alias.comment);
-                }
-            }
-        }
-        // Spark checks the names after the aliases: a repeated one is `COLUMN_ALREADY_EXISTS`.
-        check_column_name_duplication(columns.iter().map(|c| c.name.as_str()), case_sensitive)?;
         let definer = matches!(v.security, Some(krishiv_sql::ast::SqlSecurity::Definer));
         // A definer view's functions are bound now, through the path frozen with it (review r8
         // item 1).
         let functions = definer.then(|| {
             env.sql_functions.bound_calls(
-                plan.root(),
+                &root,
                 &frozen_namespace,
                 &frozen_path,
                 self.state.profile,
@@ -810,6 +735,9 @@ impl Session {
                 .cache
                 .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
+        }
+        if let Some(done) = self.declared_drop_view(&d.name, d.if_exists, &env).await? {
+            return Ok(done);
         }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
@@ -1143,6 +1071,9 @@ impl Session {
             .first()
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
+        if let Some(done) = self.declared_alter_view(a, original, &env).await? {
+            return Ok(done);
+        }
         let name = self.table_name(&a.name, &env)?;
         if matches!(a.action, AlterViewAction::SetSchemaBinding(_))
             && self.temp_entry_of(&name, &env)
@@ -1951,10 +1882,12 @@ mod connector_writes;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
+mod declared_views;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;
+mod view_query;
 mod writes;
 
 mod create;

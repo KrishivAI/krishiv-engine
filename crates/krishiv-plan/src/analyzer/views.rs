@@ -28,6 +28,29 @@ pub struct DefinerTexts {
     roots: std::sync::Arc<[std::sync::Arc<LogicalPlan>]>,
 }
 
+/// What the text of a view resolves under in place of the session's settings; `None` is the enclosing text's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ViewScope {
+    /// The collation string literals and plain string casts take.
+    pub collation: Option<krishiv_types::Collation>,
+    /// `spark.sql.ansi.enabled`, for the resolution of the text and for its run.
+    pub ansi: Option<bool>,
+    /// Whether `spark.sql.timestampType` is `TIMESTAMP_NTZ`: the type of a bare `TIMESTAMP`.
+    pub timestamp_ntz: Option<bool>,
+}
+
+impl ViewScope {
+    /// This scope inside `outer`.
+    #[must_use]
+    pub fn within(self, outer: Self) -> Self {
+        Self {
+            collation: self.collation.or(outer.collation),
+            ansi: self.ansi.or(outer.ansi),
+            timestamp_ntz: self.timestamp_ntz.or(outer.timestamp_ntz),
+        }
+    }
+}
+
 impl DefinerTexts {
     /// The set of the inlined queries `roots`.
     #[must_use]

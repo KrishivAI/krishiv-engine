@@ -74,6 +74,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hive_text_read"
+path = "fuzz_targets/hive_text_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cert_names"
 path = "fuzz_targets/cert_names.rs"
 test = false

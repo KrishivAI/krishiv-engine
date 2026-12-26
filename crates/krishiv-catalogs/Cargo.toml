@@ -58,7 +58,7 @@ unity-session = [
     "dep:arrow-schema",
 ]
 # Declared `hive` catalogs on the session's registry (design 0.4-hms-glue §2): Iceberg tables by their metadata file,
-# Delta and unpartitioned Parquet through the shared file scans.
+# Delta, and Parquet and ORC (partitioned or not) through the shared file scans.
 hive-session = ["session", "hive", "dep:krishiv-connectors-delta", "dep:krishiv-io", "dep:arrow-schema"]
 # Declared `glue` catalogs on the session's registry (design 0.4-hms-glue §2), as `hive-session`.
 glue-session = ["session", "glue", "dep:krishiv-connectors-delta", "dep:krishiv-io", "dep:arrow-schema"]
@@ -141,3 +141,5 @@ tempfile.workspace = true
 # The declared-table read tests serve a table the connector's test helper writes.
 krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", version = "=0.3.0", features = ["testing"] }
 arrow-array = { workspace = true }
+# The partition goldens of the declared `hive` tests.
+serde_json = { workspace = true, features = ["std"] }

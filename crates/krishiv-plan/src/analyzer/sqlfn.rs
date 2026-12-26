@@ -365,6 +365,8 @@ impl Resolver<'_> {
         // The body sees no lambda variable of the calling query.
         let outer_lambdas = std::mem::take(&mut self.lambdas);
         let outer = self.frame.replace(Arc::clone(&frame));
+        // Nor the timestamp type of a view's text that calls it.
+        let outer_ntz = std::mem::replace(&mut self.timestamp_ntz, self.ctx.conf.timestamp_ntz);
         if flip {
             std::mem::swap(&mut self.ctx, &mut self.flipped);
         }
@@ -373,6 +375,7 @@ impl Resolver<'_> {
             std::mem::swap(&mut self.ctx, &mut self.flipped);
         }
         self.frame = outer;
+        self.timestamp_ntz = outer_ntz;
         self.lambdas = outer_lambdas;
         let mut body = resolved?;
         if let Some(ansi) = def.ansi.filter(|_| flip) {
@@ -558,6 +561,8 @@ impl Resolver<'_> {
         self.fn_path.push(def.path_key());
         let outer_lambdas = std::mem::take(&mut self.lambdas);
         let outer = self.frame.replace(Arc::clone(&frame));
+        // Nor the timestamp type of a view's text that calls it.
+        let outer_ntz = std::mem::replace(&mut self.timestamp_ntz, self.ctx.conf.timestamp_ntz);
         let body_env = self.isolated_env();
         let hop = self.fn_path.len().is_multiple_of(STEP);
         // The body resolves under the ANSI mode captured at creation.
@@ -575,6 +580,7 @@ impl Resolver<'_> {
             std::mem::swap(&mut self.ctx, &mut self.flipped);
         }
         self.frame = outer;
+        self.timestamp_ntz = outer_ntz;
         self.lambdas = outer_lambdas;
         self.fn_path.pop();
         let mut rel = resolved?;

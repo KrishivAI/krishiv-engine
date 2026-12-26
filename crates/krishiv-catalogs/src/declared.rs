@@ -329,6 +329,38 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     }
 }
 
+/// What the entry holding a new table's name says about whose create made it.
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+enum CreatedEntry {
+    /// This create made it, though others may have committed since.
+    Ours,
+    /// Another table has the name: this create did not happen.
+    Theirs,
+    /// Committed to since it was made, with nothing to say by whom.
+    Unprovable,
+}
+
+/// Judges the entry (its parameters read by `parameter`) after a create of `location`, the first metadata file of the
+/// table `uuid`, got no usable answer. Two later commits move the file out of both location parameters, so the table's
+/// UUID decides then.
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+fn created_entry<'a>(
+    parameter: impl Fn(&str) -> Option<&'a str>,
+    location: &str,
+    uuid: &str,
+) -> CreatedEntry {
+    let previous = parameter("previous_metadata_location");
+    if parameter("metadata_location") == Some(location) || previous == Some(location) {
+        return CreatedEntry::Ours;
+    }
+    match parameter("uuid") {
+        Some(held) if held.eq_ignore_ascii_case(uuid) => CreatedEntry::Ours,
+        Some(_) => CreatedEntry::Theirs,
+        None if previous.is_some() => CreatedEntry::Unprovable,
+        None => CreatedEntry::Theirs,
+    }
+}
+
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod file_scan;
 #[cfg(feature = "glue-session")]
@@ -359,9 +391,14 @@ mod hive_write_tests;
 mod metastore;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore_ddl;
+mod rest_views;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "sqlite")]
+mod sql_views;
 mod table;
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+mod text_table;
 #[cfg(feature = "unity-session")]
 mod unity;
 #[cfg(feature = "unity-session")]
@@ -393,7 +430,13 @@ mod dml_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
+mod hive_partition_tests;
+#[cfg(all(test, feature = "hive-session"))]
 mod hive_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_text_partition_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_view_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(test)]
@@ -423,5 +466,16 @@ mod unity_write_tests;
 mod vended_read_tests;
 #[cfg(test)]
 mod vended_write_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_session_tests;
+#[cfg(test)]
+mod view_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_write_session_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod view_write_tests;
 #[cfg(test)]
 mod write_tests;

@@ -21,6 +21,8 @@ mod http_test_server;
 #[cfg(feature = "iceberg-rest")]
 pub mod iceberg_rest;
 pub mod location;
+#[cfg(any(feature = "hive", feature = "glue"))]
+pub mod partition;
 #[cfg(any(test, feature = "testing"))]
 #[cfg(feature = "session")]
 #[expect(
@@ -47,3 +49,5 @@ pub mod iceberg_sql;
 pub mod sqlite;
 #[cfg(feature = "unity")]
 pub mod unity;
+#[cfg(any(feature = "hive", feature = "glue"))]
+pub mod view;

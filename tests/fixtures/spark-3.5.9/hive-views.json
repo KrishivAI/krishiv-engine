@@ -1,0 +1,4867 @@
+{
+ "spark": "3.5.9",
+ "tables": [
+  "CREATE DATABASE d1",
+  "CREATE DATABASE d2",
+  "CREATE TABLE d1.t (id INT, Name STRING, amt DECIMAL(10,2)) USING PARQUET",
+  "INSERT INTO d1.t VALUES (1, 'a', 1.50), (2, 'b', 2.50), (3, NULL, NULL)",
+  "CREATE TABLE d2.t (id INT, Name STRING, amt DECIMAL(10,2)) USING PARQUET",
+  "INSERT INTO d2.t VALUES (20, 'two', 9.00)",
+  "CREATE TABLE d1.wide (id INT) USING PARQUET",
+  "INSERT INTO d1.wide VALUES (7)"
+ ],
+ "cases": {
+  "plain": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, Name FROM t",
+    "expanded_text": "SELECT id, Name FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "name",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"Name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.col.1": "Name",
+     "view.query.out.numCols": "2",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.plain",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "Name",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "2",
+       "b"
+      ],
+      [
+       "3",
+       null
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT ID FROM d1.plain WHERE name = 'a'",
+     "schema": [
+      [
+       "ID",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ]
+    },
+    {
+     "sql": "SELECT v.id FROM d1.plain v",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "other_database": {
+   "metastore": {
+    "database": "d2",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d2",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d2.other_database",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ]
+    }
+   ]
+  },
+  "renamed": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, amt FROM t",
+    "expanded_text": "SELECT id, amt FROM t",
+    "columns": [
+     [
+      "key",
+      "int",
+      "the key"
+     ],
+     [
+      "sum of",
+      "decimal(10,2)",
+      "x"
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"Key\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"comment\":\"the key\"}},{\"name\":\"sum of\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{\"comment\":\"x\"}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.col.1": "amt",
+     "view.query.out.numCols": "2",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.renamed",
+     "schema": [
+      [
+       "Key",
+       "int",
+       true
+      ],
+      [
+       "sum of",
+       "decimal(10,2)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1.50"
+      ],
+      [
+       "2",
+       "2.50"
+      ],
+      [
+       "3",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "commented": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "comment": "a view",
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "team": "x",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.commented",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "star": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT * FROM t",
+    "expanded_text": "SELECT * FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "name",
+      "string",
+      null
+     ],
+     [
+      "amt",
+      "decimal(10,2)",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"Name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"amt\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.col.1": "Name",
+     "view.query.out.col.2": "amt",
+     "view.query.out.numCols": "3",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.star",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "Name",
+       "string",
+       true
+      ],
+      [
+       "amt",
+       "decimal(10,2)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a",
+       "1.50"
+      ],
+      [
+       "2",
+       "b",
+       "2.50"
+      ],
+      [
+       "3",
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "over_view": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id + 1 AS n FROM plain",
+    "expanded_text": "SELECT id + 1 AS n FROM plain",
+    "columns": [
+     [
+      "n",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"n\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "n",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.over_view",
+     "schema": [
+      [
+       "n",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ],
+      [
+       "3"
+      ],
+      [
+       "4"
+      ]
+     ]
+    }
+   ]
+  },
+  "qualified": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT a.id, b.id AS id2 FROM d1.t a CROSS JOIN d2.t b",
+    "expanded_text": "SELECT a.id, b.id AS id2 FROM d1.t a CROSS JOIN d2.t b",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "id2",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"id2\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.col.1": "id2",
+     "view.query.out.numCols": "2",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.qualified",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "id2",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "20"
+      ],
+      [
+       "2",
+       "20"
+      ],
+      [
+       "3",
+       "20"
+      ]
+     ]
+    }
+   ]
+  },
+  "spark_catalog_name": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM spark_catalog.d1.t",
+    "expanded_text": "SELECT id FROM spark_catalog.d1.t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.spark_catalog_name",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "with_cte": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "WITH t AS (SELECT 5 AS id) SELECT id FROM t",
+    "expanded_text": "WITH t AS (SELECT 5 AS id) SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":false,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.with_cte",
+     "schema": [
+      [
+       "id",
+       "int",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "5"
+      ]
+     ]
+    }
+   ]
+  },
+  "subquery": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t WHERE id IN (SELECT max(id) FROM t)",
+    "expanded_text": "SELECT id FROM t WHERE id IN (SELECT max(id) FROM t)",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.subquery",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "constants": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT 1 AS a, 'x' AS b, NULL AS c, DATE'2024-01-02' AS d, map('k', 1) AS m",
+    "expanded_text": "SELECT 1 AS a, 'x' AS b, NULL AS c, DATE'2024-01-02' AS d, map('k', 1) AS m",
+    "columns": [
+     [
+      "a",
+      "int",
+      null
+     ],
+     [
+      "b",
+      "string",
+      null
+     ],
+     [
+      "c",
+      "void",
+      null
+     ],
+     [
+      "d",
+      "date",
+      null
+     ],
+     [
+      "m",
+      "map<string,int>",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":false,\"metadata\":{}},{\"name\":\"b\",\"type\":\"string\",\"nullable\":false,\"metadata\":{}},{\"name\":\"c\",\"type\":\"void\",\"nullable\":true,\"metadata\":{}},{\"name\":\"d\",\"type\":\"date\",\"nullable\":false,\"metadata\":{}},{\"name\":\"m\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":\"integer\",\"valueContainsNull\":false},\"nullable\":false,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "a",
+     "view.query.out.col.1": "b",
+     "view.query.out.col.2": "c",
+     "view.query.out.col.3": "d",
+     "view.query.out.col.4": "m",
+     "view.query.out.numCols": "5",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.constants",
+     "schema": [
+      [
+       "a",
+       "int",
+       false
+      ],
+      [
+       "b",
+       "string",
+       false
+      ],
+      [
+       "c",
+       "void",
+       true
+      ],
+      [
+       "d",
+       "date",
+       false
+      ],
+      [
+       "m",
+       "map<string,int>",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "x",
+       null,
+       "2024-01-02",
+       "{k -> 1}"
+      ]
+     ]
+    }
+   ]
+  },
+  "current_names": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT current_database() AS db, current_catalog() AS cat",
+    "expanded_text": "SELECT current_database() AS db, current_catalog() AS cat",
+    "columns": [
+     [
+      "db",
+      "string",
+      null
+     ],
+     [
+      "cat",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"db\",\"type\":\"string\",\"nullable\":false,\"metadata\":{}},{\"name\":\"cat\",\"type\":\"string\",\"nullable\":false,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "db",
+     "view.query.out.col.1": "cat",
+     "view.query.out.numCols": "2",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.current_names",
+     "schema": [
+      [
+       "db",
+       "string",
+       false
+      ],
+      [
+       "cat",
+       "string",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "default",
+       "spark_catalog"
+      ]
+     ]
+    }
+   ]
+  },
+  "ansi_off": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(Name AS INT) AS n FROM t",
+    "expanded_text": "SELECT CAST(Name AS INT) AS n FROM t",
+    "columns": [
+     [
+      "n",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"n\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "n",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.ansi_off",
+     "schema": [
+      [
+       "n",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "ansi_on": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(Name AS INT) AS n FROM t",
+    "expanded_text": "SELECT CAST(Name AS INT) AS n FROM t",
+    "columns": [
+     [
+      "n",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"n\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "n",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.ansi_on",
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o515.collectToPython."
+    }
+   ]
+  },
+  "zone": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(TIMESTAMP'2024-01-02 00:00:00' AS STRING) AS s",
+    "expanded_text": "SELECT CAST(TIMESTAMP'2024-01-02 00:00:00' AS STRING) AS s",
+    "columns": [
+     [
+      "s",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"s\",\"type\":\"string\",\"nullable\":false,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "s",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "Asia/Tokyo"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.zone",
+     "schema": [
+      [
+       "s",
+       "string",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "2024-01-02 00:00:00"
+      ]
+     ]
+    }
+   ]
+  },
+  "quoted_identifiers": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT \"id\" AS q FROM t",
+    "expanded_text": "SELECT \"id\" AS q FROM t",
+    "columns": [
+     [
+      "q",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"q\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "q",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.ansi.doubleQuotedIdentifiers": "true",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.quoted_identifiers",
+     "schema": [
+      [
+       "q",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "case_sensitive": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id AS a, amt AS A FROM t",
+    "expanded_text": "SELECT id AS a, amt AS A FROM t",
+    "columns": [
+     [
+      "col",
+      "array<string>",
+      "from deserializer"
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"A\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "a",
+     "view.query.out.col.1": "A",
+     "view.query.out.numCols": "2",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.caseSensitive": "true",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.case_sensitive",
+     "error": "AMBIGUOUS_REFERENCE",
+     "message": "[AMBIGUOUS_REFERENCE] Reference `a` is ambiguous, could be: [`spark_catalog`.`d1`.`case_sensitive`.`a`, `spark_catalog`.`d1`.`case_sensitive`.`a`].; line 1 pos 5"
+    }
+   ]
+  },
+  "hides_temporary": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM d1.t",
+    "expanded_text": "SELECT id FROM d1.t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hides_temporary",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "needs_temporary": {
+   "create_error": "[INVALID_TEMP_OBJ_REFERENCE] Cannot create the persistent object `spark_catalog`.`d1`.`needs_temporary` of the type VIEW because it references to the temporary object `t` of the type VIEW. Please make the temporary object `t` persistent, or make the persistent object `spark_catalog`.`d1`.`needs_temp"
+  },
+  "column_added": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT * FROM t2",
+    "expanded_text": "SELECT * FROM t2",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.column_added",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": []
+    }
+   ]
+  },
+  "table_dropped": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT * FROM t2",
+    "expanded_text": "SELECT * FROM t2",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.table_dropped",
+     "error": "TABLE_OR_VIEW_NOT_FOUND",
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t2` cannot be found. Verify the spelling and correctness of the schema and catalog."
+    }
+   ]
+  },
+  "table_widened": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT * FROM t2",
+    "expanded_text": "SELECT * FROM t2",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.table_widened",
+     "error": "CANNOT_UP_CAST_DATATYPE",
+     "message": "[CANNOT_UP_CAST_DATATYPE] Cannot up cast spark_catalog.d1.t2.id from \"BIGINT\" to \"INT\"."
+    }
+   ]
+  },
+  "no_properties": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, Name FROM t",
+    "expanded_text": "SELECT id, Name FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "name",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.no_properties",
+     "error": "TABLE_OR_VIEW_NOT_FOUND",
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t` cannot be found. Verify the spelling and correctness of the schema and catalog."
+    }
+   ]
+  },
+  "no_namespace": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.no_namespace",
+     "error": "TABLE_OR_VIEW_NOT_FOUND",
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t` cannot be found. Verify the spelling and correctness of the schema and catalog."
+    }
+   ]
+  },
+  "no_output_names": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, amt FROM t",
+    "expanded_text": "SELECT id, amt FROM t",
+    "columns": [
+     [
+      "a",
+      "int",
+      null
+     ],
+     [
+      "b",
+      "decimal(10,2)",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"b\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.no_output_names",
+     "error": "INCOMPATIBLE_VIEW_SCHEMA_CHANGE",
+     "message": "[INCOMPATIBLE_VIEW_SCHEMA_CHANGE] The SQL query of view `spark_catalog`.`d1`.`no_output_names` has an incompatible schema change and column a cannot be resolved. Expected 1 columns named a but got []."
+    }
+   ]
+  },
+  "no_settings": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.no_settings",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "no_schema_mode": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.no_schema_mode",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "no_spark_schema": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, Name FROM t",
+    "expanded_text": "SELECT id, Name FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "name",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.col.1": "Name",
+     "view.query.out.numCols": "2",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.no_spark_schema",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "name",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "2",
+       "b"
+      ],
+      [
+       "3",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "version_1": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, amt FROM t",
+    "expanded_text": "SELECT id, amt FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "amt",
+      "decimal(10,2)",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"amt\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.default.database": "d2",
+     "view.query.out.col.0": "id",
+     "view.query.out.col.1": "amt",
+     "view.query.out.numCols": "2",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.version_1",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "amt",
+       "decimal(10,2)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "9.00"
+      ]
+     ]
+    }
+   ]
+  },
+  "too_few_names": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, amt FROM t",
+    "expanded_text": "SELECT id, amt FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "amt",
+      "decimal(10,2)",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"amt\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.col.1": "amt",
+     "view.query.out.numCols": "3",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.too_few_names",
+     "error": "_LEGACY_ERROR_TEMP_1086",
+     "message": "Corrupted view query output column names in catalog: 3 parts expected, but part 2 is missing."
+    }
+   ]
+  },
+  "bad_name_count": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, amt FROM t",
+    "expanded_text": "SELECT id, amt FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "amt",
+      "decimal(10,2)",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"amt\",\"type\":\"decimal(10,2)\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.col.1": "amt",
+     "view.query.out.numCols": "x",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.bad_name_count",
+     "error": "NumberFormatException",
+     "message": "For input string: \"x\""
+    }
+   ]
+  },
+  "temporary_names": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[[\"t\"]]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.temporary_names",
+     "error": "TABLE_OR_VIEW_NOT_FOUND",
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t` cannot be found. Verify the spelling and correctness of the schema and catalog."
+    }
+   ]
+  },
+  "unknown_catalog": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "nowhere",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.unknown_catalog",
+     "error": "REQUIRES_SINGLE_PART_NAMESPACE",
+     "message": "[REQUIRES_SINGLE_PART_NAMESPACE] spark_catalog requires a single-part namespace, but got `nowhere`.`d1`."
+    }
+   ]
+  },
+  "texts_differ": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT 5 AS id",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.texts_differ",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "no_expanded_text": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": null,
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.no_expanded_text",
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o37.sql."
+    }
+   ]
+  },
+  "not_a_query": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "DROP TABLE t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.not_a_query",
+     "error": "INVALID_VIEW_TEXT",
+     "message": "[INVALID_VIEW_TEXT] The view `spark_catalog`.`d1`.`not_a_query` cannot be displayed due to invalid view text: DROP TABLE t. This may be caused by an unauthorized modification of the view or an incorrect query syntax. Please check your query syntax and verify that the view has not been tampered with."
+    }
+   ]
+  },
+  "cannot_parse": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELEC id",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.cannot_parse",
+     "error": "INVALID_VIEW_TEXT",
+     "message": "[INVALID_VIEW_TEXT] The view `spark_catalog`.`d1`.`cannot_parse` cannot be displayed due to invalid view text: SELEC id. This may be caused by an unauthorized modification of the view or an incorrect query syntax. Please check your query syntax and verify that the view has not been tampered with."
+    }
+   ]
+  },
+  "unknown_setting": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.krishiv.none": "1",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.unknown_setting",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "cycle_a": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM d1.cycle_a",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9",
+     "spark.sql.sources.schema": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+     "view.catalogAndNamespace.numParts": "2",
+     "view.catalogAndNamespace.part.0": "spark_catalog",
+     "view.catalogAndNamespace.part.1": "d1",
+     "view.query.out.col.0": "id",
+     "view.query.out.numCols": "1",
+     "view.referredTempFunctionsNames": "[]",
+     "view.referredTempViewNames": "[]",
+     "view.sqlConfig.spark.sql.session.timeZone": "UTC"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.cycle_a",
+     "error": "_LEGACY_ERROR_TEMP_1009",
+     "message": "The depth of view `spark_catalog`.`d1`.`cycle_a` exceeds the maximum view resolution depth (100). Analysis is aborted to avoid errors. Increase the value of spark.sql.view.maxNestedViewDepth to work around this.; line 1 pos 14"
+    }
+   ]
+  },
+  "hive_plain": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, name FROM t",
+    "expanded_text": "SELECT `t`.`id`, `t`.`name` FROM `d1`.`t`",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "name",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_plain",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "name",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "2",
+       "b"
+      ],
+      [
+       "3",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "hive_aliased": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id, name FROM t",
+    "expanded_text": "SELECT `id` AS `k`, `name` AS `n` FROM (SELECT `t`.`id`, `t`.`name` FROM `d1`.`t`) `hive_aliased`",
+    "columns": [
+     [
+      "k",
+      "int",
+      null
+     ],
+     [
+      "n",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_aliased",
+     "schema": [
+      [
+       "k",
+       "int",
+       true
+      ],
+      [
+       "n",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "a"
+      ],
+      [
+       "2",
+       "b"
+      ],
+      [
+       "3",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  "hive_unqualified": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT id FROM t",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_unqualified",
+     "error": "TABLE_OR_VIEW_NOT_FOUND",
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t` cannot be found. Verify the spelling and correctness of the schema and catalog."
+    }
+   ]
+  },
+  "hive_other_names": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT `t`.`id` FROM `d1`.`t`",
+    "columns": [
+     [
+      "other",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_other_names",
+     "error": "INCOMPATIBLE_VIEW_SCHEMA_CHANGE",
+     "message": "[INCOMPATIBLE_VIEW_SCHEMA_CHANGE] The SQL query of view `spark_catalog`.`d1`.`hive_other_names` has an incompatible schema change and column other cannot be resolved. Expected 1 columns named other but got []."
+    }
+   ]
+  },
+  "hive_other_type": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT `t`.`id` FROM `d1`.`t`",
+    "columns": [
+     [
+      "id",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_other_type",
+     "schema": [
+      [
+       "id",
+       "string",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "hive_narrower": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT CAST(`t`.`id` AS BIGINT) AS `id` FROM `d1`.`t`",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_narrower",
+     "error": "CANNOT_UP_CAST_DATATYPE",
+     "message": "[CANNOT_UP_CAST_DATATYPE] Cannot up cast id from \"BIGINT\" to \"INT\"."
+    }
+   ]
+  },
+  "hive_lateral": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "",
+    "expanded_text": "SELECT `t`.`id`, `x`.`e` FROM `d1`.`t` LATERAL VIEW explode(array(1,2)) `x` AS `e`",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "e",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_lateral",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "e",
+       "int",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ],
+      [
+       "1",
+       "2"
+      ],
+      [
+       "2",
+       "1"
+      ],
+      [
+       "2",
+       "2"
+      ],
+      [
+       "3",
+       "1"
+      ],
+      [
+       "3",
+       "2"
+      ]
+     ]
+    }
+   ]
+  },
+  "hive_double_quotes": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "",
+    "expanded_text": "SELECT `t`.`id`, \"s\" AS `s` FROM `d1`.`t`",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "s",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_double_quotes",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "s",
+       "string",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "s"
+      ],
+      [
+       "2",
+       "s"
+      ],
+      [
+       "3",
+       "s"
+      ]
+     ]
+    }
+   ]
+  },
+  "hive_escape": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "",
+    "expanded_text": "SELECT 'a\\tb' AS `s`",
+    "columns": [
+     [
+      "s",
+      "string",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_escape",
+     "schema": [
+      [
+       "s",
+       "string",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "a\tb"
+      ]
+     ]
+    }
+   ]
+  },
+  "hive_grouping": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "",
+    "expanded_text": "SELECT `t`.`id`, count(1) AS `n` FROM `d1`.`t` GROUP BY `t`.`id` WITH ROLLUP",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ],
+     [
+      "n",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_grouping",
+     "schema": [
+      [
+       "id",
+       "int",
+       true
+      ],
+      [
+       "n",
+       "bigint",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ],
+      [
+       "2",
+       "1"
+      ],
+      [
+       "3",
+       "1"
+      ],
+      [
+       null,
+       "3"
+      ]
+     ]
+    }
+   ]
+  },
+  "hive_only_function": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "",
+    "expanded_text": "SELECT nosuchfunction(`t`.`id`) AS `id` FROM `d1`.`t`",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_only_function",
+     "error": "UNRESOLVED_ROUTINE",
+     "message": "[UNRESOLVED_ROUTINE] Cannot resolve function `nosuchfunction` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`].; line 1 pos 7"
+    }
+   ]
+  },
+  "hive_materialized": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "MATERIALIZED_VIEW",
+    "original_text": "SELECT id FROM t",
+    "expanded_text": "SELECT `t`.`id` FROM `d1`.`t`",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.hive_materialized",
+     "error": "UNSUPPORTED_FEATURE.HIVE_TABLE_TYPE",
+     "message": "[UNSUPPORTED_FEATURE.HIVE_TABLE_TYPE] The feature is not supported: The `hive_materialized` is hive materialized view."
+    }
+   ]
+  },
+  "presto": {
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "/* Presto View: eyJvcmlnaW5hbFNxbCI6IlNFTEVDVCAxIn0= */",
+    "expanded_text": "/* Presto View */",
+    "columns": [
+     [
+      "id",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "comment": "Presto View",
+     "presto_view": "true"
+    }
+   },
+   "queries": [
+    {
+     "sql": "SELECT * FROM d1.presto",
+     "error": "INVALID_VIEW_TEXT",
+     "message": "[INVALID_VIEW_TEXT] The view `spark_catalog`.`d1`.`presto` cannot be displayed due to invalid view text: /* Presto View */. This may be caused by an unauthorized modification of the view or an incorrect query syntax. Please check your query syntax and verify that the view has not been tampered with."
+    }
+   ]
+  }
+ },
+ "ansi": [
+  {
+   "name": "ansi_cast_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_cast_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o1908.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o1917.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o1926.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o1935.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_cast_none_v4",
+   "stored": "none_v4",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.0.0"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_cast_none_v3",
+   "stored": "none_v3",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_cast_none",
+   "stored": "none",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT CAST(`t`.`name` AS INT) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_overflow_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` + 2147483647 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`id` + 2147483647 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "-2147483646"
+      ],
+      [
+       "-2147483647"
+      ],
+      [
+       "-2147483648"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2228.collectToPython."
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "-2147483646"
+      ],
+      [
+       "-2147483647"
+      ],
+      [
+       "-2147483648"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_overflow_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` + 2147483647 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`id` + 2147483647 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2299.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2308.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2317.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2326.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_divide_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` / 0 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`id` / 0 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "double",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "double",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "double",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_divide_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` / 0 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`id` / 0 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "double",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2458.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2467.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2476.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2485.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_filter_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` WHERE CAST(`t`.`name` AS INT) IS NULL",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` WHERE CAST(`t`.`name` AS INT) IS NULL",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2547.collectToPython."
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_filter_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` WHERE CAST(`t`.`name` AS INT) IS NULL",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` WHERE CAST(`t`.`name` AS INT) IS NULL",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2618.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2627.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2636.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2645.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_join_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` JOIN `d1`.`wide` ON CAST(`t`.`name` AS INT) IS NULL",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` JOIN `d1`.`wide` ON CAST(`t`.`name` AS INT) IS NULL",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2707.collectToPython."
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_join_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` JOIN `d1`.`wide` ON CAST(`t`.`name` AS INT) IS NULL",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` JOIN `d1`.`wide` ON CAST(`t`.`name` AS INT) IS NULL",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2778.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2787.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2796.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2805.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_sort_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` ORDER BY CAST(`t`.`name` AS INT), `t`.`id` LIMIT 1",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` ORDER BY CAST(`t`.`name` AS INT), `t`.`id` LIMIT 1",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q1' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sort_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` ORDER BY CAST(`t`.`name` AS INT), `t`.`id` LIMIT 1",
+    "expanded_text": "SELECT `t`.`id` AS `x` FROM `d1`.`t` ORDER BY CAST(`t`.`name` AS INT), `t`.`id` LIMIT 1",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2938.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2947.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2956.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o2965.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_group_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT count(1) AS `x` FROM `d1`.`t` GROUP BY CAST(`t`.`name` AS INT)",
+    "expanded_text": "SELECT count(1) AS `x` FROM `d1`.`t` GROUP BY CAST(`t`.`name` AS INT)",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "3"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3027.collectToPython."
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "3"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_group_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT count(1) AS `x` FROM `d1`.`t` GROUP BY CAST(`t`.`name` AS INT)",
+    "expanded_text": "SELECT count(1) AS `x` FROM `d1`.`t` GROUP BY CAST(`t`.`name` AS INT)",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3098.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3107.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3116.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3125.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_argument_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(CAST(`t`.`name` AS INT)) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(CAST(`t`.`name` AS INT)) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_argument_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(CAST(`t`.`name` AS INT)) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(CAST(`t`.`name` AS INT)) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3257.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3266.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3275.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3284.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3346.collectToPython."
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3417.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3426.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3435.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3444.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_none_v4",
+   "stored": "none_v4",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.0.0"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3506.collectToPython."
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_none_v3",
+   "stored": "none_v3",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "3.5.9"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3584.collectToPython."
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_overflow_none",
+   "stored": "none",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {}
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3662.collectToPython."
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_decimal_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(CAST(9e37 AS DECIMAL(38,0))) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(CAST(9e37 AS DECIMAL(38,0))) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "decimal(38,0)",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "decimal(38,0)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "decimal(38,0)",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_sum_decimal_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(CAST(9e37 AS DECIMAL(38,0))) AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(CAST(9e37 AS DECIMAL(38,0))) AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "decimal(38,0)",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3810.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3819.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3828.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3837.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_window_sum_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) OVER () AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) OVER () AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ],
+      [
+       "9223372036854775805"
+      ],
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3899.collectToPython."
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "bigint",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       "9223372036854775805"
+      ],
+      [
+       "9223372036854775805"
+      ],
+      [
+       "9223372036854775805"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_window_sum_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT sum(9223372036854775807) OVER () AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT sum(9223372036854775807) OVER () AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "bigint",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3970.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3979.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3988.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o3997.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_subquery_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT (SELECT max(CAST(`t`.`name` AS INT)) FROM `d1`.`t`) AS `x`",
+    "expanded_text": "SELECT (SELECT max(CAST(`t`.`name` AS INT)) FROM `d1`.`t`) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_subquery_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT (SELECT max(CAST(`t`.`name` AS INT)) FROM `d1`.`t`) AS `x`",
+    "expanded_text": "SELECT (SELECT max(CAST(`t`.`name` AS INT)) FROM `d1`.`t`) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4131.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4142.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4153.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4164.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_element_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT element_at(array(1), 5) AS `x`",
+    "expanded_text": "SELECT element_at(array(1), 5) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_element_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT element_at(array(1), 5) AS `x`",
+    "expanded_text": "SELECT element_at(array(1), 5) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "INVALID_ARRAY_INDEX_IN_ELEMENT_AT",
+     "message": "[INVALID_ARRAY_INDEX_IN_ELEMENT_AT] The index 5 is out of bounds. The array has 1 elements. Use `try_element_at` to tolerate accessing element at invalid index and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error."
+    },
+    "true_cast": {
+     "error": "INVALID_ARRAY_INDEX_IN_ELEMENT_AT",
+     "message": "[INVALID_ARRAY_INDEX_IN_ELEMENT_AT] The index 5 is out of bounds. The array has 1 elements. Use `try_element_at` to tolerate accessing element at invalid index and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error."
+    },
+    "false": {
+     "error": "INVALID_ARRAY_INDEX_IN_ELEMENT_AT",
+     "message": "[INVALID_ARRAY_INDEX_IN_ELEMENT_AT] The index 5 is out of bounds. The array has 1 elements. Use `try_element_at` to tolerate accessing element at invalid index and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error."
+    },
+    "false_cast": {
+     "error": "INVALID_ARRAY_INDEX_IN_ELEMENT_AT",
+     "message": "[INVALID_ARRAY_INDEX_IN_ELEMENT_AT] The index 5 is out of bounds. The array has 1 elements. Use `try_element_at` to tolerate accessing element at invalid index and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error."
+    }
+   }
+  },
+  {
+   "name": "ansi_size_null_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT size(CAST(NULL AS ARRAY<INT>)) AS `x`",
+    "expanded_text": "SELECT size(CAST(NULL AS ARRAY<INT>)) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "-1"
+      ]
+     ]
+    },
+    "true_cast": {
+     "error": "CAST_INVALID_INPUT",
+     "message": "[CAST_INVALID_INPUT] The value 'q-1' of the type \"STRING\" cannot be cast to \"INT\" because it is malformed. Correct the value as per the syntax, or change its target type. Use `try_cast` to tolerate malformed input and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypas"
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       false
+      ]
+     ],
+     "rows": [
+      [
+       "-1"
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_size_null_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT size(CAST(NULL AS ARRAY<INT>)) AS `x`",
+    "expanded_text": "SELECT size(CAST(NULL AS ARRAY<INT>)) AS `x`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_coercion_off",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`name` = 1 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`name` = 1 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "boolean",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "boolean",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "boolean",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "name": "ansi_coercion_on",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `t`.`name` = 1 AS `x` FROM `d1`.`t`",
+    "expanded_text": "SELECT `t`.`name` = 1 AS `x` FROM `d1`.`t`",
+    "columns": [
+     [
+      "x",
+      "boolean",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4612.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4621.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4630.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4639.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_off_over_on",
+   "stored": "off",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `x`, CAST(concat('q', `x`) AS INT) AS `y` FROM `d1`.`ansi_cast_on`",
+    "expanded_text": "SELECT `x`, CAST(concat('q', `x`) AS INT) AS `y` FROM `d1`.`ansi_cast_on`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ],
+     [
+      "y",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "false"
+    }
+   },
+   "reads": {
+    "true": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4696.collectToPython."
+    },
+    "true_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4705.collectToPython."
+    },
+    "false": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4714.collectToPython."
+    },
+    "false_cast": {
+     "error": "Py4JJavaError",
+     "message": "An error occurred while calling o4723.collectToPython."
+    }
+   }
+  },
+  {
+   "name": "ansi_on_over_off",
+   "stored": "on",
+   "metastore": {
+    "database": "d1",
+    "table_type": "VIRTUAL_VIEW",
+    "original_text": "SELECT `x`, CAST(concat('q', `x`) AS INT) AS `y` FROM `d1`.`ansi_cast_off`",
+    "expanded_text": "SELECT `x`, CAST(concat('q', `x`) AS INT) AS `y` FROM `d1`.`ansi_cast_off`",
+    "columns": [
+     [
+      "x",
+      "int",
+      null
+     ],
+     [
+      "y",
+      "int",
+      null
+     ]
+    ],
+    "parameters": {
+     "spark.sql.create.version": "4.2.0",
+     "view.sqlConfig.spark.sql.ansi.enabled": "true"
+    }
+   },
+   "reads": {
+    "true": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ],
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    },
+    "true_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    },
+    "false": {
+     "schema": [
+      [
+       "x",
+       "int",
+       true
+      ],
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    },
+    "false_cast": {
+     "schema": [
+      [
+       "y",
+       "int",
+       true
+      ]
+     ],
+     "rows": [
+      [
+       null
+      ],
+      [
+       null
+      ],
+      [
+       null
+      ]
+     ]
+    }
+   }
+  }
+ ]
+}

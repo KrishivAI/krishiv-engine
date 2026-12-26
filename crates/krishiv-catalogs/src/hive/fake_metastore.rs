@@ -37,6 +37,8 @@ pub(crate) struct State {
     pub(crate) databases: BTreeMap<String, TValue>,
     /// Tables by (database, table).
     pub(crate) tables: BTreeMap<(String, String), TValue>,
+    /// Partitions by (database, table): each one's name (`k=a`) and its `Partition`.
+    pub(crate) partitions: BTreeMap<(String, String), Vec<(String, TValue)>>,
     /// Check `expected_parameter_*` as Hive 4 does.
     pub(crate) hive4: bool,
     /// Every call's method name, in order.
@@ -59,9 +61,9 @@ pub(crate) struct State {
     pub(crate) next_lock: i64,
     /// What the next alters do (empty: answer normally).
     pub(crate) alter_faults: VecDeque<AlterFault>,
-    /// The next `create_table` is applied, another writer commits this `metadata_location` on top, and the
-    /// connection closes without an answer.
-    pub(crate) lose_create_after_commit: Option<String>,
+    /// The next `create_table` is applied, other writers commit these `metadata_location`s on top of it in order, and
+    /// the connection closes without an answer. Empty: a normal create.
+    pub(crate) lose_create_after_commit: Vec<String>,
     /// The next `create_table` is applied and answered "already exists" (a retry inside the metastore), and from then
     /// on [`Self::blind`] is set.
     pub(crate) create_exists_then_blind: bool,
@@ -185,6 +187,23 @@ fn handle(method: &str, args: &TValue, s: &mut State) -> Answer {
                 s.databases.keys().map(|k| TValue::string(k)).collect(),
             ),
         )]),
+        "get_partition_names" => {
+            let key = (str_arg(args, 1), str_arg(args, 2));
+            let names = s.partitions.get(&key).into_iter().flatten();
+            let names = names.map(|(name, _)| TValue::string(name)).collect();
+            Answer::Reply(vec![(0, TValue::List(TType::String, names))])
+        }
+        "get_partitions_by_names" => {
+            let key = (str_arg(args, 1), str_arg(args, 2));
+            let wanted: Vec<&str> = match args.field(3) {
+                Some(TValue::List(_, names)) => names.iter().filter_map(TValue::as_str).collect(),
+                _ => Vec::new(),
+            };
+            let found = s.partitions.get(&key).into_iter().flatten();
+            let found = found.filter(|(name, _)| wanted.contains(&name.as_str()));
+            let found = found.map(|(_, p)| p.clone()).collect();
+            Answer::Reply(vec![(0, TValue::List(TType::Struct, found))])
+        }
         "get_table" if s.blind => Answer::Close,
         "get_table" => {
             if let Some(stale) = s.get_table_answers.pop_front() {
@@ -246,17 +265,20 @@ fn handle(method: &str, args: &TValue, s: &mut State) -> Answer {
                 s.blind = true;
                 return exception(1, "Table already exists");
             }
-            let Some(newer) = s.lose_create_after_commit.take() else {
+            let newer = std::mem::take(&mut s.lose_create_after_commit);
+            if newer.is_empty() {
                 s.tables.insert(key, t);
                 return ok();
-            };
+            }
             let mut t = t;
             let mut params = t
                 .field(9)
                 .and_then(TValue::as_string_map)
                 .unwrap_or_default();
-            if let Some(first) = params.insert("metadata_location".to_owned(), newer) {
-                params.insert("previous_metadata_location".to_owned(), first);
+            for newer in newer {
+                if let Some(first) = params.insert("metadata_location".to_owned(), newer) {
+                    params.insert("previous_metadata_location".to_owned(), first);
+                }
             }
             t.set_field(9, TValue::string_map(&params));
             s.tables.insert(key, t);

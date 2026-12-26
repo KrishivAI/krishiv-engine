@@ -273,6 +273,58 @@ pub fn check_location(
         .map_err(|rule| refused(catalog, relation_name, rule))
 }
 
+/// As [`check_location`], for the location of a partition. Hive writes `/` and `\` in a partition's value as `%2F` and
+/// `%5C` in its folder's name (`p=A%2FB`), which are part of the name and separate nothing: they pass in a folder of
+/// the form `key=value`, unless they would make a `..` to a reader that decodes them.
+///
+/// # Errors
+/// `KRISHIV_CATALOG_LOCATION_REFUSED`, as [`check_location`].
+pub fn check_partition_location(
+    catalog: &str,
+    relation_name: &str,
+    location: &str,
+    policy: &dyn LocationPolicy,
+) -> Result<(), KrishivError> {
+    let plain = without_escaped_separators(location)
+        .map_err(|rule| refused(catalog, relation_name, rule))?;
+    check_location(catalog, relation_name, &plain, policy)
+}
+
+/// `location` with a `-`, escaped so that it stays apart from every other name, for each escaped separator in a
+/// `key=value` folder.
+fn without_escaped_separators(location: &str) -> Result<String, LocationRule> {
+    // Only the path is rewritten: a query or a fragment keeps its escapes, and the policy refuses them.
+    let (head, tail) = location.split_at(location.find(['?', '#']).unwrap_or(location.len()));
+    let start = head
+        .find("://")
+        .and_then(|scheme| head[scheme + 3..].find('/').map(|at| scheme + 3 + at))
+        .unwrap_or(if head.contains("://") { head.len() } else { 0 });
+    let (root, path) = head.split_at(start);
+    let folders = path.split('/').map(|folder| {
+        let Some((key, value)) = folder.split_once('=') else {
+            return Ok(folder.to_owned());
+        };
+        let lower = value.to_ascii_lowercase();
+        if !lower.contains("%2f") && !lower.contains("%5c") {
+            return Ok(folder.to_owned());
+        }
+        let decoded = lower
+            .replace("%2f", "/")
+            .replace("%5c", "/")
+            .replace("%2e", ".");
+        if decoded.split('/').any(|part| part == "..") {
+            return Err(LocationRule::PathEscape);
+        }
+        let mut plain = value.to_owned();
+        for escaped in ["%2F", "%2f", "%5C", "%5c"] {
+            plain = plain.replace(escaped, "%2D");
+        }
+        Ok(format!("{key}={plain}"))
+    });
+    let path = folders.collect::<Result<Vec<_>, _>>()?.join("/");
+    Ok(format!("{root}{path}{tail}"))
+}
+
 /// As [`check_location`], for a bare scheme (an Iceberg storage-credential prefix such as `s3`;
 /// [`LocationPolicy::check_scheme`]).
 ///
@@ -327,6 +379,41 @@ mod tests {
     use krishiv_common::error::ErrorClass;
 
     use super::*;
+
+    #[test]
+    fn a_partitions_folder_may_hold_an_escaped_separator_and_no_escape() {
+        let policy = RemoteLocationPolicy::default();
+        let check = |l: &str| check_partition_location("hms", "`t`", l, &policy);
+        for ok in [
+            "s3://b/t/p=A%2FB",
+            "s3://b/t/p=a%5cb/q=%2F",
+            "s3://b/t/p=1",
+            "s3://b/t/p=a..%2Fb",
+        ] {
+            assert!(check(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "s3://b/t/p=A%2F..%2F..%2Fx",
+            "s3://b/t/p=..%2Fx",
+            "s3://b/t/p=x%5C%2e%2E",
+            "s3://b/t/A%2FB",
+            "s3://b/t%2F..%2Fx/p=1",
+            "s3://b/../p=A%2FB",
+            "s3://b/t/p=a%2F..?x",
+            "s3://b/t/p=a%2F..#x",
+            "s3://b/t/p=1?..%2Fsecret",
+            "file:///t/p=A%2FB",
+        ] {
+            let e = check(bad).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivCatalogLocationRefused,
+                "{bad}"
+            );
+        }
+        // A table's own location has no such folder.
+        assert!(check_location("hms", "`t`", "s3://b/t/p=A%2FB", &policy).is_err());
+    }
 
     fn rule(location: &str) -> Result<(), LocationRule> {
         RemoteLocationPolicy::default().check(location)

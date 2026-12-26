@@ -30,6 +30,13 @@ use super::client::{GlueClient, GlueColumn, GlueTableRaw};
 use super::config::GlueConfig;
 use super::error::{quoted, shortened};
 use crate::location::{LocationPolicy, check_location};
+use crate::partition::serde_of;
+#[cfg(feature = "session")]
+use crate::view::{
+    MetastoreObject, MetastoreView, ViewProblem, metastore_view, spark_columns, spark_schema_json,
+};
+
+mod partitions;
 
 /// The longest `char(n)`/`varchar(n)` or column type string Krishiv parses.
 const MAX_DECLARED_LEN: usize = 4096;
@@ -43,8 +50,12 @@ pub enum GlueFormat {
     Delta,
     /// Parquet files at the storage location.
     Parquet,
-    /// CSV files at the storage location.
+    /// ORC files at the storage location.
+    Orc,
+    /// Files Spark's CSV data source reads, at the storage location.
     Csv,
+    /// Hive text files (`LazySimpleSerDe`, `OpenCSVSerde`) at the storage location.
+    Text,
 }
 
 /// What a Glue table is, read and checked: the planner's [`TableMeta`] plus what a reader of its files needs.
@@ -58,6 +69,12 @@ pub struct GlueTable {
     pub location: String,
     /// The partition columns, in order of the table's partition keys.
     pub partition_columns: Vec<String>,
+    /// The Hadoop input format class, when it records one.
+    pub input_format: Option<String>,
+    /// The serde class, when it records one.
+    pub serde: Option<String>,
+    /// The serde's parameters (delimiters, for a text table).
+    pub serde_parameters: BTreeMap<String, String>,
     /// `TableType` as Glue says (`EXTERNAL_TABLE`, `MANAGED_TABLE`), when it does.
     pub table_type: Option<String>,
     /// The table's string-valued properties.
@@ -147,6 +164,41 @@ impl GlueCatalog {
             self.inner.client.limits().max_columns,
         )
         .map(Some)
+    }
+
+    /// The table or view `database.name` from one call (blocking); `None` when Glue does not know it.
+    ///
+    /// # Errors
+    /// The call's, and those of a view that cannot be read; a table's own are in the answer.
+    #[cfg(feature = "session")]
+    pub(crate) fn load_object(
+        &self,
+        database: &str,
+        name: &str,
+    ) -> Result<Option<MetastoreObject<GlueTable>>, KrishivError> {
+        let Some(raw) = self.inner.client.get_table(database, name)? else {
+            return Ok(None);
+        };
+        let relation = format!(
+            "{}.{}.{}",
+            quoted(&self.inner.name),
+            quoted(database),
+            quoted(name)
+        );
+        let max = self.inner.client.limits().max_columns;
+        let catalog = self.inner.name.as_str();
+        let is_view = raw
+            .table_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("VIRTUAL_VIEW"));
+        if is_view {
+            return convert_view(catalog, &relation, raw, max)
+                .map(|v| Some(MetastoreObject::View(v)));
+        }
+        let policy = self.inner.policy.as_ref();
+        Ok(Some(MetastoreObject::Table(convert(
+            catalog, &relation, database, name, raw, policy, max,
+        ))))
     }
 
     /// The Glue client, for the write calls of a commit.
@@ -269,6 +321,80 @@ fn check_table_type(relation: &str, table_type: Option<&str>) -> Result<(), Kris
     .into())
 }
 
+/// A view as Glue holds it. Its schema is Spark's property when it has one, else the columns Glue lists.
+#[cfg(feature = "session")]
+fn convert_view(
+    catalog: &str,
+    relation: &str,
+    raw: GlueTableRaw,
+    max_columns: usize,
+) -> Result<MetastoreView, KrishivError> {
+    let damaged = |why: &str| {
+        tracing::warn!(
+            target: "krishiv::catalog",
+            catalog,
+            table = relation,
+            detail = why,
+            "a Glue catalog returned a view Krishiv cannot read"
+        );
+        KrishivError::from(KrishivCatalogFailure {
+            catalog: quoted(catalog),
+            relation_name: relation.to_owned(),
+            reason:
+                "the view cannot be read; the server log has the detail (target `krishiv::catalog`)"
+                    .to_owned(),
+        })
+    };
+    let (columns, comments) = match spark_schema_json(&raw.parameters).map_err(damaged)? {
+        Some(json) => spark_columns(&json)
+            .ok_or_else(|| damaged("the Spark schema property is not the JSON of a struct type"))?,
+        None => {
+            let mut comments = BTreeMap::new();
+            let mut columns = Vec::with_capacity(raw.columns.len());
+            for c in &raw.columns {
+                columns.push(column(c, catalog, relation)?);
+                if let Some(comment) = c.comment.as_ref().filter(|c| !c.is_empty()) {
+                    comments.insert(c.name.clone(), comment.clone());
+                }
+            }
+            (columns, comments)
+        }
+    };
+    check_width(relation, &columns, max_columns)?;
+    metastore_view(raw.view_expanded_text, raw.parameters, columns, comments).map_err(|problem| {
+        match problem {
+            ViewProblem::Unsupported(what) => UnsupportedFeatureTableOperation {
+                table_name: relation.to_owned(),
+                operation: format!("reading {what}"),
+            }
+            .into(),
+            ViewProblem::Damaged(why) => damaged(why),
+        }
+    })
+}
+
+/// That `columns` with their nested fields are at most `max_columns`.
+fn check_width(
+    relation: &str,
+    columns: &[TableColumn],
+    max_columns: usize,
+) -> Result<(), KrishivError> {
+    let width: usize = columns
+        .iter()
+        .map(|c| 1 + nested_fields(&c.data_type))
+        .sum();
+    if width <= max_columns {
+        return Ok(());
+    }
+    Err(KrishivCatalogLimitExceeded {
+        source: format!("The schema of {relation}"),
+        limit: format!("{max_columns} columns"),
+        value: format!("{width} columns"),
+        config: "`krishiv.catalog.maxColumns`".to_owned(),
+    }
+    .into())
+}
+
 /// `text` when it is a short identifier, else `fallback`: a server's text reaches an error only in that form.
 fn identifier_or<'a>(text: &'a str, fallback: &'a str) -> &'a str {
     if text.len() <= 32 && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -304,6 +430,11 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
         };
         return Ok((GlueFormat::Iceberg, location));
     }
+    if param("transactional").as_deref() == Some("true") {
+        return Err(refused(
+            "reading a transactional (ACID) Hive table".to_owned(),
+        ));
+    }
     // A Spark data-source table keeps its real schema in `spark.sql.sources.schema*`; the Glue column list is a
     // placeholder, so reading it would give the wrong columns. Refused until a golden pins the Spark encoding.
     if raw.parameters.iter().any(|(k, _)| {
@@ -320,9 +451,12 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
             .flatten()
             .any(|t| t.to_ascii_lowercase().contains(needle))
     };
-    let format = match param("spark.sql.sources.provider").as_deref() {
+    // `hive` names no format: the Hive classes below say it.
+    let provider = param("spark.sql.sources.provider").filter(|p| p != "hive");
+    let format = match provider.as_deref() {
         Some("delta") => GlueFormat::Delta,
-        Some("parquet") => GlueFormat::Parquet,
+        Some("parquet" | "org.apache.spark.sql.parquet") => GlueFormat::Parquet,
+        Some("orc" | "org.apache.spark.sql.hive.orc") => GlueFormat::Orc,
         Some("csv") => GlueFormat::Csv,
         Some(other) => {
             return Err(refused(format!(
@@ -331,10 +465,13 @@ fn format_of(relation: &str, raw: &GlueTableRaw) -> Result<(GlueFormat, String),
             )));
         }
         None if hive("parquet") => GlueFormat::Parquet,
-        None if hive("opencsvserde") => GlueFormat::Csv,
+        None if hive("orc") => GlueFormat::Orc,
+        None if serde_of(raw.input_format.as_deref(), raw.serde.as_deref()).is_some() => {
+            GlueFormat::Text
+        }
         None => {
             return Err(refused(
-                "reading an AWS Glue table whose format Krishiv does not read (Iceberg, Delta, Parquet and CSV are)"
+                "reading an AWS Glue table whose format Krishiv does not read (Iceberg, Delta, Parquet, ORC and text are)"
                     .to_owned(),
             ));
         }
@@ -426,7 +563,12 @@ fn column(c: &GlueColumn, catalog: &str, relation: &str) -> Result<TableColumn, 
             feature: format!("an AWS Glue column type of {relation} that Krishiv does not support"),
         })
     })?;
-    Ok(TableColumn::new(&c.name, data_type, true))
+    let mut col = TableColumn::new(&c.name, data_type, true);
+    // One inside an array, map or struct: the declared type is kept, as Spark keeps it.
+    if declared.contains("char(") {
+        col.char_varchar = bounded_declared(&declared);
+    }
+    Ok(col)
 }
 
 fn convert(
@@ -451,19 +593,7 @@ fn convert(
             comments.insert(c.name.clone(), comment.clone());
         }
     }
-    let width: usize = columns
-        .iter()
-        .map(|c| 1 + nested_fields(&c.data_type))
-        .sum();
-    if width > max_columns {
-        return Err(KrishivCatalogLimitExceeded {
-            source: format!("The schema of {relation}"),
-            limit: format!("{max_columns} columns"),
-            value: format!("{width} columns"),
-            config: "`krishiv.catalog.maxColumns`".to_owned(),
-        }
-        .into());
-    }
+    check_width(relation, &columns, max_columns)?;
     let partition_columns = raw.partition_keys.iter().map(|c| c.name.clone()).collect();
     Ok(GlueTable {
         meta: TableMeta {
@@ -481,6 +611,9 @@ fn convert(
         format,
         location,
         partition_columns,
+        input_format: raw.input_format,
+        serde: raw.serde,
+        serde_parameters: raw.serde_parameters,
         table_type: raw.table_type,
         properties: raw.parameters,
     })

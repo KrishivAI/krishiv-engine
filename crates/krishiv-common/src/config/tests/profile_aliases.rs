@@ -58,6 +58,10 @@ fn enum_aliases_list_their_options_in_spark_order() {
             "EXCEPTION, LEGACY, CORRECTED",
         ),
         ("spark.sql.mapKeyDedupPolicy", "EXCEPTION, LAST_WIN"),
+        (
+            "spark.sql.iceberg.view.schema-binding-mode",
+            "BINDING, COMPENSATION",
+        ),
         ("spark.sql.timestampType", "TIMESTAMP_NTZ, TIMESTAMP_LTZ"),
         (
             "spark.sql.execution.pandas.structHandlingMode",

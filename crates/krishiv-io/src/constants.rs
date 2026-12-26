@@ -12,8 +12,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use arrow_array::cast::AsArray;
 use arrow_array::{
-    ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
+    Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
     Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, LargeBinaryArray,
     LargeStringArray, StringArray, StringViewArray, TimestampMicrosecondArray, new_null_array,
 };
@@ -30,6 +31,8 @@ use crate::request::ScalarValue;
 #[derive(Debug, Clone, Default)]
 pub struct FileConstants {
     by_file: HashMap<(StoreId, Path), Arc<[ScalarValue]>>,
+    /// Of the files a filter sees other values of than a reader does.
+    filtered_as: HashMap<(StoreId, Path), Arc<[ScalarValue]>>,
 }
 
 impl FileConstants {
@@ -51,6 +54,25 @@ impl FileConstants {
         self.by_file
             .get(&(store.clone(), path.clone()))
             .map(AsRef::as_ref)
+    }
+
+    /// Makes a filter on the constant columns decide by `values` whether it leaves the file at `path` in `store`
+    /// out. The rows keep the values of [`Self::insert`]: Spark filters a Hive text table's default partition as
+    /// NULL and shows its text.
+    pub fn filter_as(&mut self, store: StoreId, path: Path, values: Vec<ScalarValue>) {
+        self.filtered_as.insert((store, path), values.into());
+    }
+
+    /// The values a filter decides by: those of [`Self::filter_as`], else the file's own.
+    #[must_use]
+    pub fn filter_values(&self, store: &StoreId, path: &Path) -> Option<&[ScalarValue]> {
+        if self.filtered_as.is_empty() {
+            return self.get(store, path);
+        }
+        self.filtered_as
+            .get(&(store.clone(), path.clone()))
+            .map(AsRef::as_ref)
+            .or_else(|| self.get(store, path))
     }
 
     /// How many files have values.
@@ -141,6 +163,65 @@ pub fn scalar_column(field: &Field, value: &ScalarValue, rows: usize) -> Result<
     Ok(out)
 }
 
+/// The value of `array` at `row`, the inverse of [`scalar_column`].
+///
+/// # Errors
+/// `INTERNAL_ERROR` for a row outside the array and for a type that has no
+/// [`ScalarValue`] (nested types, intervals, `TIME`, other timestamp units).
+pub fn scalar_at(array: &dyn Array, row: usize) -> Result<ScalarValue> {
+    use ScalarValue as S;
+    use arrow_array::types as t;
+    if row >= array.len() {
+        return Err(internal(format!(
+            "row {row} of a column of {} rows",
+            array.len()
+        )));
+    }
+    if array.is_null(row) {
+        return Ok(S::Null);
+    }
+    let decimal = |unscaled: i128, precision: u8, scale: i8| S::Decimal128 {
+        unscaled,
+        precision,
+        scale,
+    };
+    Ok(match array.data_type() {
+        DataType::Null => S::Null,
+        DataType::Boolean => S::Boolean(array.as_boolean().value(row)),
+        DataType::Int8 => S::Int8(array.as_primitive::<t::Int8Type>().value(row)),
+        DataType::Int16 => S::Int16(array.as_primitive::<t::Int16Type>().value(row)),
+        DataType::Int32 => S::Int32(array.as_primitive::<t::Int32Type>().value(row)),
+        DataType::Int64 => S::Int64(array.as_primitive::<t::Int64Type>().value(row)),
+        DataType::Float32 => S::Float32(array.as_primitive::<t::Float32Type>().value(row)),
+        DataType::Float64 => S::Float64(array.as_primitive::<t::Float64Type>().value(row)),
+        DataType::Decimal64(p, s) => {
+            let v = array.as_primitive::<t::Decimal64Type>().value(row);
+            decimal(v.into(), *p, *s)
+        }
+        DataType::Decimal128(p, s) => {
+            let v = array.as_primitive::<t::Decimal128Type>().value(row);
+            decimal(v, *p, *s)
+        }
+        DataType::Utf8 => S::Utf8(array.as_string::<i32>().value(row).to_owned()),
+        DataType::LargeUtf8 => S::Utf8(array.as_string::<i64>().value(row).to_owned()),
+        DataType::Utf8View => S::Utf8(array.as_string_view().value(row).to_owned()),
+        DataType::Binary => S::Binary(array.as_binary::<i32>().value(row).to_vec()),
+        DataType::LargeBinary => S::Binary(array.as_binary::<i64>().value(row).to_vec()),
+        DataType::BinaryView => S::Binary(array.as_binary_view().value(row).to_vec()),
+        DataType::Date32 => S::Date32(array.as_primitive::<t::Date32Type>().value(row)),
+        DataType::Timestamp(TimeUnit::Microsecond, zone) => {
+            let v = array
+                .as_primitive::<t::TimestampMicrosecondType>()
+                .value(row);
+            match zone {
+                Some(_) => S::TimestampMicros(v),
+                None => S::TimestampNtzMicros(v),
+            }
+        }
+        other => return Err(internal(format!("no constant of type {other}"))),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use arrow_array::Array;
@@ -164,6 +245,16 @@ mod tests {
             vec![ScalarValue::Null],
         );
         assert_eq!(c.len(), 3);
+        c.filter_as(a.clone(), x(), vec![ScalarValue::Null]);
+        assert!(matches!(c.get(&a, &x()), Some([ScalarValue::Int32(7)])));
+        assert!(matches!(
+            c.filter_values(&a, &x()),
+            Some([ScalarValue::Null])
+        ));
+        assert!(matches!(
+            c.filter_values(&b, &x()),
+            Some([ScalarValue::Int32(9)])
+        ));
         assert!(matches!(c.get(&a, &x()), Some([ScalarValue::Int32(7)])));
         assert!(matches!(c.get(&b, &x()), Some([ScalarValue::Int32(9)])));
         assert!(c.get(&a, &Path::from("t/z.parquet")).is_none());
@@ -256,5 +347,58 @@ mod tests {
             col(DataType::BinaryView, b()).as_binary_view().value(1),
             [1, 2]
         );
+    }
+
+    #[test]
+    fn scalar_at_reads_back_what_scalar_column_writes() {
+        use ScalarValue as S;
+        let decimal = S::Decimal128 {
+            unscaled: -1234,
+            precision: 9,
+            scale: 2,
+        };
+        for (dt, v) in [
+            (DataType::Boolean, S::Boolean(true)),
+            (DataType::Int8, S::Int8(-7)),
+            (DataType::Int16, S::Int16(300)),
+            (DataType::Int32, S::Int32(i32::MIN)),
+            (DataType::Int64, S::Int64(i64::MAX)),
+            (DataType::Float32, S::Float32(1.5)),
+            (DataType::Float64, S::Float64(-0.25)),
+            (DataType::Decimal64(9, 2), decimal.clone()),
+            (DataType::Decimal128(9, 2), decimal),
+            (DataType::Utf8, S::Utf8("é".into())),
+            (DataType::LargeUtf8, S::Utf8(String::new())),
+            (
+                DataType::Utf8View,
+                S::Utf8("longer than twelve bytes".into()),
+            ),
+            (DataType::Binary, S::Binary(vec![0, 255])),
+            (DataType::Date32, S::Date32(-1)),
+            (
+                DataType::Timestamp(TimeUnit::Microsecond, None),
+                S::TimestampNtzMicros(5),
+            ),
+            (
+                DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+                S::TimestampMicros(5),
+            ),
+        ] {
+            let field = Field::new("c", dt.clone(), true);
+            let column = scalar_column(&field, &v, 2).unwrap_or_else(|e| panic!("{dt}: {e}"));
+            let back = scalar_at(&column, 1).unwrap_or_else(|e| panic!("{dt}: {e}"));
+            assert_eq!(format!("{back:?}"), format!("{v:?}"), "{dt}");
+            let null = scalar_column(&field, &S::Null, 1).unwrap_or_else(|e| panic!("{dt}: {e}"));
+            assert!(matches!(scalar_at(&null, 0), Ok(S::Null)), "{dt}");
+        }
+    }
+
+    #[test]
+    fn scalar_at_refuses_a_missing_row_and_a_type_without_a_scalar() {
+        let one = arrow_array::Int32Array::from(vec![1]);
+        assert!(scalar_at(&one, 1).is_err());
+        let seconds = arrow_array::TimestampSecondArray::from(vec![1]);
+        let e = scalar_at(&seconds, 0).unwrap_err().to_string();
+        assert!(e.contains("no constant of type"), "{e}");
     }
 }

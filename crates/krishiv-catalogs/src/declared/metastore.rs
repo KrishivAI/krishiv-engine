@@ -3,9 +3,11 @@
 //! [`MetastoreDeclared`] over a blocking [`Metastore`] client, the same for both kinds.
 //!
 //! - **Tables.** The metastore names a format and a location. An Iceberg table (`table_type=ICEBERG`) is
-//!   opened from its `metadata_location` through the Iceberg connector at its current snapshot; Delta and
-//!   unpartitioned Parquet tables through the shared file scans (`file_scan.rs`); CSV and partitioned Parquet
-//!   are refused by name, as for Unity Catalog, until goldens say how Spark reads their options.
+//!   opened from its `metadata_location` through the Iceberg connector at its current snapshot; Delta,
+//!   Parquet and ORC tables through the shared file scans (`file_scan.rs`); CSV is refused by name, as for
+//!   Unity Catalog, until goldens say how Spark reads its options.
+//! - **Partitions.** A partitioned Parquet or ORC table's partitions are listed when its scan opens, at most
+//!   `krishiv.catalog.maxPartitions`; [`Partitioning`] says which tables have them and whose format counts.
 //! - **Columns.** As Spark reads them: a load inside a query (`load_declared_with`, the query's inputs) reads an
 //!   Iceberg table's metadata file and a Delta table's log, and their schema is the analyzer's columns (the
 //!   metastore's mirror lower-cases names and loses Iceberg types; Spark registers a Delta table without
@@ -23,8 +25,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use krishiv_common::config::{CATALOG_MAX_PARTITIONS, Config, ConfigValue};
 use krishiv_common::error::{
-    ErrorClass, KrishivCatalogFailure, KrishivCatalogTableUnsupported, KrishivError,
+    ErrorClass, InternalError, KrishivCatalogFailure, KrishivCatalogTableUnsupported, KrishivError,
 };
 use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::{
@@ -32,16 +35,22 @@ use krishiv_connectors_iceberg::{
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{BoxFuture, NameForm, TableColumn, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{
+    BoxFuture, NameForm, StoredView, TableColumn, TableIdent, TableMeta, ViewDraft,
+};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerWrite, CatalogCaller, DeclaredTable, LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerViews, CallerWrite, CatalogCaller, DeclaredTable, LoadedDeclared,
+    ScanInputs,
 };
 
 use krishiv_types::DataType;
 
-use super::file_scan::{open_delta, open_parquet, refused, unsupported};
+use super::file_scan::{FilesAs, open_delta, open_files, open_partitions, refused, unsupported};
 use super::metastore_ddl::MetastoreDdl;
 use super::quoted;
+use super::text_table::{TextTable, is_csv};
+use crate::partition::CatalogPartition;
+use crate::view::MetastoreObject;
 
 /// How a metastore table's files are laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +61,68 @@ pub(super) enum MetastoreFormat {
     Delta,
     /// Parquet files at the location.
     Parquet,
-    /// CSV files at the location.
+    /// ORC files at the location.
+    Orc,
+    /// Files Spark's CSV data source reads, at the location.
     Csv,
+    /// Hive text files at the location ([`MetastoreTable::text`]).
+    Text,
+}
+
+impl MetastoreFormat {
+    /// The file format's name in the format registry; `None` for a table format and for CSV.
+    fn files(self) -> Option<&'static str> {
+        match self {
+            Self::Parquet => Some("parquet"),
+            Self::Orc => Some("orc"),
+            Self::Text => Some("hive_text"),
+            Self::Iceberg | Self::Delta | Self::Csv => None,
+        }
+    }
+
+    /// The format a partition's own storage names.
+    fn of_partition(partition: &CatalogPartition) -> Option<Self> {
+        let names = |needle: &str| {
+            [&partition.input_format, &partition.serde]
+                .into_iter()
+                .flatten()
+                .any(|c| c.to_lowercase().contains(needle))
+        };
+        match (names("parquet"), names("orc")) {
+            (true, false) => Some(Self::Parquet),
+            (false, true) => Some(Self::Orc),
+            _ => None,
+        }
+    }
+}
+
+/// Who knows the partitions of a partitioned Parquet or ORC table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Partitioning {
+    /// A Hive table: the metastore, and each partition has its own format.
+    Serde,
+    /// A Spark data source table whose partitions are in the metastore
+    /// (`spark.sql.partitionProvider=catalog`): the table's format is every partition's.
+    Catalog,
+    /// A Spark data source table without that property: only the directories. Refused when a scan
+    /// opens, so the table can still be described.
+    Directories,
+}
+
+impl Partitioning {
+    /// Of a table with this `spark.sql.sources.provider` and `spark.sql.partitionProvider`.
+    pub(super) fn of(provider: Option<&str>, partition_provider: Option<&str>) -> Self {
+        match provider {
+            Some(p) if !p.eq_ignore_ascii_case("hive") => {
+                if partition_provider.is_some_and(|p| p.eq_ignore_ascii_case("catalog")) {
+                    Self::Catalog
+                } else {
+                    Self::Directories
+                }
+            }
+            _ => Self::Serde,
+        }
+    }
 }
 
 /// One table as the metastore describes it, read and checked by the client.
@@ -64,6 +133,57 @@ pub(super) struct MetastoreTable {
     /// The data location, or an Iceberg table's metadata file; checked by the location rules.
     pub(super) location: String,
     pub(super) partition_columns: Vec<String>,
+    /// Read only for a Parquet or ORC table with partition columns.
+    pub(super) partitioning: Partitioning,
+    /// How the serde of a [`MetastoreFormat::Text`] table reads its files.
+    pub(super) text: Option<TextTable>,
+}
+
+impl MetastoreTable {
+    /// The options each of `partitions` of a text table is read with; `None` for a table of another format.
+    fn partition_texts(
+        &self,
+        relation: &str,
+        partitions: &[CatalogPartition],
+    ) -> Result<Option<Vec<BTreeMap<String, String>>>, KrishivError> {
+        let Some(text) = &self.text else {
+            return Ok(None);
+        };
+        let data = self
+            .meta
+            .columns
+            .len()
+            .saturating_sub(self.partition_columns.len());
+        let strings = self
+            .meta
+            .columns
+            .iter()
+            .take(data)
+            .all(|c| c.data_type == DataType::String && c.char_varchar.is_none());
+        partitions
+            .iter()
+            .map(|p| {
+                let options = text.partition(p).ok_or_else(|| other_format(relation))?;
+                // Hive reads its strings and converts them, by rules of its own.
+                if is_csv(&options) && !strings {
+                    return Err(refused(
+                        relation,
+                        "reading an OpenCSVSerde partition of a table with columns that are not STRING",
+                    ));
+                }
+                Ok(options)
+            })
+            .collect::<Result<_, _>>()
+            .map(Some)
+    }
+}
+
+/// The refusal of a table with a partition its table's reader does not read.
+fn other_format(relation: &str) -> KrishivError {
+    refused(
+        relation,
+        "reading a table with a partition of another format than the table's",
+    )
 }
 
 /// The blocking calls of one metastore client (the Hive thrift client, the Glue client).
@@ -76,6 +196,30 @@ pub(super) trait Metastore: std::fmt::Debug + Clone + Send + Sync + 'static {
     /// # Errors
     /// The client's failure, or a table it cannot describe.
     fn load(&self, database: &str, table: &str) -> Result<Option<MetastoreTable>, KrishivError>;
+
+    /// The table or view `database.name`, `None` when absent, from one call.
+    ///
+    /// # Errors
+    /// The client's failure, or a view it cannot read; a table's own errors are in the answer.
+    fn object(
+        &self,
+        database: &str,
+        name: &str,
+    ) -> Result<Option<MetastoreObject<MetastoreTable>>, KrishivError>;
+
+    /// The partitions of `database.table`, a partitioned table this catalog described as `of`:
+    /// at most `max`, each with a location the catalog's rules accept.
+    ///
+    /// # Errors
+    /// The client's failure, `KRISHIV_CATALOG_LIMIT_EXCEEDED` for more than `max` partitions, or a
+    /// partition it cannot describe.
+    fn partitions(
+        &self,
+        database: &str,
+        table: &str,
+        of: &MetastoreTable,
+        max: usize,
+    ) -> Result<Vec<CatalogPartition>, KrishivError>;
 
     /// The databases.
     ///
@@ -188,14 +332,8 @@ impl<M: Metastore> MetastoreDeclared<M> {
         table: String,
     ) -> Result<Option<Arc<MetastoreTable>>, KrishivError> {
         let key = (database, table);
-        if let Some((at, found)) = self
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            && at.elapsed() < self.ttl
-        {
-            return Ok(Some(Arc::clone(found)));
+        if let Some(found) = self.cached(&key) {
+            return Ok(Some(found));
         }
         let epoch = self.epoch.load(Ordering::Acquire);
         let relation = self.relation(&key.0, &key.1);
@@ -207,6 +345,25 @@ impl<M: Metastore> MetastoreDeclared<M> {
         else {
             return Ok(None);
         };
+        Ok(Some(self.keep(key, epoch, found)))
+    }
+
+    /// The answer kept for `key`, while it is fresh.
+    fn cached(&self, key: &(String, String)) -> Option<Arc<MetastoreTable>> {
+        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < self.ttl)
+            .map(|(_, found)| Arc::clone(found))
+    }
+
+    /// Keeps `found`, the answer of a call that started at `epoch`.
+    fn keep(
+        &self,
+        key: (String, String),
+        epoch: u64,
+        found: MetastoreTable,
+    ) -> Arc<MetastoreTable> {
         let found = Arc::new(found);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         // A refresh while the call ran keeps its answer out: it may predate the refresh.
@@ -214,7 +371,132 @@ impl<M: Metastore> MetastoreDeclared<M> {
             cache.retain(|_, (at, _)| at.elapsed() < self.ttl);
             cache.insert(key, (Instant::now(), Arc::clone(&found)));
         }
-        Ok(Some(found))
+        found
+    }
+}
+
+/// Views are read, never written. A query asks for a name as a view first: the answer for a table is kept, so that
+/// the table's own load makes no second call.
+impl<M: Metastore> CallerViews for MetastoreDeclared<M> {
+    fn load_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        form: NameForm,
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<StoredView>, KrishivError>> {
+        Box::pin(async move {
+            let [database] = id.namespace.as_slice() else {
+                return Ok(None);
+            };
+            if form.temporary_only {
+                return Ok(None);
+            }
+            let key = (
+                folded(database, form.case_sensitive),
+                folded(&id.name, form.case_sensitive),
+            );
+            if self.cached(&key).is_some() {
+                return Ok(None);
+            }
+            let epoch = self.epoch.load(Ordering::Acquire);
+            let relation = self.relation(&key.0, &key.1);
+            let (database, name) = key.clone();
+            let found = self
+                .blocking(relation.clone(), move |m| m.object(&database, &name))
+                .await
+                .map_err(|e| self.table_unsupported(&relation, e))?;
+            Ok(match found {
+                Some(MetastoreObject::View(view)) => Some(view.stored(TableIdent {
+                    catalog: self.name.clone(),
+                    namespace: vec![key.0],
+                    name: key.1,
+                })),
+                Some(MetastoreObject::Table(Ok(table))) => {
+                    self.keep(key, epoch, table);
+                    None
+                }
+                // The table's own load says why it cannot be read.
+                Some(MetastoreObject::Table(Err(_))) | None => None,
+            })
+        })
+    }
+
+    fn list_views<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _namespace: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<Vec<String>>, KrishivError>> {
+        Box::pin(async {
+            Err(unsupported(&format!(
+                "listing the views of the {} catalog `{}`",
+                M::SOURCE,
+                self.name
+            )))
+        })
+    }
+
+    fn drop_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _id: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        self.no_view_write("dropping")
+    }
+
+    fn create_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _id: &'a TableIdent,
+        _draft: &'a ViewDraft,
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.no_view_write("creating")
+    }
+
+    fn replace_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _id: &'a TableIdent,
+        _draft: &'a ViewDraft,
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.no_view_write("replacing")
+    }
+
+    fn alter_view_properties<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _id: &'a TableIdent,
+        _set: &'a BTreeMap<String, String>,
+        _unset: &'a [String],
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        self.no_view_write("changing")
+    }
+
+    fn rename_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        _from: &'a TableIdent,
+        _to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        self.no_view_write("renaming")
+    }
+}
+
+impl<M: Metastore> MetastoreDeclared<M> {
+    /// The refusal of a statement that writes a view.
+    fn no_view_write<'a, T: Send + 'a>(
+        &self,
+        change: &str,
+    ) -> BoxFuture<'a, Result<T, KrishivError>> {
+        let refusal = unsupported(&format!(
+            "{change} a view of the {} catalog `{}`",
+            M::SOURCE,
+            self.name
+        ));
+        Box::pin(std::future::ready(Err(refusal)))
     }
 }
 
@@ -242,6 +524,14 @@ fn folded(part: &str, case_sensitive: bool) -> String {
 }
 
 impl<M: MetastoreDdl> CallerCatalog for MetastoreDeclared<M> {
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        Some(self)
+    }
+
+    fn writes_views(&self) -> bool {
+        false
+    }
+
     fn as_write(&self) -> Option<&dyn CallerWrite> {
         self.store.writes().then_some(self)
     }
@@ -359,7 +649,7 @@ impl<M: MetastoreDdl> CallerCatalog for MetastoreDeclared<M> {
                     preloaded,
                     committer,
                     registrations: Mutex::new(registrations),
-                    source: std::marker::PhantomData,
+                    store: self.store.clone(),
                 })),
             )))
         })
@@ -431,7 +721,8 @@ struct MetastoreScan<M> {
     committer: Option<Arc<dyn PointerStore>>,
     /// The storage registrations of the Iceberg tables loaded, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
-    source: std::marker::PhantomData<fn() -> M>,
+    /// The client, which lists a partitioned table's partitions.
+    store: M,
 }
 
 impl<M> std::fmt::Debug for MetastoreScan<M> {
@@ -589,7 +880,10 @@ impl<M: Metastore> MetastoreDeclared<M> {
                     .retain(|k, _| meta.columns.iter().any(|c| c.name == *k));
                 Preloaded::Provider(provider)
             }
-            MetastoreFormat::Parquet | MetastoreFormat::Csv => {
+            MetastoreFormat::Parquet
+            | MetastoreFormat::Orc
+            | MetastoreFormat::Csv
+            | MetastoreFormat::Text => {
                 return Ok((meta, None, registrations));
             }
         };
@@ -645,6 +939,70 @@ impl<M: Metastore> MetastoreScan<M> {
     }
 }
 
+impl<M: Metastore> MetastoreScan<M> {
+    /// The table's Parquet or ORC files: those at its location, or, when it is partitioned, those
+    /// at the locations of the partitions the metastore lists now.
+    async fn files(&self, inputs: ScanInputs) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        let t = &self.table;
+        let relation = self.relation.as_str();
+        let name = t.format.files().ok_or_else(|| InternalError {
+            message: format!("no file format for {relation}"),
+        })?;
+        let format = &FilesAs {
+            name,
+            text: t.text.as_ref().map(|t| &t.options),
+        };
+        if t.partition_columns.is_empty() {
+            return open_files(format, relation, &t.location, &t.meta.columns, inputs).await;
+        }
+        if t.partitioning == Partitioning::Directories {
+            return Err(refused(
+                relation,
+                &format!(
+                    "reading a partitioned table whose partitions are not in {}",
+                    M::SOURCE
+                ),
+            ));
+        }
+        let (store, of) = (self.store.clone(), Arc::clone(t));
+        let max = max_partitions(&inputs.config);
+        let partitions = on_io(&inputs, move |_| {
+            let ident = &of.meta.ident;
+            let database = ident.namespace.last().map_or("", String::as_str);
+            store.partitions(database, &ident.name, &of, max)
+        })
+        .await?;
+        let texts = t.partition_texts(relation, &partitions)?;
+        if texts.is_none()
+            && t.partitioning == Partitioning::Serde
+            && partitions
+                .iter()
+                .any(|p| MetastoreFormat::of_partition(p) != Some(t.format))
+        {
+            return Err(other_format(relation));
+        }
+        open_partitions(
+            format,
+            relation,
+            &t.meta.columns,
+            &t.partition_columns,
+            &partitions,
+            texts.as_deref(),
+            inputs,
+        )
+        .await
+    }
+}
+
+/// The partitions a read may list (`krishiv.catalog.maxPartitions`).
+fn max_partitions(config: &Config) -> usize {
+    config
+        .get(&CATALOG_MAX_PARTITIONS)
+        .and_then(ConfigValue::as_int)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(100_000)
+}
+
 impl<M: Metastore> DeclaredTable for MetastoreScan<M> {
     fn open(
         self: Arc<Self>,
@@ -666,16 +1024,8 @@ impl<M: Metastore> DeclaredTable for MetastoreScan<M> {
                 )
                 .await
                 .map(|(table, _)| table),
-                MetastoreFormat::Parquet => {
-                    open_parquet(
-                        &self.relation,
-                        &t.location,
-                        &t.meta.columns,
-                        &t.partition_columns,
-                        M::SOURCE,
-                        inputs,
-                    )
-                    .await
+                MetastoreFormat::Parquet | MetastoreFormat::Orc | MetastoreFormat::Text => {
+                    self.files(inputs).await
                 }
                 MetastoreFormat::Csv => Err(refused(
                     &self.relation,
@@ -723,7 +1073,29 @@ mod tests {
                 format: MetastoreFormat::Parquet,
                 location: "file:///unused".to_owned(),
                 partition_columns: Vec::new(),
+                partitioning: Partitioning::Serde,
+                text: None,
             }))
+        }
+
+        fn object(
+            &self,
+            database: &str,
+            name: &str,
+        ) -> Result<Option<MetastoreObject<MetastoreTable>>, KrishivError> {
+            Ok(self
+                .load(database, name)?
+                .map(|t| MetastoreObject::Table(Ok(t))))
+        }
+
+        fn partitions(
+            &self,
+            _database: &str,
+            _table: &str,
+            _of: &MetastoreTable,
+            _max: usize,
+        ) -> Result<Vec<CatalogPartition>, KrishivError> {
+            Ok(Vec::new())
         }
 
         fn databases(&self) -> Result<Vec<String>, KrishivError> {

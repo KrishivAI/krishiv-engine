@@ -34,7 +34,7 @@ fn partition_scalar(array: &dyn Array) -> Option<ScalarValue> {
 
 /// Whether the pushed filters on partition columns (`filters`) cannot match any row of a file with these
 /// partition `values` (one per field of `fields`; each is the one value of its column in the file, so `prune`
-/// decides exactly; a null or an unhandled type is unknown and keeps the file).
+/// decides exactly; a type it does not handle is unknown and keeps the file, unless the value is NULL).
 pub(super) fn statically_dropped(
     filters: &[PushdownExpr],
     fields: &[FieldRef],
@@ -46,10 +46,15 @@ pub(super) fn statically_dropped(
     let mut stats = FileStatistics::unknown();
     stats.rows = Precision::Exact(1);
     for (field, array) in fields.iter().zip(values) {
+        let mut column = ColumnStatistics::new(ColumnPath::new(field.name()));
+        if !array.is_empty() && array.is_null(0) {
+            column.null_count = Precision::Exact(1);
+            stats.columns.push(column);
+            continue;
+        }
         let Some(value) = partition_scalar(array.as_ref()) else {
             continue;
         };
-        let mut column = ColumnStatistics::new(ColumnPath::new(field.name()));
         column.null_count = Precision::Exact(0);
         column.min = Precision::Exact(value.clone());
         column.max = Precision::Exact(value);
@@ -104,7 +109,45 @@ pub(super) fn dropping_filter<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use arrow_array::{ArrayRef, Float64Array, Int32Array};
+    use arrow_schema::{DataType, Field, FieldRef};
+    use krishiv_io::{CmpOp, Collation, ColumnPath, PushdownExpr, ScalarValue};
+
     use super::super::file_scan::FileScanMetrics;
+    use super::statically_dropped;
+
+    #[test]
+    fn a_null_partition_value_passes_is_null_only() {
+        let column = || ColumnPath::new("k");
+        let eq = |value| PushdownExpr::Cmp {
+            column: column(),
+            op: CmpOp::Eq,
+            value,
+            collation: Collation::Utf8Binary,
+        };
+        let int = (
+            DataType::Int32,
+            Arc::new(Int32Array::from(vec![None])) as ArrayRef,
+            ScalarValue::Int32(1),
+        );
+        // A type whose values prune nothing.
+        let double = (
+            DataType::Float64,
+            Arc::new(Float64Array::from(vec![None])) as ArrayRef,
+            ScalarValue::Float64(1.5),
+        );
+        for (data_type, null, value) in [int, double] {
+            let fields: [FieldRef; 1] = [Arc::new(Field::new("k", data_type, true))];
+            let dropped = |e| statically_dropped(&[e], &fields, std::slice::from_ref(&null));
+            assert!(dropped(eq(value.clone())));
+            assert!(dropped(PushdownExpr::IsNotNull(column())));
+            assert!(!dropped(PushdownExpr::IsNull(column())));
+            let either = vec![eq(value), PushdownExpr::IsNull(column())];
+            assert!(!dropped(PushdownExpr::Or(either)));
+        }
+    }
 
     /// A scan whose every file was pruned unopened (no split read) still reports its counters.
     #[test]

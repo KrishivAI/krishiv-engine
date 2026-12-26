@@ -31,8 +31,10 @@
 //!   through the same I/O and path placement as its reads. A time-travelled table never writes.
 //! - **Procedures.** `CALL cat.system.*` opens its table with the same committer; with `storage = vended` it asks for
 //!   a write credential first ([`VendedOp::ReadWrite`]) and reads, writes and deletes files with it alone.
+//! - **Views (P4 ice-views).** Loaded, listed and dropped for the caller that asks ([`CallerViews`]), never cached;
+//!   the `config` of a `loadView` answer is dropped.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -46,20 +48,23 @@ use krishiv_common::error::{
 use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
-    IcebergMetadata, IcebergTable, IcebergTableProvider, ProcedureTables, RestCommitTransport,
-    StorageRegistration, TransportFailure, TransportReply,
+    IcebergMetadata, IcebergTable, IcebergTableProvider, IcebergViewMetadata, ProcedureTables,
+    RestCommitTransport, StorageRegistration, TransportFailure, TransportReply,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
-    BoxFuture, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
+    BoxFuture, FileMetadata, NameForm, StoredView, TableColumn, TableIdent, TableKind, TableMeta,
+    ViewDraft,
 };
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerViews, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared,
+    ScanInputs,
 };
 
+use super::rest_views::{self, RestViewWrite};
 use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity,
 };
@@ -405,9 +410,177 @@ fn named_store_endpoint(t: &LoadedTable) -> Option<String> {
         .and_then(|v| krishiv_store::egress::host_of(v.expose_secret().trim()))
 }
 
+impl CallerViews for RestCatalog {
+    fn load_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        form: NameForm,
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<StoredView>, KrishivError>> {
+        Box::pin(async move {
+            // As for tables: no temporary relation lives here, and a view needs a namespace.
+            if form.temporary_only || id.namespace.is_empty() {
+                return Ok(None);
+            }
+            let who = rest_caller(caller);
+            let (namespace, name) = (id.namespace.clone(), id.name.clone());
+            let Some(loaded) = self
+                .blocking(move |c| c.load_view_as(&who, &namespace, &name))
+                .await?
+            else {
+                return Ok(None);
+            };
+            let ident = TableIdent {
+                catalog: self.name.clone(),
+                namespace: id.namespace.clone(),
+                name: id.name.clone(),
+            };
+            IcebergViewMetadata::from_json(loaded.metadata)?
+                .stored_view(ident)
+                .map(Some)
+        })
+    }
+
+    fn list_views<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<Vec<String>>, KrishivError>> {
+        let (who, namespace) = (rest_caller(caller), namespace.to_vec());
+        Box::pin(self.blocking(move |c| {
+            Ok(c.list_views_as(&who, &namespace)?
+                .map(|ids| ids.into_iter().map(|t| t.name).collect()))
+        }))
+    }
+
+    fn drop_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let who = rest_caller(caller);
+        let (namespace, name) = (id.namespace.clone(), id.name.clone());
+        Box::pin(async move {
+            let dropped = self
+                .blocking(move |c| c.drop_view_as(&who, &namespace, &name))
+                .await?;
+            if dropped {
+                // Plans that read the view are analyzed again.
+                self.epoch.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(dropped)
+        })
+    }
+
+    fn create_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let storage = self.view_storage(id, inputs)?;
+            let draft = draft.clone();
+            self.write_view(caller, id, move |w| w.create(&draft, &storage))
+                .await
+        })
+    }
+
+    fn replace_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let storage = self.view_storage(id, inputs)?;
+            let draft = draft.clone();
+            self.write_view(caller, id, move |w| w.replace(&draft, &storage))
+                .await
+        })
+    }
+
+    fn alter_view_properties<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        set: &'a BTreeMap<String, String>,
+        unset: &'a [String],
+        _inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let (set, unset) = (set.clone(), unset.to_vec());
+        Box::pin(self.write_view(caller, id, move |w| w.alter(&set, &unset)))
+    }
+
+    fn rename_view<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let to = self.own_ident(to);
+        Box::pin(self.write_view(caller, from, move |w| w.rename(&to)))
+    }
+}
+
+impl RestCatalog {
+    fn own_ident(&self, id: &TableIdent) -> TableIdent {
+        TableIdent {
+            catalog: self.name.clone(),
+            namespace: id.namespace.clone(),
+            name: id.name.clone(),
+        }
+    }
+
+    /// The session's storage, whose clock times a view's versions.
+    fn view_storage(
+        &self,
+        id: &TableIdent,
+        inputs: Option<ScanInputs>,
+    ) -> Result<StorageRegistration, KrishivError> {
+        let Some(inputs) = inputs else {
+            return Err(super::unsupported(format!(
+                "writing the view {} without the storage settings of a session",
+                rest_views::relation(&self.own_ident(id))
+            )));
+        };
+        Ok(StorageRegistration::new(
+            inputs.io.clone(),
+            Arc::clone(&inputs.paths),
+        ))
+    }
+
+    /// Runs one view write off the compute workers. Plans that read the view are analyzed again, also after an
+    /// error: the change can have landed.
+    async fn write_view<T: Send + 'static>(
+        &self,
+        caller: &CatalogCaller,
+        id: &TableIdent,
+        write: impl FnOnce(RestViewWrite<'_>) -> Result<T, KrishivError> + Send + 'static,
+    ) -> Result<T, KrishivError> {
+        let (who, ident) = (rest_caller(caller), self.own_ident(id));
+        let done = self
+            .blocking(move |c| write(RestViewWrite::new(c, who, ident)))
+            .await;
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        done
+    }
+}
+
 impl CallerCatalog for RestCatalog {
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        Some(self)
+    }
+
+    fn writes_views(&self) -> bool {
+        self.writes
     }
 
     fn load_table<'a>(

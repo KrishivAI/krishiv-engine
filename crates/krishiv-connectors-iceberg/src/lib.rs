@@ -20,6 +20,8 @@ pub use iceberg_v0::new_table::{CreateOutcome, NewTable, create_table};
 pub use iceberg_v0::provider::IcebergTableProvider;
 pub use iceberg_v0::storage::StorageRegistration;
 pub use iceberg_v0::table::{IcebergMetadata, IcebergTable};
+pub use iceberg_v0::view::IcebergViewMetadata;
+pub use iceberg_v0::view_write::{ViewDocument, view_now_ms};
 pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome, TableCreator};
 pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 
@@ -28,6 +30,6 @@ pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 pub mod testing {
     pub use crate::iceberg_v0::testing::{
         CommitRefusal, LiveFile, LocalIo, WrittenTable, append, append_with, apply_commit,
-        live_files, write_table, write_table_with,
+        live_files, metadata_json, write_batch, write_table, write_table_with,
     };
 }

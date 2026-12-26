@@ -95,7 +95,7 @@ pub(super) fn session(server: &Server, storage: Option<&str>) -> Session {
     session_with(DeclMode::Embedded, &pairs, &[])
 }
 
-fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+pub(super) fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
 

@@ -281,16 +281,22 @@ pub(super) struct Resolver<'a> {
     /// ([`AnalysisContext::stored_view_texts`]); gathered only when the query has variables.
     pub(super) view_nodes: HashSet<usize>,
     /// The relations (by address, each with its representative) of the texts of views that have a
-    /// default collation ([`AnalysisContext::view_collations`]), each with its collation, the
+    /// default collation ([`AnalysisContext::view_scopes`]), each with its collation, the
     /// innermost view's where texts nest.
-    pub(super) view_collation_nodes: HashMap<usize, krishiv_types::Collation>,
-    /// The collation scope of every relation under a view text with a default collation (by
+    pub(super) view_scope_nodes: HashMap<usize, super::views::ViewScope>,
+    /// The queries (by address, each with its representative) of the views whose text runs in an ANSI mode of its own,
+    /// each with that mode: a resolved one is pinned to it ([`super::view_modes`]).
+    pub(super) view_mode_roots: HashMap<usize, bool>,
+    /// The scope of every relation under a view text with a default collation (by
     /// address, the innermost text's), computed once before representatives are chosen: equal
     /// relations under different defaults are never one representative, so never one resolution.
-    pub(super) collation_scopes: Option<HashMap<usize, krishiv_types::Collation>>,
+    pub(super) view_scopes: Option<HashMap<usize, super::views::ViewScope>>,
     /// The collation string literals and plain string casts take at `Default` strength in the
     /// relation being resolved: its view's, else [`ResolutionConf::default_collation`].
     pub(super) default_collation: krishiv_types::Collation,
+    /// Whether a bare `TIMESTAMP` in the relation being resolved is `TIMESTAMP_NTZ`: as its view's
+    /// text says, else [`ResolutionConf::timestamp_ntz`].
+    pub(super) timestamp_ntz: bool,
     /// The relation being resolved, or one around it, is in a permanent view's text: no session
     /// variable resolves (review r5 Z2).
     pub(super) in_stored_view: bool,
@@ -383,9 +389,11 @@ pub(super) fn resolve(
         frame: None,
         fn_path: Vec::new(),
         view_nodes: HashSet::new(),
-        view_collation_nodes: HashMap::new(),
-        collation_scopes: None,
+        view_scope_nodes: HashMap::new(),
+        view_mode_roots: HashMap::new(),
+        view_scopes: None,
         default_collation: ctx.conf.default_collation,
+        timestamp_ntz: ctx.conf.timestamp_ntz,
         in_stored_view: false,
         sql_calls: 0,
         inlined_calls: Vec::new(),
@@ -406,7 +414,7 @@ pub(super) fn resolve(
     r.root_env = Some(Arc::clone(&env));
     r.canonicalize(plan.root());
     r.gather_view_nodes();
-    r.gather_view_collations();
+    r.gather_view_scopes();
     if let Some(entry) = warm {
         r.seed_prefix(entry, plan.root(), &env);
     }
@@ -599,10 +607,10 @@ impl Resolver<'_> {
         }
         let keys = crate::encode::identity_keys(root);
         let first_call = self.keys.is_empty();
-        if self.collation_scopes.is_none() {
-            self.collation_scopes = Some(self.view_text_scopes());
+        if self.view_scopes.is_none() {
+            self.view_scopes = Some(self.view_text_scopes());
         }
-        let scopes = self.collation_scopes.take().unwrap_or_default();
+        let scopes = self.view_scopes.take().unwrap_or_default();
         let signatures = scope_signatures(root, &scopes);
         let mut first: HashMap<(u128, u64), Arc<LogicalPlan>> = HashMap::new();
         let mut stack = vec![Arc::clone(root)];
@@ -646,7 +654,7 @@ impl Resolver<'_> {
                 e.for_each_child(&mut |c| exprs.push(Arc::clone(c)));
             }
         }
-        self.collation_scopes = Some(scopes);
+        self.view_scopes = Some(scopes);
         if first_call {
             self.keys = keys.into_iter().map(|(p, k)| (p as usize, k)).collect();
         }
@@ -655,9 +663,9 @@ impl Resolver<'_> {
     /// Every relation (by address) under the text of a view with a default collation, with the
     /// innermost such text's collation: the texts are walked largest first, so a text inside
     /// another overwrites its entries.
-    fn view_text_scopes(&self) -> HashMap<usize, krishiv_types::Collation> {
-        let mut roots: Vec<(usize, krishiv_types::Collation, Arc<LogicalPlan>)> = Vec::new();
-        for (collation, texts) in &self.ctx.view_collations {
+    fn view_text_scopes(&self) -> HashMap<usize, super::views::ViewScope> {
+        let mut roots: Vec<(usize, super::views::ViewScope, Arc<LogicalPlan>)> = Vec::new();
+        for (scope, texts) in &self.ctx.view_scopes {
             for root in texts.roots() {
                 let mut size = 0;
                 let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(root), |node| {
@@ -666,15 +674,16 @@ impl Resolver<'_> {
                     }
                     std::ops::ControlFlow::<()>::Continue(())
                 });
-                roots.push((size, *collation, Arc::clone(root)));
+                roots.push((size, *scope, Arc::clone(root)));
             }
         }
         roots.sort_by_key(|(size, ..)| std::cmp::Reverse(*size));
-        let mut scopes = HashMap::new();
-        for (_, collation, root) in roots {
+        let mut scopes: HashMap<usize, super::views::ViewScope> = HashMap::new();
+        for (_, scope, root) in roots {
             let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(&root), |node| {
                 if let crate::walk::Node::Plan(p) = node {
-                    scopes.insert(addr(p), collation);
+                    let outer = scopes.get(&addr(p)).copied().unwrap_or_default();
+                    scopes.insert(addr(p), scope.within(outer));
                 }
                 std::ops::ControlFlow::<()>::Continue(())
             });
@@ -721,20 +730,27 @@ impl Resolver<'_> {
         self.view_nodes.extend(nodes);
     }
 
-    /// Fills [`Self::view_collation_nodes`]: every relation under the text of a view with a default
+    /// Fills [`Self::view_scope_nodes`]: every relation under the text of a view with a default
     /// collation, with its representative. Texts nest (a view reads a view), and a relation takes
     /// the collation of the innermost text holding it: the texts are walked largest first, so a
     /// text inside another overwrites its entries.
-    fn gather_view_collations(&mut self) {
+    fn gather_view_scopes(&mut self) {
         let scopes = self
-            .collation_scopes
+            .view_scopes
             .clone()
             .unwrap_or_else(|| self.view_text_scopes());
-        for (node, collation) in scopes {
-            self.view_collation_nodes.insert(node, collation);
-            // A representative is chosen within its scope, so it carries the same collation.
+        for (node, scope) in scopes {
+            self.view_scope_nodes.insert(node, scope);
+            // A representative is chosen within its scope, so it carries the same one.
             if let Some(rep) = self.canon.get(&node) {
-                self.view_collation_nodes.insert(addr(&**rep), collation);
+                self.view_scope_nodes.insert(addr(&**rep), scope);
+            }
+        }
+        for (scope, texts) in &self.ctx.view_scopes {
+            let Some(ansi) = scope.ansi else { continue };
+            for root in texts.roots() {
+                self.view_mode_roots.insert(addr(&**root), ansi);
+                self.view_mode_roots.insert(addr(&*self.rep(root)), ansi);
             }
         }
     }
@@ -819,11 +835,26 @@ impl Resolver<'_> {
             let outside_view = !self.in_stored_view;
             self.in_stored_view |= self.view_nodes.contains(&key.0);
             let outer_collation = self.default_collation;
-            if let Some(c) = self.view_collation_nodes.get(&key.0) {
-                self.default_collation = *c;
+            let scope = self.view_scope_nodes.get(&key.0).copied();
+            let scope = scope.unwrap_or_default();
+            if let Some(c) = scope.collation {
+                self.default_collation = c;
+            }
+            let outer_ntz = self.timestamp_ntz;
+            if let Some(ntz) = scope.timestamp_ntz {
+                self.timestamp_ntz = ntz;
+            }
+            // A text with a mode of its own resolves in it; what is resolved for it takes the same.
+            let flip = scope.ansi.is_some_and(|a| a != self.ctx.conf.ansi);
+            if flip {
+                std::mem::swap(&mut self.ctx, &mut self.flipped);
             }
             let resolved = self.node(&p, env);
+            if flip {
+                std::mem::swap(&mut self.ctx, &mut self.flipped);
+            }
             self.default_collation = outer_collation;
+            self.timestamp_ntz = outer_ntz;
             if outside_view {
                 self.in_stored_view = false;
             }
@@ -845,6 +876,10 @@ impl Resolver<'_> {
                 }
                 Err(e) => return Err(e),
             };
+            if let Some(&ansi) = self.view_mode_roots.get(&key.0) {
+                // The caller's mode is this context's: a text of the other one is run in its own.
+                r.plan = super::view_modes::pin(&r.plan, ansi, ansi != self.ctx.conf.ansi)?;
+            }
             if self.next_id > lo {
                 r.ids = hull(r.ids, Some((lo, self.next_id - 1)));
             }
@@ -1843,7 +1878,7 @@ impl<'a> Resolver<'a> {
 /// relation above two view texts (a view's read projection) is not shared across their defaults.
 fn scope_signatures(
     root: &Arc<LogicalPlan>,
-    scopes: &HashMap<usize, krishiv_types::Collation>,
+    scopes: &HashMap<usize, super::views::ViewScope>,
 ) -> HashMap<usize, u64> {
     use std::hash::{Hash, Hasher};
     let mut sigs: HashMap<usize, u64> = HashMap::new();

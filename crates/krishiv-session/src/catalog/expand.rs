@@ -6,6 +6,10 @@ use crate::sql_functions::CallRule;
 use krishiv_plan::analyzer::views::{ViewExpansion, ViewSecurity};
 use krishiv_plan::{CastMode, Expr, ExprNode};
 
+mod catalog_views;
+use catalog_views::CatalogScope;
+pub(crate) use catalog_views::{CatalogViewRead, CatalogViewSource};
+
 /// [`expand_temp_views`]: the views on the current expansion path, by
 /// lower-case name, for cycle detection.
 pub(super) struct Expander<'a> {
@@ -55,6 +59,14 @@ pub(super) struct Expander<'a> {
     temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
     /// The stored views whose text the expansion is inside (indexes of [`Self::reached`]).
     open_views: Vec<usize>,
+    /// Inside a catalog view's text: where its names are looked up.
+    catalog_scope: Option<CatalogScope>,
+    /// The names that may be catalog views and are not loaded yet, for [`Expansion::missing_views`].
+    missing_views: Vec<krishiv_plan::analyzer::TableIdent>,
+    /// How many catalog views the walk has read, those that failed included.
+    inlined_catalog_views: usize,
+    /// The catalog views inlined so far, for [`Expansion::catalog_reads`].
+    catalog_reads: Vec<CatalogViewRead>,
 }
 
 /// A stored view an expansion inlined (review r10 M10): inside a definer view's trusted text it is
@@ -107,6 +119,10 @@ impl<'a> Expander<'a> {
             temp_texts: Vec::new(),
             temp_collations: Vec::new(),
             open_views: Vec::new(),
+            catalog_scope: None,
+            missing_views: Vec::new(),
+            inlined_catalog_views: 0,
+            catalog_reads: Vec::new(),
         }
     }
 
@@ -129,6 +145,8 @@ impl<'a> Expander<'a> {
             reached: self.reached.into_iter().map(|(_, v)| v).collect(),
             temp_texts: self.temp_texts,
             temp_collations: self.temp_collations,
+            missing_views: self.missing_views,
+            catalog_reads: self.catalog_reads,
         }
     }
 }
@@ -196,7 +214,10 @@ impl Expander<'_> {
                 }
                 let bare = match name.as_slice() {
                     [bare] => bare,
-                    [namespace, view] if namespace.eq_ignore_ascii_case(GLOBAL_NAMESPACE) => {
+                    [namespace, view]
+                        if self.catalog_scope.is_none()
+                            && namespace.eq_ignore_ascii_case(GLOBAL_NAMESPACE) =>
+                    {
                         if self
                             .catalog
                             .get(&global_key(view), self.case_sensitive)
@@ -212,8 +233,9 @@ impl Expander<'_> {
                 let cte = scope
                     .iter()
                     .any(|c| same_name(c, bare, self.case_sensitive));
-                let temporary =
-                    self.view_namespace.is_none() && self.catalog.exists(bare, self.case_sensitive);
+                let temporary = self.view_namespace.is_none()
+                    && self.catalog_scope.is_none()
+                    && self.catalog.exists(bare, self.case_sensitive);
                 // A `WITH` definition refuses the clause and a change feed range; other
                 // options on one are not a travel.
                 let dropped = time_travel.is_none()
@@ -231,7 +253,10 @@ impl Expander<'_> {
     /// The view of `session.view` or `system.session.view` in the query's own text, where the
     /// profile takes the qualifier. The caller checks that the temporary view exists.
     fn session_view_name<'n>(&self, name: &'n [String]) -> Option<&'n str> {
-        if self.view_namespace.is_some() || !self.stored.is_some_and(|s| s.session_qualifier) {
+        if self.view_namespace.is_some()
+            || self.catalog_scope.is_some()
+            || !self.stored.is_some_and(|s| s.session_qualifier)
+        {
             return None;
         }
         session_view_name(name)
@@ -299,8 +324,17 @@ impl Expander<'_> {
                 self.view_namespace.clone(),
                 self.view_path.clone(),
             );
+            trial.catalog_scope = self.catalog_scope.clone();
             trial.go(Arc::clone(lowered.root()), &mut scope.clone())?;
-            if trial.inlined_temp > 0 || !trial.reached.is_empty() {
+            for ident in std::mem::take(&mut trial.missing_views) {
+                if !self.missing_views.contains(&ident) {
+                    self.missing_views.push(ident);
+                }
+            }
+            if trial.inlined_temp > 0
+                || !trial.reached.is_empty()
+                || trial.inlined_catalog_views > 0
+            {
                 let expanded = self.go(Arc::clone(lowered.root()), scope)?;
                 // The `SQL` relation is gone: its `plan_id` goes to the plan that replaces it.
                 return Ok(match plan.origin.plan_id {
@@ -336,6 +370,26 @@ impl Expander<'_> {
         self.refuse_time_travel_here(&plan, scope)?;
         if let Some(bound) = self.bound_table_read(&plan, scope)? {
             return Ok(bound);
+        }
+        // Inside a catalog view every table name is its default catalog's and namespace's, never the reader's.
+        if let Some(own) = &self.catalog_scope
+            && let Some(source) = self.stored.and_then(|s| s.catalog_views)
+            && let PlanNode::Read(ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            }) = &plan.node
+            && !scope
+                .iter()
+                .any(|c| name.len() == 1 && same_name(c, &name[0], self.case_sensitive))
+        {
+            let qualified = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+                name: own.qualify(name, source),
+                options: options.clone(),
+                time_travel: time_travel.clone(),
+            }))
+            .with_origin(plan.origin);
+            return self.expand_stored(Arc::new(qualified), scope);
         }
         // Inside a stored view a bare table name is the view's own namespace's, never a temporary view.
         if let Some(namespace) = &self.view_namespace
@@ -597,6 +651,9 @@ impl Expander<'_> {
     /// The last field: the rule, a definer view's text calling only the functions it bound when
     /// it was created (review r8 item 1).
     fn call_scope(&self) -> Option<(&str, &[Vec<String>], CallRule<'_>)> {
+        if self.catalog_scope.is_some() {
+            return Some(("", &[], CallRule::Catalog));
+        }
         let Some(namespace) = self.view_namespace.as_deref() else {
             // A SQL temporary view's text, created in the session catalog. A view created under a
             // declared catalog needs no rule: that catalog has no routines, so each call of its
@@ -650,6 +707,32 @@ impl Expander<'_> {
         }
     }
 
+    /// Records a lookup, for the check of what the query, or the owner of the text it is in, may read.
+    fn record_read(&mut self, candidate: ReadCandidate) {
+        // A lookup in a stored view's text is its owner's too (review r10 M10): recorded for each
+        // view whose text holds it, up to the innermost definer view's text.
+        let innermost = self.in_definer.last().copied();
+        for &open in &self.open_views {
+            if let Some((definer, view)) = self.reached.get_mut(open)
+                && *definer == innermost
+                && !view.reads.contains(&candidate)
+            {
+                view.reads.push(candidate.clone());
+            }
+        }
+        // Inside a definer view's text a lookup is the definer's to be allowed, not the reader's.
+        let reads = match self.in_definer.last() {
+            Some(&i) => match self.definers.get_mut(i) {
+                Some(d) => &mut d.reads,
+                None => &mut self.reads,
+            },
+            None => &mut self.reads,
+        };
+        if !reads.contains(&candidate) {
+            reads.push(candidate);
+        }
+    }
+
     /// `plan`, or when it reads a stored view, that view's query as a subquery named for the view.
     pub(super) fn expand_stored(
         &mut self,
@@ -676,10 +759,14 @@ impl Expander<'_> {
         }
         // A bare name that is a temporary table or view never reaches a permanent view (Spark's resolution order).
         if self.view_namespace.is_none()
+            && self.catalog_scope.is_none()
             && name.len() == 1
             && self.catalog.exists(&name[0], self.case_sensitive)
         {
             return Ok(plan);
+        }
+        if let Some(done) = self.expand_catalog_view(&plan, name, options, time_travel.is_some())? {
+            return Ok(done);
         }
         let (namespace, table) = match name.as_slice() {
             [table] => {
@@ -714,30 +801,9 @@ impl Expander<'_> {
             view: entry
                 .as_ref()
                 .filter(|e| e.view.is_some())
-                .map(|e| (e.namespace.clone(), e.name.clone())),
+                .map(|e| vec![CATALOG.to_owned(), e.namespace.clone(), e.name.clone()]),
         };
-        // A lookup in a stored view's text is its owner's too (review r10 M10): recorded for each
-        // view whose text holds it, up to the innermost definer view's text.
-        let innermost = self.in_definer.last().copied();
-        for &open in &self.open_views {
-            if let Some((definer, view)) = self.reached.get_mut(open)
-                && *definer == innermost
-                && !view.reads.contains(&candidate)
-            {
-                view.reads.push(candidate.clone());
-            }
-        }
-        // Inside a definer view's text a lookup is the definer's to be allowed, not the reader's.
-        let reads = match self.in_definer.last() {
-            Some(&i) => match self.definers.get_mut(i) {
-                Some(d) => &mut d.reads,
-                None => &mut self.reads,
-            },
-            None => &mut self.reads,
-        };
-        if !reads.contains(&candidate) {
-            reads.push(candidate);
-        }
+        self.record_read(candidate);
         let Some((entry, view)) = entry.as_ref().and_then(|e| Some((e, e.view.as_ref()?))) else {
             return Ok(plan);
         };
@@ -818,8 +884,9 @@ impl Expander<'_> {
         // A bare `TIMESTAMP` in the text is the type it was when the view was created, never the
         // reader's (Spark parses and resolves a view under its captured `view.sqlConfig.*`); so is
         // the grouping of a comma list with the joins after it.
+        let timestamp_ntz = view.timestamp_ntz.unwrap_or(false);
         let parser = krishiv_sql::ParserOptions {
-            timestamp_ntz: view.timestamp_ntz.unwrap_or(false),
+            timestamp_ntz,
             ansi_relation_precedence: view.relation_precedence.unwrap_or(false),
             ..stored.parser
         };
@@ -896,7 +963,9 @@ impl Expander<'_> {
                 .map(|_| view.functions.clone().unwrap_or_default()),
         );
         self.in_stored_view += 1;
+        let outer_scope = self.catalog_scope.take();
         let input = self.go(text, &mut Vec::new());
+        self.catalog_scope = outer_scope;
         self.in_stored_view -= 1;
         self.open_views.pop();
         self.view_namespace = previous;
@@ -923,6 +992,7 @@ impl Expander<'_> {
             mode,
             in_definer: definer.is_some() || !self.in_definer.is_empty(),
             collation: view.collation,
+            timestamp_ntz,
             renamed: projection != crate::view_schema::ReadProjection::Output
                 && view.query_columns.len() == columns.len()
                 && crate::view_schema::repeats_names(&view.query_columns),
@@ -1035,7 +1105,9 @@ impl Expander<'_> {
         let reached = self.reached.len() - 1;
         self.open_views.push(reached);
         self.path.push(key);
+        let outer_scope = self.catalog_scope.take();
         let source = self.go(source, &mut Vec::new());
+        self.catalog_scope = outer_scope;
         self.path.pop();
         self.open_views.pop();
         let source = source?;

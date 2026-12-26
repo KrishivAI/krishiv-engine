@@ -3,6 +3,8 @@
 //! definer's rights, and the schema-binding checks of the stored views a query inlined.
 
 use super::*;
+use krishiv_plan::analyzer::views::ViewScope;
+
 use crate::access::AnalysisStage;
 
 impl Session {
@@ -409,46 +411,62 @@ impl Session {
         crate::access::audit_read(self, env, Err(e))
     }
 
-    /// The schema binding of each stored view `reads` inlined (`view_schema`): its query analyzed alone, inner
+    /// The schema binding of each stored view `reads` and each catalog view `catalog_reads` inlined (`view_schema`): its query analyzed alone, inner
     /// views first. Returns the evolved entries to store once the whole query analyzed, and the renames of reads.
     ///
     /// # Errors
-    /// What [`crate::view_schema::check_read`] raises, with whether the failing view is a definer view or lies
+    /// What [`crate::view_schema::check_read`] and [`crate::view_schema::check_catalog_read`] raise, with whether the failing view is a definer view or lies
     /// inside one's text ([`crate::view_schema::StoredRead::in_definer`], review r2 R1).
     pub(super) async fn check_stored_views(
         &self,
         reads: &[crate::view_schema::StoredRead],
+        catalog_reads: &[crate::catalog::CatalogViewRead],
         env: &QueryEnv,
         analysis: &AnalysisContext,
     ) -> Result<crate::view_schema::StoredViewChecks, (KrishivError, bool)> {
         let compensation = crate::view_schema::compensation(&env.config);
         let mut synced = Vec::new();
         let mut renames = Vec::new();
-        for read in reads {
+        // In the order they were inlined, so a view comes after the views its text reads.
+        let mut catalog_reads = catalog_reads.iter().peekable();
+        let mut stored_reads = reads.iter().enumerate().peekable();
+        loop {
+            let next = stored_reads.peek().map_or(usize::MAX, |(i, _)| *i);
+            let read = if let Some(read) = catalog_reads.next_if(|r| r.after <= next) {
+                ViewRead::Catalog(read)
+            } else if let Some((_, read)) = stored_reads.next() {
+                ViewRead::Stored(read)
+            } else {
+                break;
+            };
             // A view whose query does not analyze alone is left to the outer query.
             let mut sets = vec![&analysis.definer_texts, &analysis.stored_view_texts];
-            sets.extend(analysis.view_collations.iter().map(|(_, t)| t));
+            sets.extend(analysis.view_scopes.iter().map(|(_, t)| t));
             let (query, mut kept) =
-                crate::view_schema::apply_renames_keeping(&read.query, &renames, &sets);
+                crate::view_schema::apply_renames_keeping(read.query(), &renames, &sets);
             let Ok(plan) = Plan::try_new(query) else {
                 continue;
             };
             let renamed;
             // The view's own text analyses under its own default collation.
-            let own = read.collation != analysis.conf.default_collation;
+            let collation = match read {
+                ViewRead::Stored(read) => read.collation,
+                ViewRead::Catalog(_) => analysis.conf.default_collation,
+            };
+            let own = collation != analysis.conf.default_collation;
             let analysis = if renames.is_empty() && !own {
                 analysis
             } else {
                 let mut ctx = analysis.clone();
                 if !renames.is_empty() {
                     let mut rest = kept.split_off(2).into_iter();
-                    for (_, texts) in &mut ctx.view_collations {
+                    for (_, texts) in &mut ctx.view_scopes {
                         *texts = rest.next().unwrap_or_default();
                     }
                     ctx.stored_view_texts = kept.pop().unwrap_or_default();
                     ctx.definer_texts = kept.pop().unwrap_or_default();
                 }
-                ctx.conf.default_collation = read.collation;
+                ctx.conf.default_collation = collation;
                 renamed = ctx;
                 &renamed
             };
@@ -457,6 +475,21 @@ impl Session {
                 continue;
             };
             let case_sensitive = env.analysis.conf.case_sensitive;
+            let read = match read {
+                ViewRead::Stored(read) => read,
+                ViewRead::Catalog(read) => {
+                    renames.extend(
+                        crate::view_schema::check_catalog_read(
+                            read,
+                            &analyzed,
+                            &env.config,
+                            case_sensitive,
+                        )
+                        .map_err(|e| (e, read.in_definer))?,
+                    );
+                    continue;
+                }
+            };
             let check =
                 crate::view_schema::check_read(read, &analyzed, case_sensitive, compensation)
                     .map_err(|e| (e, read.in_definer))?;
@@ -466,6 +499,25 @@ impl Session {
             renames.extend(check.rename);
         }
         Ok((synced, renames))
+    }
+}
+
+/// A view that a query inlined, as [`Session::check_stored_views`] takes them.
+#[derive(Clone, Copy)]
+enum ViewRead<'a> {
+    /// A view of the session catalog.
+    Stored(&'a crate::view_schema::StoredRead),
+    /// A view of another catalog.
+    Catalog(&'a crate::catalog::CatalogViewRead),
+}
+
+impl<'a> ViewRead<'a> {
+    /// The view's query as it was put into the plan.
+    fn query(self) -> &'a Arc<krishiv_plan::LogicalPlan> {
+        match self {
+            Self::Stored(read) => &read.query,
+            Self::Catalog(read) => &read.query,
+        }
     }
 }
 
@@ -539,31 +591,68 @@ impl krishiv_plan::analyzer::CatalogResolver for ViewCatalogs {
     }
 }
 
-/// The texts of views with a default collation, one set per collation: a view's literals take its
-/// own, the innermost view's where texts nest. Empty unless some view has one.
-pub(super) fn collation_texts(
+/// The texts of views that resolve under a scope of their own, one set per scope: a view's literals take its default
+/// collation, the text of a permanent view has its own type of a bare `TIMESTAMP` (a literal, `to_timestamp`, a type
+/// string), and the text of a metastore's view also runs in its ANSI mode, the innermost view's where texts nest. Empty unless a view has a default collation or another setting than the
+/// session's, `ansi` and `timestamp_ntz`.
+pub(super) fn scope_texts(
     stored_reads: &[crate::view_schema::StoredRead],
+    catalog_reads: &[crate::catalog::CatalogViewRead],
     temp_collations: &[(krishiv_types::Collation, Arc<LogicalPlan>)],
-) -> Vec<(
-    krishiv_types::Collation,
-    krishiv_plan::analyzer::views::DefinerTexts,
-)> {
+    ansi: bool,
+    timestamp_ntz: bool,
+) -> Vec<(ViewScope, krishiv_plan::analyzer::views::DefinerTexts)> {
     let default_texts = stored_reads
         .iter()
         .map(|r| (r.collation, &r.query))
         .chain(temp_collations.iter().map(|(c, q)| (*c, q)));
-    if default_texts.clone().all(|(c, _)| c.is_utf8_binary()) {
-        return Vec::new();
-    }
-    let mut by: Vec<(krishiv_types::Collation, Vec<Arc<LogicalPlan>>)> = Vec::new();
-    for (collation, query) in default_texts {
-        match by.iter_mut().find(|(c, _)| *c == collation) {
+    let collated = default_texts.clone().any(|(c, _)| !c.is_utf8_binary());
+    // With every view under the session's settings, the whole query is.
+    let modes = stored_reads
+        .iter()
+        .any(|r| r.timestamp_ntz != timestamp_ntz)
+        || catalog_reads.iter().any(|r| {
+            r.ansi.is_some_and(|a| a != ansi) || r.timestamp_ntz.is_some_and(|n| n != timestamp_ntz)
+        });
+    let collations = default_texts.filter(|_| collated).map(|(c, query)| {
+        let collation = Some(c);
+        (
+            ViewScope {
+                collation,
+                ..ViewScope::default()
+            },
+            query,
+        )
+    });
+    let stored_modes = stored_reads
+        .iter()
+        .map(|r| (None, Some(r.timestamp_ntz), &r.query));
+    let catalog_modes = catalog_reads
+        .iter()
+        .map(|r| (r.ansi, r.timestamp_ntz, &r.query));
+    let modes =
+        stored_modes
+            .chain(catalog_modes)
+            .filter(|_| modes)
+            .map(|(ansi, timestamp_ntz, query)| {
+                (
+                    ViewScope {
+                        collation: None,
+                        ansi,
+                        timestamp_ntz,
+                    },
+                    query,
+                )
+            });
+    let mut by: Vec<(ViewScope, Vec<Arc<LogicalPlan>>)> = Vec::new();
+    for (scope, query) in collations.chain(modes) {
+        match by.iter_mut().find(|(s, _)| *s == scope) {
             Some((_, roots)) => roots.push(Arc::clone(query)),
-            None => by.push((collation, vec![Arc::clone(query)])),
+            None => by.push((scope, vec![Arc::clone(query)])),
         }
     }
     by.into_iter()
-        .map(|(c, roots)| (c, krishiv_plan::analyzer::views::DefinerTexts::new(roots)))
+        .map(|(s, roots)| (s, krishiv_plan::analyzer::views::DefinerTexts::new(roots)))
         .collect()
 }
 
@@ -575,16 +664,13 @@ pub(super) fn trusting_context(
     definers: &krishiv_plan::analyzer::views::DefinerTexts,
     stored: &krishiv_plan::analyzer::views::DefinerTexts,
     temp: &krishiv_plan::analyzer::views::DefinerTexts,
-    collations: &[(
-        krishiv_types::Collation,
-        krishiv_plan::analyzer::views::DefinerTexts,
-    )],
+    scopes: &[(ViewScope, krishiv_plan::analyzer::views::DefinerTexts)],
 ) -> Option<krishiv_plan::analyzer::AnalysisContext> {
     if definers.is_empty() && stored.is_empty() && temp.is_empty() {
         return None;
     }
     let mut ctx = base.clone();
-    ctx.view_collations = collations.to_vec();
+    ctx.view_scopes = scopes.to_vec();
     ctx.definer_texts = definers.clone();
     ctx.stored_view_texts = stored.clone();
     ctx.temp_view_texts = temp.clone();

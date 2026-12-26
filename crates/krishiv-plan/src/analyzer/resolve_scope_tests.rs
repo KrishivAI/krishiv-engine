@@ -50,7 +50,12 @@ fn a_shared_expression_dag_is_walked_once_per_pass() {
     assert_eq!(subs.len(), memo, "the other relations reuse the memo");
 
     // A scope inside the subquery signs every relation above it, all alike but nonzero.
-    let scopes = HashMap::from([(addr(&*sub), krishiv_types::Collation::UTF8_LCASE)]);
+    let scope = crate::analyzer::views::ViewScope {
+        collation: Some(krishiv_types::Collation::UTF8_LCASE),
+        ansi: None,
+        timestamp_ntz: None,
+    };
+    let scopes = HashMap::from([(addr(&*sub), scope)]);
     let sigs = scope_signatures(&root, &scopes);
     assert_eq!(
         sigs.len(),

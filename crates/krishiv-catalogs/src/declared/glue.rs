@@ -12,6 +12,7 @@
 //! web identity token, a container or instance role). `option.write = true` gives the catalog's Iceberg
 //! tables a [`GluePointerStore`] (`option.glue.skip-archive`, true/false, default true).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,11 +28,15 @@ use krishiv_store::{AwsCredentialChain, AwsKeys, PolicyConnector, Redirects, Sha
 use url::Url;
 
 use super::glue_commit::{GluePointerStore, GlueWriteSettings};
-use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable};
+use super::metastore::{
+    Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable, Partitioning,
+};
 use super::table::{EmbeddedLocations, METADATA_TTL};
-use super::{bool_option, key_of, unsupported, writes};
-use crate::glue::{GlueCatalog, GlueConfig, GlueCredentials, GlueFormat};
+use super::{bool_option, key_of, text_table, unsupported, writes};
+use crate::glue::{GlueCatalog, GlueConfig, GlueCredentials, GlueFormat, GlueTable};
 use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations};
+use crate::partition::CatalogPartition;
+use crate::view::MetastoreObject;
 
 /// Builds `glue` catalogs over Krishiv's Glue client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -233,6 +238,20 @@ impl CatalogFactory for GlueFactory {
     }
 }
 
+/// Who knows the partitions of a table with these properties.
+fn partitioning(properties: &BTreeMap<String, String>) -> Partitioning {
+    let property = |key: &str| {
+        properties
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    };
+    Partitioning::of(
+        property("spark.sql.sources.provider"),
+        property("spark.sql.partitionProvider"),
+    )
+}
+
 /// The Glue client as a [`Metastore`].
 #[derive(Clone)]
 pub(super) struct GlueStore {
@@ -253,21 +272,66 @@ impl std::fmt::Debug for GlueStore {
     }
 }
 
+/// What Glue says of a table, as the shared reader takes it.
+fn table_of(mut t: GlueTable) -> MetastoreTable {
+    let text = (t.format == GlueFormat::Text)
+        .then(|| {
+            text_table::TextTable::of(
+                t.input_format.as_deref(),
+                t.serde.as_deref(),
+                &t.serde_parameters,
+                &t.properties,
+            )
+        })
+        .flatten();
+    if let Some(text) = &text {
+        text_table::apply_serde(&mut t.meta, &t.partition_columns, text);
+    }
+    MetastoreTable {
+        text,
+        partitioning: partitioning(&t.properties),
+        meta: t.meta,
+        format: match t.format {
+            GlueFormat::Iceberg => MetastoreFormat::Iceberg,
+            GlueFormat::Delta => MetastoreFormat::Delta,
+            GlueFormat::Parquet => MetastoreFormat::Parquet,
+            GlueFormat::Orc => MetastoreFormat::Orc,
+            GlueFormat::Csv => MetastoreFormat::Csv,
+            GlueFormat::Text => MetastoreFormat::Text,
+        },
+        location: t.location,
+        partition_columns: t.partition_columns,
+    }
+}
+
 impl Metastore for GlueStore {
     const SOURCE: &'static str = "AWS Glue";
 
     fn load(&self, database: &str, table: &str) -> Result<Option<MetastoreTable>, KrishivError> {
-        Ok(self.catalog.load(database, table)?.map(|t| MetastoreTable {
-            meta: t.meta,
-            format: match t.format {
-                GlueFormat::Iceberg => MetastoreFormat::Iceberg,
-                GlueFormat::Delta => MetastoreFormat::Delta,
-                GlueFormat::Parquet => MetastoreFormat::Parquet,
-                GlueFormat::Csv => MetastoreFormat::Csv,
-            },
-            location: t.location,
-            partition_columns: t.partition_columns,
+        Ok(self.catalog.load(database, table)?.map(table_of))
+    }
+
+    fn object(
+        &self,
+        database: &str,
+        name: &str,
+    ) -> Result<Option<MetastoreObject<MetastoreTable>>, KrishivError> {
+        let found = self.catalog.load_object(database, name)?;
+        Ok(found.map(|object| match object {
+            MetastoreObject::Table(t) => MetastoreObject::Table(t.map(table_of)),
+            MetastoreObject::View(v) => MetastoreObject::View(v),
         }))
+    }
+
+    fn partitions(
+        &self,
+        database: &str,
+        table: &str,
+        of: &MetastoreTable,
+        max: usize,
+    ) -> Result<Vec<CatalogPartition>, KrishivError> {
+        self.catalog
+            .load_partitions(database, table, of.partition_columns.len(), max)
     }
 
     fn databases(&self) -> Result<Vec<String>, KrishivError> {

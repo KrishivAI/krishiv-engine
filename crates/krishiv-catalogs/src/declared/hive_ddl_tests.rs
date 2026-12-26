@@ -166,7 +166,7 @@ fn a_create_that_was_built_on_before_its_answer_was_lost_is_found_done() {
         "file://{}/db.db/t/metadata/00001-b.json",
         dir.path().display()
     );
-    fake.state().lose_create_after_commit = Some(newer.clone());
+    fake.state().lose_create_after_commit = vec![newer.clone()];
     ok(&s, CREATE);
     assert_eq!(
         parameter(&fake, ("db", "t"), "metadata_location"),
@@ -175,6 +175,20 @@ fn a_create_that_was_built_on_before_its_answer_was_lost_is_found_done() {
     // The other writer's metadata names the first file, so it must not be deleted as that of a failed create.
     let first = parameter(&fake, ("db", "t"), "previous_metadata_location").unwrap();
     assert!(Path::new(first.trim_start_matches("file://")).exists());
+}
+
+#[test]
+fn a_create_built_on_twice_before_its_answer_was_lost_is_found_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = metastore(dir.path());
+    let s = session(&fake);
+    fake.state().lose_create_after_commit = ["00001-b", "00002-c"]
+        .map(|n| format!("file://{}/db.db/t/metadata/{n}.json", dir.path().display()))
+        .to_vec();
+    ok(&s, CREATE);
+    // Neither location names the first file now, but it is committed and must stay.
+    let files = std::fs::read_dir(dir.path().join("db.db/t/metadata")).unwrap();
+    assert_eq!(files.count(), 1);
 }
 
 /// "Already exists" may be the answer to a retry of this very create: when the entry cannot be read, the outcome is
