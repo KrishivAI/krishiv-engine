@@ -213,7 +213,8 @@ fn shown_type(
         .unwrap_or_else(|| t.catalog_string())
 }
 
-fn sql_literal(v: &str) -> String {
+/// `v` as a SQL string literal.
+pub(crate) fn sql_literal(v: &str) -> String {
     format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 

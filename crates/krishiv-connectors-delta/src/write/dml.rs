@@ -229,6 +229,7 @@ impl RowLevelTable for DeltaRowLevel {
             CardinalityRule::DeltaWithUnconditionalDeleteExemption,
         );
         c.idempotent_commit = true;
+        c.run_time_store_casts = true;
         c
     }
 
@@ -457,21 +458,19 @@ impl RowLevelTable for DeltaRowLevel {
                 .into(),
             ),
             // `PreprocessTableMerge.scala:136-162` and delta-spark's `UPDATE` alignment.
-            RowLevelProblem::DuplicateAssignment { columns } if op == RowLevelOperation::Merge => {
-                Some(
-                    DeltaConflictSetColumn {
-                        column_list: format!(
-                            "[{}]",
-                            columns
-                                .iter()
-                                .map(|c| format!("`{}`", c.replace('`', "``")))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                    }
-                    .into(),
-                )
-            }
+            RowLevelProblem::DuplicateAssignment { columns } => Some(
+                DeltaConflictSetColumn {
+                    column_list: format!(
+                        "[{}]",
+                        columns
+                            .iter()
+                            .map(|c| format!("`{}`", c.replace('`', "``")))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                }
+                .into(),
+            ),
             RowLevelProblem::DuplicateInsertColumn => Some(DeltaDuplicateColumnsOnInsert {}.into()),
             RowLevelProblem::WriteFailed { error, overflow } => {
                 Some(task_write_failed(&self.table, error, *overflow))

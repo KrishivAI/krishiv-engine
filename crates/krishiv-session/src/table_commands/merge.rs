@@ -1082,7 +1082,7 @@ impl Session {
         // name, `namespace.name` or `spark_catalog.namespace.name` (any case). Any other first part
         // stays, so it is a nested field or, naming no target column, an unresolved name.
         let explicit_alias = m.target_alias.is_some();
-        let target_key = |parts: &[krishiv_sql::ast::Ident]| -> (String, bool) {
+        let target_key = |parts: &[krishiv_sql::ast::Ident]| -> (String, Vec<String>) {
             let parts: Vec<&str> = parts.iter().map(|p| p.value.as_str()).collect();
             let qualifiers: Vec<Vec<&str>> = if explicit_alias {
                 vec![vec![target_alias.as_str()]]
@@ -1101,7 +1101,10 @@ impl Session {
                 })
                 .map_or(0, Vec::len);
             let rest = &parts[skip..];
-            (rest.join("."), rest.len() > 1)
+            (
+                rest.join("."),
+                rest.iter().map(|p| (*p).to_owned()).collect(),
+            )
         };
         let mut clauses = Vec::with_capacity(m.clauses.len());
         for c in &m.clauses {
@@ -1115,10 +1118,10 @@ impl Session {
                     assignments
                         .iter()
                         .map(|a| {
-                            let (column, nested) = target_key(&a.target.parts);
+                            let (column, parts) = target_key(&a.target.parts);
                             Assignment {
                                 column,
-                                nested,
+                                parts,
                                 value: (!crate::command::is_bare_default(&a.value))
                                     .then(|| slice(a.value.span)),
                             }
@@ -1135,9 +1138,9 @@ impl Session {
                         .iter()
                         .zip(values)
                         .map(|(c, v)| {
-                            let (column, nested) = target_key(&c.parts);
+                            let (column, parts) = target_key(&c.parts);
                             Assignment {
-                                nested,
+                                parts,
                                 column,
                                 value: (!crate::command::is_bare_default(v)).then(|| slice(v.span)),
                             }
@@ -1150,10 +1153,10 @@ impl Session {
                         for c in columns {
                             let written = assignments
                                 .iter()
-                                .any(|a| !a.nested && a.column.eq_ignore_ascii_case(&c.name));
+                                .any(|a| !a.nested() && a.column.eq_ignore_ascii_case(&c.name));
                             if let (false, Some(d)) = (written, &c.default) {
                                 assignments.push(Assignment {
-                                    nested: false,
+                                    parts: vec![c.name.clone()],
                                     column: c.name.clone(),
                                     value: Some(format!("CAST(({d}) AS {})", c.data_type.sql())),
                                 });

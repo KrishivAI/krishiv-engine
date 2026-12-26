@@ -759,3 +759,45 @@ fn a_delta_dml_by_path_needs_modify_on_the_path() {
     // Reads by path are still allowed.
     sql(&session, &format!("SELECT * FROM {t}")).unwrap();
 }
+
+/// `UPDATE` of struct fields as delta-spark's `UpdateExpressionsSupport` does it: the column is
+/// rebuilt with the row's other fields, a `NULL` struct becomes one, a column assigned together
+/// with its own field is a conflict, and an impossible cast is the cast's own error.
+#[test]
+fn an_update_sets_struct_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let session = Session::builder().build().unwrap();
+    let t = format!("delta.`{}`", dir.display());
+    let run = |text: &str| sql(&session, text);
+    run(&format!(
+        "CREATE TABLE {t} (id INT, s STRUCT<a: INT, b: STRUCT<c: STRING, d: INT>>) USING delta"
+    ))
+    .unwrap();
+    run(&format!(
+        "INSERT INTO {t} VALUES (1, named_struct('a', 1, 'b', named_struct('c', 'x', 'd', 2))), \
+         (2, NULL)"
+    ))
+    .unwrap();
+    let commits = || commits_from(&dir, 0).len();
+    let before = commits();
+    for (text, class) in [
+        ("s = NULL, s.a = 1", "DELTA_CONFLICT_SET_COLUMN"),
+        ("s.b.c = 'y', S.B = NULL", "DELTA_CONFLICT_SET_COLUMN"),
+        ("id = array(1)", "DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION"),
+        ("s.nope = 1", "FIELD_NOT_FOUND"),
+    ] {
+        let e = run(&format!("UPDATE {t} SET {text}")).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{text}: {e}");
+    }
+    assert_eq!(commits(), before, "nothing was committed");
+    run(&format!("UPDATE {t} SET s.b.d = id + 10, s.a = s.b.d")).unwrap();
+    let (_, rows) = run(&format!(
+        "SELECT id, s.a, s.b.c, s.b.d FROM {t} ORDER BY id"
+    ))
+    .unwrap();
+    assert_eq!(
+        rows,
+        serde_json::json!([[1, 2, "x", 11], [2, null, null, 12]])
+    );
+}

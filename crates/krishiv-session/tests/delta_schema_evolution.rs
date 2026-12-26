@@ -199,6 +199,18 @@ fn protocol_of(p: &Value) -> (i64, i64, Vec<String>, Vec<String>) {
         features("writerFeatures"),
     )
 }
+/// The oracle's commit parameters as the kernel writes them: every value a string (a recorded
+/// difference, as for `isDynamicPartitionOverwrite`).
+fn as_strings(v: &Value) -> Value {
+    let Value::Object(m) = v else {
+        return v.clone();
+    };
+    let text = |v: &Value| match v {
+        Value::String(s) => Value::from(s.clone()),
+        other => Value::from(other.to_string()),
+    };
+    Value::Object(m.iter().map(|(k, v)| (k.clone(), text(v))).collect())
+}
 
 fn check_commits(what: &str, got: &[Vec<Value>], want: &[Value]) {
     assert_eq!(got.len(), want.len(), "{what}: commits");
@@ -221,7 +233,8 @@ fn check_commits(what: &str, got: &[Vec<Value>], want: &[Value]) {
         .contains(&wi["operation"].as_str().unwrap())
         {
             assert_eq!(
-                gi["operationParameters"], wi["operationParameters"],
+                gi["operationParameters"],
+                as_strings(&wi["operationParameters"]),
                 "{what}: operationParameters"
             );
         }

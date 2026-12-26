@@ -97,7 +97,7 @@ pub(super) struct Checks<'a> {
 }
 
 /// The new values' types per assigned column, for the store-assignment overflow error.
-pub(super) type ValueTypes = Vec<(String, DataType)>;
+pub(super) type ValueTypes = Vec<super::row_level::ValueType>;
 
 impl Checks<'_> {
     /// An analysis error of a clause's names as the table raises it.
@@ -272,6 +272,7 @@ impl Checks<'_> {
     ) -> Result<(Vec<Resolved>, ValueTypes), KrishivError> {
         let mut out = Vec::with_capacity(clauses.len());
         let mut value_types: ValueTypes = Vec::new();
+        let run_time_casts = self.table.capabilities().run_time_store_casts;
         for clause in clauses {
             let frame = match clause.kind {
                 ClauseKind::Matched => both,
@@ -316,7 +317,7 @@ impl Checks<'_> {
                 ClauseAction::Update(assignments) | ClauseAction::Insert(assignments) => {
                     let insert = matches!(clause.action, ClauseAction::Insert(_));
                     for a in assignments {
-                        if a.nested {
+                        if a.nested() {
                             // `s.id` (a qualifier that is not the target's) names no column of
                             // the target: delta-spark's unresolved name, not a nested field.
                             let first = a.column.split('.').next().unwrap_or_default();
@@ -382,8 +383,13 @@ impl Checks<'_> {
                 .filter(|(_, v)| v.is_some())
                 .map(|(c, _)| c);
             for (column, out_type) in assigned.zip(&types) {
-                value_types.push((column.name.clone(), out_type.clone()));
-                if !storable(self.evolve, out_type, &column.data_type) {
+                value_types.push(super::row_level::ValueType {
+                    column: column.name.clone(),
+                    field: column.name.clone(),
+                    from: out_type.clone(),
+                    to: column.data_type.clone(),
+                });
+                if !storable(self.evolve, run_time_casts, out_type, &column.data_type) {
                     return Err(IncompatibleDataForTableCannotSafelyCast {
                         table_name: self.target.to_owned(),
                         col_name: ident(&column.name),
@@ -498,29 +504,32 @@ fn has_subquery(e: &krishiv_plan::Expr) -> bool {
 
 /// Whether a value of type `from` may be stored in `to`.
 #[cfg(not(feature = "delta"))]
-fn storable(_evolve: bool, from: &DataType, to: &DataType) -> bool {
-    super::can_store(from, to)
+fn storable(_evolve: bool, run_time_casts: bool, from: &DataType, to: &DataType) -> bool {
+    super::row_level::assignable(run_time_casts, from, to)
 }
 
 /// Whether a value of type `from` may be stored in `to`. Under schema evolution struct fields are
 /// paired by name, and a field only the target has is stored as `NULL`.
 #[cfg(feature = "delta")]
-fn storable(evolve: bool, from: &DataType, to: &DataType) -> bool {
+fn storable(evolve: bool, run_time_casts: bool, from: &DataType, to: &DataType) -> bool {
     if !evolve {
-        return super::can_store(from, to);
+        return super::row_level::assignable(run_time_casts, from, to);
     }
     match (from, to) {
         (DataType::Struct(from), DataType::Struct(to)) => from.fields().iter().all(|f| {
             super::delta_evolution::field(to, f.name())
-                .is_some_and(|t| storable(evolve, f.data_type(), t.data_type()))
+                .is_some_and(|t| storable(evolve, run_time_casts, f.data_type(), t.data_type()))
         }),
-        (DataType::Array(from), DataType::Array(to)) => {
-            storable(evolve, from.element_type(), to.element_type())
-        }
+        (DataType::Array(from), DataType::Array(to)) => storable(
+            evolve,
+            run_time_casts,
+            from.element_type(),
+            to.element_type(),
+        ),
         (DataType::Map(from), DataType::Map(to)) => {
-            storable(evolve, from.key_type(), to.key_type())
-                && storable(evolve, from.value_type(), to.value_type())
+            storable(evolve, run_time_casts, from.key_type(), to.key_type())
+                && storable(evolve, run_time_casts, from.value_type(), to.value_type())
         }
-        _ => super::can_store(from, to),
+        _ => super::row_level::assignable(run_time_casts, from, to),
     }
 }
