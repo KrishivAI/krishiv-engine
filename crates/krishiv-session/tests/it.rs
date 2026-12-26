@@ -56,6 +56,8 @@ mod aggregate_moments;
 mod aggregate_percentiles;
 #[path = "aggregate_pick_nested.rs"]
 mod aggregate_pick_nested;
+#[path = "aggregate_product.rs"]
+mod aggregate_product;
 #[path = "aggregate_quantile_matrix.rs"]
 mod aggregate_quantile_matrix;
 #[path = "aggregate_simple.rs"]

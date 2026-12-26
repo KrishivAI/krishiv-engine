@@ -337,6 +337,13 @@ pub(crate) fn read_files(
 }
 
 impl Session {
+    /// The version of the access policy this session runs under.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn access_policy_version(&self) -> u64 {
+        self.state.policy.version().0
+    }
+
     /// What a query's plans are instantiated with in this process: the
     /// query's tables, its UDFs, and its spill scope under the session's
     /// spill directory (created at instantiation). Writes build their sink
