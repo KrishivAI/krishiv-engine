@@ -1840,6 +1840,7 @@ Krishiv raises.
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
 | [`KRISHIV_OBSERVATION_REUSED`](krishiv.md#krishiv_observation_reused) | `42K0E` |
 | [`KRISHIV_OPERATION_LIMIT`](krishiv.md#krishiv_operation_limit) | `53400` |
+| [`KRISHIV_PREPARED_COMMIT_CORRUPT`](krishiv.md#krishiv_prepared_commit_corrupt) | `58030` |
 | [`KRISHIV_PYTHON_ARTIFACT_REFUSED`](krishiv.md#krishiv_python_artifact_refused) | `22023` |
 | [`KRISHIV_PYTHON_DATA_SOURCE_LIMIT`](krishiv.md#krishiv_python_data_source_limit) | `53400` |
 | [`KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH`](krishiv.md#krishiv_python_udf_eval_type_mismatch) | `39000` |
@@ -1868,6 +1869,7 @@ Krishiv raises.
 | [`KRISHIV_SERVER_DRAINING`](krishiv.md#krishiv_server_draining) | `08004` |
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
 | [`KRISHIV_SESSION_MODE_NOT_ALLOWED`](krishiv.md#krishiv_session_mode_not_allowed) | `42501` |
+| [`KRISHIV_SINK_WRITER_CONFLICT`](krishiv.md#krishiv_sink_writer_conflict) | `55000` |
 | [`KRISHIV_SPILL_CAP_EXCEEDED`](krishiv.md#krishiv_spill_cap_exceeded) | `53100` |
 | [`KRISHIV_SPILL_FILE_CORRUPT`](krishiv.md#krishiv_spill_file_corrupt) | `XX001` |
 | [`KRISHIV_SPILL_IO_ERROR`](krishiv.md#krishiv_spill_io_error) | `58030` |

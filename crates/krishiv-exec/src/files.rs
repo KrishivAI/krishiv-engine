@@ -66,6 +66,7 @@ mod inference;
 mod local_url;
 mod nanos_pin;
 mod path_filters;
+mod sink_log;
 mod user_schema;
 mod windows_path;
 use inference::scanned_files;
@@ -528,6 +529,10 @@ impl FileReads {
         // (`recursiveFileLookup` keeps reading every directory, as before.)
         mode.skip_foreign_dirs = known.is_some() && mode.base.is_none() && !mode.recursive;
         mode.skip_all_dirs = mode.skip_foreign_dirs && !partitioned;
+        // Spark reads a sink log only for one path that is no glob.
+        mode.sink_log = !partitioned
+            && matches!(paths, [p] if p.as_plain().is_some_and(|t| !krishiv_io::partition::glob::has_glob(t)))
+            && self.honours_sink_logs();
         // Spark checks the paths before the format.
         let mut listed: Vec<Listed> = Vec::new();
         let mut roots: Vec<(StoreId, Path, String)> = Vec::new();
@@ -1039,6 +1044,7 @@ impl FileReads {
             skip_foreign_dirs: mode.skip_foreign_dirs,
             skip_all_dirs: mode.skip_all_dirs,
             ignore_invalid: mode.ignore_invalid,
+            sink_log: false,
         };
         let mut dirs = Vec::new();
         for (names, (path, file)) in matched {
@@ -1096,6 +1102,7 @@ impl FileReads {
             logged: None,
             skip_foreign_dirs: false,
             skip_all_dirs: false,
+            sink_log: false,
             ignore_invalid: self.ignores_invalid_partition_paths(options),
         })
     }
@@ -1281,6 +1288,11 @@ impl FileReads {
             None if committed.is_some() => Vec::new(),
             None => return not_found(),
         };
+        // The output of Spark's streaming file sink: the files its log lists.
+        let sunk = match (&committed, &inherited) {
+            (None, None) if mode.sink_log => Box::pin(self.sink_log_files(at, &listed)).await?,
+            _ => None,
+        };
         let mut seen = 0;
         let mut seen_inherited = 0;
         let first_out = out.len();
@@ -1319,6 +1331,15 @@ impl FileReads {
                     continue;
                 }
                 seen_inherited += 1;
+            } else if let Some(files) = &sunk {
+                let rel = below
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !files.contains(&rel) {
+                    continue;
+                }
             }
             let dirs = below.len().saturating_sub(1);
             let names: Vec<String> = below[..dirs]
@@ -1568,6 +1589,8 @@ struct ListMode {
     /// `ignoreInvalidPartitionPaths`: a directory that is not `name=value` beside partition
     /// directories is skipped without `CONFLICTING_DIRECTORY_STRUCTURES` (Spark 4.2.0).
     ignore_invalid: bool,
+    /// The read is of one plain directory, whose `_spark_metadata` log (if any) lists its files.
+    sink_log: bool,
 }
 
 /// The partition columns of a permanent table and the partitions its

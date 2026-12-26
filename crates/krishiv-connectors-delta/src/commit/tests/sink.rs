@@ -3,7 +3,12 @@
 //! tags, and the sink's conflict rule (own commits and compactions pass, a foreign data change
 //! conflicts, the same group already committed is deduplicated).
 
+use std::collections::BTreeMap;
+
+use krishiv_exec::mv_table::{MvCommit, SINK_WRITER, SinkLineage, SinkMark, SinkWriter};
+
 use super::*;
+use crate::commit::writer::WriterTxn;
 
 const APP: &str = "00000000-0000-0000-0000-000000000001/mv";
 
@@ -16,6 +21,7 @@ fn sink_commit(write_id: &str, file: &str, epoch: i64) -> StagedCommit {
             "krishiv.mv.sourceVersions".to_owned(),
             r#"{"s":"4"}"#.to_owned(),
         )],
+        writer: None,
     });
     c
 }
@@ -134,4 +140,87 @@ fn the_sinks_own_earlier_group_conflicts_with_an_overwrite() {
     overwrite.read_set.whole_table = true;
     let (c, m) = class(env.commit(&s, overwrite));
     assert_eq!(c, ErrorClass::DeltaConcurrentAppendWithPartitionHint, "{m}");
+}
+
+fn run(incarnation: u64, generation: u32) -> SinkWriter {
+    SinkWriter::new(None, incarnation, generation).unwrap()
+}
+
+/// `sink_commit` by the writer `lineage` names.
+fn written_by(write_id: &str, epoch: i64, lineage: SinkLineage) -> StagedCommit {
+    let mut c = sink_commit(write_id, &format!("{write_id}.parquet"), epoch);
+    let mark = SinkMark::from_delta_app_id(APP).unwrap();
+    let of = MvCommit::new(mark, 1, BTreeMap::new()).with_writer(lineage);
+    let sink = c.sink.as_mut().unwrap();
+    sink.writer = WriterTxn::of(&of);
+    sink.tags.extend(sink.writer.as_ref().map(WriterTxn::tag));
+    c
+}
+
+#[test]
+fn a_sink_commit_records_its_writer() {
+    let env = Env::new();
+    let writer = run(7, 2);
+    let done = env
+        .commit(
+            &env.snapshot(),
+            written_by("w", 3, SinkLineage::new(writer.clone())),
+        )
+        .unwrap();
+    let log = env.log(done.version);
+    let app = format!("{APP}/writer");
+    assert!(
+        log.iter()
+            .any(|a| a["txn"]["appId"] == app.as_str()
+                && a["txn"]["version"] == writer.delta_stamp()),
+        "{log:?}"
+    );
+    let info = log.iter().find_map(|a| a.get("commitInfo")).unwrap();
+    assert_eq!(info["tags"][SINK_WRITER], writer.to_text());
+}
+
+#[test]
+fn another_runs_commit_is_refused_whatever_its_epoch() {
+    // The other run's epoch below, at and above this commit's.
+    for theirs in [1, 2, 3] {
+        let env = Env::new();
+        let s = env.snapshot();
+        env.commit(&s, written_by("o", theirs, SinkLineage::new(run(8, 1))))
+            .unwrap();
+        let latest = env.latest();
+        // A winner of the stale snapshot, then the fresh snapshot's `txn`.
+        for from in [s, env.snapshot()] {
+            let mine = written_by("w", 2, SinkLineage::new(run(7, 1)));
+            let (c, m) = class(env.commit(&from, mine));
+            assert_eq!(c, ErrorClass::KrishivSinkWriterConflict, "{theirs}: {m}");
+        }
+        assert_eq!(env.latest(), latest, "nothing was committed");
+    }
+}
+
+#[test]
+fn the_lineages_commits_and_commits_without_a_writer_pass() {
+    let env = Env::new();
+    let s = env.snapshot();
+    env.commit(&s, sink_commit("w0", "w0.parquet", 1)).unwrap();
+    env.commit(&s, written_by("w1", 2, SinkLineage::new(run(7, 1))))
+        .unwrap();
+    // The next generation of the same run, from a stale and from a fresh snapshot.
+    env.commit(&s, written_by("w2", 3, SinkLineage::new(run(7, 2))))
+        .unwrap();
+    // A run restored from it.
+    let restored = SinkLineage::new(run(9, 1)).with_ancestor(run(7, 2));
+    let done = env
+        .commit(&env.snapshot(), written_by("w3", 4, restored.clone()))
+        .unwrap();
+    assert!(!done.deduplicated);
+    // The same group again is still a duplicate.
+    let again = env
+        .commit(&env.snapshot(), written_by("w4", 4, restored))
+        .unwrap();
+    assert!(again.deduplicated);
+    // The run it was restored from is now the stale one.
+    let old = written_by("w5", 5, SinkLineage::new(run(7, 2)));
+    let (c, m) = class(env.commit(&env.snapshot(), old));
+    assert_eq!(c, ErrorClass::KrishivSinkWriterConflict, "{m}");
 }

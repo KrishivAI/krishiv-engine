@@ -40,10 +40,12 @@ pub mod column_mapping;
 mod committer;
 pub mod conflict;
 pub(crate) mod metadata;
+pub(crate) mod prepared;
 pub(crate) mod protocol;
 pub(crate) mod replace;
 mod run;
 pub mod winner;
+pub mod writer;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -54,8 +56,8 @@ use delta_kernel::expressions::PredicateRef;
 
 pub use self::run::commit;
 pub(crate) use self::run::{
-    commit_info, commit_info_schema, latest_snapshot, map_row, replace_lost, write_id_row,
-    write_id_schema,
+    CommitFailure, WINNERS_PER_READ, commit_info, commit_info_schema, commit_known,
+    latest_snapshot, map_row, replace_lost, write_id_row, write_id_schema,
 };
 use self::winner::FileAction;
 
@@ -192,6 +194,9 @@ pub struct SinkTxn {
     pub version: i64,
     /// Extra `commitInfo.tags`, after the write id's.
     pub tags: Vec<(String, String)>,
+    /// The writer's `txn` ([`writer`]). Every attempt is refused when the sink's newest commit
+    /// is of a run outside its lineage, before the epoch is compared. Its tag is in `tags`.
+    pub writer: Option<writer::WriterTxn>,
 }
 
 /// The bounds of the commit loop.

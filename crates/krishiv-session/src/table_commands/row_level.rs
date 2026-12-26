@@ -102,6 +102,23 @@ pub(crate) fn with_conf_user_metadata(
     options
 }
 
+/// `options` with the session's `spark.sql.iceberg.distribution-mode` as `distribution-mode`
+/// when they name none: the write option wins over the conf, which wins over the table's
+/// `write.distribution-mode`.
+pub(crate) fn with_conf_distribution_mode(
+    mut options: std::collections::BTreeMap<String, String>,
+    conf: &krishiv_common::config::Config,
+) -> std::collections::BTreeMap<String, String> {
+    if !options
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("distribution-mode"))
+        && let Some(v) = crate::conf::get(conf, "spark.sql.iceberg.distribution-mode")
+    {
+        options.insert("distribution-mode".to_owned(), v);
+    }
+    options
+}
+
 /// A column of the statement's `SET` list: the column and the value's SQL text (`None`:
 /// `DEFAULT`).
 #[derive(Debug, Clone)]

@@ -85,7 +85,7 @@ pub use row_level::{
 };
 pub use table::{
     MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
-    TableProviderResolver,
+    TableProviderResolver, WriteClustering,
 };
 pub use table_base::{
     Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,

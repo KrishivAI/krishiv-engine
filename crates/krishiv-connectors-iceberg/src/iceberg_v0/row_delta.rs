@@ -74,7 +74,7 @@ use super::types::arrow_schema;
 use arrow_array::RecordBatch;
 use iceberg::spec::{DataFile, FormatVersion, TableMetadata};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::mv_table::SinkMark;
+use krishiv_exec::mv_table::{SinkLineage, SinkMark};
 use krishiv_exec::planner::RowLevelOperation;
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, Reservation};
@@ -174,6 +174,8 @@ pub(crate) struct MvRowDelta {
     pub(crate) extra: Vec<(&'static str, String)>,
     /// The sink's mark and the epoch committed ([`Validation::own_mark`]).
     pub(crate) own_mark: (SinkMark, u64),
+    /// The commit's writer ([`Validation::writer`]).
+    pub(crate) writer: Option<SinkLineage>,
     /// The head `check` read: validation starts there on every attempt.
     pub(crate) start: Option<i64>,
 }
@@ -452,6 +454,7 @@ impl MergeOnReadWrite {
             start: mv.map(|m| m.start),
             own_mark: mv.map(|m| m.own_mark.clone()),
             own_conflicts: mv.is_some(),
+            writer: mv.and_then(|m| m.writer.clone()),
             // The MV table keeps every field optional (`mv_sink.rs`'s `data_changed_since`).
             no_required_fields: mv.is_some(),
             staged_schema_id: mv.map(|_| t.base.current_schema_id()),

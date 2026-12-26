@@ -545,7 +545,10 @@ impl Session {
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
-        request.options = super::row_level::with_conf_user_metadata(plain, &analysis.env.config);
+        request.options = super::row_level::with_conf_distribution_mode(
+            super::row_level::with_conf_user_metadata(plain, &analysis.env.config),
+            &analysis.env.config,
+        );
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));

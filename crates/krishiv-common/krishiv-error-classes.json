@@ -563,6 +563,13 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_PREPARED_COMMIT_CORRUPT" : {
+    "message" : [
+      "A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
       "The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smaller or a well-formed artifact (zip, jar, tar, tar.gz or tgz archives), or raise the server's artifact limit."
@@ -733,6 +740,13 @@
       "This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_SINK_WRITER_CONFLICT" : {
+    "message" : [
+      "Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
   },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [

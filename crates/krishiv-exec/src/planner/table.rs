@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivUnsupportedFeature, TableOrViewNotFound};
 use krishiv_memory::{RelationLease, SpillFile};
@@ -19,6 +20,17 @@ use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
+
+/// How a partitioned table's rows are spread over the drivers of a write
+/// task: rows with equal keys go to one driver, so a partition value gets one
+/// writer instead of one per driver.
+pub trait WriteClustering: Send + Sync + std::fmt::Debug {
+    /// The key columns of `batch`, one value per row.
+    ///
+    /// # Errors
+    /// Implementation-defined, for a batch that is not the write's.
+    fn keys(&self, batch: &RecordBatch) -> Result<Vec<ArrayRef>>;
+}
 
 /// A table the executor can read: the scan factory the planner pushes
 /// projections and filters into, and the table's statistics.
@@ -72,6 +84,17 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// none, so a read-only table is never offered one.
     fn capabilities(&self) -> TableCapabilities {
         TableCapabilities::default()
+    }
+
+    /// How the rows of the write `request` describes are clustered before
+    /// they reach [`writer`](Self::writer)'s sink; `None` (the default) leaves
+    /// each driver its own rows.
+    ///
+    /// # Errors
+    /// Implementation-defined, for a request it cannot read.
+    fn write_clustering(&self, request: &WriteRequest) -> Result<Option<Arc<dyn WriteClustering>>> {
+        let _ = request;
+        Ok(None)
     }
 
     /// The sink a write ends in. Every write commits atomically through the
