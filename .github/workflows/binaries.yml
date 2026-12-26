@@ -49,7 +49,7 @@ env:
   # with the UDF worker pool (connect), Arrow Flight SQL, cloud object stores, Delta and Iceberg tables, and declared
   # Iceberg REST catalogs. The crate's default features stay the embedded build the size and dependency budgets
   # measure; the release binary is larger (its size is printed by each build step).
-  RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity
+  RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs
 
 jobs:
   # Not for the pull-request run of this file. The merge queue skips Miri, the fuzz-target build and
