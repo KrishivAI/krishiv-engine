@@ -299,6 +299,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_CONNECTOR_SDK,
+    &EXPERIMENTAL_JDBC,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &EXPERIMENTAL_TEMPORAL_JOIN,
     &EXPERIMENTAL_LOOKUP_JOIN,
@@ -1131,6 +1132,18 @@ pub static EXPERIMENTAL_CONNECTOR_SDK: ConfigEntry = ConfigEntry {
           resolves to a registered connector fails with `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`. \
           The SDK has no stability promise in 0.4 and runs in embedded and single-process \
           server mode only.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The native `jdbc` reader.
+pub static EXPERIMENTAL_JDBC: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.jdbc",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: lets spark.read.format(\"jdbc\") and USING jdbc tables read a PostgreSQL server.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.4.0",

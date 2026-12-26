@@ -520,7 +520,7 @@ impl<T> Drop for Task<T> {
     }
 }
 
-fn unsupported(feature: &str) -> KrishivError {
+pub(crate) fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
     }
@@ -528,7 +528,7 @@ fn unsupported(feature: &str) -> KrishivError {
 }
 
 /// A refused option. The value is left out: a URL or an option may hold a password.
-fn invalid(option: &str, reason: &str) -> KrishivError {
+pub(crate) fn invalid(option: &str, reason: &str) -> KrishivError {
     KrishivInvalidFormatOptionValue {
         value: "(not shown)".to_owned(),
         option: format!("\"{option}\""),
@@ -539,7 +539,7 @@ fn invalid(option: &str, reason: &str) -> KrishivError {
 }
 
 /// The Spark release whose option and type rules apply; 3.5 reads them as 4.0.
-fn release(profile: SparkProfile) -> Release {
+pub(crate) fn release(profile: SparkProfile) -> Release {
     match profile {
         SparkProfile::V3_5 | SparkProfile::V4_0 => Release::V4_0,
         SparkProfile::V4_1 => Release::V4_1,

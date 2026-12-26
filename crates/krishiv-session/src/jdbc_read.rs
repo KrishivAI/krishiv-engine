@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `spark.read.format("jdbc")` over the native PostgreSQL reader, behind
+//! `krishiv.experimental.jdbc`.
+//!
+//! The analyzer is told what a load reaches (`postgresql://host:port/database`, asked of the access
+//! policy), then asks for its columns: the server describes the table and the table built from the
+//! answer is kept for the planner. Nothing is dialled for a caller the policy refuses.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use krishiv_common::config::{Config, ConfigValue, EXPERIMENTAL_JDBC, SESSION_TIME_ZONE};
+use krishiv_common::error::{KrishivError, KrishivJdbcReadFailed};
+use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
+use krishiv_connectors_jdbc::clock::SparkLine;
+use krishiv_connectors_jdbc::connect::Target;
+use krishiv_connectors_jdbc::options::Options;
+use krishiv_connectors_jdbc::partition::{self, Partitions};
+use krishiv_connectors_jdbc::read::Reader;
+use krishiv_connectors_jdbc::table::{AddressRule, JdbcTable, schema_of};
+use krishiv_connectors_jdbc::target::{Given, targets};
+use krishiv_connectors_jdbc::url;
+use krishiv_io::egress::EgressPolicy;
+use krishiv_kernels::datetime::resolve_zone;
+use krishiv_memory::{MemoryPool, Reservation};
+use krishiv_plan::ReadSource;
+use krishiv_plan::analyzer::{SparkProfile, TableColumn};
+use krishiv_types::DataType;
+
+use crate::jdbc_write::{invalid, release, unsupported};
+
+/// The largest protocol message a read accepts, as the write side.
+const MAX_MESSAGE: usize = 1 << 20;
+
+/// The options of a load and the table their columns were read into.
+type Loaded = (BTreeMap<String, OptionValue>, Arc<JdbcTable>);
+
+/// The JDBC loads of one session.
+pub(crate) struct JdbcReads {
+    /// Where connections run.
+    pub(crate) io: tokio::runtime::Handle,
+    /// The runtime's egress policy.
+    pub(crate) egress: Arc<EgressPolicy>,
+    /// The memory root of the runtime.
+    pub(crate) memory: Arc<MemoryPool>,
+    /// The Spark version the session follows.
+    pub(crate) profile: SparkProfile,
+    /// The configuration of the session.
+    pub(crate) config: Config,
+    /// The tables described so far; found by the equality of their options, since a secret's
+    /// debug text is redacted and two loads would look alike by it.
+    loaded: Mutex<Vec<Loaded>>,
+}
+
+impl JdbcReads {
+    pub(crate) fn new(
+        io: tokio::runtime::Handle,
+        egress: Arc<EgressPolicy>,
+        memory: Arc<MemoryPool>,
+        profile: SparkProfile,
+        config: Config,
+    ) -> Self {
+        Self {
+            io,
+            egress,
+            memory,
+            profile,
+            config,
+            loaded: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The servers a load reaches, as the places the access policy is asked about. They name no
+    /// user and no password.
+    pub(crate) fn also_reads(
+        &self,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Vec<OptionValue>, KrishivError> {
+        self.require_enabled()?;
+        Ok(self
+            .targets(options)?
+            .iter()
+            .map(|target| OptionValue::from_user("path", &place(target)))
+            .collect())
+    }
+
+    /// Describe the table of a load on its server and keep the table built from the answer.
+    pub(crate) async fn columns(
+        &self,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Vec<TableColumn>, KrishivError> {
+        self.require_enabled()?;
+        let target = self
+            .targets(options)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| invalid("url", "it names no server"))?;
+        let given = reveal(options)?;
+        let release = release(self.profile);
+        let parsed = Options::parse(given.iter().map(|(k, v)| (k.as_str(), v.expose())), release)
+            .map_err(|e| invalid("url", &e.to_string()))?;
+        if parsed.partition_column.is_some() {
+            return Err(unsupported("partitionColumn on a JDBC read"));
+        }
+        if parsed.hint.is_some() {
+            return Err(unsupported("the JDBC option hint"));
+        }
+
+        let zone_name = self
+            .config
+            .get(&SESSION_TIME_ZONE)
+            .and_then(ConfigValue::as_str)
+            .unwrap_or("UTC")
+            .trim()
+            .to_owned();
+        let zone = Arc::new(resolve_zone(&zone_name)?);
+        let line = match self.profile {
+            SparkProfile::V3_5 => SparkLine::V3,
+            _ => SparkLine::V4,
+        };
+        // The rule is asked about the resolved address only: the read has no `fs.*` endpoint.
+        let scope = self.egress.scope(std::iter::empty::<&str>());
+        let allowed: AddressRule = Arc::new(move |ip| scope.permits(None, ip));
+
+        let failed = {
+            let host = target.host.clone();
+            let port = target.port;
+            move |message: String| -> KrishivError {
+                KrishivJdbcReadFailed {
+                    host: host.clone(),
+                    port: port.to_string(),
+                    message,
+                }
+                .into()
+            }
+        };
+        let consumer = self.memory.register("jdbc table", None);
+        let memory = Reservation::new(Arc::clone(&self.memory), consumer);
+        let server = target.clone();
+        let rule = Arc::clone(&allowed);
+        let request = parsed.clone();
+        let described = self
+            .io
+            .spawn(async move {
+                let mut reader = Reader::open(&server, move |ip| rule(ip), memory)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                reader.describe(&request).await.map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| failed(format!("the connection task ended: {e}")))?
+            .map_err(&failed)?;
+
+        let columns = schema_of(&described, &parsed, line)
+            .fields()
+            .iter()
+            .map(|field| {
+                Ok(TableColumn::new(
+                    field.name(),
+                    DataType::from_arrow_field(field)?,
+                    field.is_nullable(),
+                ))
+            })
+            .collect::<Result<Vec<_>, KrishivError>>()?;
+        let one: Partitions = partition::partitions(
+            None,
+            None,
+            &[],
+            &partition::Session {
+                release,
+                case_sensitive: false,
+                zone: zone.as_ref(),
+                today: 0,
+            },
+        )
+        .map_err(|e| invalid("numPartitions", &e.to_string()))?;
+        let table = Arc::new(JdbcTable::new(
+            target, allowed, parsed, &described, one, zone, line,
+        ));
+
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded.retain(|(of, _)| of != options);
+        loaded.push((options.clone(), table));
+        Ok(columns)
+    }
+
+    /// The table [`Self::columns`] built for `source`.
+    pub(crate) fn provider(&self, source: &ReadSource) -> Option<Arc<JdbcTable>> {
+        let ReadSource::Files { options, .. } = source else {
+            return None;
+        };
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(of, _)| of == options)
+            .map(|(_, table)| Arc::clone(table))
+    }
+
+    fn require_enabled(&self) -> Result<(), KrishivError> {
+        if self
+            .config
+            .get(&EXPERIMENTAL_JDBC)
+            .and_then(ConfigValue::as_bool)
+            .unwrap_or(false)
+        {
+            Ok(())
+        } else {
+            Err(unsupported(
+                "reading through JDBC without krishiv.experimental.jdbc",
+            ))
+        }
+    }
+
+    /// The servers the options name, in the order they are written.
+    fn targets(
+        &self,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Vec<Target>, KrishivError> {
+        let given = reveal(options)?;
+        let properties: url::Properties = given
+            .iter()
+            .map(|(k, v)| (k.clone(), v.expose().to_owned()))
+            .collect();
+        let address = properties
+            .get("url")
+            .ok_or_else(|| invalid("url", "it is required"))?
+            .to_owned();
+        let os_user = std::env::var("USER").unwrap_or_default();
+        let zone = self
+            .config
+            .get(&SESSION_TIME_ZONE)
+            .and_then(ConfigValue::as_str)
+            .unwrap_or("UTC");
+        let found = targets(
+            &address,
+            &properties,
+            &Given {
+                os_user: &os_user,
+                time_zone: zone,
+                max_message: MAX_MESSAGE,
+                timeout: std::time::Duration::from_secs(30),
+            },
+        )
+        .map_err(|e| invalid("url", &e.to_string()))?;
+        if found.root_file.is_some() {
+            return Err(unsupported("sslrootcert on a JDBC read"));
+        }
+        Ok(found.targets)
+    }
+}
+
+/// The option values as text; a secret reference cannot be followed yet.
+fn reveal(
+    options: &BTreeMap<String, OptionValue>,
+) -> Result<Vec<(String, SecretString)>, KrishivError> {
+    options
+        .iter()
+        .map(|(name, value)| {
+            let value = match value {
+                OptionValue::Plain(text) => SecretString::new(text.clone()),
+                OptionValue::Url(address) => address.expose_secret(),
+                OptionValue::Secret(SecretValue::Inline(secret)) => secret.clone(),
+                OptionValue::Secret(SecretValue::Reference { .. }) => {
+                    return Err(unsupported(&format!(
+                        "a secret reference in the JDBC option {name}"
+                    )));
+                }
+            };
+            Ok((name.clone(), value))
+        })
+        .collect()
+}
+
+/// `postgresql://host:port/database`, the host lowercased and the database percent-encoded, so two
+/// spellings of one server are one securable.
+fn place(target: &Target) -> String {
+    use std::fmt::Write as _;
+    let mut place = format!(
+        "postgresql://{}:{}/",
+        target.host.to_ascii_lowercase(),
+        target.port
+    );
+    for byte in target.database.as_deref().unwrap_or_default().bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
+            place.push(char::from(byte));
+        } else {
+            // Writing to a string cannot fail.
+            let _ = write!(place, "%{byte:02X}");
+        }
+    }
+    place
+}

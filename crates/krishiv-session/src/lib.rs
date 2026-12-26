@@ -78,6 +78,8 @@ mod identifier_clause;
 mod introspection;
 mod introspection_functions;
 #[cfg(feature = "jdbc")]
+mod jdbc_read;
+#[cfg(feature = "jdbc")]
 mod jdbc_write;
 #[cfg(test)]
 mod lineage_tests;

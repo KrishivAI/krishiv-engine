@@ -299,6 +299,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.experimental.connectorSdk",
         &EXPERIMENTAL_CONNECTOR_SDK,
     ),
+    ("krishiv.experimental.jdbc", &EXPERIMENTAL_JDBC),
     (
         "krishiv.flightSql.maxSchemaTables",
         &FLIGHT_SQL_MAX_SCHEMA_TABLES,

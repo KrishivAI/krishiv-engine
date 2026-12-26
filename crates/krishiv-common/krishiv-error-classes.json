@@ -435,6 +435,12 @@
     ],
     "sqlState" : "22003"
   },
+  "KRISHIV_JDBC_READ_FAILED" : {
+    "message" : [
+      "Reading from the PostgreSQL server <host>:<port> failed: <message>."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
     "message" : [
       "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
