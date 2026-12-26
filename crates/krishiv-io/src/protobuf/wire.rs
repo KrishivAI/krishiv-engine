@@ -265,8 +265,9 @@ pub(crate) fn collect<'a>(
             }
             if let (Kind::Message(_), Raw::Len(b)) = (fd.kind(), value) {
                 // Spark parses each embedded message whole before projecting it: one that is not a well-formed message
-                // fails the row even when merging its pieces, or leaving its fields out, would hide it.
-                tagged_values(b)?;
+                // fails the row even when merging its pieces, or leaving its fields out, would hide it. The check allocates
+                // nothing: the decode memory bound does not charge unknown fields.
+                each_value(b, |_, _, _| {})?;
             }
             store(&mut out, &fd, value);
         } else {
