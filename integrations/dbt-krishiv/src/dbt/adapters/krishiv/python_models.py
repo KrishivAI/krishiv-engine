@@ -65,6 +65,8 @@ def open_session(credentials: KrishivCredentials) -> Any:
     spark = SparkSession.builder.remote(connect_url(credentials)).create()
     try:
         spark.conf.set(ANSI_MODE, "false")  # as on the connection of SQL models
+        if credentials.catalog is not None:
+            spark.catalog.setCurrentCatalog(credentials.catalog)
     except Exception:
         _stop(spark)
         raise
