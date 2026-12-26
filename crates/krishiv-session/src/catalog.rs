@@ -35,14 +35,15 @@ use krishiv_io::IoContext;
 use krishiv_io::split::SplitConfig;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogResolver, FileMetadata, NameForm, TableColumn, TableIdent,
-    TableKind, TableMeta,
+    TableKind, TableMeta, pin_without_time_travel,
 };
 use krishiv_plan::{
-    ALIAS_PART_SEP, Cte, Expr, ExprNode, LogicalPlan, Origin, PlanNode, ReadSource, Scan,
-    TableVersion,
+    ALIAS_PART_SEP, Canonical, Cte, Expr, ExprNode, LogicalPlan, Origin, PlanNode, ReadSource,
+    Scan, TableRead,
 };
 
 use crate::cache::{RelationCache, is_cache_name};
+use crate::catalog_registry::DeclaredKey;
 
 mod connectors;
 mod declared;
@@ -728,7 +729,7 @@ impl QueryCatalog {
                     let last = name.last().map_or("", String::as_str);
                     // A declared catalog's table is opened on the driver with the session's
                     // stores; a worker cannot open it yet (design P3-T067 PR-58b).
-                    if self.is_declared_scan(name, scan.scan.version) {
+                    if self.is_declared_scan(&scan.scan) {
                         return Err(self.declared_refusal(name, " in a distributed stage"));
                     }
                     let Some(table) = self.loaded(last) else {
@@ -1181,7 +1182,8 @@ impl QueryCatalog {
                 name,
             },
             columns,
-            version: None,
+            pin: None,
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: file_metadata(&table.provider),
             column_comments: table
@@ -1247,137 +1249,146 @@ impl Catalog for QueryCatalog {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        _: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
-            // `information_schema.<view>`: rows built from the store, listed as `SHOW TABLES` does.
-            if let [namespace] = id.namespace.as_slice()
-                && namespace.eq_ignore_ascii_case(crate::information_schema::NAMESPACE)
-                && crate::information_schema::is_view(&id.name)
-                && let Some(source) = &self.system.information
-                && let Some((columns, table)) = source.provider(&id.name).await?
-            {
-                let name = id.name.to_lowercase();
-                self.loaded
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(
-                        format!("{}.{name}", crate::information_schema::NAMESPACE),
-                        Arc::new(TempTable::Memory {
-                            columns: columns.clone(),
-                            table,
-                        }),
-                    );
-                return Ok(Some(TableMeta {
-                    ident: TableIdent {
-                        catalog: CATALOG.to_owned(),
-                        namespace: vec![crate::information_schema::NAMESPACE.to_owned()],
-                        name,
-                    },
-                    columns,
-                    version: None,
-                    kind: TableKind::Table,
-                    file_metadata: FileMetadata::None,
-                    column_comments: BTreeMap::new(),
-                }));
+            let read = read.without_reference_options();
+            let meta = self.load_current(id, form).await?;
+            if meta.is_some() {
+                // No table of this catalog keeps a history: only a selector is refused here.
+                pin_without_time_travel(id, &read)?;
             }
-            // Temporary views resolve for unqualified names only: Spark
-            // finds `v` but not `default.v` or `spark_catalog.default.v`.
-            // A temporary table that shadows a stored one is analyzed under this namespace (below),
-            // so a plan resolved from it names it again here.
-            let marked = id.namespace == [krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE];
-            let found = if form.qualified && !marked {
-                None
-            } else {
-                resolve(&self.loaded, &self.session, &id.name, form)
-            };
-            let Some(table) = found else {
-                if form.temporary_only {
-                    return Ok(None);
-                }
-                let meta = self.load_stored(id, form);
-                #[cfg(feature = "delta")]
-                let meta = match meta {
-                    Some(meta) => Some(self.feed_meta(meta).await?),
-                    None => None,
-                };
-                return Ok(meta);
-            };
-            #[cfg(feature = "delta")]
-            // Without a range the options are ignored by a source that is not Delta, as Spark does.
-            if self
-                .delta
-                .feed_reads
-                .options(None, &id.name)
-                .is_some_and(|options| {
-                    crate::delta::names_change_range(options.keys())
-                        || matches!(
-                            &*table,
-                            TempTable::Files {
-                                source: ReadSource::Files { format, .. },
-                                ..
-                            } if format.eq_ignore_ascii_case("delta")
-                        )
-                })
-            {
-                // A permanent table an earlier lookup of this query cached under its bare name.
-                if matches!(
-                    &*table,
-                    TempTable::Files {
-                        permanent: true,
-                        ..
-                    }
-                ) && let Some(meta) = self.load_stored(id, form)
-                {
-                    return Ok(Some(self.feed_meta(meta).await?));
-                }
-                return Err(unsupported(
-                    "a change data feed read of a temporary table or view",
-                ));
-            }
-            if form.case_sensitive {
-                self.one_spelling(&id.name)?;
-            }
-            let (columns, kind) = match &*table {
-                TempTable::Memory { columns, .. }
-                | TempTable::Files { columns, .. }
-                | TempTable::Provider { columns, .. } => (columns.clone(), TableKind::Table),
-                TempTable::View { columns, .. } => (columns.clone(), TableKind::View),
-            };
-            let file_metadata = match &*table {
-                TempTable::Files {
-                    source: ReadSource::Files { format, .. },
-                    ..
-                } => file_metadata(format),
-                _ => FileMetadata::None,
-            };
+            Ok(meta)
+        })
+    }
+}
+
+impl QueryCatalog {
+    /// The table, view or temporary relation `id` names now.
+    async fn load_current(
+        &self,
+        id: &TableIdent,
+        form: NameForm,
+    ) -> Result<Option<TableMeta>, KrishivError> {
+        // `information_schema.<view>`: rows built from the store, listed as `SHOW TABLES` does.
+        if let [namespace] = id.namespace.as_slice()
+            && namespace.eq_ignore_ascii_case(crate::information_schema::NAMESPACE)
+            && crate::information_schema::is_view(&id.name)
+            && let Some(source) = &self.system.information
+            && let Some((columns, table)) = source.provider(&id.name).await?
+        {
             let name = id.name.to_lowercase();
             self.loaded
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(name.clone(), table);
-            // The name in a plan is what tells two tables apart (for their scans and for the
-            // relation cache), so a temporary table may not share a stored table's.
-            let shadows = self.session.store.table(NAMESPACE, &name).is_some();
-            let namespace = if marked || shadows {
-                krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
-            } else {
-                NAMESPACE
-            };
-            Ok(Some(TableMeta {
+                .insert(
+                    format!("{}.{name}", crate::information_schema::NAMESPACE),
+                    Arc::new(TempTable::Memory {
+                        columns: columns.clone(),
+                        table,
+                    }),
+                );
+            return Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: CATALOG.to_owned(),
-                    namespace: vec![namespace.to_owned()],
+                    namespace: vec![crate::information_schema::NAMESPACE.to_owned()],
                     name,
                 },
                 columns,
-                version: None,
-                kind,
-                file_metadata,
+                pin: None,
+                canonical: Canonical::Current,
+                kind: TableKind::Table,
+                file_metadata: FileMetadata::None,
                 column_comments: BTreeMap::new(),
-            }))
-        })
+            }));
+        }
+        // Temporary views resolve for unqualified names only: Spark
+        // finds `v` but not `default.v` or `spark_catalog.default.v`.
+        // A temporary table that shadows a stored one is analyzed under this namespace (below),
+        // so a plan resolved from it names it again here.
+        let marked = id.namespace == [krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE];
+        let found = if form.qualified && !marked {
+            None
+        } else {
+            resolve(&self.loaded, &self.session, &id.name, form)
+        };
+        let Some(table) = found else {
+            if form.temporary_only {
+                return Ok(None);
+            }
+            let meta = self.load_stored(id, form);
+            #[cfg(feature = "delta")]
+            let meta = match meta {
+                Some(meta) => Some(self.feed_meta(meta).await?),
+                None => None,
+            };
+            return Ok(meta);
+        };
+        #[cfg(feature = "delta")]
+        // Without a range the options are ignored by a source that is not Delta, as Spark does.
+        if self.delta.feed_reads.options(None, &id.name).is_some_and(|options| {
+            crate::delta::names_change_range(options.keys())
+                || matches!(&*table, TempTable::Files { source: ReadSource::Files { format, .. }, .. }
+                    if format.eq_ignore_ascii_case("delta"))
+        }) {
+            // A permanent table an earlier lookup of this query cached under its bare name.
+            if matches!(
+                &*table,
+                TempTable::Files {
+                    permanent: true,
+                    ..
+                }
+            ) && let Some(meta) = self.load_stored(id, form)
+            {
+                return Ok(Some(self.feed_meta(meta).await?));
+            }
+            return Err(unsupported(
+                "a change data feed read of a temporary table or view",
+            ));
+        }
+        if form.case_sensitive {
+            self.one_spelling(&id.name)?;
+        }
+        let (columns, kind) = match &*table {
+            TempTable::Memory { columns, .. }
+            | TempTable::Files { columns, .. }
+            | TempTable::Provider { columns, .. } => (columns.clone(), TableKind::Table),
+            TempTable::View { columns, .. } => (columns.clone(), TableKind::View),
+        };
+        let file_metadata = match &*table {
+            TempTable::Files {
+                source: ReadSource::Files { format, .. },
+                ..
+            } => file_metadata(format),
+            _ => FileMetadata::None,
+        };
+        let name = id.name.to_lowercase();
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.clone(), table);
+        // The name in a plan is what tells two tables apart (for their scans and for the
+        // relation cache), so a temporary table may not share a stored table's.
+        let shadows = self.session.store.table(NAMESPACE, &name).is_some();
+        let namespace = if marked || shadows {
+            krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+        } else {
+            NAMESPACE
+        };
+        Ok(Some(TableMeta {
+            ident: TableIdent {
+                catalog: CATALOG.to_owned(),
+                namespace: vec![namespace.to_owned()],
+                name,
+            },
+            columns,
+            pin: None,
+            canonical: Canonical::Current,
+            kind,
+            file_metadata,
+            column_comments: BTreeMap::new(),
+        }))
     }
 }
 
@@ -1454,8 +1465,8 @@ impl TableProviderResolver for QueryCatalog {
         };
         kind.store(true, std::sync::atomic::Ordering::SeqCst);
         // A declared catalog's table, opened before planning (`open_declared`).
-        if let ReadSource::Table { name, .. } = &scan.source
-            && let Some(provider) = self.declared_provider(name, scan.version)
+        if let Some(provider) =
+            DeclaredKey::of_scan(scan).and_then(|key| self.declared_provider(&key))
         {
             return Ok(provider);
         }
@@ -1614,6 +1625,8 @@ pub(crate) struct StoredViews<'a> {
     /// function's frozen path or namespace as [`Self::qualify`] qualifies them for a body, never
     /// through the reader's session (review r7 R7-1; Spark v4.2.0 `Analyzer.scala` lines 260-270).
     pub(crate) stored_body: bool,
+    /// The session's time zone, in which a `timestampAsOf` read option is cast (`None`: UTC).
+    pub(crate) zone: Option<krishiv_plan::analyzer::SessionZone>,
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and

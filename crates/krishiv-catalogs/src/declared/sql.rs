@@ -14,7 +14,7 @@
 //!   and capped at `krishiv.catalog.maxMetadataBytes`. A metadata file on an object store, or one compressed with
 //!   gzip (`write.metadata.compression-codec = gzip`, `*.gz.metadata.json`), is refused
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`). Its schema becomes the columns and the snapshot read the version, as for a REST
-//!   catalog; `VERSION AS OF` reads an older snapshot.
+//!   catalog; `AS OF` clauses and `t.branch_x` names read another version (`iceberg_read.rs`), and metadata tables are refused.
 //! - **Reads** go through the Iceberg connector with the query's I/O and path placement.
 //! - **Writes** are refused for now: applying a commit needs the connector to turn a commit request into the next
 //!   metadata document in a product build (question 2 of the PR). [`IcebergSqlCatalog::commit`] is the swap they
@@ -31,10 +31,8 @@ use krishiv_common::error::{
 use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::{IcebergMetadata, StorageRegistration};
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{
-    BoxFuture, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
-};
+use krishiv_plan::TableRead;
+use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
@@ -43,6 +41,7 @@ use krishiv_session::catalog_registry::{
     ScanInputs,
 };
 
+use super::iceberg_read::{LastPart, base_table, describe, metadata_table_refused};
 use super::table::{EmbeddedLocations, OpenTable, open_iceberg};
 use super::{key_of, quoted, unsupported};
 use crate::iceberg_sql::{IcebergSqlCatalog, sqlite_path};
@@ -328,16 +327,20 @@ impl CallerCatalog for SqlCatalog {
         self.epoch.load(Ordering::SeqCst)
     }
 
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        super::iceberg_read::base_ident(id)
+    }
+
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_declared(caller, id, version, form)
+                .load_declared(caller, id, read, form)
                 .await?
                 .map(|l| l.meta))
         })
@@ -345,9 +348,9 @@ impl CallerCatalog for SqlCatalog {
 
     fn load_declared<'a>(
         &'a self,
-        _caller: &'a CatalogCaller,
+        caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
@@ -355,44 +358,52 @@ impl CallerCatalog for SqlCatalog {
             if form.temporary_only || id.namespace.is_empty() {
                 return Ok(None);
             }
+            // The full name first, then its prefix with a selector (Iceberg's order).
             let (namespace, name) = (id.namespace.clone(), id.name.clone());
-            let Some(found) = self.blocking(move |c| c.find(&namespace, &name)).await? else {
+            let (found, namespace, name, selector) = if let Some(found) =
+                self.blocking(move |c| c.find(&namespace, &name)).await?
+            {
+                (found, id.namespace.clone(), id.name.clone(), None)
+            } else {
+                let (Some((parent, table)), Some(part)) =
+                    (base_table(&id.namespace), LastPart::parse(&id.name))
+                else {
+                    return Ok(None);
+                };
+                let (namespace, name) = (parent.to_vec(), table.to_owned());
+                let Some(found) = self.blocking(move |c| c.find(&namespace, &name)).await? else {
+                    return Ok(None);
+                };
+                match part {
+                    LastPart::MetadataTable => {
+                        return Err(metadata_table_refused(
+                            &self.inner.name,
+                            parent,
+                            table,
+                            &id.name,
+                        ));
+                    }
+                    LastPart::Selector(s) => (found, parent.to_vec(), table.to_owned(), Some(s)),
+                }
+            };
+            let Some((meta, spec)) = describe(
+                &self.inner.name,
+                &namespace,
+                &name,
+                &found.metadata,
+                caller.profile,
+                selector,
+                &read,
+            )?
+            else {
                 return Ok(None);
             };
-            let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
-            let snapshot = found.metadata.snapshot(&spec)?;
-            let mut columns = Vec::new();
-            let mut column_comments = std::collections::BTreeMap::new();
-            for f in snapshot.schema.fields() {
-                columns.push(TableColumn::new(
-                    f.name(),
-                    f.data_type().clone(),
-                    f.nullable(),
-                ));
-                if let Some(c) = f.metadata().comment() {
-                    column_comments.insert(f.name().to_owned(), c.to_owned());
-                }
-            }
-            let meta = TableMeta {
-                ident: TableIdent {
-                    catalog: self.inner.name.clone(),
-                    namespace: id.namespace.clone(),
-                    name: id.name.clone(),
-                },
-                columns,
-                version: snapshot.snapshot_id.map(TableVersion),
-                kind: TableKind::Table,
-                file_metadata: FileMetadata::None,
-                column_comments,
-            };
             let table = SqlTable {
-                relation: self.inner.relation(&id.namespace, &id.name),
-                namespace: id.namespace.clone(),
-                name: id.name.clone(),
+                relation: self.inner.relation(&namespace, &name),
+                namespace,
+                name,
                 found,
-                spec: snapshot
-                    .snapshot_id
-                    .map_or(VersionSpec::Current, VersionSpec::Id),
+                spec,
                 registrations: Mutex::new(Vec::new()),
             };
             Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
@@ -492,6 +503,7 @@ impl DeclaredTable for SqlTable {
                 namespace: self.namespace.clone(),
                 name: self.name.clone(),
                 spec: self.spec.clone(),
+                branch: None,
                 committer: None,
             };
             let (provider, registration) = open_iceberg(

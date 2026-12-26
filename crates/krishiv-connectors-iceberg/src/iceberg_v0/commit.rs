@@ -108,9 +108,7 @@ use krishiv_common::error::{
     KrishivUnsupportedFeature,
 };
 
-use super::append::{
-    Attempt, IDEMPOTENCY_KEY_PROP, NewManifests, WRITE_ID_PROP, WriteIds, prepare,
-};
+use super::append::{Attempt, NewManifests, WRITE_ID_PROP, WriteIds, carries_key, prepare};
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::statistics_file::skipped;
@@ -302,6 +300,7 @@ pub(crate) async fn commit_validated(
             return Err(e);
         }
     };
+    let makes_branch = makes_branch(base, ids.branch, validation);
     let mut run = Loop {
         table,
         cx,
@@ -315,7 +314,8 @@ pub(crate) async fn commit_validated(
         schema_last_column_id: new.schema_last_column_id,
         s0: validation
             .start
-            .unwrap_or_else(|| branch_head(base, ids.branch).flatten()),
+            .unwrap_or_else(|| write_head(base, ids.branch, makes_branch)),
+        makes_branch,
         validation,
         requests: 0,
         lists: Vec::new(),
@@ -447,8 +447,11 @@ struct Loop<'a> {
     /// [`NewManifests::schema_last_column_id`]: a rebase onto a base whose last column id is
     /// another is refused.
     schema_last_column_id: Option<i32>,
-    /// The branch's head when the write started (S0; `None`: no snapshot).
+    /// The snapshot the write started from (S0; `None`: no snapshot): its branch's head, or the
+    /// current snapshot when the write makes the branch.
     s0: Option<i64>,
+    /// Whether the write makes its branch ([`makes_branch`]).
+    makes_branch: bool,
     /// What every rebase validates (`validate.rs`).
     validation: &'a Validation,
     /// Requests sent.
@@ -720,7 +723,7 @@ impl Loop<'_> {
                 || self
                     .ids
                     .idempotency_key
-                    .is_some_and(|k| props.get(IDEMPOTENCY_KEY_PROP).is_some_and(|v| v == k))
+                    .is_some_and(|k| carries_key(s, k, self.ids.branch))
                 // An MV sink's group at its epoch or above, landed by a replay (§3.2 step 5).
                 || (self.validation.is_own_at_or_above(props)
                     && ancestry.contains(&s.snapshot_id()))
@@ -764,16 +767,9 @@ impl Loop<'_> {
 
     /// §7.3 steps 2 and 3 against the refreshed table `m` (`validate.rs`).
     async fn validate(&self, m: &TableMetadata) -> Result<(), End> {
-        if !self.validation.runs() {
-            return Ok(());
-        }
-        let head = self.head(m).flatten();
         // The write was checked against a snapshot of its ref: a ref dropped since must not be made
         // again from the table's other lineage by the next attempt.
-        if matches!(self.validation.start, Some(Some(_)))
-            && head.is_none()
-            && self.head(m).is_some()
-        {
+        if !self.makes_branch && self.s0.is_some() && self.head(m) == Some(None) {
             return Err(self.conflict(
                 m,
                 CHECK_REF_DROPPED,
@@ -783,10 +779,13 @@ impl Loop<'_> {
                 ),
             ));
         }
+        if !self.validation.runs() {
+            return Ok(());
+        }
         match validate(
             self.cx.io,
             m,
-            head,
+            write_head(m, self.ids.branch, self.makes_branch),
             self.s0,
             self.validation,
             self.cx.max_metadata_bytes,
@@ -1049,6 +1048,22 @@ fn branch_head(m: &TableMetadata, branch: &str) -> Option<Option<i64>> {
         None if branch == "main" => m.current_snapshot_id(),
         None => None,
     })
+}
+
+/// Whether a write to `branch` makes it: a statement's write to a branch that `base` does not have
+/// starts from the current snapshot. An MV's sink names the head it checked itself (`None`: its ref
+/// has no snapshot), so its ref's absence is never read as the table's current snapshot.
+fn makes_branch(base: &TableMetadata, branch: &str, validation: &Validation) -> bool {
+    validation.own_mark.is_none() && branch_head(base, branch) == Some(None)
+}
+
+/// The snapshot the next attempt on `branch` of `m` builds on: the branch's head, or the current
+/// snapshot while a write that makes the branch has not made it.
+fn write_head(m: &TableMetadata, branch: &str, makes_branch: bool) -> Option<i64> {
+    match branch_head(m, branch) {
+        Some(None) if makes_branch => m.current_snapshot_id(),
+        head => head.flatten(),
+    }
 }
 
 /// The base an attempt asserts for its branch (`assert-ref-snapshot-id`).

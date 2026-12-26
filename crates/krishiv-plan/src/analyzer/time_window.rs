@@ -1366,7 +1366,12 @@ impl Listing<'_> {
                 .iter()
                 .find(|f| f.source == *source)
                 .map(|f| f.columns.iter().map(|c| c.name.clone()).collect()),
-            PlanNode::Read(crate::ReadSource::Table { name, .. }) => self.named(name, open),
+            PlanNode::Read(crate::ReadSource::Table {
+                name,
+                time_travel,
+                options,
+                ..
+            }) => self.named(name, time_travel.as_ref(), options, open),
             PlanNode::SubqueryAlias { input, columns, .. } if columns.is_empty() => {
                 self.columns(input, open)
             }
@@ -1402,10 +1407,18 @@ impl Listing<'_> {
     }
 
     /// [`Self::columns`] of a read of `name`.
-    fn named(&self, name: &[String], open: &mut Vec<usize>) -> Option<Vec<String>> {
+    fn named(
+        &self,
+        name: &[String],
+        travel: Option<&crate::TimeTravel>,
+        options: &std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
+        open: &mut Vec<usize>,
+    ) -> Option<Vec<String>> {
         let mut all = Vec::new();
         let mut listed = false;
-        if let Some(super::bind::BoundTable::Found { meta, .. }) = self.bound.tables.get(name) {
+        if let Some(super::bind::BoundTable::Found { meta, .. }) =
+            self.bound.tables.read(name, travel, options)
+        {
             all.extend(meta.columns.iter().map(|c| c.name.clone()));
             listed = true;
         }

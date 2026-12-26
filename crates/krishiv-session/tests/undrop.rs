@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_plan::TableVersion;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogSoftDelete, DroppedKind, DroppedObject, NameForm, TableIdent,
     TableMeta,
@@ -98,7 +98,7 @@ impl Catalog for Bin {
     fn load_table<'a>(
         &'a self,
         _id: &'a TableIdent,
-        _version: Option<TableVersion>,
+        _read: TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async { Ok(None) })
@@ -247,7 +247,7 @@ fn a_declared_catalog_without_soft_delete_refuses_by_class() {
         fn load_table<'a>(
             &'a self,
             _id: &'a TableIdent,
-            _version: Option<TableVersion>,
+            _read: TableRead,
             _form: NameForm,
         ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
             Box::pin(async { Ok(None) })

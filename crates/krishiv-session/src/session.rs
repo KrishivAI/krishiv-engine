@@ -1362,7 +1362,8 @@ impl Session {
                 }),
             )
             .with_path(catalog.sql_path_snapshot())
-            .outside_session(!catalog.in_session_catalog()),
+            .outside_session(!catalog.in_session_catalog())
+            .in_zone(resolution.session_zone),
         );
         let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
         let functions_version = functions.version();
@@ -1382,6 +1383,7 @@ impl Session {
                 krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
             ))),
             variables: Arc::clone(&variables),
+            wap_branch: crate::table_commands::wap_branch(&config),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.
             mode: krishiv_plan::analyzer::AnalysisMode::Execute,
@@ -1500,6 +1502,7 @@ impl Session {
                 binding_enabled: crate::view_schema::binding_enabled(&env.config),
                 outside_session: !env.catalog.in_session_catalog(),
                 cte_precedence: env.analysis.conf.cte_precedence,
+                zone: env.analysis.conf.session_zone,
                 qualify: Some(&|e, namespace, path, rule| {
                     env.sql_functions
                         .qualify_calls(e, namespace, path, self.state.profile, rule)

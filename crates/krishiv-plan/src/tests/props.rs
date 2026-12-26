@@ -507,7 +507,9 @@ impl Gen<'_> {
                 variant_requests: Vec::new(),
                 source: self.source(),
                 output: self.many(0, 2, Gen::bound),
-                version: self.flag().then(|| TableVersion(i64::from(self.pick(9)))),
+                version: self
+                    .flag()
+                    .then(|| TableVersion(i64::from(self.pick(9))).into()),
             }),
             3 => PlanNode::CteRef(CteRef {
                 name: self.name(),
@@ -1470,7 +1472,7 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
         }) => {
             site!(
                 w,
-                *version = Some(TableVersion(version.map_or(0, |v| v.0 + 1)))
+                *version = Some(TableVersion(version.map_or(0, |v| v.version.0 + 1)).into())
             );
             site!(
                 w,

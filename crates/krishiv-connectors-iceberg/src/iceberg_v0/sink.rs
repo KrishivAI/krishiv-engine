@@ -107,14 +107,15 @@ use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
 
-/// The branch an append commits to.
-const BRANCH: &str = "main";
-
 /// What a write into one opened table needs: the committer, the table as the
 /// provider pinned it (S0), its I/O and limits.
 pub(crate) struct WriteTarget {
     /// The catalog's commit endpoint for the table.
     pub(crate) committer: Arc<dyn CommitTable>,
+    /// The branch the write commits to ([`MAIN_BRANCH`](super::append::MAIN_BRANCH) unless the
+    /// statement names another); one the table lacks is made by the write, from the current
+    /// snapshot.
+    pub(crate) branch: String,
     /// The table's metadata when the provider was opened (design note §7.1).
     pub(crate) base: TableMetadata,
     /// Data files are written through it.
@@ -485,12 +486,9 @@ impl IcebergWriteSink {
         // E34: the statement committed before (a retry opens the table anew, so its base has the
         // earlier snapshot): this attempt's files are orphans and nothing is committed.
         if let Some(key) = &self.idempotency_key
-            && t.base.snapshots().any(|s| {
-                s.summary()
-                    .additional_properties
-                    .get(super::append::IDEMPOTENCY_KEY_PROP)
-                    .is_some_and(|v| v == key)
-            })
+            && t.base
+                .snapshots()
+                .any(|s| super::append::carries_key(s, key, &t.branch))
         {
             written.delete().await;
             return Ok(());
@@ -528,7 +526,7 @@ impl IcebergWriteSink {
             max_metadata_bytes: t.max_metadata_bytes,
         };
         let ids = WriteIds {
-            branch: BRANCH,
+            branch: &t.branch,
             write_id: &self.write_id,
             query_id: Some(&query_id),
             idempotency_key: self.idempotency_key.as_deref(),

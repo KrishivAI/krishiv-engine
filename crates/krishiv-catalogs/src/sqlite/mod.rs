@@ -38,11 +38,12 @@ use std::time::Duration;
 use krishiv_common::error::{
     KrishivCatalogFailure, KrishivError, UnsupportedFeatureCatalogOperation,
 };
-use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::pin_without_time_travel;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogCapabilities, CatalogWrite, FileMetadata, NameForm, TableIdent,
     TableKind, TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead, TableVersion};
 use rusqlite::Connection;
 
 use crate::location::{LocationPolicy, check_location};
@@ -254,7 +255,8 @@ impl SqliteCatalog {
         TableMeta {
             ident: self.ident(namespace, name),
             columns: row.columns.iter().map(|c| c.column.clone()).collect(),
-            version: Some(TableVersion(row.version)),
+            pin: Some(TableVersion(row.version).into()),
+            canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: row
@@ -394,7 +396,7 @@ impl Catalog for SqliteCatalog {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
@@ -408,9 +410,14 @@ impl Catalog for SqliteCatalog {
             // One rule, the file's, whatever the query's `caseSensitive` says (see the module documentation).
             let (namespace, name) = (self.fold(namespace), self.fold(&id.name));
             let row = self.read(&id.name, |c| store::read_table(c, &namespace, &name))?;
-            Ok(row
-                .filter(|r| version.is_none_or(|v| v == TableVersion(r.version)))
-                .map(|r| self.meta(&namespace, &name, &r)))
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            // Only a table that exists is refused, so a missing one stays not found.
+            let pin = pin_without_time_travel(id, &read)?;
+            Ok(pin
+                .is_none_or(|p| p.version == TableVersion(row.version))
+                .then(|| self.meta(&namespace, &name, &row)))
         })
     }
 }

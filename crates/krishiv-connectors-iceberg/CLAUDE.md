@@ -23,6 +23,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
+- `branch_write_tests.rs` tests of writes to a branch (`IcebergTableProvider::open_branch`, `WriteBranch`)
 - `lazy.rs` `DeleteState`: the deletes of one built scan, loaded on its first batch
 - `metadata_answer.rs` `count`, `min` and `max` from the manifest entries when they are exact
 - `stats.rs` row count, null counts and min/max from bounds
@@ -50,6 +51,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `scan.rs` metadata → `TableSnapshot`, manifest list and manifests fetched through the `FileIO` and parsed with iceberg-rust's public parsers
 - `tests.rs`, `scan_tests.rs`, `provider_tests.rs`, `table_tests.rs`, `baseline_tests.rs`, `delete_tests.rs`
 - `snapshot.rs` `VersionSpec`, resolution with Iceberg's error texts, `TableSnapshot`
+- `version.rs` `ReadRequest` (selector in the name, `AS OF` clause, Iceberg read options) → `VersionSpec`; `choose_write_branch`
 - `entry.rs` manifest-list and manifest entries, `inherit`, `DataFileEntry`/`DeleteFileEntry`, `FileScanTask`, `ScanPlan`, `ManifestFilter`
 - `deletes.rs` `DeleteIndex`/`TaskDeletes`, Java's `DeleteFileIndex` rules
 - `dv.rs` the `deletion-vector-v1` blob codec on `roaring`

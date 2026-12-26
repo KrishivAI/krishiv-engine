@@ -249,6 +249,13 @@ message TableRef {
   ReadSource source = 1;
   repeated BoundColumn output = 2;
   optional sint64 version = 3;
+  // As `ScanNode.schema_id`.
+  // feature: pinned_schema
+  optional sint32 schema_id = 4;
+  // The branch the write commits to. Absent: the table's main branch.
+  // Field 5 is kept for the table identity.
+  // feature: table_write_branch
+  optional string branch = 6;
 }
 
 // feature: table_write
@@ -1554,6 +1561,10 @@ message ScanNode {
   // named variant column is returned as the struct of its fields.
   // feature: variant_scan_request
   repeated VariantScanRequest variant_requests = 10;
+  // The schema `version` is read with, set only when it is not the version's
+  // own (ADR 0037 §4).
+  // feature: pinned_schema
+  optional sint32 schema_id = 11;
 }
 
 // The extractions of one variant column (`krishiv_io::VariantRequest`).

@@ -10,9 +10,13 @@
 //! an overwrite `TRUNCATE` or `OVERWRITE_BY_FILTER` (`UNSUPPORTED_FEATURE.TABLE_OPERATION`).
 //! The DataFrame writers that stand for an `INSERT` take the same path: `insertInto` (by
 //! position), `writeTo(..).append()` and an append `saveAsTable` (by name, Spark's
-//! `AppendData.byName`). Not here yet: a static `PARTITION` spec, a dynamic partition overwrite
-//! (the table's partitioning is not known to the session), `REPLACE WHERE|ON|USING`, a
-//! multi-table insert, a writer's create (an append `saveAsTable` of a missing table included),
+//! `AppendData.byName`), `writeTo(..).overwritePartitions()` and `.overwrite(condition)` (by
+//! name). An overwrite is dynamic ([`WriteMode::OverwriteDynamic`]) when the configuration says
+//! so, partitioned table or not, and `overwritePartitions()` always is; a provider that does not
+//! tell its partitioning is refused. A static overwrite replaces all rows, or those of its static
+//! `PARTITION` values ([`static_condition`]), `REPLACE WHERE` and `overwrite` those of their
+//! condition ([`WriteMode::OverwriteByFilter`]). Not here yet: `REPLACE ON|USING`, a multi-table
+//! insert, a writer's create (an append `saveAsTable` of a missing table included),
 //! replace or overwrite `saveAsTable`.
 //!
 //! A table without the capability is refused with Spark's error; a WARN line on
@@ -22,28 +26,161 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures::StreamExt;
+use krishiv_common::config::Config;
 use krishiv_common::error::{
     IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError, TableOrViewNotFound,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{WriteMode, WriteRequest};
-use krishiv_plan::analyzer::{NameForm, TableColumn, TableIdent, TableMeta};
-use krishiv_plan::{BoundColumn, ReadSource, Scan};
+use krishiv_plan::analyzer::{
+    NameForm, Privilege, Securable, TableColumn, TableIdent, TableMeta, authorize,
+};
+use krishiv_plan::{
+    BoundColumn, Canonical, ReadSource, Scan, TableRead, TimeTravel, WriteBranchRequest,
+};
 use krishiv_sql::ast::DdlName;
 use krishiv_types::{DataType, StructField};
 
 use super::{TableName, unsupported};
+use crate::access::audit;
 use crate::catalog::CATALOG;
+use crate::catalog_registry::DeclaredKey;
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session};
+
+/// What a write does with the rows a declared table has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclaredMode<'a> {
+    /// Keeps them.
+    Append,
+    /// `INSERT OVERWRITE`: replaces all of them, or the partitions the new rows reach when
+    /// `spark.sql.sources.partitionOverwriteMode` is `dynamic`.
+    Overwrite,
+    /// `writeTo(..).overwritePartitions()`: replaces the partitions the new rows reach.
+    OverwritePartitions,
+    /// `INSERT .. REPLACE WHERE` and `writeTo(..).overwrite(condition)`: replaces the rows this
+    /// condition selects, whatever the configuration says. The new rows need not match it.
+    Replace(&'a str),
+}
+
+/// The condition `INSERT OVERWRITE .. PARTITION (k = v, ..)` replaces the rows of, as SQL text.
+/// Each value is a literal of its column's type: a cast in the filter would not translate to the
+/// table's own. With `escaped_strings` (`spark.sql.parser.escapedStringLiterals`) a literal is
+/// read as written, so a value is not escaped, and one that cannot be quoted so is refused.
+fn static_condition(
+    columns: &[TableColumn],
+    statics: &[(String, String)],
+    escaped_strings: bool,
+) -> Result<String, KrishivError> {
+    let mut parts = Vec::with_capacity(statics.len());
+    for (key, value) in statics {
+        let name = format!("`{}`", key.replace('`', "``"));
+        let Some(value) = crate::partitions::static_value(value) else {
+            parts.push(format!("{name} IS NULL"));
+            continue;
+        };
+        let text = || {
+            if !escaped_strings {
+                let value = value.replace('\\', "\\\\").replace('\'', "\\'");
+                return Ok(format!("'{value}'"));
+            }
+            if value.contains('\'') || value.ends_with('\\') {
+                return Err(unsupported(
+                    "a value holding a quote or backslash under \
+                     spark.sql.parser.escapedStringLiterals",
+                ));
+            }
+            Ok(format!("'{value}'"))
+        };
+        let data_type = columns
+            .iter()
+            .find(|c| c.name == *key)
+            .map(|c| &c.data_type);
+        let literal = match data_type {
+            Some(DataType::String) => text()?,
+            Some(DataType::Boolean | DataType::Integer) => value.to_owned(),
+            Some(DataType::Byte) => format!("{value}Y"),
+            Some(DataType::Short) => format!("{value}S"),
+            Some(DataType::Long) => format!("{value}L"),
+            Some(DataType::Decimal(_)) => format!("{value}BD"),
+            Some(DataType::Date) => format!("DATE {}", text()?),
+            Some(DataType::Timestamp) => format!("TIMESTAMP {}", text()?),
+            Some(DataType::TimestampNtz) => format!("TIMESTAMP_NTZ {}", text()?),
+            _ => {
+                return Err(unsupported(
+                    "INSERT OVERWRITE ... PARTITION with a static value of this column type",
+                ));
+            }
+        };
+        parts.push(format!("{name} = {literal}"));
+    }
+    Ok(parts.join(" AND "))
+}
+
+/// Iceberg's write option that names the branch a write goes to.
+const BRANCH_OPTION: &str = "branch";
+/// Iceberg's session setting for the branch of a write-audit-publish write.
+const WAP_BRANCH_CONF: &str = "spark.wap.branch";
+/// Iceberg's session setting for the id of a staged write.
+const WAP_ID_CONF: &str = "spark.wap.id";
+
+/// The branch the session reads and writes in place of `main` (`spark.wap.branch`), on the tables
+/// that enable it.
+pub(crate) fn wap_branch(conf: &Config) -> Option<Arc<str>> {
+    crate::conf::get(conf, WAP_BRANCH_CONF).map(Arc::from)
+}
+
+/// The branch settings of a write: the option [`BRANCH_OPTION`] (any letter case), taken out of
+/// `options`, and the session's write-audit-publish settings, which only a table with
+/// `write.wap.enabled` follows.
+fn write_branch(options: &mut BTreeMap<String, String>, conf: &Config) -> WriteBranchRequest {
+    let key = options
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case(BRANCH_OPTION))
+        .cloned();
+    WriteBranchRequest {
+        option: key.and_then(|k| options.remove(&k)),
+        wap_branch: crate::conf::get(conf, WAP_BRANCH_CONF),
+        wap_id: crate::conf::get(conf, WAP_ID_CONF),
+    }
+}
+
+/// Refuses a write whose name selects a fixed version (`t.tag_x`, `t.snapshot_id_1`): only the
+/// table's current state and a branch take one.
+fn refuse_version_target(meta: &TableMeta) -> Result<(), KrishivError> {
+    match meta.canonical {
+        Canonical::Snapshot(_) => Err(unsupported(&format!(
+            "a write to {} at a fixed version (Cannot write to table with time travel)",
+            krishiv_common::names::quote_parts(&meta.ident.parts())
+        ))),
+        _ => Ok(()),
+    }
+}
 
 /// A declared catalog's table an `INSERT` names: its parts (catalog, namespace, name) and the
 /// columns its catalog reports.
 #[derive(Debug, Clone)]
 pub(crate) struct DeclaredTarget {
+    /// The table's own name, without a version selector.
     pub(crate) parts: Vec<String>,
+    /// The name as the statement wrote it: `t.branch_b` names a branch of `t`.
+    pub(crate) written: Vec<String>,
+    /// The read that found the table; a later load of the same target asks for it again.
+    pub(crate) read: TableRead,
     pub(crate) meta: TableMeta,
+}
+
+/// `column` (a `SET` or `INSERT` column) without its qualifier: the longest ending of `target`, the
+/// parts of the target's name as written, that it starts with (any case). A branch qualifies a column by
+/// `branch_b` or `t.branch_b`, never by `t`, as its reads do.
+pub(super) fn unqualified<'a, 'c>(column: &'a [&'c str], target: &[String]) -> &'a [&'c str] {
+    (0..target.len())
+        .map(|from| &target[from..])
+        .find(|q| {
+            column.len() > q.len() && q.iter().zip(column).all(|(a, b)| a.eq_ignore_ascii_case(b))
+        })
+        .map_or(column, |q| &column[q.len()..])
 }
 
 impl DeclaredTarget {
@@ -378,11 +515,17 @@ impl Session {
     /// The declared table `parts` names, loaded through `env`'s catalogs (so recorded in its
     /// query's loads), or `None` when there is no such table.
     ///
+    /// A written name that could also be read as a branch of another table is checked again:
+    /// the statement was authorized against what it named then, and this lookup is the one the
+    /// write follows.
+    ///
     /// # Errors
-    /// The catalog's failures.
+    /// The catalog's failures; `INSUFFICIENT_PERMISSIONS` when the principal may not modify the
+    /// table such a name resolves to now.
     async fn find_declared_target(
         &self,
         parts: &[String],
+        read: &TableRead,
         env: &QueryEnv,
     ) -> Result<Option<DeclaredTarget>, KrishivError> {
         let Some(id) = ident(parts) else {
@@ -396,13 +539,27 @@ impl Session {
             qualified: true,
             temporary_only: false,
         };
-        Ok(catalog
-            .load_table(&id, None, form)
-            .await?
-            .map(|meta| DeclaredTarget {
-                parts: meta.ident.parts(),
-                meta,
-            }))
+        let Some(meta) = catalog.load_table(&id, read.clone(), form).await? else {
+            return Ok(None);
+        };
+        refuse_version_target(&meta)?;
+        if catalog.base_table(&id).is_some() {
+            let resolved = Securable::Table(meta.ident.clone());
+            let allowed = authorize(
+                &*self.state.policy,
+                &self.state.principal,
+                &resolved,
+                Privilege::Modify,
+            )
+            .await;
+            audit(self, krishiv_sql::StatementClass::Write, allowed)?;
+        }
+        Ok(Some(DeclaredTarget {
+            parts: meta.ident.parts(),
+            written: parts.to_vec(),
+            read: read.clone(),
+            meta,
+        }))
     }
 
     /// `TABLE_OR_VIEW_NOT_FOUND` for the declared name `parts`.
@@ -423,9 +580,49 @@ impl Session {
         parts: &[String],
         env: &QueryEnv,
     ) -> Result<DeclaredTarget, KrishivError> {
-        self.find_declared_target(parts, env)
+        self.load_declared_as(parts, &TableRead::Current, env).await
+    }
+
+    /// [`Self::load_declared_target`] through `read`: a write names its branch there.
+    ///
+    /// # Errors
+    /// As [`Self::load_declared_target`]; a target at a fixed version.
+    pub(super) async fn load_declared_as(
+        &self,
+        parts: &[String],
+        read: &TableRead,
+        env: &QueryEnv,
+    ) -> Result<DeclaredTarget, KrishivError> {
+        self.find_declared_target(parts, read, env)
             .await?
             .ok_or_else(|| self.declared_not_found(parts))
+    }
+
+    /// The table a `DELETE`, `UPDATE` or `MERGE` changes. The statement reads and writes it under
+    /// [`DeclaredTarget::written`], so that `t.branch_b` changes the branch and never `main`.
+    ///
+    /// # Errors
+    /// As [`Self::load_declared_as`]; `KRISHIV_UNSUPPORTED_FEATURE` when the session's
+    /// write-audit-publish settings send the statement to a branch its name does not give: a
+    /// row-level statement reads and writes its target by name only, so it would change `main`.
+    pub(super) async fn declared_row_level_target(
+        &self,
+        parts: &[String],
+        env: &QueryEnv,
+    ) -> Result<DeclaredTarget, KrishivError> {
+        let target = self.load_declared_target(parts, env).await?;
+        let settings = write_branch(&mut BTreeMap::new(), &env.config).into_read();
+        if settings != TableRead::Current {
+            let audited = self.load_declared_as(parts, &settings, env).await?;
+            if audited.meta.canonical != target.meta.canonical {
+                return Err(unsupported(&format!(
+                    "DELETE, UPDATE or MERGE on {} with {WAP_BRANCH_CONF} set (name the branch \
+                     in the statement instead, as in t.branch_<name>)",
+                    target.quoted()
+                )));
+            }
+        }
+        Ok(target)
     }
 
     /// The declared table an `INSERT` writes, for its column matching.
@@ -450,33 +647,31 @@ impl Session {
         target: &DeclaredTarget,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        let loaded = self.load_declared_target(&target.parts, env).await?;
+        let loaded = self
+            .load_declared_as(&target.written, &target.read, env)
+            .await?;
         env.catalog
-            .open_write_target(&loaded.meta.ident.parts(), loaded.meta.version)
+            .open_write_target(&DeclaredKey::of(&loaded.meta))
             .await
     }
 
     /// Writes the rows of `df` (the table's columns, in its order) into the declared table
-    /// `target`: an append, or with `overwrite` a truncate.
+    /// `target`, as `insert` says.
     ///
     /// # Errors
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` when the table lacks the capability the mode needs;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a static partition or a dynamic overwrite; the table's
-    /// open and write errors; analysis and execution errors.
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a dynamic overwrite of a table that does not tell its
+    /// partitioning, and for a condition that is no plain filter; the table's open and write errors; analysis and
+    /// execution errors.
     pub(crate) async fn write_declared(
         &self,
         target: &DeclaredTarget,
         df: &DataFrame,
-        overwrite: bool,
+        insert: DeclaredMode<'_>,
         statics: &[(String, String)],
         options: &BTreeMap<String, OptionValue>,
     ) -> Result<(), KrishivError> {
-        if !statics.is_empty() {
-            return Err(unsupported(
-                "INSERT ... PARTITION into a declared catalog's table",
-            ));
-        }
-        let plain: BTreeMap<String, String> = options
+        let mut plain: BTreeMap<String, String> = options
             .iter()
             .map(|(k, v)| {
                 v.as_plain()
@@ -490,19 +685,21 @@ impl Session {
         let analysis = df.action_analysis().await?;
         // The mode is read from the configuration snapshot the write runs under, never from a
         // later one a concurrent `SET` could have changed.
-        let mode = if !overwrite {
-            WriteMode::Append
-        } else if crate::session::partition_overwrite_is_dynamic(&analysis.env.config, options)? {
-            // The session does not know the table's partitioning, and a truncate would drop the
-            // partitions the rows do not reach.
-            return Err(unsupported(
-                "a dynamic partition overwrite of a declared catalog's table",
-            ));
-        } else {
-            WriteMode::Truncate
+        let dynamic = match insert {
+            DeclaredMode::Append | DeclaredMode::Replace(_) => false,
+            DeclaredMode::OverwritePartitions => true,
+            // Spark reads the option `partitionOverwriteMode` for its own file tables only.
+            DeclaredMode::Overwrite => crate::session::partition_overwrite_is_dynamic(
+                &analysis.env.config,
+                &BTreeMap::new(),
+            )?,
         };
         let loaded = self
-            .load_declared_target(&target.parts, &analysis.env)
+            .load_declared_as(
+                &target.written,
+                &write_branch(&mut plain, &analysis.env.config).into_read(),
+                &analysis.env,
+            )
             .await?;
         // The rows follow the columns of `target`; a table whose columns changed since then
         // (a concurrent schema change) would take them in another order.
@@ -512,16 +709,44 @@ impl Session {
             &loaded.meta.columns,
             analysis.env.analysis.conf.case_sensitive,
         )?;
-        let name = loaded.meta.ident.parts();
-        let version = loaded.meta.version;
+        let key = DeclaredKey::of(&loaded.meta);
+        // As written, so that a condition may qualify a column by the branch's name.
+        let written = krishiv_common::names::quote_parts(&target.written);
         let catalog = &analysis.env.catalog;
-        catalog.open_write_target(&name, version).await?;
-        let provider = catalog.declared_provider(&name, version).ok_or_else(|| {
+        catalog.open_write_target(&key).await?;
+        let provider = catalog.declared_provider(&key).ok_or_else(|| {
             unsupported(&format!(
                 "writing the tables of the declared catalog `{}`",
                 target.meta.ident.catalog.replace('`', "``")
             ))
         })?;
+        let mode = match insert {
+            DeclaredMode::Append => WriteMode::Append,
+            DeclaredMode::Replace(condition) => WriteMode::OverwriteByFilter(
+                self.overwrite_filter(&written, condition, &analysis.env)
+                    .await?,
+            ),
+            _ if !dynamic && statics.is_empty() => WriteMode::Truncate,
+            _ if !dynamic => {
+                let escaped = analysis.env.parser.escaped_string_literals;
+                let condition = static_condition(&loaded.meta.columns, statics, escaped)?;
+                WriteMode::OverwriteByFilter(
+                    self.overwrite_filter(&written, &condition, &analysis.env)
+                        .await?,
+                )
+            }
+            _ => match provider.partitioning() {
+                // A truncate would drop the partitions the rows do not reach.
+                None => {
+                    return Err(unsupported(
+                        "a dynamic partition overwrite of a declared catalog's table",
+                    ));
+                }
+                // Spark plans a dynamic overwrite of a table without partitions too, and drops
+                // the static values of the `PARTITION` clause from what is replaced.
+                Some(_) => WriteMode::OverwriteDynamic,
+            },
+        };
         if let Err(e) = provider.capabilities().check(&mode, &quoted) {
             tracing::warn!(
                 target: "krishiv::catalog",
@@ -535,12 +760,13 @@ impl Session {
         }
         let scan = Scan {
             source: ReadSource::Table {
-                time_travel: None,
-                name,
+                time_travel: (loaded.meta.canonical != Canonical::Current)
+                    .then(|| TimeTravel::Resolved(loaded.meta.canonical.clone())),
+                name: loaded.meta.ident.parts(),
                 options: BTreeMap::new(),
             },
             output: bound(&loaded.meta.columns),
-            version,
+            version: loaded.meta.pin,
             variant_requests: Vec::new(),
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
@@ -558,6 +784,25 @@ impl Session {
         Ok(())
     }
 
+    /// `condition` (SQL text) over the columns of the table `quoted`, resolved in `env`: the
+    /// write's own snapshot, so the text is read as it was written (`escapedStringLiterals`).
+    async fn overwrite_filter(
+        &self,
+        quoted: &str,
+        condition: &str,
+        env: &QueryEnv,
+    ) -> Result<Arc<krishiv_plan::Expr>, KrishivError> {
+        // The line break ends a `--` comment the condition may close with.
+        let sql = format!("SELECT * FROM {quoted} WHERE ({condition}\n) LIMIT 0");
+        let analysis = self
+            .with_locals(Vec::new())
+            .analyze_variable_query_in(&sql, env.clone())
+            .await?;
+        super::row_level::target_filter(analysis.analyzed.plan.root())
+            .filter(|p| !super::row_level::has_subquery(p))
+            .ok_or_else(|| unsupported("an overwrite by this condition"))
+    }
+
     /// The parts of the declared table a `DataFrameWriter` call names (`insertInto`,
     /// `writeTo(..).append()`, `saveAsTable`), or `None` for a session catalog table or a
     /// temporary view. Nothing is loaded: the access check comes first.
@@ -572,7 +817,7 @@ impl Session {
         Ok(self.declared_parts(self.writer_parts(table)?, env))
     }
 
-    /// A `DataFrameWriter` append (`overwrite`: a truncate) of `df` into the declared table
+    /// A `DataFrameWriter` write of `df`, as `mode` says, into the declared table
     /// `parts` names: the access check of the `INSERT` it stands for (`MODIFY`), made before the
     /// catalog is asked, so a principal without it learns nothing of which tables exist; then
     /// the table is loaded and the rows matched to its columns (`by_name`: by name, else by
@@ -587,27 +832,35 @@ impl Session {
         parts: &[String],
         df: &DataFrame,
         by_name: bool,
-        overwrite: bool,
+        mode: DeclaredMode<'_>,
         options: &BTreeMap<String, OptionValue>,
         env: &QueryEnv,
     ) -> Result<bool, KrishivError> {
-        let text = if overwrite {
-            "INSERT OVERWRITE TABLE {} SELECT 1"
-        } else {
+        let text = if mode == DeclaredMode::Append {
             "INSERT INTO {} SELECT 1"
+        } else {
+            "INSERT OVERWRITE TABLE {} SELECT 1"
         };
         let text = text.replace("{}", &krishiv_common::names::quote_parts(parts));
         let statement = krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
         let class = krishiv_sql::classify(&statement);
         self.authorize_statement(&statement, class, env).await?;
-        let Some(target) = self.find_declared_target(parts, env).await? else {
+        let Some(target) = self
+            .find_declared_target(parts, &TableRead::Current, env)
+            .await?
+        else {
             return Ok(false);
         };
         let (name, table) = target.entry();
         let insert = super::InsertTarget {
             listed: &[],
             by_name,
-            overwrite,
+            overwrite: mode != DeclaredMode::Append,
+            overwrite_partitions: mode == DeclaredMode::OverwritePartitions,
+            replace: match mode {
+                DeclaredMode::Replace(condition) => Some(condition),
+                _ => None,
+            },
             statics: &[],
             dry: false,
             options: Some(options),
@@ -632,12 +885,12 @@ impl Session {
         parts: &[String],
         df: &DataFrame,
         by_name: bool,
-        overwrite: bool,
+        mode: DeclaredMode<'_>,
         options: &BTreeMap<String, OptionValue>,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
         if self
-            .writer_insert_declared(parts, df, by_name, overwrite, options, env)
+            .writer_insert_declared(parts, df, by_name, mode, options, env)
             .await?
         {
             Ok(())
@@ -671,6 +924,27 @@ mod tests {
                 text[at..].to_owned()
             }
         }
+    }
+
+    /// The longest ending of the target's name goes; the table's own name does not qualify a branch.
+    #[test]
+    fn a_set_column_loses_the_qualifier_of_its_target() {
+        let target = ["lake", "db", "t", "branch_b"].map(str::to_owned);
+        for column in [
+            &["c"][..],
+            &["branch_b", "c"],
+            &["T", "Branch_B", "c"],
+            &["db", "t", "branch_b", "c"],
+            &["lake", "db", "t", "branch_b", "c"],
+        ] {
+            assert_eq!(super::unqualified(column, &target), ["c"], "{column:?}");
+        }
+        assert_eq!(super::unqualified(&["t", "c"], &target), ["t", "c"]);
+        assert_eq!(super::unqualified(&["branch_b"], &target), ["branch_b"]);
+        assert_eq!(
+            super::unqualified(&["branch_b", "s", "f"], &target),
+            ["s", "f"]
+        );
     }
 
     #[test]

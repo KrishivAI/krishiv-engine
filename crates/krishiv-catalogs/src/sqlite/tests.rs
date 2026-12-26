@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::contract::{capabilities_agree, write_contract};
 use krishiv_plan::analyzer::{
     Catalog, ColumnPosition, CreateMode, NameForm, NamespaceInfo, TableChange, TableColumn,
     TableIdent, TableInfo,
 };
+use krishiv_plan::{TableVersion, TableVersionSpec};
 use krishiv_types::DataType;
 
 use super::SqliteCatalog;
@@ -65,7 +65,12 @@ fn tables(c: &SqliteCatalog, namespace: &str) -> Vec<String> {
 }
 
 fn load(c: &SqliteCatalog, name: &str) -> Option<krishiv_plan::analyzer::TableMeta> {
-    block_on(c.load_table(&ident("default", name), None, form())).unwrap()
+    block_on(c.load_table(
+        &ident("default", name),
+        krishiv_plan::TableRead::Current,
+        form(),
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -107,7 +112,7 @@ fn a_catalog_survives_a_restart_and_the_epoch_with_it() {
     assert_eq!(details.location.as_deref(), Some("s3://bucket/t"));
     assert_eq!(details.properties.get("k").map(String::as_str), Some("v"));
     assert_eq!(details.partition_columns, ["a"]);
-    let meta = block_on(c.load_table(&ident("ns", "t"), None, form()))
+    let meta = block_on(c.load_table(&ident("ns", "t"), krishiv_plan::TableRead::Current, form()))
         .unwrap()
         .unwrap();
     // The partition column goes last; NOT NULL is kept as declared.
@@ -146,7 +151,7 @@ fn types_comments_defaults_and_char_varchar_round_trip() {
     assert_eq!(meta.columns, i.columns);
     let altered = block_on(write.alter_table(
         &ident("default", "t"),
-        meta.version.unwrap(),
+        meta.version().unwrap(),
         &[
             TableChange::AddColumn {
                 path: vec!["f".to_owned()],
@@ -186,23 +191,41 @@ fn a_version_that_is_not_current_is_refused_and_a_recreated_table_has_a_new_one(
     let c = SqliteCatalog::open_in_memory("lite", false).unwrap();
     let write = c.as_write().unwrap();
     block_on(write.create_table(info("default", "t"), CreateMode::ErrorIfExists)).unwrap();
-    let v0 = load(&c, "t").unwrap().version.unwrap();
+    let v0 = load(&c, "t").unwrap().version().unwrap();
     // No history: a load at any version but the current one finds nothing.
     assert!(
-        block_on(c.load_table(&ident("default", "t"), Some(TableVersion(v0.0 + 1)), form()))
-            .unwrap()
-            .is_none()
+        block_on(c.load_table(
+            &ident("default", "t"),
+            krishiv_plan::TableRead::Pinned(TableVersion(v0.0 + 1).into()),
+            form()
+        ))
+        .unwrap()
+        .is_none()
     );
     assert!(
-        block_on(c.load_table(&ident("default", "t"), Some(v0), form()))
-            .unwrap()
-            .is_some()
+        block_on(c.load_table(
+            &ident("default", "t"),
+            krishiv_plan::TableRead::Pinned(v0.into()),
+            form()
+        ))
+        .unwrap()
+        .is_some()
     );
+    // A clause is refused for a table that exists; a missing table is just missing.
+    let spec = |name| {
+        let read = krishiv_plan::TableRead::Spec(TableVersionSpec::Version("1".to_owned()));
+        block_on(c.load_table(&ident("default", name), read, form()))
+    };
+    assert_eq!(
+        class(&spec("t").unwrap_err()),
+        "UNSUPPORTED_FEATURE.TIME_TRAVEL"
+    );
+    assert!(spec("absent").unwrap().is_none());
     block_on(write.drop_table(&ident("default", "t"), false)).unwrap();
     block_on(write.create_table(info("default", "t"), CreateMode::ErrorIfExists)).unwrap();
     let e = block_on(write.alter_table(&ident("default", "t"), v0, &[])).unwrap_err();
     assert_eq!(class(&e), "INTERNAL_ERROR");
-    assert_ne!(load(&c, "t").unwrap().version.unwrap(), v0);
+    assert_ne!(load(&c, "t").unwrap().version().unwrap(), v0);
 }
 
 #[test]
@@ -297,9 +320,13 @@ fn a_case_sensitive_catalog_keeps_both_spellings() {
         ..form()
     };
     assert!(
-        block_on(c.load_table(&ident("default", "T"), None, sensitive))
-            .unwrap()
-            .is_some()
+        block_on(c.load_table(
+            &ident("default", "T"),
+            krishiv_plan::TableRead::Current,
+            sensitive
+        ))
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -319,9 +346,13 @@ fn a_file_of_a_newer_format_is_refused_and_a_temporary_only_path_finds_nothing()
         ..form()
     };
     assert!(
-        block_on(c.load_table(&ident("default", "t"), None, temp))
-            .unwrap()
-            .is_none()
+        block_on(c.load_table(
+            &ident("default", "t"),
+            krishiv_plan::TableRead::Current,
+            temp
+        ))
+        .unwrap()
+        .is_none()
     );
 }
 
@@ -511,9 +542,13 @@ fn one_folding_rule_is_stored_in_the_file_whatever_the_query_says() {
         };
         for spelling in ["T", "t"] {
             assert!(
-                block_on(c.load_table(&ident("default", spelling), None, form))
-                    .unwrap()
-                    .is_some(),
+                block_on(c.load_table(
+                    &ident("default", spelling),
+                    krishiv_plan::TableRead::Current,
+                    form
+                ))
+                .unwrap()
+                .is_some(),
                 "{spelling} under case_sensitive={query}"
             );
         }
@@ -539,14 +574,22 @@ fn one_folding_rule_is_stored_in_the_file_whatever_the_query_says() {
     )
     .unwrap();
     assert!(
-        block_on(s.load_table(&ident("default", "T"), None, form()))
-            .unwrap()
-            .is_some()
+        block_on(s.load_table(
+            &ident("default", "T"),
+            krishiv_plan::TableRead::Current,
+            form()
+        ))
+        .unwrap()
+        .is_some()
     );
     assert!(
-        block_on(s.load_table(&ident("default", "t"), None, form()))
-            .unwrap()
-            .is_none()
+        block_on(s.load_table(
+            &ident("default", "t"),
+            krishiv_plan::TableRead::Current,
+            form()
+        ))
+        .unwrap()
+        .is_none()
     );
 }
 

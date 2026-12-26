@@ -41,12 +41,38 @@ table's files from several workers, with one commit made by the coordinator, com
 
 ### Reading an older version of a Delta table
 
-Time travel is not supported in 0.3. A Delta read option that would choose another version (`versionAsOf`,
-`timestampAsOf`) is refused with `KRISHIV_UNSUPPORTED_FEATURE`, and a read option that would choose another snapshot of a
-declared Iceberg table is refused with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; neither is ignored, so you never get the
-latest rows in place of the old ones. A read without such an option returns the latest version. To keep a version,
-write it out (`df.write.format("delta").save(...)` or Parquet) before the next commit, or read the old version with
-Spark.
+Time travel on a Delta table is not supported. A read option that would choose another version (`versionAsOf`,
+`timestampAsOf`) is refused with `KRISHIV_UNSUPPORTED_FEATURE`, never ignored, so you never get the latest rows in place
+of the old ones. A read without such an option returns the latest version. To keep a version, write it out
+(`df.write.format("delta").save(...)` or Parquet) before the next commit, or read the old version with Spark.
+
+### Reading an older version of an Iceberg table
+
+A table of a declared Iceberg catalog can be read at a snapshot, a time, a branch or a tag:
+
+```sql
+SELECT * FROM lake.sales.orders VERSION AS OF 5937117119577207079;   -- a snapshot id
+SELECT * FROM lake.sales.orders VERSION AS OF 'audit';               -- a branch or a tag
+SELECT * FROM lake.sales.orders TIMESTAMP AS OF '2026-12-01 00:00:00';
+SELECT * FROM lake.sales.orders.branch_audit;                        -- also tag_x, snapshot_id_1, at_timestamp_1000
+```
+
+```python
+spark.read.option("versionAsOf", "audit").table("lake.sales.orders")
+spark.read.option("timestampAsOf", "2026-12-01 00:00:00").table("lake.sales.orders")
+spark.read.option("branch", "audit").table("lake.sales.orders")
+```
+
+- **Columns.** A branch is read with the table's current columns; a tag, a snapshot id or a time with the columns the
+  table had at that snapshot.
+- **Names.** `branch_`, `tag_`, `snapshot_id_` and `at_timestamp_` (milliseconds) are lower case, and a real table with
+  that name wins. A version that is a number is a snapshot id, even when a branch or a tag has that name.
+- **Several versions in one query** are allowed, for example a table joined with its own branch.
+- **Iceberg's options** `snapshot-id`, `as-of-timestamp` and `tag` work with the Spark 3.5 and 4.0 profiles. From 4.1 on
+  they are refused, as Iceberg does there: use `versionAsOf` or `timestampAsOf`.
+  Unlike `versionAsOf`, these options read with the table's current columns.
+- **Not found.** A snapshot or branch that does not exist is `KRISHIV_TIME_TRAVEL_NOT_FOUND`.
+- **Writes.** See [Writing to a branch](#writing-to-a-branch-of-an-iceberg-table). A tag and a snapshot are read-only.
 
 ### A schema on a Delta read
 
@@ -69,9 +95,46 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 `saveAsTable` write through the catalog, and `DELETE` and `UPDATE` rewrite the data files they touch (copy-on-write).
 A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
-yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, `CREATE
-TABLE ... USING iceberg`, a writer's create, replace or overwrite, and `MERGE INTO` an Iceberg table (refused with
-`KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
+yet available: a multi-table insert, `CREATE TABLE ... USING iceberg`, a writer's create or replace, and `MERGE INTO` an
+Iceberg table (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
+
+### Writing to a branch of an Iceberg table
+
+```sql
+INSERT INTO lake.sales.orders.branch_audit VALUES (9, 'new');
+UPDATE lake.sales.orders.branch_audit SET name = 'z' WHERE id = 1;
+DELETE FROM lake.sales.orders.branch_audit WHERE id = 1;
+```
+
+```python
+df.writeTo("lake.sales.orders").option("branch", "audit").append()
+```
+
+- `main` and the other branches do not change. A branch in the name must exist; the `branch` option makes a missing one
+  from the head of `main`.
+- In a statement on a branch, qualify a column with the branch name (`branch_audit.id`), not with the table's
+  (`orders.id`).
+- On a table with `write.wap.enabled`, `SET spark.wap.branch=audit` sends `INSERT` to that branch, and reads that name no
+  version follow it once it exists. `DELETE` and `UPDATE` without a branch in the name are refused while it is set.
+- `MERGE INTO` a branch, and any write to a tag or a snapshot, is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
+
+### Overwriting part of an Iceberg table
+
+What an overwrite replaces is what Spark with Iceberg replaces:
+
+| Write | Replaces |
+|---|---|
+| `INSERT OVERWRITE t ...` | the whole table; with `spark.sql.sources.partitionOverwriteMode=dynamic`, the partitions the new rows reach |
+| `INSERT OVERWRITE t PARTITION (day = '2026-12-01') ...` | the rows with that value; in dynamic mode, the partitions the new rows reach |
+| `INSERT INTO t REPLACE WHERE cond ...`, `df.writeTo("t").overwrite(cond)` | the rows that satisfy `cond`, in both modes |
+| `df.writeTo("t").overwritePartitions()` | the partitions the new rows reach, in both modes |
+
+A dynamic overwrite of an unpartitioned table replaces the whole table, and one without rows changes nothing.
+A static overwrite without rows empties what it names. The columns of a `PARTITION` clause must be identity partition columns of the
+table (`NON_PARTITION_COLUMN` otherwise, for example for a `bucket` or `truncate` column), and `IF NOT EXISTS` is refused
+as in Spark. A condition must match whole data files: when some rows of a file match and others do not, the write
+fails with `KRISHIV_ICEBERG_OVERWRITE_PARTIAL_FILE` and changes nothing. Use `DELETE` and then `INSERT` for such a
+condition.
 
 ## Declare a catalog
 
@@ -156,8 +219,8 @@ spark.sql("SELECT * FROM lake.db.events").show()
 - **Every query reads the file afresh**, so a table PyIceberg or Spark commits is seen by the next query.
 - **Reads** cover every table of the file whose metadata file is on the local disk and uncompressed; a table whose
   metadata is on an object store, or is compressed with gzip (`write.metadata.compression-codec = gzip`, files named
-  `*.gz.metadata.json`), is refused with `KRISHIV_UNSUPPORTED_FEATURE`. Writes through a `sql` catalog, and `VERSION AS OF`
-  on its tables, are not available yet: write with PyIceberg or Spark.
+  `*.gz.metadata.json`), is refused with `KRISHIV_UNSUPPORTED_FEATURE`. Writes through a `sql`
+  catalog are not available yet: write with PyIceberg or Spark.
 - **Keep the file on a local disk.** Commits are compare-and-swap on the table's row, which relies on SQLite's file
   locking. Do not put the `.db` file on a network file system (NFS, SMB) or an object store path, where that locking
   does not hold and two writers can both believe they committed.

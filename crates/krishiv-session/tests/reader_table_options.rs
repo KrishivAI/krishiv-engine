@@ -106,6 +106,17 @@ fn time_travel_options_are_refused_by_the_relations_name() {
 }
 
 #[test]
+fn a_with_definition_drops_the_time_travel_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    for option in ["'versionAsOf' = '1'", "'timestampAsOf' = '2020-01-01'"] {
+        let q = format!("WITH c AS (SELECT * FROM pq) SELECT * FROM c WITH ({option})");
+        let got = rows(&block_on(s.sql(&q)).unwrap()).unwrap_or_else(|e| panic!("{option}: {e}"));
+        assert_eq!(got, 2, "{option}");
+    }
+}
+
+#[test]
 fn a_user_schema_with_table_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(dir.path());

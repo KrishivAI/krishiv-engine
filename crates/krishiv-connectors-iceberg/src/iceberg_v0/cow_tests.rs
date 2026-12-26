@@ -31,6 +31,7 @@ use super::append_tests::{MAX, iceberg_rust_files};
 use super::commit::CommitTable;
 use super::lineage::{LAST_UPDATED, ROW_ID, lineage_fields};
 use super::merge::manifest_writer;
+use super::provider::IcebergTableProvider;
 use super::provider_tests::{Env, env, id_field, ixn_schema, render, session, write_parquet};
 use super::scan::read_manifest_files;
 use super::sink_tests::{
@@ -130,7 +131,11 @@ impl<'a> Dml<'a> {
         catalog: &Arc<Catalog>,
         op: RowLevelOperation,
     ) -> Self {
-        let p = provider(env, location, catalog);
+        Self::over(env, &provider(env, location, catalog), op)
+    }
+
+    /// The statement on the table `p` opened (a branch's, for `branch_write_tests`).
+    pub(super) fn over(env: &'a Env, p: &IcebergTableProvider, op: RowLevelOperation) -> Self {
         let lineage = p.snapshot().format_version >= 3;
         Self {
             env,

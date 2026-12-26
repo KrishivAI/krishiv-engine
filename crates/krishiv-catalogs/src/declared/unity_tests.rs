@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{NameForm, TableIdent};
+use krishiv_plan::{TableVersion, TableVersionSpec};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, CatalogFactory};
 use krishiv_store::egress::PrivateAddresses;
@@ -88,7 +88,12 @@ async fn a_table_loads_under_the_catalog_of_its_declared_name() {
     let server = server();
     let catalog = built(&server);
     let meta = catalog
-        .load_table(&caller(), &ident(&["DB"], "T"), None, form(false))
+        .load_table(
+            &caller(),
+            &ident(&["DB"], "T"),
+            krishiv_plan::TableRead::Current,
+            form(false),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -100,7 +105,12 @@ async fn a_table_loads_under_the_catalog_of_its_declared_name() {
         (ident(&["db", "x"], "t"), false),
     ] {
         let found = catalog
-            .load_table(&caller(), &id, None, form(case_sensitive))
+            .load_table(
+                &caller(),
+                &id,
+                krishiv_plan::TableRead::Current,
+                form(case_sensitive),
+            )
             .await
             .unwrap();
         assert!(found.is_none(), "{id:?}");
@@ -112,9 +122,26 @@ async fn time_travel_is_refused_by_name() {
     let server = server();
     let id: TableIdent = ident(&["db"], "t");
     let got = built(&server)
-        .load_table(&caller(), &id, Some(TableVersion(1)), form(false))
+        .load_table(
+            &caller(),
+            &id,
+            krishiv_plan::TableRead::Pinned(TableVersion(1).into()),
+            form(false),
+        )
         .await;
     assert_eq!(class(got), ErrorClass::KrishivUnsupportedFeature);
+    // A clause is refused as Spark refuses it, once the table is known to exist.
+    let spec = || krishiv_plan::TableRead::Spec(TableVersionSpec::Version("1".to_owned()));
+    let catalog = built(&server);
+    let who = caller();
+    let e = catalog
+        .load_table(&who, &id, spec(), form(false))
+        .await
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), "UNSUPPORTED_FEATURE.TIME_TRAVEL");
+    let gone = ident(&["db"], "absent");
+    let got = catalog.load_table(&who, &gone, spec(), form(false)).await;
+    assert!(got.unwrap().is_none());
 }
 
 #[tokio::test]

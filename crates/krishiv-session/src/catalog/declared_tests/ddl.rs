@@ -127,7 +127,7 @@ impl CallerCatalog for Writer {
         &'a self,
         _caller: &'a CatalogCaller,
         _id: &'a TableIdent,
-        _version: Option<krishiv_plan::TableVersion>,
+        _read: krishiv_plan::TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async { Ok(None) })

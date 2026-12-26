@@ -23,6 +23,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/unity/` the Unity Catalog read-only client for the OSS UC REST API
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
+- `src/declared/iceberg_read.rs` the version and metadata a read's name, clause or options ask of an Iceberg table, and the branch a write goes to
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool

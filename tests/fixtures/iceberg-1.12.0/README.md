@@ -13,6 +13,20 @@ Tables: `basic`, `partitioned`, `pos_deletes` (position delete files), `dvs` (fo
 refusal, from the same Spark 4.1.0 + Iceberg 1.12.0 pair. Regenerate with `tests/scripts/gen_iceberg_type_goldens.py`
 (command in its docstring; it runs as your user, `--user "$(id -u)"`, so the output directory must be writable by you).
 
+`ref-columns-spark-{3.5.9,4.0.0,4.1.0}.json` (not a table): which qualifiers name the columns of `t.branch_b`, `t.tag_x`
+and `t VERSION AS OF 'b'`, with the rows or the error of each statement; the outcomes agree on the three versions.
+Regenerate with `tests/scripts/gen_iceberg_ref_column_goldens.py`. The `SELECT`s are replayed by
+`crates/krishiv-catalogs/src/declared/branch_write_tests.rs`. Known difference: Krishiv refuses `t.branch_b.id` in the
+`WHERE` of a `DELETE` or `UPDATE`, which Spark accepts.
+
+`overwrite-spark-{3.5.9,4.0.0,4.1.0}.json` (not a table): what `INSERT OVERWRITE` with and without `PARTITION`,
+`REPLACE WHERE` and the overwrites of the `DataFrame` writers replace, over six partition layouts and both values of
+`spark.sql.sources.partitionOverwriteMode` (468 cases). Each case has the rows left, the operation of the last snapshot,
+the number of snapshots and the first line of the error, if any; a data file's path in an error is written `<file>`. The
+three versions agree on everything but the text of some messages. Regenerate with
+`tests/scripts/gen_iceberg_overwrite_goldens.py` (command in its docstring). Replayed by
+`crates/krishiv-catalogs/src/declared/overwrite_tests.rs`.
+
 `procedures/` (PR-36e, design `P3-T027-36e-maintenance.md` §7): `expire_snapshots`, `rewrite_manifests` and
 `remove_orphan_files` as Spark 4.1.0 + Iceberg 1.12.0 run them. One `<scenario>.json` per scenario: the table state
 before the first `CALL`, then per statement the result schema and rows or the error (Java class, message) and the

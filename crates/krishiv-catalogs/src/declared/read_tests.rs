@@ -12,7 +12,7 @@ use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
 use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::TableIdent;
+use krishiv_plan::analyzer::{SparkProfile, TableIdent};
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogCaller, CatalogSetup};
 use krishiv_session::{EngineRuntime, Session};
@@ -95,6 +95,20 @@ pub(super) fn session(server: &Server, storage: Option<&str>) -> Session {
     session_with(DeclMode::Embedded, &pairs, &[])
 }
 
+/// [`session`] under `profile`'s Spark version.
+pub(super) fn session_as(server: &Server, profile: SparkProfile) -> Session {
+    let setup = CatalogSetup::new(DeclMode::Embedded)
+        .factory(Arc::new(IcebergRestFactory))
+        .setting("krishiv.catalog.lake.type", "iceberg-rest")
+        .setting("krishiv.catalog.lake.uri", server.base.as_str())
+        .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
+    Session::builder()
+        .profile(profile)
+        .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
+        .build()
+        .unwrap()
+}
+
 fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
@@ -158,12 +172,12 @@ fn declared_table_reads_rows() {
     let at = block_on(built.load_declared(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        Some(first),
+        krishiv_plan::TableRead::Pinned(first.into()),
         FORM,
     ))
     .unwrap()
     .unwrap();
-    assert_eq!(at.meta.version, Some(first));
+    assert_eq!(at.meta.pin, Some(first.into()));
     assert_eq!(
         at.meta.column_comments.get("name").map(String::as_str),
         Some("the name")
@@ -172,12 +186,12 @@ fn declared_table_reads_rows() {
     let current = block_on(built.load_table(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
     ))
     .unwrap()
     .unwrap();
-    assert_eq!(current.version, Some(TableVersion(table.snapshots[1])));
+    assert_eq!(current.pin, Some(TableVersion(table.snapshots[1]).into()));
 }
 
 #[test]
@@ -206,7 +220,7 @@ fn declared_table_read_restrictions_refused_before_data() {
     let e = block_on(built.load_declared(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
     ))
     .unwrap_err();
@@ -466,7 +480,7 @@ fn declared_metadata_cache_ttl_and_refresh() {
     let caller = CatalogCaller::server("lake");
     let t: TableIdent = ident(&["db"], "t");
     let load = || {
-        block_on(built.load_table(&caller, &t, None, FORM))
+        block_on(built.load_table(&caller, &t, krishiv_plan::TableRead::Current, FORM))
             .unwrap()
             .unwrap()
     };
@@ -562,7 +576,7 @@ fn a_load_across_a_refresh_table_is_not_kept() {
     let caller = CatalogCaller::server("lake");
     let t: TableIdent = ident(&["db"], "t");
     let load = || {
-        block_on(built.load_table(&caller, &t, None, FORM))
+        block_on(built.load_table(&caller, &t, krishiv_plan::TableRead::Current, FORM))
             .unwrap()
             .unwrap()
     };
@@ -641,7 +655,7 @@ fn table_config_signer_and_refresh_urls_never_followed() {
 }
 
 /// Review 58b2 F4 (§4.1): `lake.db.t.files` and the other Iceberg metadata tables of a declared
-/// table are refused, never loaded as the table `files` of namespace `db.t`; a metadata table name
+/// table are refused when no table has the full name (Iceberg's order); a metadata table name
 /// under a prefix that is no table is an ordinary (here absent) name.
 #[test]
 fn declared_metadata_tables_refused() {
@@ -664,25 +678,19 @@ fn declared_metadata_tables_refused() {
     }
     let e = run(&s, "SELECT * FROM lake.db.nope.files").unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
-    // A refused name never reached the catalog as a table of namespace `db.t`.
+    // Iceberg's order: the full name is asked first, as a table of the namespace its prefix spells.
     let asked: Vec<String> = server
         .seen()
         .iter()
         .map(|r| path(r).to_owned())
         .filter(|p| p.contains("/tables/"))
         .collect();
-    assert!(
-        !asked
-            .iter()
-            .any(|p| p.starts_with("/v1/namespaces/db%1Ft/")),
-        "{asked:?}"
-    );
-    assert!(
-        asked
-            .iter()
-            .any(|p| p == "/v1/namespaces/db%1Fnope/tables/files"),
-        "{asked:?}"
-    );
+    for full in [
+        "/v1/namespaces/db%1Ft/tables/files",
+        "/v1/namespaces/db%1Fnope/tables/files",
+    ] {
+        assert!(asked.iter().any(|p| p == full), "{full}: {asked:?}");
+    }
 }
 
 /// Review 58b2 F5 (§3.3): no streaming read of a declared table exists yet. A streaming SQL source
@@ -752,43 +760,63 @@ fn embedded_locations_take_plain_absolute_file_paths_only() {
     );
 }
 
-/// A read option that would choose another snapshot of a declared Iceberg table (Spark's
-/// `versionAsOf` / `timestampAsOf`, Iceberg's `snapshot-id`, `branch`, ...) is refused, in any
-/// case, rather than ignored: the current snapshot is all a declared table reads yet, and
-/// reading it instead returns the wrong rows (snapshot 1 holds 2 rows, the current one 3).
+/// Spark's `versionAsOf` / `timestampAsOf` and Iceberg's own read options choose the snapshot of a
+/// declared table (snapshot 1 holds 2 rows, the current one 3), in any case. Iceberg's module for
+/// Spark 4.1 refuses the options Spark has its own for; the ones for 3.5 and 4.0 read them. An
+/// incremental range is refused, not ignored.
 #[test]
-fn snapshot_choosing_read_options_are_refused_not_ignored() {
+fn snapshot_choosing_read_options_choose_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();
     let server = catalog(body(&table, "{}", ""));
     let s = session(&server, None);
-    let first = table.snapshots[0];
-    let travel = |opt: &str, value: &str| {
-        let q = format!("SELECT id, name FROM lake.db.t WITH ('{opt}' = '{value}')");
-        let e = run(&s, &q).unwrap_err();
+    let first = table.snapshots[0].to_string();
+    let with = |opt: &str, value: &str| {
+        format!("SELECT id, name FROM lake.db.t WITH ('{opt}' = '{value}')")
+    };
+    let old = pairs(&[(1, "a"), (2, "b")]);
+    let current = pairs(&[(1, "a"), (2, "b"), (3, "c")]);
+    let not_found = |s: &Session, q: &str| {
+        let e = run(s, q).unwrap_err();
         assert_eq!(
             e.error_class(),
-            ErrorClass::UnsupportedFeatureTimeTravel,
+            ErrorClass::KrishivTimeTravelNotFound,
             "{q}: {e}"
         );
-        assert!(e.to_string().contains("`lake`.`db`.`t`"), "{q}: {e}");
+        e.to_string()
     };
-    travel("versionAsOf", &first.to_string());
-    travel("VERSIONASOF", &first.to_string());
-    travel("timestampAsOf", "1970-01-02 00:00:00");
+    assert_eq!(rows(&s, &with("versionAsOf", &first)), old);
+    assert_eq!(rows(&s, &with("VERSIONASOF", &first)), old);
+    not_found(&s, &with("timestampAsOf", "1970-01-02 00:00:00"));
+    for opt in ["snapshot-id", "Snapshot-Id", "as-of-timestamp", "tag"] {
+        let e = not_found(&s, &with(opt, &first));
+        assert!(e.contains("is no longer supported"), "{opt}: {e}");
+    }
+    not_found(&s, &with("branch", "missing"));
+    assert_eq!(rows(&s, &with("branch", "main")), current);
+
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_0] {
+        let legacy = session_as(&server, profile);
+        assert_eq!(rows(&legacy, &with("snapshot-id", &first)), old);
+        assert_eq!(rows(&legacy, &with("Snapshot-Id", &first)), old);
+        // 2100-01-01, after every snapshot.
+        assert_eq!(
+            rows(&legacy, &with("as-of-timestamp", "4102444800000")),
+            current
+        );
+        not_found(&legacy, &with("as-of-timestamp", "1"));
+        not_found(&legacy, &with("tag", "missing"));
+        not_found(&legacy, &with("branch", "missing"));
+    }
+
     for opt in [
-        "snapshot-id",
-        "Snapshot-Id",
-        "as-of-timestamp",
-        "branch",
-        "tag",
         "start-snapshot-id",
         "end-snapshot-id",
         "start-timestamp",
         "end-timestamp",
         "scan-task-set-id",
     ] {
-        let q = format!("SELECT id, name FROM lake.db.t WITH ('{opt}' = '{first}')");
+        let q = with(opt, &first);
         let e = run(&s, &q).unwrap_err();
         assert_eq!(
             e.error_class(),
@@ -798,16 +826,34 @@ fn snapshot_choosing_read_options_are_refused_not_ignored() {
         assert!(e.to_string().contains(opt), "{q}: {e}");
     }
     // Other options still read the current snapshot.
+    assert_eq!(rows(&s, &with("split-size", "1048576")), current);
+}
+
+/// The SQL clause reads the snapshot it names; a time before the first snapshot names none.
+#[test]
+fn the_time_travel_clause_reads_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = catalog(body(&table, "{}", ""));
+    let s = session(&server, None);
+    let first = table.snapshots[0];
     assert_eq!(
         rows(
             &s,
-            "SELECT id, name FROM lake.db.t WITH ('split-size' = '1048576')"
+            &format!("SELECT id, name FROM lake.db.t VERSION AS OF {first}")
         ),
-        pairs(&[(1, "a"), (2, "b"), (3, "c")])
+        pairs(&[(1, "a"), (2, "b")])
+    );
+    let q = "SELECT id, name FROM lake.db.t TIMESTAMP AS OF '1970-01-02 00:00:00'";
+    let e = run(&s, q).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivTimeTravelNotFound,
+        "{q}: {e}"
     );
 }
 
-/// `spark.read.option(..).table(name)` refuses the same options: the reader dropped them and
+/// `spark.read.option(..).table(name)` takes the options too: the reader dropped them and
 /// read the current snapshot (SC-13).
 #[test]
 fn reader_options_reach_a_declared_table_read_by_name() {
@@ -816,83 +862,95 @@ fn reader_options_reach_a_declared_table_read_by_name() {
     let server = catalog(body(&table, "{}", ""));
     let s = session(&server, None);
     let first = table.snapshots[0].to_string();
-    for (opt, class) in [
-        ("versionAsOf", ErrorClass::UnsupportedFeatureTimeTravel),
-        ("timestampAsOf", ErrorClass::UnsupportedFeatureTimeTravel),
-        ("snapshot-id", ErrorClass::KrishivUnsupportedFeature),
-        ("Snapshot-Id", ErrorClass::KrishivUnsupportedFeature),
-        ("as-of-timestamp", ErrorClass::KrishivUnsupportedFeature),
-        ("branch", ErrorClass::KrishivUnsupportedFeature),
-        ("tag", ErrorClass::KrishivUnsupportedFeature),
-        ("start-snapshot-id", ErrorClass::KrishivUnsupportedFeature),
+    let count = |frame: krishiv_session::DataFrame| {
+        block_on(frame.collect()).map(|batches| {
+            batches
+                .iter()
+                .map(arrow_array::RecordBatch::num_rows)
+                .sum::<usize>()
+        })
+    };
+    let read = |opt: &str, value: &str| count(s.read().option(opt, value).table("lake.db.t"));
+    assert_eq!(read("versionAsOf", &first).unwrap(), 2);
+    for (opt, value, class) in [
+        (
+            "timestampAsOf",
+            "1970-01-02",
+            ErrorClass::KrishivTimeTravelNotFound,
+        ),
+        ("snapshot-id", &first, ErrorClass::KrishivTimeTravelNotFound),
+        ("Snapshot-Id", &first, ErrorClass::KrishivTimeTravelNotFound),
+        (
+            "as-of-timestamp",
+            &first,
+            ErrorClass::KrishivTimeTravelNotFound,
+        ),
+        ("branch", &first, ErrorClass::KrishivTimeTravelNotFound),
+        ("tag", &first, ErrorClass::KrishivTimeTravelNotFound),
+        (
+            "start-snapshot-id",
+            &first,
+            ErrorClass::KrishivUnsupportedFeature,
+        ),
     ] {
-        let value = if opt == "timestampAsOf" {
-            "1970-01-02"
-        } else {
-            &first
-        };
-        let frame = s.read().option(opt, value).table("lake.db.t");
-        let e = block_on(frame.collect()).unwrap_err();
+        let e = read(opt, value).unwrap_err();
         assert_eq!(e.error_class(), class, "{opt}: {e}");
     }
     // `spark.table` reads the current snapshot's three rows.
-    let now = block_on(s.table("lake.db.t").collect()).unwrap();
-    assert_eq!(
-        now.iter()
-            .map(arrow_array::RecordBatch::num_rows)
-            .sum::<usize>(),
-        3
-    );
+    assert_eq!(count(s.table("lake.db.t")).unwrap(), 3);
 }
 
-/// The SQL clause on a declared table is refused naming the table as written, not as a
-/// `spark_catalog` table.
-#[test]
-fn the_time_travel_clause_names_the_declared_table() {
-    let dir = tempfile::tempdir().unwrap();
-    let table = write_table(dir.path()).unwrap();
-    let server = catalog(body(&table, "{}", ""));
-    let s = session(&server, None);
-    let first = table.snapshots[0];
-    for q in [
-        format!("SELECT id, name FROM lake.db.t VERSION AS OF {first}"),
-        "SELECT id, name FROM lake.db.t TIMESTAMP AS OF '1970-01-02 00:00:00'".to_owned(),
-    ] {
-        let e = run(&s, &q).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::UnsupportedFeatureTimeTravel,
-            "{q}: {e}"
-        );
-        assert!(e.to_string().contains("`lake`.`db`.`t`"), "{q}: {e}");
+/// Makes the current schema add an `extra` column that the first snapshot's schema lacks.
+fn add_column_after_first_snapshot(table: &mut WrittenTable) {
+    let metadata = &mut table.metadata;
+    let mut schema = metadata["schemas"][0].clone();
+    schema["schema-id"] = 1.into();
+    schema["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!(
+            {"id": 3, "name": "extra", "required": false, "type": "long"}
+        ));
+    metadata["schemas"].as_array_mut().unwrap().push(schema);
+    metadata["current-schema-id"] = 1.into();
+    metadata["last-column-id"] = 3.into();
+    let second = table.snapshots[1];
+    for snapshot in metadata["snapshots"].as_array_mut().unwrap() {
+        if snapshot["snapshot-id"] == second {
+            snapshot["schema-id"] = 1.into();
+        }
     }
 }
 
-/// The options are refused by an analysis-only call (`schema`, as Connect's `AnalyzePlan` on a
-/// `NamedTable` with options), not only by an action, and one side of a self-join carrying the
-/// option is enough.
+/// An analysis-only call (`schema`, as Connect's `AnalyzePlan` on a `NamedTable` with options)
+/// takes the options too, and a self-join with the option on one side reads two snapshots.
 #[test]
-fn schema_calls_and_one_sided_self_joins_are_refused() {
+fn schema_calls_and_one_sided_self_joins_read_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
-    let table = write_table(dir.path()).unwrap();
+    let mut table = write_table(dir.path()).unwrap();
+    add_column_after_first_snapshot(&mut table);
     let server = catalog(body(&table, "{}", ""));
     let s = session(&server, None);
     let first = table.snapshots[0];
-    for (opt, class) in [
-        ("versionAsOf", ErrorClass::UnsupportedFeatureTimeTravel),
-        ("snapshot-id", ErrorClass::KrishivUnsupportedFeature),
-    ] {
-        let q = format!("SELECT id, name FROM lake.db.t WITH ('{opt}' = '{first}')");
-        let e = block_on(async { s.sql(&q).await?.schema().await }).unwrap_err();
-        assert_eq!(e.error_class(), class, "{opt} schema: {e}");
-    }
+    let names = |q: &str| -> Vec<String> {
+        let schema = block_on(async { s.sql(q).await?.schema().await }).unwrap();
+        schema.fields().iter().map(|f| f.name().clone()).collect()
+    };
+    let q = format!("SELECT * FROM lake.db.t WITH ('versionAsOf' = '{first}')");
+    assert_eq!(names(&q), ["id", "name"]);
+    assert_eq!(names("SELECT * FROM lake.db.t"), ["id", "name", "extra"]);
+    // An unknown version is refused at analysis.
+    let unknown = "SELECT id FROM lake.db.t WITH ('versionAsOf' = '1')";
+    assert!(block_on(async { s.sql(unknown).await?.schema().await }).is_err());
     let q = format!(
-        "SELECT a.id FROM lake.db.t a JOIN lake.db.t WITH ('snapshot-id' = '{first}') b ON a.id = b.id"
+        "SELECT a.id, a.name FROM lake.db.t a \
+         JOIN lake.db.t WITH ('versionAsOf' = '{first}') b ON a.id = b.id"
     );
-    let e = run(&s, &q).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
+    assert_eq!(rows(&s, &q), pairs(&[(1, "a"), (2, "b")]));
+    // The other side alone still holds the current snapshot's third row.
+    let q = format!(
+        "SELECT a.id, a.name FROM lake.db.t a \
+         LEFT ANTI JOIN lake.db.t WITH ('versionAsOf' = '{first}') b ON a.id = b.id"
     );
+    assert_eq!(rows(&s, &q), pairs(&[(3, "c")]));
 }

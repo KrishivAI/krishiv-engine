@@ -323,6 +323,8 @@ pub(crate) struct QueryFunctions {
     /// declared one): a two-part call is no stored function, and a stored body's calls are
     /// `spark_catalog`'s.
     outside_session: bool,
+    /// The session's time zone (`None`: UTC), for the `timestampAsOf` options of the reads in a body.
+    zone: Option<krishiv_plan::analyzer::SessionZone>,
     /// The functions stored in the catalog's namespaces, as of the start of
     /// the query, and the namespace a bare name resolves in.
     stored: Arc<StoredFunctions>,
@@ -462,6 +464,7 @@ impl QueryFunctions {
             .eq_ignore_ascii_case(crate::catalog::CATALOG);
         Self {
             outside_session,
+            zone: None,
             path,
             base,
             map,
@@ -486,6 +489,7 @@ impl QueryFunctions {
             catalog: Arc::clone(&self.catalog),
             case_sensitive: self.case_sensitive,
             outside_session: self.outside_session,
+            zone: self.zone,
             stored: Arc::clone(&self.stored),
             path: self.path.clone(),
             views: self.views.clone(),
@@ -724,6 +728,12 @@ impl QueryFunctions {
         self
     }
 
+    /// This registry casting the timestamps of read options in `zone`.
+    pub(crate) fn in_zone(mut self, zone: Option<krishiv_plan::analyzer::SessionZone>) -> Self {
+        self.zone = zone;
+        self
+    }
+
     /// This registry resolving bare names through `path`.
     pub(crate) fn with_path(mut self, path: Vec<Vec<String>>) -> Self {
         self.path = path;
@@ -854,6 +864,7 @@ impl QueryFunctions {
                     // apply to the views a query reads itself.
                     binding_enabled: false,
                     outside_session: self.outside_session,
+                    zone: self.zone,
                     // A body's definer views are not trusted by identity (no `DefinerTexts`).
                     cte_precedence: krishiv_plan::analyzer::CtePrecedencePolicy::Corrected,
                     path: if def.path.is_empty() {

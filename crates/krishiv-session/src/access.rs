@@ -17,12 +17,12 @@ use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature}
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
-use krishiv_plan::SourceId;
 use krishiv_plan::analyzer::{
-    AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
-    SecurableUse, TableIdent, authorize, authorize_quietly, authorize_reported,
+    AccessDecision, AccessPolicy, BoxFuture, NameForm, PolicyVersion, Principal, Privilege,
+    Securable, SecurableUse, TableIdent, authorize, authorize_quietly, authorize_reported,
     insufficient_permissions, namespace_parts, table_ident,
 };
+use krishiv_plan::{SourceId, TableRead};
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
 use krishiv_sql::{
     ExplainKind, ParserOptions, StatementClass, Target, TargetObject, parse_multipart_identifier,
@@ -620,6 +620,10 @@ impl Session {
         for target in targets {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
             for securable in securables {
+                let securable = self
+                    .branch_write_securable(securable, target.privilege, env)
+                    .await
+                    .map_err(denied)?;
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
                     reject_system_write(&securable, target.privilege).map_err(denied)?;
                 }
@@ -670,6 +674,55 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// The table a write of `securable` changes: for a name that selects a branch of a declared
+    /// table (`t.branch_b`) the table itself, so the privilege is asked on `t`; `securable`
+    /// otherwise. `t.branch_b` may also be a table of the namespace `t`, which only the catalog
+    /// knows: it is asked when the principal may write one of the two, never before.
+    ///
+    /// # Errors
+    /// The catalog's failure, for a principal that may write the base table.
+    async fn branch_write_securable(
+        &self,
+        securable: Securable,
+        privilege: Privilege,
+        env: &QueryEnv,
+    ) -> Result<Securable, KrishivError> {
+        let Securable::Table(ident) = &securable else {
+            return Ok(securable);
+        };
+        if privilege != Privilege::Modify {
+            return Ok(securable);
+        }
+        let Some(catalog) = env.catalog.declared_catalog(&ident.catalog) else {
+            return Ok(securable);
+        };
+        let Some(base) = catalog.base_table(ident).map(Securable::Table) else {
+            return Ok(securable);
+        };
+        let may = async |on: &Securable| {
+            authorize_quietly(&*self.state.policy, &self.state.principal, on, privilege)
+                .await
+                .is_ok()
+        };
+        let may_base = may(&base).await;
+        if !may_base && !may(&securable).await {
+            return Ok(securable);
+        }
+        let form = NameForm {
+            case_sensitive: env.analysis.conf.case_sensitive,
+            qualified: true,
+            temporary_only: false,
+        };
+        match catalog.load_table(ident, TableRead::Current, form).await {
+            // The answer names the table the catalog found: the base has a shorter namespace.
+            Ok(Some(meta)) if meta.ident.namespace.len() < ident.namespace.len() => Ok(base),
+            Ok(_) => Ok(securable),
+            Err(e) if may_base => Err(e),
+            // Refused on the table itself, so the failure tells nothing about it.
+            Err(_) => Ok(base),
+        }
     }
 
     /// Whether `privilege` on `securable` is the first write of the table a `CREATE TABLE .. AS`

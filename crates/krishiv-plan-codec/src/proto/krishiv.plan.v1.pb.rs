@@ -326,6 +326,15 @@ pub struct TableRef {
     pub output: ::prost::alloc::vec::Vec<BoundColumn>,
     #[prost(sint64, optional, tag = "3")]
     pub version: ::core::option::Option<i64>,
+    /// As `ScanNode.schema_id`.
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "4")]
+    pub schema_id: ::core::option::Option<i32>,
+    /// The branch the write commits to. Absent: the table's main branch.
+    /// Field 5 is kept for the table identity.
+    /// feature: table_write_branch
+    #[prost(string, optional, tag = "6")]
+    pub branch: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// feature: table_write
 /// A write: the table's writer for `mode`.
@@ -1591,10 +1600,7 @@ pub struct WritePlan {
     #[prost(string, tag = "1")]
     pub format: ::prost::alloc::string::String,
     #[prost(btree_map = "string, message", tag = "2")]
-    pub options: ::prost::alloc::collections::BTreeMap<
-        ::prost::alloc::string::String,
-        OptionValue,
-    >,
+    pub options: ::prost::alloc::collections::BTreeMap<::prost::alloc::string::String, OptionValue>,
     #[prost(string, tag = "3")]
     pub store: ::prost::alloc::string::String,
     #[prost(string, tag = "4")]
@@ -1731,6 +1737,11 @@ pub struct ScanNode {
     /// feature: variant_scan_request
     #[prost(message, repeated, tag = "10")]
     pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
+    /// The schema `version` is read with, set only when it is not the version's
+    /// own (ADR 0037 §4).
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "11")]
+    pub schema_id: ::core::option::Option<i32>,
 }
 /// The extractions of one variant column (`krishiv_io::VariantRequest`).
 /// feature: variant_scan_request
@@ -1816,10 +1827,7 @@ pub struct TableSource {
     #[prost(string, repeated, tag = "1")]
     pub name: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(btree_map = "string, message", tag = "2")]
-    pub options: ::prost::alloc::collections::BTreeMap<
-        ::prost::alloc::string::String,
-        OptionValue,
-    >,
+    pub options: ::prost::alloc::collections::BTreeMap<::prost::alloc::string::String, OptionValue>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FilesSource {
@@ -1828,10 +1836,7 @@ pub struct FilesSource {
     #[prost(message, repeated, tag = "2")]
     pub paths: ::prost::alloc::vec::Vec<OptionValue>,
     #[prost(btree_map = "string, message", tag = "3")]
-    pub options: ::prost::alloc::collections::BTreeMap<
-        ::prost::alloc::string::String,
-        OptionValue,
-    >,
+    pub options: ::prost::alloc::collections::BTreeMap<::prost::alloc::string::String, OptionValue>,
     /// feature: file_source_schema
     /// The schema the user declared (a struct type); absent: inferred.
     #[prost(message, optional, tag = "4")]
@@ -2142,17 +2147,7 @@ pub struct DataType {
 }
 /// Nested message and enum types in `DataType`.
 pub mod data_type {
-    #[derive(
-        Clone,
-        Copy,
-        Debug,
-        PartialEq,
-        Eq,
-        Hash,
-        PartialOrd,
-        Ord,
-        ::prost::Enumeration
-    )]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
     #[repr(i32)]
     pub enum Kind {
         Unspecified = 0,
@@ -2982,9 +2977,7 @@ impl AggregateFunction {
             Self::TupleSketchAggInteger => "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER",
             Self::TupleUnionAggDouble => "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE",
             Self::TupleUnionAggInteger => "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER",
-            Self::TupleIntersectionAggDouble => {
-                "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE"
-            }
+            Self::TupleIntersectionAggDouble => "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE",
             Self::TupleIntersectionAggInteger => {
                 "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER"
             }
@@ -3054,27 +3047,17 @@ impl AggregateFunction {
             "AGGREGATE_FUNCTION_HLL_UNION_AGG" => Some(Self::HllUnionAgg),
             "AGGREGATE_FUNCTION_THETA_SKETCH_AGG" => Some(Self::ThetaSketchAgg),
             "AGGREGATE_FUNCTION_THETA_UNION_AGG" => Some(Self::ThetaUnionAgg),
-            "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG" => {
-                Some(Self::ThetaIntersectionAgg)
-            }
+            "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG" => Some(Self::ThetaIntersectionAgg),
             "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_BIGINT" => Some(Self::KllSketchAggBigint),
             "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_FLOAT" => Some(Self::KllSketchAggFloat),
             "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_DOUBLE" => Some(Self::KllSketchAggDouble),
             "AGGREGATE_FUNCTION_KLL_MERGE_AGG_BIGINT" => Some(Self::KllMergeAggBigint),
             "AGGREGATE_FUNCTION_KLL_MERGE_AGG_FLOAT" => Some(Self::KllMergeAggFloat),
             "AGGREGATE_FUNCTION_KLL_MERGE_AGG_DOUBLE" => Some(Self::KllMergeAggDouble),
-            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE" => {
-                Some(Self::TupleSketchAggDouble)
-            }
-            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER" => {
-                Some(Self::TupleSketchAggInteger)
-            }
-            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE" => {
-                Some(Self::TupleUnionAggDouble)
-            }
-            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER" => {
-                Some(Self::TupleUnionAggInteger)
-            }
+            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE" => Some(Self::TupleSketchAggDouble),
+            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER" => Some(Self::TupleSketchAggInteger),
+            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE" => Some(Self::TupleUnionAggDouble),
+            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER" => Some(Self::TupleUnionAggInteger),
             "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE" => {
                 Some(Self::TupleIntersectionAggDouble)
             }
@@ -3083,9 +3066,7 @@ impl AggregateFunction {
             }
             "AGGREGATE_FUNCTION_COUNT_MIN_SKETCH" => Some(Self::CountMinSketch),
             "AGGREGATE_FUNCTION_APPROX_TOP_K" => Some(Self::ApproxTopK),
-            "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE" => {
-                Some(Self::ApproxTopKAccumulate)
-            }
+            "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE" => Some(Self::ApproxTopKAccumulate),
             "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE" => Some(Self::ApproxTopKCombine),
             _ => None,
         }

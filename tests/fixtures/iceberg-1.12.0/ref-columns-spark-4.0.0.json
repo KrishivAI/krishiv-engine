@@ -1,0 +1,478 @@
+{
+ "spark": "4.0.0",
+ "cases": [
+  {
+   "sql": "SELECT id FROM cat.db.t.branch_b WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT t.id FROM cat.db.t.branch_b WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `t`.`id` cannot be resolved. Did you mean one of the following? [`branch_b`.`id`, `branch_b`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`t`.`id`",
+    "proposal": "`branch_b`.`id`, `branch_b`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT branch_b.id FROM cat.db.t.branch_b WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT tag_x.id FROM cat.db.t.branch_b WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `tag_x`.`id` cannot be resolved. Did you mean one of the following? [`branch_b`.`id`, `branch_b`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`tag_x`.`id`",
+    "proposal": "`branch_b`.`id`, `branch_b`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT t.branch_b.id FROM cat.db.t.branch_b WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT db.t.branch_b.id FROM cat.db.t.branch_b WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT cat.db.t.branch_b.id FROM cat.db.t.branch_b WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT db.t.id FROM cat.db.t.branch_b WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `db`.`t`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`branch_b`.`id`, `cat`.`db`.`t`.`branch_b`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`db`.`t`.`id`",
+    "proposal": "`cat`.`db`.`t`.`branch_b`.`id`, `cat`.`db`.`t`.`branch_b`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT cat.db.t.id FROM cat.db.t.branch_b WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `cat`.`db`.`t`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`branch_b`.`id`, `cat`.`db`.`t`.`branch_b`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`cat`.`db`.`t`.`id`",
+    "proposal": "`cat`.`db`.`t`.`branch_b`.`id`, `cat`.`db`.`t`.`branch_b`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT nope FROM cat.db.t.branch_b WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`id`, `data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`nope`",
+    "proposal": "`id`, `data`"
+   }
+  },
+  {
+   "sql": "SELECT id FROM cat.db.t.tag_x WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT t.id FROM cat.db.t.tag_x WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `t`.`id` cannot be resolved. Did you mean one of the following? [`tag_x`.`id`, `tag_x`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`t`.`id`",
+    "proposal": "`tag_x`.`id`, `tag_x`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT branch_b.id FROM cat.db.t.tag_x WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `branch_b`.`id` cannot be resolved. Did you mean one of the following? [`tag_x`.`id`, `tag_x`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`branch_b`.`id`",
+    "proposal": "`tag_x`.`id`, `tag_x`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT tag_x.id FROM cat.db.t.tag_x WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT t.branch_b.id FROM cat.db.t.tag_x WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `t`.`branch_b`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`t`.`branch_b`.`id`",
+    "proposal": "`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT db.t.branch_b.id FROM cat.db.t.tag_x WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `db`.`t`.`branch_b`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`db`.`t`.`branch_b`.`id`",
+    "proposal": "`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT cat.db.t.branch_b.id FROM cat.db.t.tag_x WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `cat`.`db`.`t`.`branch_b`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`cat`.`db`.`t`.`branch_b`.`id`",
+    "proposal": "`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT db.t.id FROM cat.db.t.tag_x WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `db`.`t`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`db`.`t`.`id`",
+    "proposal": "`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT cat.db.t.id FROM cat.db.t.tag_x WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `cat`.`db`.`t`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`cat`.`db`.`t`.`id`",
+    "proposal": "`cat`.`db`.`t`.`tag_x`.`id`, `cat`.`db`.`t`.`tag_x`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT nope FROM cat.db.t.tag_x WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`id`, `data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`nope`",
+    "proposal": "`id`, `data`"
+   }
+  },
+  {
+   "sql": "SELECT id FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT t.id FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT branch_b.id FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `branch_b`.`id` cannot be resolved. Did you mean one of the following? [`t`.`id`, `t`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`branch_b`.`id`",
+    "proposal": "`t`.`id`, `t`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT tag_x.id FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `tag_x`.`id` cannot be resolved. Did you mean one of the following? [`t`.`id`, `t`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`tag_x`.`id`",
+    "proposal": "`t`.`id`, `t`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT t.branch_b.id FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `t`.`branch_b`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`id`, `cat`.`db`.`t`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`t`.`branch_b`.`id`",
+    "proposal": "`cat`.`db`.`t`.`id`, `cat`.`db`.`t`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT db.t.branch_b.id FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `db`.`t`.`branch_b`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`id`, `cat`.`db`.`t`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`db`.`t`.`branch_b`.`id`",
+    "proposal": "`cat`.`db`.`t`.`id`, `cat`.`db`.`t`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT cat.db.t.branch_b.id FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `cat`.`db`.`t`.`branch_b`.`id` cannot be resolved. Did you mean one of the following? [`cat`.`db`.`t`.`id`, `cat`.`db`.`t`.`data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`cat`.`db`.`t`.`branch_b`.`id`",
+    "proposal": "`cat`.`db`.`t`.`id`, `cat`.`db`.`t`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT db.t.id FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT cat.db.t.id FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT nope FROM cat.db.t VERSION AS OF 'b' WHERE id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`id`, `data`]. SQLSTATE: 42703; line 1 pos 7;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`nope`",
+    "proposal": "`id`, `data`"
+   }
+  },
+  {
+   "sql": "DELETE FROM cat.db.t.branch_b WHERE t.id = 1",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `t`.`id` cannot be resolved. Did you mean one of the following? [`branch_b`.`id`, `branch_b`.`data`]. SQLSTATE: 42703; line 1 pos 36;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`t`.`id`",
+    "proposal": "`branch_b`.`id`, `branch_b`.`data`"
+   }
+  },
+  {
+   "sql": "DELETE FROM cat.db.t.branch_b WHERE branch_b.id = 1",
+   "schema": [],
+   "rows": []
+  },
+  {
+   "sql": "DELETE FROM cat.db.t.branch_b WHERE t.branch_b.id = 2",
+   "schema": [],
+   "rows": []
+  },
+  {
+   "sql": "UPDATE cat.db.t.branch_b SET t.data = 'u'",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `t`.`data` cannot be resolved. Did you mean one of the following? [`branch_b`.`data`, `branch_b`.`id`]. SQLSTATE: 42703; line 1 pos 29;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`t`.`data`",
+    "proposal": "`branch_b`.`data`, `branch_b`.`id`"
+   }
+  },
+  {
+   "sql": "UPDATE cat.db.t.branch_b SET branch_b.data = 'u' WHERE branch_b.id = 3",
+   "schema": [],
+   "rows": []
+  },
+  {
+   "sql": "UPDATE cat.db.t.branch_b SET data = 'v' WHERE t.id = 4",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `t`.`id` cannot be resolved. Did you mean one of the following? [`branch_b`.`id`, `branch_b`.`data`]. SQLSTATE: 42703; line 1 pos 46;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`t`.`id`",
+    "proposal": "`branch_b`.`id`, `branch_b`.`data`"
+   }
+  },
+  {
+   "sql": "MERGE INTO cat.db.t.branch_b USING (SELECT 4L AS k) s ON branch_b.id = s.k WHEN MATCHED THEN UPDATE SET branch_b.data = 'm'",
+   "schema": [],
+   "rows": []
+  },
+  {
+   "sql": "MERGE INTO cat.db.t.branch_b USING (SELECT 4L AS k) s ON t.id = s.k WHEN MATCHED THEN DELETE",
+   "error": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `t`.`id` cannot be resolved. Did you mean one of the following? [`s`.`k`, `cat`.`db`.`t`.`branch_b`.`id`, `cat`.`db`.`t`.`branch_b`.`data`]. SQLSTATE: 42703; line 1 pos 57;",
+   "errorClass": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlState": "42703",
+   "parameters": {
+    "objectName": "`t`.`id`",
+    "proposal": "`s`.`k`, `cat`.`db`.`t`.`branch_b`.`id`, `cat`.`db`.`t`.`branch_b`.`data`"
+   }
+  },
+  {
+   "sql": "SELECT * FROM cat.db.t.branch_b ORDER BY id",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "data",
+     "string",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "3",
+     "u"
+    ],
+    [
+     "4",
+     "m"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT * FROM cat.db.t ORDER BY id",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "data",
+     "string",
+     true
+    ]
+   ],
+   "rows": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ],
+    [
+     "3",
+     "c"
+    ],
+    [
+     "4",
+     "d"
+    ]
+   ]
+  }
+ ]
+}

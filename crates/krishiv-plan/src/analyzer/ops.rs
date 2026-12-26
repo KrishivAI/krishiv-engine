@@ -32,9 +32,9 @@ use super::exprs::{
 use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
 use crate::{
-    AsOfMatch, AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,
-    JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanNode, ReadSource, ResolvedExpr,
-    ResolvedFunction, Scan, SortOrder,
+    AsOfMatch, AttrId, BoundColumn, Canonical, CteRef, Expr, ExprNode, FunctionCall, FunctionKind,
+    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanNode, ReadSource,
+    ResolvedExpr, ResolvedFunction, Scan, SortOrder, TimeTravel,
 };
 use krishiv_types::DataType;
 
@@ -89,12 +89,37 @@ fn one_argument_array_sort(e: &Expr) -> bool {
         if f.id.name() == "array_sort" && f.args.len() == 1)
 }
 
+/// The qualifier of the columns read from the table `ident` under `name`: the table's own name and,
+/// when the last part written selects a state of it (`t.branch_b`, `t.tag_x`), that part too. Spark
+/// names the relation as written, so `branch_b.id` and `t.branch_b.id` resolve and `t.id` does not
+/// (an Iceberg 1.12.0 run on Spark 4.1.0).
+fn read_qualifier(name: &[String], ident: &[String]) -> Vec<String> {
+    let ends_with = |suffix: &[String]| {
+        ident.len() >= suffix.len()
+            && ident[ident.len() - suffix.len()..]
+                .iter()
+                .zip(suffix)
+                .all(|(a, b)| same(a, b, false))
+    };
+    let written = crate::written_parts(name);
+    let mut qualifier = ident.to_vec();
+    if let Some((selector, table)) = written.split_last()
+        && !table.is_empty()
+        && !ends_with(written)
+        && ends_with(table)
+    {
+        qualifier.push(selector.clone());
+    }
+    qualifier
+}
+
 impl Resolver<'_> {
     /// A table, view or CTE by name: CTEs shadow tables, inner ones outer.
     pub(super) fn read(
         &mut self,
         p: &LogicalPlan,
         name: &[String],
+        travel: Option<&TimeTravel>,
         options: &BTreeMap<String, krishiv_common::secret::OptionValue>,
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
@@ -133,10 +158,11 @@ impl Resolver<'_> {
             });
             return Ok(self.make(p.origin, node, out, &[]));
         }
-        if let Some(&BoundTable::Files(i)) = self.b.tables.get(name) {
+        if let Some(&BoundTable::Files(i)) = self.b.tables.read(name, travel, options) {
             return Ok(self.files(p, i));
         }
-        let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
+        let Some(BoundTable::Found { meta, securable }) = self.b.tables.read(name, travel, options)
+        else {
             return Err(AnalysisError::new(
                 TableOrViewNotFound {
                     relation_name: quoted(crate::written_parts(name)),
@@ -157,7 +183,7 @@ impl Resolver<'_> {
         let qual: Arc<[String]> = if local {
             no_qual()
         } else {
-            Arc::from(parts.clone())
+            Arc::from(read_qualifier(name, &parts))
         };
         let mut out = Vec::new();
         for c in &meta.columns {
@@ -180,14 +206,10 @@ impl Resolver<'_> {
                 duplicate: false,
             });
         }
-        // The clause stays on the scan (a constant timestamp evaluated): the session refuses a
-        // resolved scan that has one, and a catalog that travels reads the version from it.
-        let time_travel = match &p.node {
-            PlanNode::Read(ReadSource::Table {
-                time_travel: Some(t),
-                ..
-            }) => Some(self.time_travel(t, env)),
-            _ => None,
+        // The scan says what the clause resolved to, so a plan bound again finds the same pin.
+        let time_travel = match &meta.canonical {
+            Canonical::Current => None,
+            c => Some(TimeTravel::Resolved(c.clone())),
         };
         let node = PlanNode::Scan(Scan {
             variant_requests: Vec::new(),
@@ -197,7 +219,7 @@ impl Resolver<'_> {
                 options: options.clone(),
             },
             output: out.iter().map(|a| a.col.clone()).collect(),
-            version: meta.version,
+            version: meta.pin,
         });
         let mut rel = self.make(p.origin, node, out, &[]);
         self.with_metadata_column(&mut rel, meta.file_metadata, &qual);

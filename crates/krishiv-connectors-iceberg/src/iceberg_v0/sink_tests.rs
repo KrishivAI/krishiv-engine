@@ -34,6 +34,7 @@ use super::append::{QUERY_ID_PROP, WRITE_ID_PROP};
 use super::commit::{CommitOutcome, CommitTable};
 use super::provider::IcebergTableProvider;
 use super::provider_tests::{Env, env, ixn_schema, provider_session};
+use super::rest_commit::STALE;
 use super::table::IcebergTable;
 use crate::plan::VersionSpec;
 
@@ -129,7 +130,14 @@ impl CommitTable for Catalog {
         }
         let mut b = TableMetadataBuilder::new_from_metadata(s.0.clone(), Some(s.1.clone()));
         for u in updates {
-            b = u.apply(b).unwrap();
+            b = match u.apply(b) {
+                Ok(b) => b,
+                // As the real committers: another writer's commit moved the sequence number.
+                Err(e) if STALE.iter().any(|s| e.to_string().contains(s)) => {
+                    return CommitOutcome::Conflict { stale: true };
+                }
+                Err(e) => panic!("an update was refused: {e}"),
+            };
         }
         let next = b.build().unwrap().metadata;
         s.2 += 1;

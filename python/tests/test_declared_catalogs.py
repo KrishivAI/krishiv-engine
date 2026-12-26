@@ -24,7 +24,56 @@ from krishiv.sql import SparkSession
 
 REST_URI = os.environ.get("ICEBERG_REST_URI")
 
-# What the stub answers, by path: one namespace `rc` holding one table `t`.
+
+def _snapshot(snapshot_id: int, sequence: int) -> dict[str, object]:
+    return {
+        "snapshot-id": snapshot_id,
+        "sequence-number": sequence,
+        "timestamp-ms": 1_700_000_000_000 + sequence,
+        "manifest-list": f"s3://b/v/metadata/snap-{snapshot_id}.avro",
+        "summary": {"operation": "append"},
+        "schema-id": 0,
+    }
+
+
+def _field(field_id: int, name: str) -> dict[str, object]:
+    return {"id": field_id, "name": name, "required": False, "type": "int"}
+
+
+# A table whose column `y` was added after its last snapshot: a version read under its own schema has only `x`.
+VERSIONED = {
+    "format-version": 2,
+    "table-uuid": "9c12d441-03fe-4693-9a96-a0705ddf69c1",
+    "location": "s3://b/v",
+    "last-sequence-number": 2,
+    "last-updated-ms": 1_700_000_000_002,
+    "last-column-id": 2,
+    "current-schema-id": 1,
+    "schemas": [
+        {"type": "struct", "schema-id": 0, "fields": [_field(1, "x")]},
+        {"type": "struct", "schema-id": 1, "fields": [_field(1, "x"), _field(2, "y")]},
+    ],
+    "default-spec-id": 0,
+    "partition-specs": [{"spec-id": 0, "fields": []}],
+    "last-partition-id": 999,
+    "default-sort-order-id": 0,
+    "sort-orders": [{"order-id": 0, "fields": []}],
+    "properties": {},
+    "current-snapshot-id": 12,
+    "snapshots": [_snapshot(11, 1), _snapshot(12, 2)],
+    "snapshot-log": [
+        {"snapshot-id": 11, "timestamp-ms": 1_700_000_000_001},
+        {"snapshot-id": 12, "timestamp-ms": 1_700_000_000_002},
+    ],
+    "metadata-log": [],
+    "refs": {
+        "main": {"snapshot-id": 12, "type": "branch"},
+        "b": {"snapshot-id": 11, "type": "branch"},
+        "x": {"snapshot-id": 11, "type": "tag"},
+    },
+}
+
+# What the stub answers, by path: one namespace `rc` whose listing holds one table `t`; `v` loads but is not listed.
 ANSWERS: dict[str, object] = {
     "/v1/config": {"defaults": {}, "overrides": {}},
     "/v1/namespaces": {"namespaces": [["rc"]]},
@@ -48,6 +97,11 @@ ANSWERS: dict[str, object] = {
             "sort-orders": [{"order-id": 0, "fields": []}],
             "default-sort-order-id": 0,
         },
+    },
+    "/v1/namespaces/rc/tables/v": {
+        "metadata-location": "s3://b/v/metadata/v2.metadata.json",
+        "metadata": VERSIONED,
+        "config": {},
     },
 }
 
@@ -93,6 +147,30 @@ def test_a_builder_declares_an_iceberg_rest_catalog(stub_uri: str) -> None:
         assert "lake" in [c.name for c in s.catalog.listCatalogs()]
         # A declaration is not configuration: it is neither listed nor settable afterwards.
         assert s.conf.get("krishiv.catalog.lake.type", None) is None
+    finally:
+        s.stop()
+
+
+def test_reader_options_pick_a_version_of_an_iceberg_table(stub_uri: str) -> None:
+    # A branch reads the table's current schema; a tag, an id and a timestamp read their snapshot's own (ADR 0037).
+    s = _declared(stub_uri).create()
+    try:
+        assert s.read.table("lake.rc.v").columns == ["x", "y"]
+        for key, value, columns in [
+            ("branch", "b", ["x", "y"]),
+            ("versionAsOf", "b", ["x", "y"]),
+            ("versionAsOf", "main", ["x", "y"]),
+            ("versionAsOf", "x", ["x"]),
+            ("versionAsOf", "11", ["x"]),
+            ("timestampAsOf", "2100-01-01 00:00:00", ["x"]),
+        ]:
+            assert s.read.option(key, value).table("lake.rc.v").columns == columns, (key, value)
+        assert s.table("lake.rc.v.branch_b").columns == ["x", "y"]
+        assert s.table("lake.rc.v.tag_x").columns == ["x"]
+        assert s.sql("SELECT * FROM lake.rc.v VERSION AS OF 'x'").columns == ["x"]
+        with pytest.raises(PySparkException) as e:
+            _ = s.read.option("branch", "none").table("lake.rc.v").columns
+        assert e.value.getCondition() == "KRISHIV_TIME_TRAVEL_NOT_FOUND"
     finally:
         s.stop()
 
@@ -202,19 +280,23 @@ def test_new_session_keeps_the_declarations(stub_uri: str) -> None:
         "start-snapshot-id",
     ],
 )
-def test_reader_snapshot_options_on_a_rest_table_are_refused(stub_uri: str, key: str) -> None:
+def test_reader_snapshot_options_on_a_rest_table_are_never_dropped(stub_uri: str, key: str) -> None:
     # SC-13: `spark.read.option(..).table(name)` dropped the option and read the current snapshot.
+    # `t` has no snapshot, so `versionAsOf` and `branch` name one that is not there; Iceberg's other version
+    # options are refused with the same class from the Spark 4.1 profile on.
     s = _declared(stub_uri).create()
     try:
         assert s.table("lake.rc.t").columns == ["x"]
         with pytest.raises(PySparkException) as e:
             s.read.option(key, "1").table("lake.rc.t").collect()
-        if key.endswith("AsOf"):
+        if key == "timestampAsOf":
             assert type(e.value) is AnalysisException
-            assert e.value.getCondition() == "UNSUPPORTED_FEATURE.TIME_TRAVEL", e.value
-        else:
+            assert e.value.getCondition() == "INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.OPTION", e.value
+        elif key == "start-snapshot-id":
             assert e.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE", e.value
             assert key in str(e.value), e.value
+        else:
+            assert e.value.getCondition() == "KRISHIV_TIME_TRAVEL_NOT_FOUND", e.value
     finally:
         s.stop()
 

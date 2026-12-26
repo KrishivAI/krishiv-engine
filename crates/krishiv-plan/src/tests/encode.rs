@@ -16,6 +16,7 @@ use crate::{
     LogicalPlan, Origin, Plan, PlanId, PlanNode, ReadSource, ResolvedExpr, ResolvedFunction,
     StructuralHash, SubqueryKind, YearMonthField,
 };
+use crate::{Canonical, Pin, Scan, TableVersion, TableVersionSpec, TimeTravel};
 
 // ---- plan_id references ---------------------------------------------------
 
@@ -453,6 +454,97 @@ fn keys_are_stable() {
     let (hash, encoding) = key(agg);
     assert_eq!(encoding.len(), 139, "{encoding:?}");
     assert_eq!(hash.to_string(), "f782a5b396af5de49be59936fcf1fa4e");
+}
+
+/// Reads that may see different data never share a key: every form of the clause, and every value in it.
+#[test]
+fn time_travel_enters_the_key_of_a_read() {
+    let version = |v: &str| TableVersionSpec::Version(v.to_owned());
+    let options = |clause: Option<TableVersionSpec>, pairs: &[(&str, &str)]| {
+        TimeTravel::Spec(TableVersionSpec::ReaderOptions {
+            clause: clause.and_then(|c| c.clause()),
+            options: pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        })
+    };
+    let branch = |b: &str| TimeTravel::Resolved(Canonical::Branch(b.to_owned()));
+    let travels = [
+        None,
+        Some(TimeTravel::Spec(version("1"))),
+        Some(TimeTravel::Spec(version("2"))),
+        Some(TimeTravel::Spec(TableVersionSpec::TimestampMicros(1))),
+        Some(TimeTravel::Spec(TableVersionSpec::TimestampMicros(2))),
+        Some(TimeTravel::Unlowered),
+        Some(TimeTravel::Resolved(Canonical::Current)),
+        Some(branch("a")),
+        Some(branch("b")),
+        Some(TimeTravel::Resolved(Canonical::Snapshot(1))),
+        Some(TimeTravel::Resolved(Canonical::Snapshot(2))),
+        Some(options(None, &[("branch", "a")])),
+        Some(options(None, &[("branch", "b")])),
+        Some(options(None, &[("tag", "a")])),
+        Some(options(None, &[("branch", "a"), ("tag", "a")])),
+        Some(options(Some(version("1")), &[("branch", "a")])),
+        Some(options(Some(version("2")), &[("branch", "a")])),
+    ];
+    let keys: Vec<_> = travels
+        .iter()
+        .map(|t| {
+            key(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+                time_travel: t.clone(),
+                name: vec!["t".to_owned()],
+                options: std::collections::BTreeMap::new(),
+            })))
+        })
+        .collect();
+    assert_all_distinct(&keys);
+}
+
+/// One version read with two schemas is two scans; a pin without a schema id is keyed as its version alone.
+#[test]
+fn a_pinned_schema_enters_the_key_of_a_scan() {
+    let scan = |version: Option<Pin>| {
+        key(LogicalPlan::new(PlanNode::Scan(Scan {
+            source: ReadSource::Table {
+                time_travel: None,
+                name: vec!["t".to_owned()],
+                options: std::collections::BTreeMap::new(),
+            },
+            output: Vec::new(),
+            version,
+            variant_requests: Vec::new(),
+        })))
+    };
+    let pin = |version, schema_id| {
+        Some(Pin {
+            version: TableVersion(version),
+            schema_id,
+        })
+    };
+    let keys = [
+        scan(None),
+        scan(pin(5, None)),
+        scan(pin(6, None)),
+        scan(pin(5, Some(1))),
+        scan(pin(5, Some(2))),
+    ];
+    assert_all_distinct(&keys);
+    assert_eq!(
+        keys[3].1.len(),
+        keys[1].1.len() + 8,
+        "the id alone is added"
+    );
+}
+
+fn assert_all_distinct(keys: &[(StructuralHash, Vec<u8>)]) {
+    for (i, a) in keys.iter().enumerate() {
+        for (j, b) in keys.iter().enumerate().skip(i + 1) {
+            assert_ne!(a.0, b.0, "cases {i} and {j} share a hash");
+            assert_ne!(a.1, b.1, "cases {i} and {j} share an encoding");
+        }
+    }
 }
 
 /// A plan whose subtrees are shared (`p = p.join(p)` 30 times) is keyed in

@@ -259,11 +259,12 @@ pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> S
 }
 
 pub use plan::{
-    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, ColumnNamesOp, Cte, CteRef, GeneratorKind, Grouping,
-    IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, PivotValue, Plan,
-    PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, TABLE_FUNCTION_NAME_SEP,
-    TableArg, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption, UnpivotColumnSet,
-    generator_arg, without_generated_marker,
+    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Canonical, ColumnNamesOp, Cte, CteRef, GeneratorKind,
+    Grouping, IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, Pin,
+    PivotValue, Plan, PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs,
+    TABLE_FUNCTION_NAME_SEP, TableArg, TableRead, TableVersion, TableVersionSpec, TimeTravel,
+    TimeTravelOption, UnpivotColumnSet, VersionClause, WriteBranchRequest, generator_arg,
+    without_generated_marker,
 };
 pub use python::{
     check_python_aggregates, check_python_relation_determinism, is_python_udaf,

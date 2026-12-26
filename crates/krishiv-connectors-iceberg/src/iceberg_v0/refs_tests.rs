@@ -19,6 +19,7 @@ use iceberg::spec::{
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_plan::procedure::{ProcedureContext, ProcedureType, ProcedureValue};
+use krishiv_plan::{Canonical, Pin, TableVersion};
 use serde_json::{Value, json};
 
 use super::commit::{CommitContext, CommitOutcome, CommitTable};
@@ -28,6 +29,8 @@ use super::maintenance::refs::{
 };
 use super::procedure_golden_tests::serve;
 use super::scan::snapshot_refs;
+use super::table::IcebergMetadata;
+use crate::plan::VersionSpec;
 
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
@@ -797,4 +800,138 @@ fn a_retried_empty_branch_writes_a_list_per_attempt() {
     assert_eq!(e.error_class(), ErrorClass::KrishivIcebergRefsCommitFailed);
     assert_eq!(t.kept_lists(), [false; 5]);
     assert_eq!(refs_rows(&t.metadata()), json!([]));
+}
+
+/// Snapshot 1 written with schema 0, snapshot 2 with schema 1, and schema 2 current without a commit; branch `b`
+/// and tag `x` at snapshot 1, tag `main_copy` at snapshot 2.
+fn evolved() -> IcebergMetadata {
+    let refs = json!({"main": branch(2), "b": branch(1), "x": tag(1), "main_copy": tag(2)});
+    let mut meta = serde_json::to_value(table(&[(1, None), (2, Some(1))], refs)).unwrap();
+    let schema = |id: i32| {
+        let mut fields = vec![json!({"id": 1, "name": "id", "required": false, "type": "long"})];
+        for n in 0..id {
+            fields.push(
+                json!({"id": n + 2, "name": format!("c{n}"), "required": false, "type": "long"}),
+            );
+        }
+        json!({"type": "struct", "schema-id": id, "fields": fields})
+    };
+    meta["schemas"] = json!([schema(0), schema(1), schema(2)]);
+    meta["current-schema-id"] = json!(2);
+    meta["last-column-id"] = json!(3);
+    for s in meta["snapshots"].as_array_mut().unwrap() {
+        s["schema-id"] = json!(s["snapshot-id"].as_i64().unwrap() - 1);
+    }
+    meta["snapshot-log"] = json!([
+        {"snapshot-id": 1, "timestamp-ms": 1000},
+        {"snapshot-id": 2, "timestamp-ms": 2000},
+    ]);
+    IcebergMetadata::from_json(meta).unwrap()
+}
+
+/// The pin names a schema only when it is not the snapshot's own, so equal states are equal pins.
+#[test]
+fn a_read_is_named_and_pinned_by_what_it_selects() {
+    let meta = evolved();
+    let at = |snapshot_id, schema_id| VersionSpec::IdWithSchema {
+        snapshot_id,
+        schema_id,
+    };
+    let on = |name: &str| Canonical::Branch(name.to_owned());
+    for (version, canonical, id, schema_id) in [
+        (VersionSpec::Current, Canonical::Current, 2, Some(2)),
+        (
+            VersionSpec::Branch("main".into()),
+            Canonical::Current,
+            2,
+            Some(2),
+        ),
+        (VersionSpec::Branch("b".into()), on("b"), 1, Some(2)),
+        (VersionSpec::Ref("b".into()), on("b"), 1, Some(2)),
+        (
+            VersionSpec::Ref("main".into()),
+            Canonical::Current,
+            2,
+            Some(2),
+        ),
+        (
+            VersionSpec::Ref("x".into()),
+            Canonical::Snapshot(1),
+            1,
+            None,
+        ),
+        (
+            VersionSpec::Ref("main_copy".into()),
+            Canonical::Snapshot(2),
+            2,
+            None,
+        ),
+        (VersionSpec::Id(1), Canonical::Snapshot(1), 1, None),
+        (VersionSpec::Id(2), Canonical::Snapshot(2), 2, None),
+        (at(1, 0), Canonical::Snapshot(1), 1, None),
+        (at(1, 2), Canonical::Snapshot(1), 1, Some(2)),
+        (
+            VersionSpec::TimestampMicros(1_500_000),
+            Canonical::Snapshot(1),
+            1,
+            None,
+        ),
+    ] {
+        let read = meta.resolve_read(&version).unwrap();
+        assert_eq!(read.canonical, canonical, "{version:?}");
+        let pin = Pin {
+            version: TableVersion(id),
+            schema_id,
+        };
+        assert_eq!(read.pin, Some(pin), "{version:?}");
+        assert_eq!(read.snapshot.snapshot_id, Some(id), "{version:?}");
+    }
+}
+
+/// Reading a pin again gives the state it was taken from.
+#[test]
+fn a_pin_reads_the_same_state_again() {
+    let meta = evolved();
+    for version in [
+        VersionSpec::Current,
+        VersionSpec::Branch("b".into()),
+        VersionSpec::Id(1),
+    ] {
+        let first = meta.resolve_read(&version).unwrap();
+        let pin = first.pin.unwrap();
+        let again = match pin.schema_id {
+            Some(schema_id) => VersionSpec::IdWithSchema {
+                snapshot_id: pin.version.0,
+                schema_id,
+            },
+            None => VersionSpec::Id(pin.version.0),
+        };
+        let second = meta.resolve_read(&again).unwrap();
+        assert_eq!(second.pin, Some(pin), "{version:?}");
+        assert_eq!(
+            second.snapshot.schema_id, first.snapshot.schema_id,
+            "{version:?}"
+        );
+    }
+}
+
+/// A table without a snapshot has nothing to pin, and `main` of it is the table; a missing branch is an error.
+#[test]
+fn an_empty_table_is_read_unpinned() {
+    let empty = serde_json::to_value(table(&[], json!({}))).unwrap();
+    let empty = IcebergMetadata::from_json(empty).unwrap();
+    for version in [VersionSpec::Current, VersionSpec::Branch("main".into())] {
+        let read = empty.resolve_read(&version).unwrap();
+        assert_eq!(read.canonical, Canonical::Current, "{version:?}");
+        assert_eq!(read.pin, None, "{version:?}");
+    }
+    for meta in [empty, evolved()] {
+        let e = meta.resolve_read(&VersionSpec::Branch("none".into()));
+        let e = e.err().unwrap();
+        assert!(
+            e.to_string()
+                .contains("Cannot use branch (does not exist): none"),
+            "{e}"
+        );
+    }
 }

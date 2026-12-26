@@ -347,6 +347,7 @@ mod hive_commit;
 mod hive_commit_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+mod iceberg_read;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 #[cfg(feature = "sqlite")]
@@ -375,6 +376,8 @@ pub use unity::UnityFactory;
 #[cfg(all(test, unix))]
 mod act_as_tests;
 #[cfg(test)]
+mod branch_write_tests;
+#[cfg(test)]
 mod call_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
@@ -387,6 +390,8 @@ mod hive_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(test)]
+mod overwrite_tests;
+#[cfg(test)]
 mod read_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
@@ -395,6 +400,8 @@ mod rewrite_sort_tests;
 mod sql_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_travel_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]

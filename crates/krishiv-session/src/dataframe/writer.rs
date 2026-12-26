@@ -395,6 +395,7 @@ impl DataFrameWriter {
         };
         Ok(crate::table_commands::V2WriteSpec {
             bucket,
+            condition: None,
             table: table.to_owned(),
             provider: self.format_set.then(|| self.format.clone()),
             options: self.options.clone(),
@@ -595,8 +596,11 @@ impl DataFrameWriter {
 /// code path. The table's schema is the DataFrame's; a failed write leaves
 /// no table and no files behind. `append` is `INSERT INTO .. BY NAME`;
 /// `replace` and `create_or_replace` need `using("delta")` and replace a
-/// Delta table in place; `overwrite` and `overwrite_partitions` fail with
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `cluster_by`
+/// Delta table in place; `overwrite_partitions` writes a declared catalog's
+/// table. `overwrite(condition)` is supported for some tables and conditions
+/// (see [`DataFrameWriterV2::overwrite`]). Where it is not, and for
+/// `overwrite_partitions` of any other table, the write fails
+/// with `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `cluster_by`
 /// fails the same way at the write, except for `append`, which ignores it.
 #[derive(Debug, Clone)]
 #[must_use]
@@ -710,12 +714,21 @@ impl DataFrameWriterV2 {
             partitioned_by: self.partitioned_by.clone(),
             cluster_by: self.cluster_by.clone(),
             bucket: None,
+            condition: None,
         }
     }
 
     /// Runs the request with `mode` on the session's executor.
     async fn run(self, mode: crate::table_commands::V2Mode) -> Result<(), KrishivError> {
         let spec = self.spec();
+        self.run_spec(spec, mode).await
+    }
+
+    async fn run_spec(
+        self,
+        spec: crate::table_commands::V2WriteSpec,
+        mode: crate::table_commands::V2Mode,
+    ) -> Result<(), KrishivError> {
         let df = self.df;
         let session = df.session.clone();
         session
@@ -811,28 +824,34 @@ impl DataFrameWriterV2 {
         self.run(crate::table_commands::V2Mode::Append).await
     }
 
-    /// Overwrites the rows `condition` selects (`INSERT OVERWRITE`): always
-    /// fails naming it. The condition is
-    /// checked by the caller (a column or SQL text); it never runs.
+    /// Replaces the rows `condition` (SQL text over the table's columns)
+    /// selects by the rows of this DataFrame, by column name; `true` replaces
+    /// them all. The new rows need not match the condition. Only a declared
+    /// catalog's table that overwrites by filter (Iceberg) takes it.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`.
-    pub async fn overwrite(self, _condition: &str) -> Result<(), KrishivError> {
-        Err(KrishivUnsupportedFeature {
-            feature: "INSERT OVERWRITE".to_owned(),
-        }
-        .into())
+    /// `TABLE_OR_VIEW_NOT_FOUND`; the errors of the condition and the
+    /// store-assignment errors of `INSERT`;
+    /// `KRISHIV_ICEBERG_OVERWRITE_PARTIAL_FILE` when the condition selects a
+    /// part of a data file; `KRISHIV_UNSUPPORTED_FEATURE` for any other table
+    /// and for a condition the table cannot evaluate exactly.
+    pub async fn overwrite(self, condition: &str) -> Result<(), KrishivError> {
+        let mut spec = self.spec();
+        spec.condition = Some(condition.to_owned());
+        self.run_spec(spec, crate::table_commands::V2Mode::Overwrite)
+            .await
     }
 
-    /// Overwrites the dynamic partitions (`INSERT OVERWRITE` with dynamic
-    /// partitions): always fails naming it.
+    /// Replaces the partitions of the table that the rows reach, by column
+    /// name, whatever `spark.sql.sources.partitionOverwriteMode` says; a
+    /// table without partitions is replaced whole. Only a declared catalog's
+    /// table that tells its partitioning (Iceberg) takes it.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`.
+    /// `TABLE_OR_VIEW_NOT_FOUND`; the store-assignment errors of `INSERT`;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for any other table.
     pub async fn overwrite_partitions(self) -> Result<(), KrishivError> {
-        Err(KrishivUnsupportedFeature {
-            feature: "INSERT OVERWRITE with dynamic partitions".to_owned(),
-        }
-        .into())
+        self.run(crate::table_commands::V2Mode::OverwritePartitions)
+            .await
     }
 }

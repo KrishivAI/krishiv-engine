@@ -104,7 +104,7 @@ fn load_as(
         .enable_all()
         .build()
         .unwrap();
-    rt.block_on(catalog.load_table(caller, id, None, FORM))
+    rt.block_on(catalog.load_table(caller, id, krishiv_plan::TableRead::Current, FORM))
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn declared_rest_catalog_resolves_names_with_a_static_token() {
     assert_eq!(meta.ident.parts(), ["lake", "db", "t"]);
     assert_eq!(meta.columns.len(), 1);
     assert_eq!(meta.columns[0].name, "x");
-    assert_eq!(meta.version, None);
+    assert_eq!(meta.pin, None);
     for s in server.seen() {
         assert_eq!(s.header("authorization"), Some("Bearer static-token"));
     }
@@ -292,12 +292,16 @@ fn load_table_outside_a_tokio_runtime() {
     let found = poll_without_runtime(catalog.load_table(
         &server_caller,
         &ident(&["db"], "missing"),
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
     ));
     assert!(found.unwrap().is_none());
-    let found =
-        poll_without_runtime(catalog.load_table(&server_caller, &ident(&["db"], "t"), None, FORM));
+    let found = poll_without_runtime(catalog.load_table(
+        &server_caller,
+        &ident(&["db"], "t"),
+        krishiv_plan::TableRead::Current,
+        FORM,
+    ));
     assert!(found.unwrap().is_some());
 }
 
@@ -324,7 +328,7 @@ fn a_v4_table_from_a_rest_catalog_is_refused() {
     let e = poll_without_runtime(catalog.load_table(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        None,
+        krishiv_plan::TableRead::Current,
         FORM,
     ))
     .err()

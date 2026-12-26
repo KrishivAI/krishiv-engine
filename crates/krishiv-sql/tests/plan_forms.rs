@@ -382,9 +382,6 @@ const ANALYZED: &[&str] = &[
     "VALUES (1, 2), (3, 4)",
     "VALUES (1), (2) ORDER BY 1 LIMIT 1",
     "TABLE t",
-    "SELECT * FROM t VERSION AS OF 1",
-    "SELECT * FROM t TIMESTAMP AS OF '2020-01-01'",
-    "SELECT * FROM t@v1",
     "SELECT * FROM t WITH ('k' = 'v')",
     "SELECT stack(3, a, b) FROM t",
     "SELECT posexplode(m) FROM t",
@@ -517,6 +514,19 @@ const BUILD_DEPENDENT: &[&str] = &[
 
 /// Statements that lower but fail analysis, with the class they fail with.
 const REJECTED: &[(&str, ErrorClass)] = &[
+    // The in-memory catalog has no versions.
+    (
+        "SELECT * FROM t VERSION AS OF 1",
+        ErrorClass::UnsupportedFeatureTimeTravel,
+    ),
+    (
+        "SELECT * FROM t TIMESTAMP AS OF '2020-01-01'",
+        ErrorClass::UnsupportedFeatureTimeTravel,
+    ),
+    (
+        "SELECT * FROM t@v1",
+        ErrorClass::UnsupportedFeatureTimeTravel,
+    ),
     // Spark 4.2.0 / 4.3.0 runs (#1195): no aggregate or window in a join condition.
     (
         "SELECT * FROM t JOIN u ON sum(t.a) > 1",

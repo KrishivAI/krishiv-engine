@@ -34,12 +34,12 @@ use krishiv_common::error::{
     UnsupportedFeatureCatalogOperation,
 };
 use krishiv_common::names::check_column_name_duplication;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     AlterInput, AlterRules, BoxFuture, Catalog, CatalogCapabilities, CatalogWrite, CreateMode,
     NameForm, NamespaceChange, NamespaceInfo, TableChange, TableColumn, TableIdent, TableInfo,
-    TableKind, TableMeta, apply_changes,
+    TableKind, TableMeta, apply_changes, pin_without_time_travel,
 };
+use krishiv_plan::{Canonical, TableRead, TableVersion};
 
 use crate::catalog::CATALOG;
 use crate::store::CreateMode as StoreCreateMode;
@@ -193,7 +193,8 @@ impl StoreCatalog {
                 name: table.name.clone(),
             },
             columns: table.columns.iter().map(to_column).collect(),
-            version: Some(table.version()),
+            pin: Some(table.version().into()),
+            canonical: Canonical::Current,
             kind: if table.view.is_some() {
                 TableKind::View
             } else {
@@ -287,13 +288,14 @@ impl Catalog for StoreCatalog {
     }
 
     /// The table at its current version: this catalog keeps no history, so a
-    /// `version` other than the current one finds nothing.
+    /// pinned version other than the current one finds nothing, and a selector is refused.
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        let read = read.without_reference_options();
         Box::pin(async move {
             // The path names no schema of this catalog: only temporary relations resolve, and it has none.
             if form.temporary_only {
@@ -307,11 +309,13 @@ impl Catalog for StoreCatalog {
             } else {
                 (namespace.to_lowercase(), id.name.to_lowercase())
             };
-            Ok(self
-                .store
-                .table(&namespace, &name)
-                .filter(|t| version.is_none_or(|v| v == t.version()))
-                .map(|t| self.to_meta(&t)))
+            let Some(table) = self.store.table(&namespace, &name) else {
+                return Ok(None);
+            };
+            let pin = pin_without_time_travel(id, &read)?;
+            Ok(pin
+                .is_none_or(|pin| pin == table.version().into())
+                .then(|| self.to_meta(&table)))
         })
     }
 }
@@ -816,7 +820,7 @@ mod tests {
     }
 
     fn load(c: &StoreCatalog, id: &TableIdent) -> Option<TableMeta> {
-        block_on(c.load_table(id, None, form())).unwrap()
+        block_on(c.load_table(id, TableRead::Current, form())).unwrap()
     }
 
     fn class(e: &KrishivError) -> ErrorClass {
@@ -910,7 +914,7 @@ mod tests {
         let meta = load(c, &ident("db", "t")).unwrap();
         assert_eq!(meta.ident, ident("db", "t"));
         assert_eq!(meta.columns.len(), 2);
-        assert!(meta.version.is_some());
+        assert!(meta.version().is_some());
         let table = c.store.table("db", "t").unwrap();
         assert!(table.managed);
         assert_eq!(table.layout.partition_columns, ["p"]);
@@ -935,7 +939,7 @@ mod tests {
         let epoch = c.epoch();
         let after = block_on(c.alter_table(
             &id,
-            before.version.unwrap(),
+            before.version().unwrap(),
             &[
                 add_column("b"),
                 TableChange::SetProperty {
@@ -952,13 +956,13 @@ mod tests {
             "a new column goes before the partition columns"
         );
         assert_eq!(after.column_comments["b"], "new");
-        assert_ne!(after.version, before.version);
+        assert_ne!(after.version(), before.version());
         assert!(c.epoch() > epoch);
         assert_eq!(c.store.table("db", "t").unwrap().properties["k"], "v");
 
         // A caller holding the old version is refused, not overwritten.
-        let stale =
-            block_on(c.alter_table(&id, before.version.unwrap(), &[add_column("c")])).unwrap_err();
+        let stale = block_on(c.alter_table(&id, before.version().unwrap(), &[add_column("c")]))
+            .unwrap_err();
         assert_eq!(class(&stale), ErrorClass::InternalError);
         assert!(
             stale.to_string().contains("changed by another statement"),
@@ -978,7 +982,7 @@ mod tests {
         let epoch = c.epoch();
         let err = block_on(c.alter_table(
             &id,
-            before.version.unwrap(),
+            before.version().unwrap(),
             &[add_column("b"), add_column("a")],
         ))
         .unwrap_err();
@@ -1007,7 +1011,7 @@ mod tests {
                 "DROP COLUMN",
             ),
         ] {
-            let e = block_on(c.alter_table(&id, before.version.unwrap(), &[change])).unwrap_err();
+            let e = block_on(c.alter_table(&id, before.version().unwrap(), &[change])).unwrap_err();
             assert_eq!(class(&e), ErrorClass::UnsupportedFeatureTableOperation);
             assert!(e.to_string().contains(op), "{e}");
         }
@@ -1016,7 +1020,7 @@ mod tests {
             data_type: DataType::Long,
             declared: None,
         };
-        let e = block_on(c.alter_table(&id, before.version.unwrap(), &[widen])).unwrap_err();
+        let e = block_on(c.alter_table(&id, before.version().unwrap(), &[widen])).unwrap_err();
         assert_eq!(class(&e), ErrorClass::NotSupportedChangeColumn);
     }
 
@@ -1027,11 +1031,11 @@ mod tests {
         block_on(c.create_namespace(&ns("db"), NamespaceInfo::default())).unwrap();
         block_on(c.create_table(info("db", "t"), CreateMode::ErrorIfExists)).unwrap();
         let id = ident("db", "t");
-        let read = load(c, &id).unwrap().version.unwrap();
+        let read = load(c, &id).unwrap().version().unwrap();
         assert!(block_on(c.drop_table(&id, false)).unwrap());
         assert!(!block_on(c.drop_table(&id, false)).unwrap(), "already gone");
         block_on(c.create_table(info("db", "t"), CreateMode::ErrorIfExists)).unwrap();
-        assert_ne!(load(c, &id).unwrap().version.unwrap(), read);
+        assert_ne!(load(c, &id).unwrap().version().unwrap(), read);
         let e = block_on(c.alter_table(&id, read, &[add_column("b")])).unwrap_err();
         assert_eq!(class(&e), ErrorClass::InternalError);
         let missing = block_on(c.alter_table(&ident("db", "nope"), read, &[])).unwrap_err();
@@ -1264,7 +1268,7 @@ mod tests {
             ..form()
         };
         assert!(
-            block_on(c.load_table(&id, None, temporary_only))
+            block_on(c.load_table(&id, TableRead::Current, temporary_only))
                 .unwrap()
                 .is_none()
         );
@@ -1299,16 +1303,16 @@ mod tests {
         block_on(c.create_namespace(&ns("db"), NamespaceInfo::default())).unwrap();
         block_on(c.create_table(info("db", "t"), CreateMode::ErrorIfExists)).unwrap();
         let id = ident("db", "t");
-        let v1 = load(c, &id).unwrap().version.unwrap();
+        let v1 = load(c, &id).unwrap().version().unwrap();
         let after = block_on(c.alter_table(&id, v1, &[add_column("b")])).unwrap();
         // The returned version is the committed entry's stamp, so it guards the next change.
         assert_eq!(
-            after.version,
+            after.version(),
             Some(c.store.table("db", "t").unwrap().version())
         );
         let again =
-            block_on(c.alter_table(&id, after.version.unwrap(), &[add_column("c")])).unwrap();
-        assert_ne!(again.version, after.version);
+            block_on(c.alter_table(&id, after.version().unwrap(), &[add_column("c")])).unwrap();
+        assert_ne!(again.version(), after.version());
         // The store hands back the stored entry with its stamp, under the lock.
         let current = c.store.table("db", "t").unwrap();
         let stored = c
@@ -1348,7 +1352,7 @@ mod tests {
             position: None,
             default: None,
         };
-        let after = block_on(c.alter_table(&id, before.version.unwrap(), &[not_null])).unwrap();
+        let after = block_on(c.alter_table(&id, before.version().unwrap(), &[not_null])).unwrap();
         assert!(
             after.columns.iter().all(|c| c.nullable),
             "{:?}",
@@ -1457,7 +1461,7 @@ mod tests {
             default: None,
         };
         let altered =
-            block_on(c.alter_table(&id, before.version.unwrap(), &[interval])).unwrap_err();
+            block_on(c.alter_table(&id, before.version().unwrap(), &[interval])).unwrap_err();
         // The same refusal create gives for the same column.
         let created = block_on(c.create_table(
             TableInfo::new(
@@ -1533,7 +1537,7 @@ mod tests {
         let current = c.store.table("db", "v").unwrap();
         assert!(c.store.replace_table(&current, view));
         let id = ident("db", "v");
-        let version = load(c, &id).unwrap().version.unwrap();
+        let version = load(c, &id).unwrap().version().unwrap();
         for e in [
             block_on(c.drop_table(&id, true)).unwrap_err(),
             block_on(c.alter_table(&id, version, &[])).unwrap_err(),
@@ -1550,7 +1554,7 @@ mod tests {
         block_on(c.create_namespace(&ns("db"), NamespaceInfo::default())).unwrap();
         block_on(c.create_table(info("db", "t"), CreateMode::ErrorIfExists)).unwrap();
         let id = ident("db", "t");
-        let v1 = load(c, &id).unwrap().version.unwrap();
+        let v1 = load(c, &id).unwrap().version().unwrap();
         block_on(c.alter_table(
             &id,
             v1,
@@ -1566,12 +1570,12 @@ mod tests {
         let v2 = t.version();
         assert_ne!(v1, v2);
         assert!(
-            block_on(c.load_table(&id, Some(v1), form()))
+            block_on(c.load_table(&id, TableRead::Pinned(v1.into()), form()))
                 .unwrap()
                 .is_none()
         );
         assert!(
-            block_on(c.load_table(&id, Some(v2), form()))
+            block_on(c.load_table(&id, TableRead::Pinned(v2.into()), form()))
                 .unwrap()
                 .is_some()
         );
@@ -1630,10 +1634,10 @@ mod tests {
         fn load_table<'a>(
             &'a self,
             id: &'a TableIdent,
-            version: Option<TableVersion>,
+            read: TableRead,
             form: NameForm,
         ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
-            self.inner.load_table(id, version, form)
+            self.inner.load_table(id, read, form)
         }
     }
 
@@ -1708,7 +1712,8 @@ mod tests {
         let after = load(c, &ident("db", "new")).unwrap();
         assert_eq!(after.columns, before.columns, "the same columns");
         assert_ne!(
-            after.version, before.version,
+            after.version(),
+            before.version(),
             "a renamed entry is a new version"
         );
         let to_dir = managed_location(f.warehouse.path(), "db", "new");

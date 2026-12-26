@@ -4,7 +4,8 @@
 use super::*;
 use crate::sql_functions::CallRule;
 use krishiv_plan::analyzer::views::{ViewExpansion, ViewSecurity};
-use krishiv_plan::{CastMode, Expr, ExprNode};
+use krishiv_plan::analyzer::{SessionZone, timestamp_micros};
+use krishiv_plan::{CastMode, Expr, ExprNode, TableVersionSpec, TimeTravel, TimeTravelOption};
 
 /// [`expand_temp_views`]: the views on the current expansion path, by
 /// lower-case name, for cycle detection.
@@ -147,10 +148,75 @@ fn view_read(
     ViewExpansion::new(name, alias.to_owned(), origin, security, true)
 }
 
+/// The table read `plan` with its `versionAsOf` / `timestampAsOf` option as the clause it stands for (Spark's
+/// `TimeTravelSpec.fromOptions`), the timestamp cast in `zone`; any other plan as it is.
+///
+/// # Errors
+/// `MULTIPLE_TIME_TRAVEL_SPEC` when the read has a clause too, `INVALID_TIME_TRAVEL_SPEC` when both options are set,
+/// `INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.OPTION` for a text that is no timestamp.
+fn options_as_clause(
+    plan: Arc<LogicalPlan>,
+    zone: Option<SessionZone>,
+) -> Result<Arc<LogicalPlan>, KrishivError> {
+    let PlanNode::Read(ReadSource::Table {
+        name,
+        options,
+        time_travel,
+    }) = &plan.node
+    else {
+        return Ok(plan);
+    };
+    // A read its catalog already resolved took its options into account.
+    if matches!(time_travel, Some(TimeTravel::Resolved(_))) {
+        return Ok(plan);
+    }
+    let Some(option) =
+        TableVersionSpec::from_reader_options(options, |t| timestamp_micros(t, zone))
+    else {
+        return Ok(plan);
+    };
+    let spec = match option {
+        TimeTravelOption::Both => {
+            return Err(krishiv_common::error::InvalidTimeTravelSpec {}.into());
+        }
+        TimeTravelOption::InvalidTimestamp(t) => {
+            return Err(super::declared::invalid_timestamp_option(&t));
+        }
+        TimeTravelOption::Spec(spec) => spec,
+        _ => return Err(unsupported("this time travel read option")),
+    };
+    if time_travel.is_some() {
+        return Err(krishiv_common::error::MultipleTimeTravelSpec {}.into());
+    }
+    let mut options = options.clone();
+    options.retain(|k, _| {
+        !k.eq_ignore_ascii_case("versionAsOf") && !k.eq_ignore_ascii_case("timestampAsOf")
+    });
+    let node = PlanNode::Read(ReadSource::Table {
+        name: name.clone(),
+        options,
+        time_travel: Some(TimeTravel::Spec(spec)),
+    });
+    Ok(Arc::new(LogicalPlan::new(node).with_origin(plan.origin)))
+}
+
 impl Expander<'_> {
+    /// Whether `plan` reads a `WITH` definition of `scope` by its name.
+    fn reads_with_definition(&self, plan: &LogicalPlan, scope: &[String]) -> bool {
+        let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node else {
+            return false;
+        };
+        let [bare] = name.as_slice() else {
+            return false;
+        };
+        scope
+            .iter()
+            .any(|c| same_name(c, bare, self.case_sensitive))
+    }
+
     /// Refuses the time travel clause, or the time travel read options, where the relation it rides on resolves to something Spark cannot travel:
-    /// a `WITH` definition and a temporary view (named as written), and a path (`format`.`path`). A table and a
-    /// permanent view are refused where they resolve (`expand_stored`, and the read check for a table).
+    /// a `WITH` definition and a temporary view (named as written), and a path (`format`.`path`). A permanent view
+    /// is refused where it resolves (`expand_stored`), a table by its catalog when that keeps no history.
     fn refuse_time_travel_here(
         &self,
         plan: &LogicalPlan,
@@ -333,6 +399,12 @@ impl Expander<'_> {
             .into());
         }
         // After the reserved-name guard: a read of a hidden name is a missing table, options or not.
+        // A `WITH` definition drops the options, so they are no clause there.
+        let plan = if self.reads_with_definition(&plan, scope) {
+            plan
+        } else {
+            options_as_clause(plan, self.stored.and_then(|s| s.zone))?
+        };
         self.refuse_time_travel_here(&plan, scope)?;
         if let Some(bound) = self.bound_table_read(&plan, scope)? {
             return Ok(bound);

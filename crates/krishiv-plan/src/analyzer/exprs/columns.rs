@@ -796,10 +796,11 @@ impl Resolver<'_> {
     }
 
     /// The attribute `parts` names in `scope` and how many parts it used:
-    /// with a qualifier of 3, 2 or 1 parts (a suffix of the attribute's),
-    /// then by name alone; the first form with any match decides. Several
-    /// matches are `AMBIGUOUS_REFERENCE`, or no match when `lenient`. A
-    /// single match with leftover parts resolves them as struct fields in
+    /// with the longest qualifier that matches (a suffix of the attribute's;
+    /// `catalog.db.table.branch_b` has four parts), then by name alone; the
+    /// first form with any match decides. Several matches are
+    /// `AMBIGUOUS_REFERENCE`, or no match when `lenient`. A single match with
+    /// leftover parts resolves them as struct fields in
     /// [`Self::resolve_attr`].
     pub(in crate::analyzer) fn find(
         &self,
@@ -809,7 +810,7 @@ impl Resolver<'_> {
         lenient: bool,
     ) -> Result<Option<(Attr, usize)>, AnalysisError> {
         let cs = self.ctx.conf.case_sensitive;
-        for q in (0..parts.len().min(4)).rev() {
+        for q in (0..parts.len()).rev() {
             let mut hits: Vec<&Attr> = Vec::new();
             for a in scope {
                 let qualified = a.qual.len() >= q

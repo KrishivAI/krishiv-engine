@@ -819,9 +819,9 @@ impl Lowerer {
                 options,
             } => {
                 let mut opts = BTreeMap::new();
-                // No table reads an older version yet. Spark raises the error where the
-                // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
-                // the clause rides on the read for the session to refuse then.
+                // The clause rides on the read: the catalog that has the table answers it or
+                // refuses it where the relation resolves, as Spark does (a missing table is
+                // `TABLE_OR_VIEW_NOT_FOUND` first).
                 let travel = temporal.as_ref().map(|t| self.time_travel(t));
                 for o in options {
                     let key: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();

@@ -15,10 +15,12 @@ mod asof;
 mod generator;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
+mod pin;
+pub use pin::{Canonical, Pin, TableRead, WriteBranchRequest};
 mod source;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
-    ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
+    ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption, VersionClause,
     without_generated_marker,
 };
 
