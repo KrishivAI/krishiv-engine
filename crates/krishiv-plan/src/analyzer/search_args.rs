@@ -111,7 +111,7 @@ impl<const N: usize> SearchCall<N> {
         )
     }
 
-    /// The plan of the argument `TABLE t`.
+    /// The plan of the argument `TABLE(t)`.
     pub(super) fn table<'e>(&self, table: &'e Expr) -> Result<&'e Arc<LogicalPlan>, AnalysisError> {
         let ExprNode::Subquery {
             kind: SubqueryKind::Table(spec),
@@ -120,7 +120,7 @@ impl<const N: usize> SearchCall<N> {
         else {
             return Err(unsupported(
                 &format!(
-                    "`{}` with a first argument that is not `TABLE t`",
+                    "`{}` with a first argument that is not `TABLE(t)`",
                     self.name
                 ),
                 table.origin,
@@ -347,8 +347,9 @@ impl Resolver<'_> {
         let cast = Arc::new((**e).clone().cast(to.clone()).with_origin(e.origin));
         let cast = self.bind_search_argument(&cast, env)?;
         let value = self
-            .constant_value(&cast.expr, cast.ty.data_type.as_ref(), e.origin)?
-            .ok_or_else(non_foldable)?;
+            .fold_with_arrays(&cast.expr)
+            .ok_or_else(non_foldable)?
+            .map_err(|err| AnalysisError::new(err, e.origin))?;
         if value.is_empty() || value.is_null(0) {
             return Err(call.unexpected_null(param, shown, e.origin));
         }

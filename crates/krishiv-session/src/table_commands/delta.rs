@@ -358,6 +358,9 @@ impl Session {
                 "CREATE TABLE without columns where there is no Delta table",
             ));
         }
+        if table.managed {
+            self.allow_managed_location(&table.namespace, &table.name, &table.location);
+        }
         crate::grants::engine_dir(
             table.managed,
             &table.location,

@@ -19,8 +19,15 @@ pub struct DataFiles {
 /// One data file and its deletes.
 #[derive(Debug, Clone)]
 pub struct DataFileIdentity {
-    /// The file as a scan's row file column names it.
+    /// The file's name in its table, for what is stored about the file. A table format that names
+    /// files relative to the table gives that name, which stays when the table moves.
+    pub name: String,
+    /// The file.
     pub file: FileRef,
+    /// The bytes the scan's [`ROW_FILE_COLUMN`](crate::ROW_FILE_COLUMN) holds for the file's rows:
+    /// an encoded [`RowFile`](krishiv_io::RowFile) for a file scan, the path the log names for a
+    /// Delta scan.
+    pub row_file: Vec<u8>,
     /// Text naming every delete applied to the file; empty when none is. Two versions of a table
     /// with the same text for a file return the same rows of it. The reverse does not hold: a
     /// text may change while the rows stay, so a difference only means "read the file again".

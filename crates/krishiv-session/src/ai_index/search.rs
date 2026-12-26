@@ -658,11 +658,8 @@ impl Reader<'_> {
         table: &StoredFile,
         version: &DataFiles,
     ) -> Opened<(Vec<FileRef>, Vec<Option<u32>>)> {
-        let known: HashMap<&str, &DataFileIdentity> = version
-            .files
-            .iter()
-            .map(|f| (f.file.path.as_ref(), f))
-            .collect();
+        let known: HashMap<&str, &DataFileIdentity> =
+            version.files.iter().map(|f| (f.name.as_str(), f)).collect();
         let schema = files_schema();
         let request = request(&schema, &["id", "path", "size", "deletes"]);
         let file = stored(self.folder, table);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ai_search(TABLE t, 'query' [, top_k => 10] [, mode => 'keyword'] [, columns => array('c')] [, exact => false])`, Krishiv's
+//! `ai_search(TABLE(t), 'query' [, top_k => 10] [, mode => 'keyword'] [, columns => array('c')] [, exact => false])`, Krishiv's
 //! own table function: the rows of `t` whose text best matches the query, best first, then their `score`, the
 //! `matched_column` and the `matched_chunk`.
 //!

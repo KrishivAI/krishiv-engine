@@ -732,7 +732,7 @@ impl Session {
 /// `DeltaTableUtils.isValidPath`, Hadoop's `Path.isAbsolute` (the path after an optional
 /// `scheme:` and `//authority` starts with `/`). Anything else is a table name
 /// (`INSERT-PATH.json` `refused`: `no_slash`, `relative_path` are `TABLE_OR_VIEW_NOT_FOUND`).
-pub(super) fn is_delta_path(part: &str) -> bool {
+pub(crate) fn is_delta_path(part: &str) -> bool {
     is_delta_path_on(part, cfg!(windows))
 }
 

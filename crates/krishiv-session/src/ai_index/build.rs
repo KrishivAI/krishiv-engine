@@ -30,8 +30,8 @@ use krishiv_exec::planner::{
     BatchMap, DataFiles, MappedScan, RowLevelOperation, RowLevelTable, TableProvider,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
+use krishiv_io::ColumnPath;
 use krishiv_io::io::Upload;
-use krishiv_io::{ColumnPath, RowFile};
 use krishiv_kernels::kmeans;
 use krishiv_kernels::pq::ProductQuantizer;
 use krishiv_memory::{ConsumerId, MemoryPool, Reservation};
@@ -621,7 +621,7 @@ impl Source<'_> {
             .files
             .iter()
             .enumerate()
-            .map(|(i, f)| Ok((RowFile::encode(&f.file), length(i)?)))
+            .map(|(i, f)| Ok((f.row_file.clone(), length(i)?)))
             .collect()
     }
 
@@ -634,7 +634,7 @@ impl Source<'_> {
             .iter()
             .map(|f| i64::try_from(f.file.size).map_err(|_| internal("a file's size".to_owned())))
             .collect::<Result<Vec<_>, _>>()?;
-        let paths = files.iter().map(|f| f.file.path.as_ref().to_owned());
+        let paths = files.iter().map(|f| f.name.clone());
         let deletes = files.iter().map(|f| f.deletes.clone());
         record(
             &schema([

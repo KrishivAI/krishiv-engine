@@ -25,6 +25,7 @@ use krishiv_common::error::{
     InternalError, KrishivCatalogFailure, KrishivError, KrishivReservedTempViewName,
     KrishivUnsupportedFeature, RecursiveView, TableOrViewNotFound,
 };
+use krishiv_exec::VectorIndex;
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, ScanId, SplitFileRef, TaskSpec, assign_batch_splits,
@@ -63,6 +64,7 @@ mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
 pub(crate) use temp_reads::{TempRead, reads_temporary};
+mod vector_indexes;
 mod view_checks;
 pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 
@@ -380,9 +382,9 @@ pub(crate) struct QueryCatalog {
     /// The connector tables of the query's scans, opened before planning (IE-11d).
     connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
     /// The AI indexes of the query's `vector_search` calls, opened before planning.
-    vector_indexes: Mutex<Vec<OpenedIndex<dyn krishiv_exec::VectorIndex>>>,
+    vector_indexes: vector_indexes::VectorIndexes,
     /// The words of the AI indexes the `ai_search`es of the query may use.
-    keyword_indexes: Mutex<Vec<OpenedIndex<dyn krishiv_exec::KeywordIndex>>>,
+    keyword_indexes: vector_indexes::KeywordIndexes,
     epoch: u64,
     /// The current namespace (`USE`) as this query sees it.
     namespace: Vec<String>,
@@ -459,8 +461,8 @@ impl QueryCatalog {
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             connector_tables: Mutex::new(Vec::new()),
-            vector_indexes: Mutex::new(Vec::new()),
-            keyword_indexes: Mutex::new(Vec::new()),
+            vector_indexes: vector_indexes::VectorIndexes::default(),
+            keyword_indexes: vector_indexes::KeywordIndexes::default(),
             epoch,
             namespace,
             catalog,
@@ -576,51 +578,6 @@ impl QueryCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&name.to_lowercase())
             .cloned()
-    }
-
-    /// The permanent session-catalog table a scan of `name` reads, as `namespace.table` in lower
-    /// case; `None` for a temporary entry.
-    #[cfg(feature = "delta")]
-    pub(crate) fn permanent_entry(&self, name: &[String]) -> Option<String> {
-        self.entry_of(name)
-            .map(|(key, _)| key)
-            .filter(|key| entry_key(name).as_ref() == Some(key) && name.len() > 1)
-    }
-
-    /// Keeps the index a `vector_search` over `scan`'s `column` may use.
-    pub(crate) fn add_vector_index(
-        &self,
-        scan: &Scan,
-        column: &str,
-        index: Arc<dyn krishiv_exec::VectorIndex>,
-    ) {
-        self.vector_indexes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(OpenedIndex {
-                source: scan.source.clone(),
-                version: scan.version,
-                column: column.to_owned(),
-                index,
-            });
-    }
-
-    /// Keeps the index an `ai_search` over `scan`'s `column` may use.
-    pub(crate) fn add_keyword_index(
-        &self,
-        scan: &Scan,
-        column: &str,
-        index: Arc<dyn krishiv_exec::KeywordIndex>,
-    ) {
-        self.keyword_indexes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(OpenedIndex {
-                source: scan.source.clone(),
-                version: scan.version,
-                column: column.to_owned(),
-                index,
-            });
     }
 
     /// Whether this query loaded a file view: its files are listed again
@@ -1480,26 +1437,9 @@ impl CatalogResolver for QueryCatalogs {
     }
 }
 
-/// An index opened for one column of one table version.
-struct OpenedIndex<I: ?Sized> {
-    source: ReadSource,
-    version: Option<krishiv_plan::TableVersion>,
-    column: String,
-    index: Arc<I>,
-}
-
 impl TableProviderResolver for QueryCatalog {
-    fn vector_index(
-        &self,
-        scan: &Scan,
-        column: &str,
-    ) -> Option<Arc<dyn krishiv_exec::VectorIndex>> {
-        self.vector_indexes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|i| i.source == scan.source && i.version == scan.version && i.column == column)
-            .map(|i| Arc::clone(&i.index))
+    fn vector_index(&self, scan: &Scan, column: &str) -> Option<Arc<dyn VectorIndex>> {
+        self.vector_indexes.get(scan, column)
     }
 
     fn keyword_index(
@@ -1507,12 +1447,7 @@ impl TableProviderResolver for QueryCatalog {
         scan: &Scan,
         column: &str,
     ) -> Option<Arc<dyn krishiv_exec::KeywordIndex>> {
-        self.keyword_indexes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|i| i.source == scan.source && i.version == scan.version && i.column == column)
-            .map(|i| Arc::clone(&i.index))
+        self.keyword_indexes.get(scan, column)
     }
 
     fn bind_scan(

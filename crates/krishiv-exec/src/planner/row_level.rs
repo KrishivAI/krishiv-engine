@@ -16,10 +16,11 @@ use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, FieldRef, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_io::{ColumnPath, FilterId};
+use krishiv_io::{ColumnPath, FilterId, RowFile};
 use krishiv_plan::Expr;
 use krishiv_types::batch::Batch;
 
+use super::data_files::DataFileIdentity;
 use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::context::TaskContext;
 use crate::error::Result;

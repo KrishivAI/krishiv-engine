@@ -304,7 +304,7 @@ pub enum TableFunctionKind {
     Range,
     /// `sql_keywords()`.
     SqlKeywords,
-    /// `vector_search(TABLE t, 'c', q)`, Krishiv's own: a session's function
+    /// `vector_search(TABLE(t), 'c', q)`, Krishiv's own: a session's function
     /// of the same name is called instead.
     VectorSearch,
     /// `ai_search(TABLE t, 'words', mode => 'keyword')`, Krishiv's own like

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `vector_search(TABLE t, 'c', <query vector> [, top_k => 10] [, exact => false])`, Krishiv's own table function: the rows of
+//! `vector_search(TABLE(t), 'c', <query vector> [, top_k => 10] [, exact => false])`, Krishiv's own table function: the rows of
 //! `t` with the best scores against the query vector, best first, and their `score`.
 //!
 //! The table is an ordinary resolved relation, so access checks, views, row filters and masks are in place before the search.

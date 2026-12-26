@@ -23,7 +23,7 @@ use super::manifest::{Folder, Pointer};
 use crate::catalog_decl::CatalogStorage;
 use crate::session::{QueryEnv, Session, internal};
 #[cfg(feature = "delta")]
-use crate::store::CatalogTable;
+use crate::store::{CatalogStore as _, CatalogTable};
 
 /// The table property that names the index.
 #[cfg(feature = "delta")]
@@ -196,6 +196,22 @@ impl Session {
             return Ok(on);
         }
         let name = self.table_name(table, env)?;
+        // `` delta.`/path` `` has no catalog entry: no owner to ask, no folder an index goes by.
+        #[cfg(feature = "delta")]
+        if let [format, path] = crate::access::ddl_parts(table, env)?.as_slice()
+            && format.eq_ignore_ascii_case("delta")
+            && crate::table_commands::is_delta_path(path)
+            && self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_none()
+        {
+            let shown = crate::call::quote_all(&[format.clone(), path.clone()]);
+            let kind = "a Delta table named by its path";
+            return Err(unsupported_table(index, &shown, kind));
+        }
         let found = self.table_for_read_command(&name, command, env)?;
         #[cfg(feature = "delta")]
         if crate::table_commands::is_delta_table(&found) {

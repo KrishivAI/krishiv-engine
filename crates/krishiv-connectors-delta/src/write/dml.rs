@@ -88,8 +88,8 @@ use krishiv_common::error::{
     KrishivError, TaskWriteFailed, UnsupportedFeatureTableOperation,
 };
 use krishiv_exec::planner::{
-    CardinalityRule, MERGE_ON_READ_OPTION, RowIdScan, RowLevelCapabilities, RowLevelCounts,
-    RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
+    CardinalityRule, DataFileIdentity, MERGE_ON_READ_OPTION, RowIdScan, RowLevelCapabilities,
+    RowLevelCounts, RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
 };
 use krishiv_exec::{ScanPushdown, Sink};
 use krishiv_plan::{Expr, ExprNode};
