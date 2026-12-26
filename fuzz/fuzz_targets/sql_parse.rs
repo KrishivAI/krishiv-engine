@@ -53,6 +53,7 @@ fuzz_target!(|data: &[u8]| {
         spark_3_5_grammar: rest.get(1).is_some_and(|b| b & 32 != 0),
         temporal_join: rest.get(1).is_some_and(|b| b & 64 != 0),
         lookup_join: rest.get(1).is_some_and(|b| b & 128 != 0),
+        ansi_relation_precedence: rest.get(2).is_some_and(|b| b & 1 != 0),
     };
     match parse_query(&sql, &options) {
         Ok(q) => {

@@ -1507,10 +1507,12 @@ fn a_replaced_entry_is_dropped_after_the_map_lock_is_released() {
     let session = Session::new().unwrap();
     let catalog = Arc::clone(&session.state.catalog);
     let entry = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
+        user_code: false,
         columns: Vec::new(),
         table: Arc::new(ReadsCatalogOnDrop(Arc::clone(catalog))),
     };
     let plain = || TempTable::Provider {
+        user_code: false,
         columns: Vec::new(),
         table: Arc::new(krishiv_exec::planner::MemoryTable::new(
             Arc::new(Schema::empty()),
@@ -1556,10 +1558,12 @@ fn an_entry_displaced_by_a_source_hold_or_release_is_dropped_after_the_sources_l
     let session = Session::new().unwrap();
     let catalog = Arc::clone(&session.state.catalog);
     let releasing = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
+        user_code: false,
         columns: Vec::new(),
         table: Arc::new(ReleasesSourceOnDrop(Arc::clone(catalog))),
     };
     let plain = || TempTable::Provider {
+        user_code: false,
         columns: Vec::new(),
         table: Arc::new(krishiv_exec::planner::MemoryTable::new(
             Arc::new(Schema::empty()),
