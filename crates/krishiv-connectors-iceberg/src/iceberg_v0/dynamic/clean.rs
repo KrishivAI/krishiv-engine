@@ -183,11 +183,12 @@ pub(crate) fn plan_intents(
         }
     }
     let expired = plan.expired.iter().map(|id| id.group).max();
+    let tried = intents.keys().map(|id| id.group).max();
     plan.floor = match floor {
         Some(floor) => expired.filter(|group| *group > floor),
         // Intents may be missing without a trace, up to the last group that was tried. A lower
         // floor would claim that the later ones are all there.
-        None => Some(expired.map_or(committed, |group| group.max(committed))),
+        None => Some(expired.into_iter().chain(tried).fold(committed, u64::max)),
     };
     plan
 }

@@ -49,7 +49,10 @@ impl Spread {
     }
 }
 
-/// Where one spelling of a table name stands: its number of salts and the next one.
+/// The most table-name spellings a salter remembers before it starts over.
+const MAX_NAMES: usize = 4096;
+
+/// Where one spread table stands: its number of salts and the next one.
 #[derive(Debug, Clone, Copy)]
 struct Turn {
     salts: u32,
@@ -63,7 +66,10 @@ pub(crate) struct Salter<'a> {
     spread: &'a Spread,
     /// The first salt dealt for a table, so that producers with few rows do not all start at 0.
     offset: u32,
-    turns: HashMap<String, Turn>,
+    /// The spread table each name stands for, `None` when it gets salt 0.
+    names: HashMap<String, Option<Target>>,
+    /// One turn for each spread table, however its name is spelled.
+    turns: HashMap<Target, Turn>,
 }
 
 impl<'a> Salter<'a> {
@@ -73,6 +79,7 @@ impl<'a> Salter<'a> {
             router,
             spread,
             offset: producer,
+            names: HashMap::new(),
             turns: HashMap::new(),
         }
     }
@@ -94,23 +101,37 @@ impl<'a> Salter<'a> {
     }
 
     fn salt(&mut self, name: &str) -> i32 {
-        let salt = match self.turns.get_mut(name) {
-            Some(turn) => turn.deal(),
-            None => {
-                let salts = self
-                    .router
-                    .resolve(Some(name))
-                    .map_or(1, |table| self.spread.of(&table));
-                let mut turn = Turn {
-                    salts,
-                    next: self.offset.checked_rem(salts).unwrap_or(0),
-                };
-                let salt = turn.deal();
-                self.turns.insert(name.to_owned(), turn);
-                salt
-            }
+        let salt = match self.names.get(name) {
+            Some(table) => table
+                .as_ref()
+                .and_then(|table| self.turns.get_mut(table))
+                .map_or(0, Turn::deal),
+            None => self.meet(name),
         };
         i32::try_from(salt).unwrap_or(0)
+    }
+
+    /// Resolves a name not in the cache and deals its first salt.
+    fn meet(&mut self, name: &str) -> u32 {
+        let spread = self
+            .router
+            .resolve(Some(name))
+            .ok()
+            .map(|table| (self.spread.of(&table), table))
+            .filter(|(salts, _)| *salts > 1);
+        let (salt, table) = match spread {
+            Some((salts, table)) => {
+                let next = self.offset.checked_rem(salts).unwrap_or(0);
+                let turn = self.turns.entry(table.clone());
+                (turn.or_insert(Turn { salts, next }).deal(), Some(table))
+            }
+            None => (0, None),
+        };
+        if self.names.len() >= MAX_NAMES {
+            self.names.clear();
+        }
+        self.names.insert(name.to_owned(), table);
+        salt
     }
 }
 

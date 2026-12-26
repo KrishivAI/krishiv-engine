@@ -337,11 +337,11 @@ fn changes_of_action(action: &AlterTableAction, sql: &str) -> Option<Vec<TableCh
             .zip(positions)
             .map(|(def, position)| add(def, position.as_ref(), sql))
             .collect(),
-        AlterTableAction::DropColumns(columns) => columns
+        AlterTableAction::DropColumns(columns, if_exists) => columns
             .iter()
             .map(|c| TableChange::DeleteColumn {
                 path: path_of(c),
-                if_exists: false,
+                if_exists: *if_exists,
             })
             .collect(),
         AlterTableAction::RenameColumn { from, to, .. } => vec![TableChange::RenameColumn {

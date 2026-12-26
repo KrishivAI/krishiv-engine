@@ -300,6 +300,7 @@ impl Walk {
                     w.column(&t.key_field, Some(0), r.key_type(), false)
                 });
                 self.in_key = outer;
+                let key = key?;
                 let value = self.at("value", |w| {
                     w.column(
                         &t.value_field,
@@ -308,7 +309,7 @@ impl Walk {
                         r.value_contains_null(),
                     )
                 })?;
-                Ok(Convert::Map(Box::new(key?), Box::new(value)))
+                Ok(Convert::Map(Box::new(key), Box::new(value)))
             }
             (Type::Variant(_), DataType::Variant) => Ok(Convert::Keep),
             (Type::Primitive(t), r) => match leaf(t, r) {

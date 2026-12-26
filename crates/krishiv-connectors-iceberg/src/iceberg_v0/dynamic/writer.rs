@@ -13,6 +13,7 @@
 //! so that reading a key back needs no comparison of rows.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -195,9 +196,15 @@ impl<K: KeyFiles, R: Runs> TaskWriter<K, R> {
         self.start()?;
         let before = self.mem.size();
         while before.saturating_sub(self.used()) < bytes && self.relieve().await? {}
-        self.mem.shrink(self.mem.size().saturating_sub(self.used()));
+        self.release(0);
         self.broken = false;
         Ok(before.saturating_sub(self.mem.size()))
+    }
+
+    /// Returns to the arbitrator what the writer no longer holds; `extra` is held outside `used`.
+    fn release(&mut self, extra: usize) {
+        self.mem
+            .shrink(self.mem.size().saturating_sub(self.used() + extra));
     }
 
     /// The bytes that [`shed`](Self::shed) could free.
@@ -241,6 +248,7 @@ impl<K: KeyFiles, R: Runs> TaskWriter<K, R> {
         for (section, files) in finished {
             add(section, files);
         }
+        self.release(0);
 
         while let Some((section, held)) = self.held.pop_first() {
             let mut merge = Merge::new(&self.runs, held).await?;
@@ -256,6 +264,7 @@ impl<K: KeyFiles, R: Runs> TaskWriter<K, R> {
                 }
                 if let Some(file) = self.open.remove(&key) {
                     add(section, file.finish().await?);
+                    self.release(merge.bytes);
                 }
             }
         }
@@ -352,14 +361,14 @@ impl<K: KeyFiles, R: Runs> TaskWriter<K, R> {
     async fn spill(&mut self, held: usize) -> Result<()> {
         let mut freed = 0;
         while freed < held.div_ceil(2) {
-            let Some(section) = self.held.values_mut().max_by_key(|h| h.bytes) else {
+            let Some((&id, section)) = self.held.iter_mut().max_by_key(|(_, h)| h.bytes) else {
                 break;
             };
             if section.bytes == 0 {
                 break;
             }
             freed += section.bytes;
-            let mut writer = self.runs.create(section.schema.clone()).await?;
+            let mut writer = self.runs.create(Arc::clone(&section.schema)).await?;
             let mut keys = VecDeque::with_capacity(section.rows.len());
             for (key, pieces) in std::mem::take(&mut section.rows) {
                 for rows in &pieces {
@@ -370,9 +379,11 @@ impl<K: KeyFiles, R: Runs> TaskWriter<K, R> {
             section.bytes = 0;
             let run = self.runs.close(writer).await?;
             section.runs.push(Spilled { run, keys });
-            if section.runs.len() >= MAX_RUNS {
+            // The merge below holds readers of its own; the spilled rows are gone by now.
+            self.release(0);
+            if let Some(section) = self.held.get_mut(&id).filter(|s| s.runs.len() >= MAX_RUNS) {
                 let runs = std::mem::take(&mut section.runs);
-                let merged = merge_runs(&self.runs, section.schema.clone(), runs).await?;
+                let merged = merge_runs(&self.runs, Arc::clone(&section.schema), runs).await?;
                 section.runs.push(merged);
             }
         }
@@ -386,7 +397,7 @@ async fn merge_runs<R: Runs>(
     schema: SchemaRef,
     runs: Vec<Spilled<R::Run>>,
 ) -> Result<Spilled<R::Run>> {
-    let mut writer = store.create(schema.clone()).await?;
+    let mut writer = store.create(Arc::clone(&schema)).await?;
     let mut keys = VecDeque::new();
     let held = Held {
         schema,
@@ -438,15 +449,22 @@ impl<R: Runs> Merge<R> {
 
     /// The next rows of `key`, which must be the result of [`key`](Self::key).
     async fn next(&mut self, store: &R, key: &[u8]) -> Result<Option<RecordBatch>> {
-        for Spilled { run, keys } in &mut self.runs {
-            let Some((_, left)) = keys.front_mut().filter(|(k, _)| k == key) else {
-                continue;
-            };
-            *left -= 1;
-            if *left == 0 {
-                keys.pop_front();
+        let next = |r: &Spilled<R::Reader>| r.keys.front().is_some_and(|(k, _)| k == key);
+        if let Some(at) = self.runs.iter().position(next)
+            && let Some(Spilled { run, keys }) = self.runs.get_mut(at)
+        {
+            if let Some((_, left)) = keys.front_mut() {
+                *left -= 1;
+                if *left == 0 {
+                    keys.pop_front();
+                }
             }
+            let done = keys.is_empty();
             let rows = store.next(run).await?;
+            // A run read to its end drops its reader, and with it what the reader holds.
+            if done {
+                self.runs.remove(at);
+            }
             return rows
                 .map(Some)
                 .ok_or_else(|| internal("a spilled run ended before its last key"));

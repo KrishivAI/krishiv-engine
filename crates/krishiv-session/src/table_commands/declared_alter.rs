@@ -139,12 +139,12 @@ fn changes_of(
             .zip(positions)
             .map(|(def, position)| add_column(def, position.as_ref(), original))
             .collect::<Result<_, _>>()?,
-        AlterTableAction::DropColumns(columns) => columns
+        AlterTableAction::DropColumns(columns, if_exists) => columns
             .iter()
             .map(|c| {
                 Ok(TableChange::DeleteColumn {
                     path: path_of(c)?,
-                    if_exists: false,
+                    if_exists: *if_exists,
                 })
             })
             .collect::<Result<_, KrishivError>>()?,

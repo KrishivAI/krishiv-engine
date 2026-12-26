@@ -448,9 +448,9 @@ impl DataFileWriter {
         Self {
             io: self.io.clone(),
             paths: Arc::clone(&self.paths),
-            schema: self.schema.clone(),
+            schema: Arc::clone(&self.schema),
             arrow: Arc::clone(&self.arrow),
-            spec: self.spec.clone(),
+            spec: Arc::clone(&self.spec),
             fields: self.fields.clone(),
             columns: self.columns.clone(),
             metrics: self.metrics.clone(),

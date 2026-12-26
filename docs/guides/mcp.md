@@ -8,6 +8,8 @@ description: "Let an AI agent query a directory of Parquet tables through krishi
 subprocess and talks to it over stdio; the agent can then list the tables of a directory, read their schemas and run
 read-only SQL on them. It opens no network port.
 
+To let agents query the tables of a running server instead, see [Serve MCP tools over HTTP](mcp-http.md).
+
 ## Install it
 
 The Python wheel includes the server and a `krishiv-mcp` command:
