@@ -21,7 +21,8 @@ use krishiv_exec::physical::{
 };
 use krishiv_exec::physical::{
     DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan,
+    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
+    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -987,6 +988,112 @@ pub(crate) fn window_range_values() -> WindowPlan {
     }
 }
 
+/// An inner stream join within a time range, one key null-safe, with a one-sided predicate and a residual.
+pub(crate) fn stream_join() -> StreamSymmetricJoinPlan {
+    let end = |offset_us, strict| Some(StreamJoinEnd { offset_us, strict });
+    let column = |column| StreamJoinColumn {
+        column,
+        field: None,
+    };
+    let side = |column, late, predicate| StreamJoinSide {
+        input: boxed(scan()),
+        time: Some(StreamJoinTime {
+            column,
+            window: false,
+            late,
+            keep_null: !late,
+        }),
+        predicate,
+    };
+    StreamSymmetricJoinPlan {
+        operator_id: OperatorId(5),
+        join_type: StreamJoinType::Inner,
+        left: side(2, true, Some(residual())),
+        right: side(1, false, None),
+        keys: vec![
+            StreamJoinKey {
+                left: column(0),
+                right: column(1),
+                data_type: DataType::Long,
+                null_safe: false,
+            },
+            StreamJoinKey {
+                left: column(1),
+                right: column(0),
+                data_type: DataType::Integer,
+                null_safe: true,
+            },
+        ],
+        bound: StreamJoinBound::Time {
+            left: StreamJoinRange {
+                lower: end(-3_600_000_000, false),
+                upper: end(0, true),
+            },
+            right: StreamJoinRange {
+                lower: end(0, true),
+                upper: end(3_600_000_000, false),
+            },
+        },
+        residual: Some(residual()),
+    }
+}
+
+/// A left outer stream join by window: the start and the end are its keys, the end its bound.
+pub(crate) fn stream_join_window() -> StreamSymmetricJoinPlan {
+    let part = |field| {
+        let column = StreamJoinColumn {
+            column: 0,
+            field: Some(field),
+        };
+        StreamJoinKey {
+            left: column,
+            right: column,
+            data_type: DataType::Timestamp,
+            null_safe: false,
+        }
+    };
+    let side = |late| StreamJoinSide {
+        input: boxed(scan()),
+        time: Some(StreamJoinTime {
+            column: 0,
+            window: true,
+            late,
+            keep_null: false,
+        }),
+        predicate: None,
+    };
+    StreamSymmetricJoinPlan {
+        operator_id: OperatorId(6),
+        join_type: StreamJoinType::LeftOuter,
+        left: side(true),
+        right: side(true),
+        keys: vec![part(0), part(1)],
+        bound: StreamJoinBound::Key(1),
+        residual: None,
+    }
+}
+
+/// A stream join on a key alone: no side has a time and the state is unbounded.
+pub(crate) fn stream_join_unbounded(join_type: StreamJoinType) -> StreamSymmetricJoinPlan {
+    let mut join = stream_join();
+    join.join_type = join_type;
+    join.keys.truncate(1);
+    for side in [&mut join.left, &mut join.right] {
+        side.time = None;
+        side.predicate = None;
+    }
+    let none = StreamJoinRange {
+        lower: None,
+        upper: None,
+    };
+    join.bound = StreamJoinBound::Time {
+        left: none,
+        right: none,
+    };
+    join.residual = None;
+    join
+}
+
 /// A three-input delta join (two change feeds and a table) on a two-column key, one key null-safe, with a residual.
 pub(crate) fn delta_join() -> StreamDeltaJoinPlan {
     let feed = |from| {
@@ -1584,6 +1691,20 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             })),
         ),
         ("ivm_delta_join", PhysNode::StreamDeltaJoin(delta_join())),
+        (
+            "stream_join_time",
+            PhysNode::StreamSymmetricJoin(Box::new(stream_join())),
+        ),
+        (
+            "stream_join_window",
+            PhysNode::StreamSymmetricJoin(Box::new(stream_join_window())),
+        ),
+        (
+            "stream_join_unbounded",
+            PhysNode::StreamSymmetricJoin(Box::new(stream_join_unbounded(
+                StreamJoinType::LeftSemi,
+            ))),
+        ),
         (
             "ivm_inc_aggregate",
             PhysNode::StreamIncAggregate(stream_aggregate(OperatorId(2))),

@@ -201,3 +201,21 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
      of a retry.",
     None,
 );
+
+/// The bucket width of a stream-stream join's new state (S13 D2).
+pub static STREAM_JOIN_STATE_BUCKET_MS: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.join.stateBucketMs",
+    value_type: ValueType::PositiveInt,
+    default: None,
+    doc: "Width in milliseconds of the event-time buckets that hold the buffered rows of a \
+          stream-stream join with a time bound on both ends. A bucket is dropped once all of it \
+          is behind the watermark, so a wider bucket keeps rows longer and a narrower one makes \
+          an input row read more buckets. Unset: a quarter of the join's time interval, at least \
+          one second. A query restarted from a checkpoint keeps the width its state was written \
+          with. Joins on a window ignore it: their bucket is the window. Nothing reads it yet: \
+          it takes effect when stream-stream joins can be planned (0.4 S13).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

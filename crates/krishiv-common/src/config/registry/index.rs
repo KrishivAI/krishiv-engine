@@ -351,6 +351,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STORE_ASSIGNMENT_POLICY,
     ),
     (
+        "krishiv.stream.join.stateBucketMs",
+        &STREAM_JOIN_STATE_BUCKET_MS,
+    ),
+    (
         "krishiv.system.queryText.literals",
         &SYSTEM_QUERY_TEXT_LITERALS,
     ),

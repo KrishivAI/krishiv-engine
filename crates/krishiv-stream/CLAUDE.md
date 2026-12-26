@@ -15,7 +15,20 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 ## Layout (0.4 S0 skeleton 2; interfaces are internal, ADR 0026)
 - `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
 - `context.rs`: `StreamTaskContext` (identity, generation, fixed confs, key-group range, exec `TaskContext`).
-- `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
+- `operator.rs` (+ `operator/tests.rs`): `StreamStateOp`, `PrefetchStep` (a batch may be processed in budgeted slices),
+  `EmitTrigger`, `EmitStep` (S0 §3.2).
+- `join.rs` + `join/` (S13): `bounds.rs` (a side's state bound and probe range), `config.rs` (`stateBucketMs`),
+  `layout.rs` (state keys, buckets, `join_meta`), `lower.rs` (`join_spec`: the plan node to a `SymmetricJoinSpec`), `overlay.rs` (writes held until the next checkpoint, read merged with
+  the committed state),
+  `symmetric.rs` (`SymmetricJoin`, the inner, outer or left semi join of two streams bounded on both ends: probe in budgeted slices, store,
+  evict whole buckets at every barrier, commit at a checkpoint) with `symmetric/input.rs` (a side's key, event time and
+  late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
+  `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
+  before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
+  `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
+  batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
+  `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
+  `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).

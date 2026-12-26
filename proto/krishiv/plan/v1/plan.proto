@@ -225,6 +225,8 @@ message Node {
     StreamDistinctNode stream_distinct = 41;
     // feature: ivm_v1
     StreamAggregateNode stream_recompute_groups = 42;
+    // feature: stream_join_v1
+    StreamSymmetricJoinNode stream_symmetric_join = 43;
   }
 }
 
@@ -433,6 +435,96 @@ message StreamDistinctNode {
   repeated uint64 keys = 3;
   // A distinct aggregate's argument columns; empty for `SELECT DISTINCT`.
   repeated uint64 args = 4;
+}
+
+// feature: stream_join_v1
+// Which rows a stream join emits (Spark's join type; neither side is built).
+enum StreamJoinType {
+  STREAM_JOIN_TYPE_UNSPECIFIED = 0;
+  STREAM_JOIN_TYPE_INNER = 1;
+  STREAM_JOIN_TYPE_LEFT_OUTER = 2;
+  STREAM_JOIN_TYPE_RIGHT_OUTER = 3;
+  STREAM_JOIN_TYPE_FULL_OUTER = 4;
+  STREAM_JOIN_TYPE_LEFT_SEMI = 5;
+}
+
+// feature: stream_join_v1
+// A key column of one side, or a field of its struct column (a window's start
+// or end).
+message StreamJoinColumn {
+  uint64 column = 1;
+  optional uint64 field = 2;
+}
+
+// feature: stream_join_v1
+// One equality; both sides have the type.
+message StreamJoinKey {
+  StreamJoinColumn left = 1;
+  StreamJoinColumn right = 2;
+  DataType data_type = 3;
+  // `<=>`.
+  bool null_safe = 4;
+}
+
+// feature: stream_join_v1
+// One side's event time.
+message StreamJoinTime {
+  uint64 column = 1;
+  // The column is a window, whose end is the event time.
+  bool window = 2;
+  // The side declares a watermark: its late rows are dropped.
+  bool late = 3;
+  // A row with a NULL event time is kept.
+  bool keep_null = 4;
+}
+
+// feature: stream_join_v1
+// One end of a time range, as an offset from the other side's event time.
+message StreamJoinEnd {
+  sint64 offset_us = 1;
+  // The end itself is outside the range.
+  bool strict = 2;
+}
+
+// feature: stream_join_v1
+// The event times of one side a row of the other can match; an absent end is
+// unbounded.
+message StreamJoinRange {
+  StreamJoinEnd lower = 1;
+  StreamJoinEnd upper = 2;
+}
+
+// feature: stream_join_v1
+message StreamJoinTimeBound {
+  StreamJoinRange left = 1;
+  StreamJoinRange right = 2;
+}
+
+// feature: stream_join_v1
+message StreamJoinSide {
+  uint32 input = 1;
+  StreamJoinTime time = 2;
+  // The `ON` conjuncts over this side alone.
+  Residual predicate = 3;
+}
+
+// feature: stream_join_v1
+// The join of two append-only streams (S13). It has at least one key; a bound
+// that reads event times needs `time` on both sides.
+message StreamSymmetricJoinNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  StreamJoinType join_type = 2;
+  StreamJoinSide left = 3;
+  StreamJoinSide right = 4;
+  repeated StreamJoinKey keys = 5;
+  oneof bound {
+    // The position among `keys` of the one that is both sides' event time.
+    uint64 key = 6;
+    StreamJoinTimeBound time = 7;
+  }
+  // Conjuncts over the left columns, then the right columns.
+  Residual residual = 8;
 }
 
 // feature: observe

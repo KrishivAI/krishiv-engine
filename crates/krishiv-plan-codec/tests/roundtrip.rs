@@ -76,6 +76,7 @@ variants!(
     TableWrite,
     StreamDeltaScan,
     StreamDeltaJoin,
+    StreamSymmetricJoin,
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
@@ -122,6 +123,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::TableWrite { .. } => Variant::TableWrite,
         PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
         PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
+        PhysNode::StreamSymmetricJoin(_) => Variant::StreamSymmetricJoin,
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
@@ -815,7 +817,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
                 || n.starts_with("udt_")
                 || n.starts_with("calendar_")
                 || n.starts_with("vector_carrier")
-                || n.starts_with("stream_exchange") =>
+                || n.starts_with("stream_exchange")
+                || n.starts_with("stream_join") =>
             {
                 6
             }

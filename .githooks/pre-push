@@ -111,7 +111,10 @@ in_hook_folder() {
         rm -rf "$folder/debug"
       fi
     fi
-    "$@" </dev/null 9>&-
+    # Not the subshell's last command: dash would replace the subshell with it, and the lock would be gone at once.
+    rc=0
+    "$@" </dev/null 9>&- || rc=$?
+    exit "$rc"
   )
 }
 # lock_checks: a changed Cargo.lock or deny.toml changes no source, so build and check the dependency gates.

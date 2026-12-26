@@ -60,3 +60,19 @@ fn adaptive_epoch_entries_parse_and_default() {
         assert!(lookup(key).is_some(), "{key}");
     }
 }
+
+#[test]
+fn join_state_bucket_parses_and_has_no_default() {
+    let key = "krishiv.stream.join.stateBucketMs";
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_JOIN_STATE_BUCKET_MS), None);
+    c.set(key, "2500").unwrap();
+    assert_eq!(
+        c.get(&STREAM_JOIN_STATE_BUCKET_MS),
+        Some(&ConfigValue::Int(2500))
+    );
+    for bad in ["0", "-1", "wide"] {
+        assert!(c.set(key, bad).is_err(), "{bad}");
+    }
+    assert!(lookup(key).is_some());
+}

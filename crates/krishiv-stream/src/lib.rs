@@ -16,6 +16,7 @@ pub mod checkpoint_root;
 pub mod context;
 pub mod coordinator;
 pub mod generation;
+pub mod join;
 pub mod manifest;
 pub mod operator;
 pub mod plan_check;
@@ -31,7 +32,7 @@ pub use checkpoint_file::WriterId;
 pub use checkpoint_log::CheckpointLog;
 pub use context::StreamTaskContext;
 pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
-pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
+pub use operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 pub use sink::{
     Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
     TxnPayload,
