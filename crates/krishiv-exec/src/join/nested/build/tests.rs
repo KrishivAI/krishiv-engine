@@ -212,6 +212,7 @@ impl Rig {
             build_schema: Arc::clone(&schema),
             filter: None,
             spill: Some(scope),
+            publish: None,
         })
         .unwrap_or_else(|e| panic!("{e}"));
         let root = TreePool::new(&MemoryConfig::default());

@@ -994,12 +994,12 @@ fn a_rerun_build_task_gives_one_partial_and_the_same_rows() {
     );
 }
 
-/// A full outer nested loop whose probe comes from a hash exchange runs as
-/// one task (its build's unmatched rows would come once per task otherwise;
-/// the split moves to P5, owner decision 2026-11-06), and its rows on two
+/// A full outer nested loop whose probe comes from a hash exchange is split:
+/// its local stage runs one task per partition and publishes the matched
+/// build rows, one task emits the unmatched ones, and its rows on two
 /// workers equal one worker's, the never-matched region once.
 #[test]
-fn a_full_outer_nested_loop_on_two_workers_equals_one_worker() {
+fn a_split_full_outer_nested_loop_on_two_workers_equals_one_worker() {
     let store = store();
     let config = ClusterConfig {
         sim: SimConfig::with_seed(5),
@@ -1022,26 +1022,36 @@ fn a_full_outer_nested_loop_on_two_workers_equals_one_worker() {
                        (SELECT n_name, n_regionkey FROM nation GROUP BY n_name, n_regionkey) n \
                        FULL JOIN region r ON n.n_regionkey < r.r_regionkey";
             let plan = tpch.plan_sql(sql).await?;
-            let schemas = krishiv_exec::physical::exchange_schemas(&plan, &worker)?;
-            let stages = krishiv_scheduler::fragment(&plan, &schemas)?;
-            let nested: Vec<bool> = stages
-                .iter()
-                .filter(|s| full_outer_nested_loop(s.plan.root()))
-                .map(|s| s.single)
-                .collect();
+            let mut schemas = match krishiv_scheduler::plan_data_schemas(&plan) {
+                Some(s) => s,
+                None => krishiv_exec::physical::plan_schemas(&plan, &worker)?,
+            };
+            let split = krishiv_scheduler::split_nested_loops(&plan, &mut schemas)?;
+            let stages = krishiv_scheduler::fragment(&split, &schemas.exchanges)?;
+            let tasks = krishiv_scheduler::stage_tasks(&stages, config.partitions, None)?;
+            // Tasks of the join's local stages, then of the unmatched-rows ones.
+            let count = |f: fn(&krishiv_exec::physical::PhysNode) -> bool| -> Vec<usize> {
+                stages
+                    .iter()
+                    .zip(&tasks)
+                    .filter(|(s, _)| f(s.plan.root()))
+                    .map(|(_, t)| t.len())
+                    .collect()
+            };
+            let shape = (count(full_outer_nested_loop), count(unmatched_build));
             let executor: Arc<dyn Executor> = TokioExecutor::deterministic(config.slots)?;
             let plain = QueryRunner::new(executor);
             let pool: Arc<dyn MemoryPool> =
                 TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock));
             let want = rows(5, &plain, &plan, &worker, &pool, 0).await?;
             let got = rows(5, &coordinator, &plan, &worker, &pool, 1).await?;
-            *out.lock().unwrap() = Some((nested, got, want));
+            *out.lock().unwrap() = Some((shape, got, want));
             Ok(())
         },
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    let (nested, got, want) = results.lock().unwrap().take().unwrap();
-    assert_eq!(nested, vec![true], "one single stage holds the join");
+    let (shape, got, want) = results.lock().unwrap().take().unwrap();
+    assert_eq!(shape, (vec![4], vec![1]), "(local tasks, unmatched tasks)");
     // Every nation matches the regions above its own; region 0 matches none.
     let unmatched = want.iter().filter(|r| r.contains("AFRICA")).count();
     assert_eq!(unmatched, 1, "{want:?}");
@@ -1054,6 +1064,11 @@ fn full_outer_nested_loop(n: &krishiv_exec::physical::PhysNode) -> bool {
         krishiv_exec::physical::PhysNode::NestedLoopJoin(j)
             if j.join_type == krishiv_exec::JoinType::FullOuter
     ) || n.children().into_iter().any(full_outer_nested_loop)
+}
+
+fn unmatched_build(n: &krishiv_exec::physical::PhysNode) -> bool {
+    matches!(n, krishiv_exec::physical::PhysNode::UnmatchedBuild(_))
+        || n.children().into_iter().any(unmatched_build)
 }
 
 /// `krishiv.exec.join.sharedBroadcastBytes` travels in the task descriptor

@@ -11,7 +11,7 @@ use krishiv_plan::{AttrId, Expr};
 
 use super::super::{NestedLoopPlan, ProjectItemPlan, Residual};
 use crate::error::{Result, internal};
-use crate::join::{NestedLoopJoin, NestedLoopSpec};
+use crate::join::{MarksPublisher, NestedLoopJoin, NestedLoopSpec};
 use crate::operator::{Operator, Source};
 use crate::operators::{
     Filter, Generate, NullOf, Predicate, Project, ProjectItem, PushedFilter, ReplicateRows,
@@ -212,6 +212,7 @@ pub(crate) fn nested_loop_join(
     j: &NestedLoopPlan,
     env: &EvalEnv,
     spill: Option<SpillScope>,
+    publish: Option<MarksPublisher>,
 ) -> Result<NestedLoopJoin> {
     NestedLoopJoin::try_new(NestedLoopSpec {
         join_type: j.join_type,
@@ -219,6 +220,7 @@ pub(crate) fn nested_loop_join(
         build_schema: Arc::clone(build),
         filter: residual(probe, build, j.residual.as_ref(), env)?,
         spill,
+        publish,
     })
 }
 

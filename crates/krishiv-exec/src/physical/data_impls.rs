@@ -17,8 +17,11 @@ plan_data!(
         Filter(id),
         Subquery(id),
         Broadcast(id),
+        Marks(id),
     }
 );
+plan_data!(tuple MarksId(id));
+plan_data!(struct UnmatchedBuildPlan { marks, join_type, exchange, probe_schema, build_schema });
 plan_data!(struct Version { epoch });
 plan_data!(
     enum HashScheme {
@@ -132,6 +135,7 @@ plan_data!(enum PhysNode {
     HashJoin(join),
     SortMergeJoin(join),
     NestedLoopJoin(join),
+    UnmatchedBuild(build),
     Union { inputs },
     WriteFiles { input, write },
     TableWrite { input, table, request },
@@ -203,5 +207,7 @@ plan_data!(struct ProbeFilterColumn { id, column });
 plan_data!(struct SortMergeJoinPlan {
     probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match, as_of
 });
-plan_data!(struct NestedLoopPlan { probe, build, join_type, residual });
+plan_data!(struct NestedLoopPlan {
+    probe, build, join_type, residual, marks, probe_schema
+});
 plan_data!(struct PhysicalPlan { root, shared, schema, explain, warnings, env, guarded });

@@ -547,6 +547,13 @@ impl Encoder {
                 request,
             } => Kind::TableWrite(self.table_write(input, table, request)?),
             PhysNode::Exchange(exchange) => Kind::Exchange(self.exchange(exchange)?),
+            PhysNode::UnmatchedBuild(u) => Kind::UnmatchedBuild(pb::UnmatchedBuildNode {
+                marks: u.marks.0,
+                join_type: join_type(u.join_type) as i32,
+                exchange: u.exchange.0,
+                probe_schema: flagged_schema_bytes(&u.probe_schema, &self.nested),
+                build_schema: flagged_schema_bytes(&u.build_schema, &self.nested),
+            }),
             PhysNode::StreamExchange(e) => Kind::StreamExchange(pb::StreamExchangeNode {
                 edge: e.edge.0,
                 input: self.node_index(&e.input)?,
@@ -771,6 +778,11 @@ impl Encoder {
             build: self.node_index(&join.build)?,
             join_type: join_type(join.join_type) as i32,
             residual: self.residual(join.residual.as_ref())?,
+            marks: join.marks.map(|m| m.0),
+            probe_schema: join
+                .probe_schema
+                .as_deref()
+                .map(|s| flagged_schema_bytes(s, &self.nested)),
         })
     }
 
