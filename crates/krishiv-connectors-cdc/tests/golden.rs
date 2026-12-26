@@ -30,7 +30,13 @@ fn row(values: &[Value]) -> String {
     let show = |v: &Value| match v {
         Value::Null => "~".to_owned(),
         Value::Unchanged => "=".to_owned(),
-        Value::Text(t) if t.len() > 100 => format!("<{}>", t.len()),
+        Value::Text(t) if t.len() > 100 => {
+            assert!(
+                t.iter().all(|&b| b == b'x'),
+                "not the text that was inserted"
+            );
+            format!("<{}>", t.len())
+        }
         Value::Text(t) => format!("'{}'", std::str::from_utf8(t).unwrap()),
         Value::Binary(_) => panic!("binary was not asked for"),
     };

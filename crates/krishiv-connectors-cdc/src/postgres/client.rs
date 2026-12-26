@@ -204,8 +204,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             match self.wire.receive().await {
                 Ok((b'D', body)) => {
                     let len = body.len();
-                    let row = row(body)?;
-                    // The rows hold slices of the message, so both count.
+                    // The rows hold slices of their own copy of the message, not of the larger
+                    // receive buffer, so both count.
+                    let row = row(Bytes::copy_from_slice(&body))?;
                     size += len + size_of::<Row>() + row.len() * size_of::<Option<Bytes>>();
                     if size > MAX_ANSWER {
                         return Err(ClientError::TooLarge {
@@ -330,11 +331,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
         &mut self,
         write: impl FnOnce(&mut BytesMut) -> io::Result<()>,
     ) -> Result<(), ClientError> {
-        let mut b = BytesMut::new();
-        write(&mut b).map_err(ClientError::Unsendable)?;
         if self.broken {
             return Err(ClientError::Broken);
         }
+        let mut b = BytesMut::new();
+        write(&mut b).map_err(ClientError::Unsendable)?;
         self.broken = true;
         self.stream.write_all(&b).await?;
         self.stream.flush().await?;

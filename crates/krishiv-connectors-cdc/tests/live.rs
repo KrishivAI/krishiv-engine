@@ -121,20 +121,24 @@ fn text(row: &Row, column: usize) -> &str {
 /// Reads to the next commit: the first column of its inserts, and the commit's end.
 async fn transaction(stream: &mut ReplicationStream<TcpStream>) -> (Vec<String>, Lsn) {
     let mut ids = Vec::new();
-    loop {
-        let next = tokio::time::timeout(Duration::from_secs(60), stream.next());
-        match next.await.unwrap().unwrap().unwrap() {
-            ServerFrame::Keepalive { .. } => {}
-            ServerFrame::Data { payload, .. } => match Message::decode(payload).unwrap() {
-                Message::Insert { new, .. } => match &new[0] {
-                    Value::Text(t) => ids.push(String::from_utf8(t.to_vec()).unwrap()),
-                    other => panic!("{other:?}"),
+    let read = async {
+        loop {
+            match stream.next().await.unwrap().unwrap() {
+                ServerFrame::Keepalive { .. } => {}
+                ServerFrame::Data { payload, .. } => match Message::decode(payload).unwrap() {
+                    Message::Insert { new, .. } => match &new[0] {
+                        Value::Text(t) => ids.push(String::from_utf8(t.to_vec()).unwrap()),
+                        other => panic!("{other:?}"),
+                    },
+                    Message::Commit { end, .. } => return (ids, end),
+                    _ => {}
                 },
-                Message::Commit { end, .. } => return (ids, end),
-                _ => {}
-            },
+            }
         }
-    }
+    };
+    tokio::time::timeout(Duration::from_secs(60), read)
+        .await
+        .unwrap_or_else(|_| panic!("reading a transaction timed out"))
 }
 
 #[tokio::test]
@@ -191,17 +195,22 @@ async fn streams_and_resumes_from_a_real_server() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     drop(stream);
-    let mut stream = loop {
-        let client = server.sign_in(&server.password).await.unwrap();
-        match client.start_replication("s", Lsn(0), &["it's p"]).await {
-            Ok(stream) => break stream,
-            // The server has not noticed yet that the first reader is gone.
-            Err(ClientError::Server { code, .. }) if code == "55006" => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+    let resume = async {
+        loop {
+            let client = server.sign_in(&server.password).await.unwrap();
+            match client.start_replication("s", Lsn(0), &["it's p"]).await {
+                Ok(stream) => break stream,
+                // The server has not noticed yet that the first reader is gone.
+                Err(ClientError::Server { code, .. }) if code == "55006" => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => panic!("{e}"),
             }
-            Err(e) => panic!("{e}"),
         }
     };
+    let mut stream = tokio::time::timeout(Duration::from_secs(60), resume)
+        .await
+        .expect("resuming replication timed out");
     let (ids, end) = transaction(&mut stream).await;
     assert_eq!((ids, end), (vec!["3".to_owned()], second_end));
 }
