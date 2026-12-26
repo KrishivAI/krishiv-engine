@@ -559,6 +559,7 @@ impl Parser<'_> {
         };
         Ok(FromClause {
             relations,
+            ansi_relation_precedence: self.opts.ansi_relation_precedence,
             lateral_views,
             pivot,
             unpivot,

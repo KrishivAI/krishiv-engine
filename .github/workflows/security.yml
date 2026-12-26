@@ -71,6 +71,13 @@ jobs:
           # PyIceberg's SQL catalog imports; its wheel says MIT, GitHub's scan of the source
           # adds CC-BY-4.0 and a public-domain ref. Ships in no Krishiv artifact. A per-package
           # exception only: CC-BY-4.0 is not added to allow-licenses.
+          # integrations/{airflow-provider,dagster,prefect}-krishiv/uv.lock (owner-approved
+          # 2026-12-22): transitive packages of Airflow, Dagster and Prefect that pip fetches
+          # from PyPI; no Krishiv artifact contains them. All permissive: pathlib-abc and
+          # pywin32 PSF-2.0; watchdog Apache-2.0 AND Python-2.0; exceptiongroup MIT AND
+          # Python-2.0; greenlet MIT AND PSF-2.0; regex Apache-2.0 AND CNRI-Python;
+          # email-validator Unlicense; libcst Apache-2.0 AND MIT AND Python-2.0; wirerope
+          # BSD-2-Clause AND BSD-2-Clause-Views. Per package: allow-licenses is unchanged.
           allow-dependencies-licenses: >-
             pkg:pypi/cffi,
             pkg:pypi/defusedxml,
@@ -81,6 +88,15 @@ jobs:
             pkg:pypi/text-unidecode,
             pkg:pypi/typing-extensions,
             pkg:pypi/wcwidth,
+            pkg:pypi/email-validator,
+            pkg:pypi/exceptiongroup,
+            pkg:pypi/greenlet,
+            pkg:pypi/libcst,
+            pkg:pypi/pathlib-abc,
+            pkg:pypi/pywin32,
+            pkg:pypi/regex,
+            pkg:pypi/watchdog,
+            pkg:pypi/wirerope,
             pkg:cargo/tiny-keccak,
             pkg:cargo/webpki-root-certs,
             pkg:cargo/libbz2-rs-sys,

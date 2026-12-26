@@ -33,4 +33,4 @@ tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 tempfile.workspace = true
 serde_json = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "io-util", "process", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "io-util", "process", "test-util", "time"] }

@@ -9,8 +9,10 @@ use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
+use krishiv_common::secret::OptionValue;
 use krishiv_exec::planner::FileTable;
 use krishiv_plan::{LogicalPlan, ReadSource};
+use krishiv_types::StructType;
 
 use super::scans::collect_scans;
 use super::{FileScans, FilesKey, QueryCatalog, TempTable, run_on};
@@ -27,6 +29,23 @@ pub(super) type FileScanOf = (
 );
 
 impl QueryCatalog {
+    /// The files of a read of `paths`, its columns those of `schema` when given (nothing is
+    /// inferred then, and an empty folder is no error).
+    ///
+    /// # Errors
+    /// Listing errors (`PATH_NOT_FOUND`, ...).
+    pub(crate) async fn view_listing(
+        &self,
+        format: &str,
+        paths: &[OptionValue],
+        options: &BTreeMap<String, OptionValue>,
+        schema: Option<&StructType>,
+    ) -> Result<Arc<krishiv_exec::files::FileListing>, KrishivError> {
+        self.files
+            .listing_with_schema(format, paths, options, schema)
+            .await
+    }
+
     /// Lists the files of every read by path and file view that the
     /// analyzed `plan` scans (subqueries included), and opens them as file
     /// tables for the planner. A read the analyzer listed keeps that

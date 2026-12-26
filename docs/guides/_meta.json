@@ -25,6 +25,7 @@
   "mcp": "Query your data from an AI agent (MCP)",
   "bi-tools": "BI and SQL tools: DBeaver and Apache Superset",
   "dbt": "Use dbt with Krishiv",
+  "prefect": "Use Prefect with Krishiv",
   "metric-views": "Metric views",
   "time-types": "The TIME type",
   "python-data-sources": "Python data sources",

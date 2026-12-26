@@ -75,6 +75,7 @@ mod cancel;
 pub mod carrier;
 mod channel;
 mod cohort;
+pub mod connector;
 pub mod console;
 mod context;
 mod driver;

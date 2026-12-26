@@ -230,7 +230,17 @@ pub fn update_long_words(sketch: &mut ThetaSketch, len: usize, values: impl Iter
 /// The bytes Krishiv stores in a `BINARY` column: the compact, compressed form (Spark's `toByteArrayCompressed`).
 #[must_use]
 pub fn to_bytes(sketch: &CompactThetaSketch) -> Vec<u8> {
-    sketch.serialize_compressed()
+    let mut bytes = sketch.serialize_compressed();
+    // A sketch that kept no hash but has a theta below 1 (a difference of a large sketch with itself) comes out
+    // uncompressed: version 3, three preamble longs. Spark 4.2.0 writes the sampling probability 1.0 in bytes 12..16
+    // there, the crate leaves them 0. Two preamble longs (an unordered exact sketch, which `compact` never makes) are
+    // not checked against Spark.
+    if let [3, 3, ..] = bytes[..]
+        && let Some(p) = bytes.get_mut(12..16)
+    {
+        p.copy_from_slice(&1.0_f32.to_le_bytes());
+    }
+    bytes
 }
 
 /// The compact sketch of an updatable one, as `sketch.rebuild.compact` (Spark trims to the nominal size first).
@@ -409,6 +419,20 @@ mod tests {
         // A union of two estimation-mode inputs with different thetas.
         let u = union(&at5(5000), &at5(300), 4, "theta_union").unwrap();
         assert_eq!(u.num_retained(), 16);
+    }
+
+    #[test]
+    fn an_empty_result_with_theta_below_one_stores_the_sampling_probability() {
+        let a = of(&(0..20_000).collect::<Vec<i64>>());
+        let none = difference(&a, &a, "theta_difference").unwrap();
+        assert_eq!(none.num_retained(), 0);
+        assert_eq!(none.theta64(), a.theta64());
+        let bytes = to_bytes(&none);
+        assert_eq!(bytes[..2], [3, 3], "three preamble longs, version 3");
+        assert_eq!(bytes[12..16], 1.0_f32.to_le_bytes());
+        assert_eq!(from_bytes(&bytes, F).unwrap().theta64(), a.theta64());
+        // With hashes the image is compressed (version 4), and those bytes are not the probability.
+        assert_eq!(to_bytes(&a)[1], 4);
     }
 
     #[test]

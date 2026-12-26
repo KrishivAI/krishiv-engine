@@ -28,10 +28,11 @@ const DEFAULT_LG: u8 = 12;
 /// Header and bookkeeping bytes charged on top of a sketch's registers.
 const OVERHEAD: usize = 128;
 
-/// Bytes a new group's sketch is charged: the header and the empty list (8 four-byte slots) `fresh` allocates.
+/// Bytes a new group's sketch is charged: the header and the empty list (8 four-byte slots, kept inside the
+/// sketch's own struct since `datasketches` 0.7).
 const NEW_GROUP: usize = OVERHEAD + 32;
 
-/// The most bytes one raw row adds to a sketch that starts empty. In `datasketches` 0.6.0 a sketch holds its
+/// The most bytes one raw row adds to a sketch that starts empty. In `datasketches` 0.7.1 a sketch holds its
 /// coupons (4 bytes each) in a list of 8, then in a set that doubles at 75% load, and becomes the `2^lgK` registers
 /// once it has more than `3/4 * 2^(lgK-3)` coupons. Right after a set doubles it holds `8 * S` bytes for
 /// `0.75 * S + 1` coupons (S the old slot count): 10.7 bytes a coupon; at the promotion the registers' `2^lgK`
@@ -44,7 +45,8 @@ fn charge(lg_k: u8) -> usize {
 }
 
 /// Bytes charged for `sketch` now: its header plus the memory it holds in its current mode (`estimated_size`, O(1)
-/// in every mode of `datasketches` 0.6.0: the list and set tables at their capacity, the register array after).
+/// in every mode of `datasketches` 0.7.1: 0 for the list, which is part of the header, the set's table at its capacity,
+/// the register array after).
 fn sketch_charge(sketch: &HllSketch) -> usize {
     OVERHEAD.saturating_add(sketch.estimated_size())
 }

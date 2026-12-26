@@ -213,6 +213,41 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
+        if !dry
+            && self
+                .df
+                .session
+                .is_connector_format(&self.format.to_lowercase())
+        {
+            self.assert_not_bucketed("save")?;
+            // The save mode is checked first, as `save`'s docs order the refusals.
+            krishiv_io::SaveMode::parse(&self.mode)?;
+            // The SDK's write carries no partitioning (IE-11d): refuse it rather than drop it.
+            if !self.partition_by.is_empty() {
+                return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                    feature: "partitionBy on a write into a connector".to_owned(),
+                }
+                .into());
+            }
+            let df = self.df;
+            let session = df.session.clone();
+            let (format, mode, options) = (self.format.to_lowercase(), self.mode, self.options);
+            let mode = krishiv_io::SaveMode::parse(&mode)?;
+            let paths: Vec<String> = [path]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect();
+            drop(admitted);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .write_connector(&df, &format, mode, &options, paths)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
         let target = WriteTarget {
             bucket,
             format: self.format,

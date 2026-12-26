@@ -36,6 +36,7 @@ Interfaces that programs and tools read, other than the Rust and Python APIs abo
 | [Query events and the usage record](../guides/query-events.md) (`krishiv.event.v1`) | experimental since 0.3 | the event names and the `v1` envelope stay; fields may be added |
 | [`system.*` tables](../reference/system-tables.md) | experimental since 0.3 | columns may be added or renamed in a minor release |
 | [`system.capabilities`](../reference/system-tables.md#systemcapabilities) | stable since 0.3 | the row shape and the `surface` rows; the `feature` row names are experimental |
+| [Connector SDK](../connectors/sdk.md) (`krishiv-connector-sdk`) | experimental since 0.4 | behind `krishiv.experimental.connectorSdk`; the traits may change in any release, with a `0.0.x` bump |
 | Error classes and SQLSTATE | stable since 0.3 | Spark's classes and the `KRISHIV_*` classes; the message text is not stable |
 
 ## Breaking changes and deprecation

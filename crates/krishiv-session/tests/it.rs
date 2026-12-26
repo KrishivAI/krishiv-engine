@@ -132,6 +132,8 @@ mod collation_edge_cases;
 mod collation_keys;
 #[path = "collect_union_forms.rs"]
 mod collect_union_forms;
+#[path = "comma_join_grouping.rs"]
+mod comma_join_grouping;
 #[path = "commit_log.rs"]
 mod commit_log;
 #[path = "compressed_text_suffixes.rs"]
@@ -144,6 +146,8 @@ mod concat_binary;
 mod concat_ws_array_goldens;
 #[path = "config_defaults.rs"]
 mod config_defaults;
+#[path = "connector_sdk.rs"]
+mod connector_sdk;
 #[path = "corrupt_record_only.rs"]
 mod corrupt_record_only;
 #[path = "count_action.rs"]
@@ -318,6 +322,8 @@ mod input_file_goldens;
 mod insert_overwrite_directory;
 #[path = "insert_replace_where.rs"]
 mod insert_replace_where;
+#[path = "insert_temp_view.rs"]
+mod insert_temp_view;
 #[path = "interval_storage.rs"]
 mod interval_storage;
 #[path = "intervals.rs"]

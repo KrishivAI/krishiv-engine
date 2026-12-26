@@ -179,9 +179,9 @@ pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
-    CallTypes, Catalog, CatalogResolver, Constant, DenyAll, FileMetadata, FileSchemaResolver,
-    FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType, Inputs,
-    MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
+    CallTypes, Catalog, CatalogResolver, ConnectorResolver, Constant, DenyAll, FileMetadata,
+    FileSchemaResolver, FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType,
+    Inputs, MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
     ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
     TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
     TableMeta,
@@ -740,6 +740,9 @@ pub struct AnalysisContext {
     /// [`FileSchemaResolver`]); without it such reads are
     /// `KRISHIV_UNSUPPORTED_FEATURE`.
     pub files: Option<Arc<dyn FileSchemaResolver>>,
+    /// Connectors registered with the session (see [`ConnectorResolver`]); without it a
+    /// connector read is `KRISHIV_UNSUPPORTED_FEATURE`.
+    pub connectors: Option<Arc<dyn ConnectorResolver>>,
     /// The session variables the query resolves, taken once per query
     /// (see [`VariableSnapshot`]).
     pub variables: Arc<VariableSnapshot>,

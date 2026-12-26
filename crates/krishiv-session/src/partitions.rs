@@ -63,7 +63,11 @@ fn quote_identifier(name: &str) -> String {
 }
 
 /// Spark's `toSQLId` of a table's `quotedString` (`spark_catalog`.`ns`.`name`).
-fn table_sql_id(t: &CatalogTable) -> String {
+pub(crate) fn table_sql_id(t: &CatalogTable) -> String {
+    // The folder of a file-backed temporary view (`table_commands::view_insert`) is in no catalog.
+    if t.namespace.is_empty() {
+        return quote_identifier(&t.name);
+    }
     format!(
         "{}.{}.{}",
         quote_identifier(crate::catalog::CATALOG),

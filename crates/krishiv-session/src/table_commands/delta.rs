@@ -169,30 +169,6 @@ impl Session {
         Ok(qualified)
     }
 
-    /// Asks `privileges` on the already qualified Delta table root `qualified`: a `file:` root
-    /// through [`Self::authorize_path`] (links resolved), an object-store root as its qualified
-    /// path.
-    pub(super) async fn authorize_qualified_root(
-        &self,
-        qualified: &str,
-        privileges: &[Privilege],
-        class: StatementClass,
-    ) -> Result<(), KrishivError> {
-        match qualified.strip_prefix("file:") {
-            Some(local) => {
-                self.authorize_path(&krishiv_exec::files::native_path(local), privileges, class)
-                    .await?;
-            }
-            None => {
-                let securable =
-                    Securable::Path(OptionValue::from_user("path", qualified.to_owned()));
-                self.authorize_securable(&securable, privileges, class)
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
     /// `CREATE TABLE t [(columns)] USING delta [PARTITIONED BY (..)] LOCATION 'p'`: registers the
     /// Delta table at `p`, whose columns and partitioning come from its log. A column list or a
     /// partitioning that differs from the log's is delta-spark's error.

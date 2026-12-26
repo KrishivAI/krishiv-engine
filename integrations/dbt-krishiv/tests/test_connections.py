@@ -199,3 +199,82 @@ def test_the_plugin_loads_with_a_version_dbt_reads():
 )
 def test_a_contract_compares_the_names_spark_gives_its_types(arrow, spark):
     assert spark_type(arrow) == spark
+
+
+class SessionCursor(FakeCursor):
+    """A server session: ``USE`` moves to a catalog the server has, and ``reset`` is a new session."""
+
+    def __init__(self, catalogs=("spark_catalog", "main")):
+        super().__init__()
+        self.catalogs = catalogs
+        self.current = "spark_catalog"
+
+    def execute(self, sql):
+        super().execute(sql)
+        if sql.startswith("USE "):
+            name = sql.removeprefix("USE ").strip("`").replace("``", "`")
+            if name in self.catalogs:
+                self.current = name
+        self.table = pa.table({"c": [self.current]}) if "current_catalog" in sql else pa.table({})
+
+    def reset(self):
+        self.current = "spark_catalog"
+        self.sql.clear()
+
+
+SET_UP = ["SET spark.sql.ansi.enabled=false", "USE `main`", "SELECT current_catalog()"]
+
+
+def test_the_catalog_is_quoted_and_checked_when_the_session_is_set_up():
+    fake = SessionCursor(catalogs=("spark_catalog", "my-`lake"))
+    Cursor(fake, catalog="my-`lake").set_up_session()
+    assert fake.sql == ["SET spark.sql.ansi.enabled=false", "USE `my-``lake`", "SELECT current_catalog()"]
+
+
+def test_a_catalog_name_in_another_letter_case_is_the_same_catalog():
+    class Canonical(SessionCursor):
+        def execute(self, sql):
+            super().execute(sql.replace("`Main`", "`main`"))
+
+    fake = Canonical()
+    cursor = Cursor(fake, catalog="Main")
+    cursor.set_up_session()
+    fake.sql.clear()
+    cursor.execute("select 1")
+    assert fake.sql == ["SELECT current_catalog()", "select 1"]
+
+
+def test_a_catalog_the_server_has_not_is_refused():
+    with pytest.raises(DbtRuntimeError, match="there is no catalog 'nope'"):
+        Cursor(SessionCursor(), catalog="nope").set_up_session()
+
+
+def test_a_new_session_is_set_up_before_the_statement():
+    fake = SessionCursor()
+    cursor = Cursor(fake, catalog="main")
+    cursor.set_up_session()
+    fake.sql.clear()
+    cursor.execute("select 1")
+    assert fake.sql == ["SELECT current_catalog()", "select 1"]
+    fake.reset()
+    cursor.execute("select 2")
+    assert fake.sql == ["SELECT current_catalog()", *SET_UP, "select 2"]
+
+
+def test_without_a_catalog_a_statement_is_sent_alone():
+    fake = SessionCursor()
+    Cursor(fake).execute("select 1")
+    assert fake.sql == ["select 1"]
+
+
+def test_an_empty_catalog_is_refused():
+    with pytest.raises(DbtRuntimeError, match="`catalog` is empty"):
+        KrishivCredentials(schema="shop", catalog="")
+
+
+def test_open_makes_the_catalog_current(monkeypatch):
+    fake = SessionCursor()
+    connection = opened(monkeypatch, fake)
+    connection.credentials = KrishivCredentials(schema="shop", catalog="main")
+    KrishivConnectionManager.open(connection)
+    assert fake.sql == SET_UP

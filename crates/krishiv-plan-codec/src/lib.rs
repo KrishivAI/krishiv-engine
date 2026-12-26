@@ -80,6 +80,7 @@ mod encode;
 mod encode_filter;
 mod encode_sketch;
 mod encode_stream;
+mod encode_units;
 mod encode_variant;
 mod error;
 pub mod features;

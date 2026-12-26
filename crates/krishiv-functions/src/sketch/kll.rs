@@ -117,24 +117,33 @@ impl Kll {
     #[must_use]
     pub fn n(&self) -> u64 {
         match self {
-            Self::Long(s) => s.n(),
-            Self::Float(s) => s.n(),
-            Self::Double(s) => s.n(),
+            Self::Long(s) => s.total_weight(),
+            Self::Float(s) => s.total_weight(),
+            Self::Double(s) => s.total_weight(),
         }
     }
 
     /// Merge `other` (same variant) into `self`.
     ///
     /// # Errors
-    /// `KLL_INVALID_INPUT_SKETCH_BUFFER` when the variants differ or the merge is refused.
+    /// `KLL_INVALID_INPUT_SKETCH_BUFFER` when the variants differ or the two counts add up past `i64::MAX`.
     pub fn merge(&mut self, other: &Self, function: &str) -> Result<(), KrishivError> {
-        let r = match (self, other) {
+        // Only a crafted buffer counts this many rows (Java's `n` is a signed long). The crate panics when the sum
+        // overflows, or when a full top level (8 items of weight 2^60, so 2^63 rows) needs a 62nd level.
+        if self
+            .n()
+            .checked_add(other.n())
+            .is_none_or(|n| i64::try_from(n).is_err())
+        {
+            return Err(invalid_buffer(function));
+        }
+        match (self, other) {
             (Self::Long(a), Self::Long(b)) => a.merge(b),
             (Self::Float(a), Self::Float(b)) => a.merge(b),
             (Self::Double(a), Self::Double(b)) => a.merge(b),
             _ => return Err(invalid_buffer(function)),
-        };
-        r.map_err(|_| invalid_buffer(function))
+        }
+        Ok(())
     }
 
     /// Add one non-NULL value (a NaN float is skipped, as Spark's `update` does).
@@ -220,7 +229,7 @@ impl Kll {
             Self::Long(s) => (
                 s.k(),
                 s.min_k(),
-                s.n(),
+                s.total_weight(),
                 s.num_retained(),
                 s.is_estimation_mode(),
                 s.is_empty(),
@@ -228,7 +237,7 @@ impl Kll {
             Self::Float(s) => (
                 s.k(),
                 s.min_k(),
-                s.n(),
+                s.total_weight(),
                 s.num_retained(),
                 s.is_estimation_mode(),
                 s.is_empty(),
@@ -236,7 +245,7 @@ impl Kll {
             Self::Double(s) => (
                 s.k(),
                 s.min_k(),
-                s.n(),
+                s.total_weight(),
                 s.num_retained(),
                 s.is_estimation_mode(),
                 s.is_empty(),
@@ -348,6 +357,34 @@ mod summary_tests {
             s.update(i);
         }
         Kll::Long(s)
+    }
+
+    /// A hand-made k 8 image of 61 levels (8 slots each) with `items` items, each of weight 2^60, in the top one.
+    fn heavy(items: u32) -> Kll {
+        let mut b = vec![5_u8, 1, 15, 0, 8, 0, 8, 0];
+        b.extend((u64::from(items) << 60).to_le_bytes());
+        b.extend([8, 0, 61, 0]);
+        for _ in 0..61 {
+            b.extend((61 * 8 - items).to_le_bytes());
+        }
+        for v in [0, i64::from(items)].into_iter().chain(0..i64::from(items)) {
+            b.extend(v.to_le_bytes());
+        }
+        Kll::from_bytes(KllType::Bigint, &b, "f").unwrap()
+    }
+
+    /// Counts a real sketch never reaches are refused before the crate adds them up.
+    #[test]
+    fn merge_refuses_counts_past_a_signed_long() {
+        for (a, b) in [(8, 8), (8, 1), (4, 4)] {
+            assert!(
+                heavy(a).merge(&heavy(b), "f").is_err(),
+                "{a} and {b} items of 2^60"
+            );
+        }
+        let mut s = heavy(4);
+        s.merge(&heavy(3), "f").unwrap();
+        assert_eq!(s.n(), 7 << 60);
     }
 
     /// Spark 4.3.0: `kll_sketch_to_string_bigint(kll_sketch_agg_bigint(id))` over `range(5)`.

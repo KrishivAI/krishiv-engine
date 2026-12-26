@@ -816,9 +816,11 @@ impl Expander<'_> {
             .into());
         }
         // A bare `TIMESTAMP` in the text is the type it was when the view was created, never the
-        // reader's (Spark parses and resolves a view under its captured `view.sqlConfig.*`).
+        // reader's (Spark parses and resolves a view under its captured `view.sqlConfig.*`); so is
+        // the grouping of a comma list with the joins after it.
         let parser = krishiv_sql::ParserOptions {
             timestamp_ntz: view.timestamp_ntz.unwrap_or(false),
+            ansi_relation_precedence: view.relation_precedence.unwrap_or(false),
             ..stored.parser
         };
         let statement = krishiv_sql::parse_statement(&view.sql, &parser).map_err(|e| e.error)?;

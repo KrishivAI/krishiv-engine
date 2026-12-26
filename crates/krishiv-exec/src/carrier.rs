@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Moving a value between decimal carriers (design P2-T160), and a calendar interval between its internal struct
 //! and Arrow's `Interval(MonthDayNano)` at the session edges (ADR 0009 update 2026-11-06), and strings and
-//! binaries onto their view carriers, nested fields under the target's names.
+//! binaries between their view and offset carriers, lists between their offset widths, nested fields under the
+//! target's names.
 
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::UInt32Type;
-use arrow_array::types::{Decimal32Type, Decimal64Type, Decimal128Type};
-use arrow_array::{
-    Array, ArrayRef, BinaryViewArray, FixedSizeListArray, GenericListArray, ListArray, MapArray,
-    OffsetSizeTrait, PrimitiveArray, StringViewArray, StructArray,
+use arrow_array::types::{
+    Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType,
 };
-use arrow_buffer::OffsetBuffer;
+use arrow_array::{
+    Array, ArrayRef, BinaryViewArray, FixedSizeListArray, GenericBinaryArray, GenericListArray,
+    GenericStringArray, ListArray, MapArray, OffsetSizeTrait, PrimitiveArray, StringViewArray,
+    StructArray,
+};
+use arrow_buffer::{OffsetBuffer, ScalarBuffer, i256};
 use arrow_schema::{ArrowError, DataType, FieldRef};
 use krishiv_common::error::KrishivError;
 
@@ -33,6 +37,120 @@ fn list<O: OffsetSizeTrait>(
         a.nulls().cloned(),
     )
     .map_err(|e| arrow_error(&e))
+}
+
+/// `a` under the other offset width. Only the values its rows cover are kept, so a slice of a long array
+/// converts when its own rows fit.
+fn reoffset<I: OffsetSizeTrait, O: OffsetSizeTrait>(
+    a: &GenericListArray<I>,
+    item: &FieldRef,
+) -> Result<GenericListArray<O>, KrishivError> {
+    let offsets = a.value_offsets();
+    let first = offsets.first().map_or(0, |o| o.as_usize());
+    let end = offsets.last().map_or(0, |o| o.as_usize());
+    let rebased = offsets
+        .iter()
+        .map(|o| O::from_usize(o.as_usize() - first))
+        .collect::<Option<Vec<O>>>()
+        .ok_or_else(|| {
+            internal(format!(
+                "{} list values do not fit 32-bit offsets",
+                end - first
+            ))
+        })?;
+    let values = a.values().slice(first, end - first);
+    GenericListArray::try_new(
+        Arc::clone(item),
+        OffsetBuffer::new(ScalarBuffer::from(rebased)),
+        recarried_array(&values, item.data_type())?,
+        a.nulls().cloned(),
+    )
+    .map_err(|e| arrow_error(&e))
+}
+
+/// Fails unless the bytes of `values` fit offsets of width `O` (the array builders panic there instead).
+fn check_bytes<O: OffsetSizeTrait, V: AsRef<[u8]>>(
+    values: impl Iterator<Item = Option<V>>,
+    to: &DataType,
+) -> Result<(), KrishivError> {
+    let total = values
+        .flatten()
+        .try_fold(0_usize, |sum, v| sum.checked_add(v.as_ref().len()));
+    match total.and_then(O::from_usize) {
+        Some(_) => Ok(()),
+        None => Err(internal(format!(
+            "the values do not fit the 32-bit offsets of {to}"
+        ))),
+    }
+}
+
+/// `a`, a string array of another carrier, with offsets of width `O`.
+fn strings<O: OffsetSizeTrait>(a: &ArrayRef, to: &DataType) -> Result<ArrayRef, KrishivError> {
+    macro_rules! collect {
+        ($array:expr) => {{
+            let array = $array;
+            check_bytes::<O, _>(array.iter(), to)?;
+            Arc::new(array.iter().collect::<GenericStringArray<O>>())
+        }};
+    }
+    Ok(match a.data_type() {
+        DataType::Utf8 => collect!(a.as_string::<i32>()),
+        DataType::LargeUtf8 => collect!(a.as_string::<i64>()),
+        DataType::Utf8View => collect!(a.as_string_view()),
+        from => return Err(internal(format!("no carrier change from {from} to {to}"))),
+    })
+}
+
+/// [`strings`] for binary arrays.
+fn binaries<O: OffsetSizeTrait>(a: &ArrayRef, to: &DataType) -> Result<ArrayRef, KrishivError> {
+    macro_rules! collect {
+        ($array:expr) => {{
+            let array = $array;
+            check_bytes::<O, _>(array.iter(), to)?;
+            Arc::new(array.iter().collect::<GenericBinaryArray<O>>())
+        }};
+    }
+    Ok(match a.data_type() {
+        DataType::Binary => collect!(a.as_binary::<i32>()),
+        DataType::LargeBinary => collect!(a.as_binary::<i64>()),
+        DataType::BinaryView => collect!(a.as_binary_view()),
+        from => return Err(internal(format!("no carrier change from {from} to {to}"))),
+    })
+}
+
+/// The decimal array `a`, of any width, on the carrier `T`, through `i256`. `narrow` is `None` for a value
+/// `T` does not hold.
+fn through_i256<T: DecimalType>(
+    a: &ArrayRef,
+    p: u8,
+    s: i8,
+    narrow: impl Fn(i256) -> Option<T::Native>,
+) -> Result<ArrayRef, KrishivError> {
+    let wide: PrimitiveArray<Decimal256Type> = match a.data_type() {
+        DataType::Decimal32(..) => a
+            .as_primitive::<Decimal32Type>()
+            .unary(|v| i256::from_i128(i128::from(v))),
+        DataType::Decimal64(..) => a
+            .as_primitive::<Decimal64Type>()
+            .unary(|v| i256::from_i128(i128::from(v))),
+        DataType::Decimal128(..) => a.as_primitive::<Decimal128Type>().unary(i256::from_i128),
+        DataType::Decimal256(..) => a.as_primitive::<Decimal256Type>().clone(),
+        from => {
+            return Err(internal(format!(
+                "no carrier change from {from} to a decimal"
+            )));
+        }
+    };
+    let out = wide
+        .try_unary::<_, T, _>(|v| {
+            narrow(v).ok_or_else(|| {
+                ArrowError::CastError(format!("{v} does not fit the narrower decimal carrier"))
+            })
+        })
+        .map_err(|e| arrow_error(&e))?
+        .with_precision_and_scale(p, s)
+        .map_err(|e| arrow_error(&e))?;
+    Ok(Arc::new(out))
 }
 
 fn structure(a: &StructArray, fields: &arrow_schema::Fields) -> Result<StructArray, KrishivError> {
@@ -60,7 +178,6 @@ fn calendar_overflow() -> KrishivError {
 
 /// `a` on the decimal carrier `(p, s)` of `to`.
 fn decimal(a: &ArrayRef, to: &DataType, p: u8, s: i8) -> Result<ArrayRef, KrishivError> {
-    let unsupported = || internal(format!("no carrier change from {} to {to}", a.data_type()));
     let out: ArrayRef = match (a.data_type(), to) {
         (DataType::Decimal32(..), DataType::Decimal64(..)) => Arc::new(
             a.as_primitive::<Decimal32Type>()
@@ -89,7 +206,14 @@ fn decimal(a: &ArrayRef, to: &DataType, p: u8, s: i8) -> Result<ArrayRef, Krishi
                 .with_precision_and_scale(p, s)
                 .map_err(|e| arrow_error(&e))?,
         ),
-        _ => return Err(unsupported()),
+        (_, DataType::Decimal32(..)) => through_i256::<Decimal32Type>(a, p, s, |v| {
+            v.to_i128().and_then(|v| i32::try_from(v).ok())
+        })?,
+        (_, DataType::Decimal64(..)) => through_i256::<Decimal64Type>(a, p, s, |v| {
+            v.to_i128().and_then(|v| i64::try_from(v).ok())
+        })?,
+        (_, DataType::Decimal128(..)) => through_i256::<Decimal128Type>(a, p, s, i256::to_i128)?,
+        _ => through_i256::<Decimal256Type>(a, p, s, Some)?,
     };
     Ok(out)
 }
@@ -149,13 +273,13 @@ pub fn fixed_to_list(l: &FixedSizeListArray, item: &FieldRef) -> Result<ListArra
     .map_err(|e| arrow_error(&e))
 }
 
-/// `a` as `to`, which differs at most in decimal carriers, nested ones included, in string and binary
-/// carriers moved onto views (`Utf8View`, `BinaryView`), in nested field names, and in a vector carrier
-/// (`FixedSizeList`) read as a plain list.
+/// `a` as `to`, which differs at most in decimal carriers, in string and binary carriers (views and either
+/// offset width), in the offset width of a list (all nested ones included), in nested field names, and in a
+/// vector carrier (`FixedSizeList`) read as a plain list.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` for any other difference, or a value too large for the
-/// narrower carrier (it is above its declared precision).
+/// `INTERNAL_ERROR` for any other difference, a decimal too large for the narrower carrier (it is above its
+/// declared precision), or values that do not fit 32-bit offsets.
 pub fn recarried_array(a: &ArrayRef, to: &DataType) -> Result<ArrayRef, KrishivError> {
     if a.data_type() == to {
         return Ok(Arc::clone(a));
@@ -182,9 +306,22 @@ pub fn recarried_array(a: &ArrayRef, to: &DataType) -> Result<ArrayRef, KrishivE
         return Ok(Arc::new(fixed_to_list(l, item)?));
     }
     Ok(match to {
-        DataType::Decimal64(p, s) | DataType::Decimal128(p, s) => decimal(a, to, *p, *s)?,
-        DataType::List(item) => Arc::new(list(a.as_list::<i32>(), item)?),
-        DataType::LargeList(item) => Arc::new(list(a.as_list::<i64>(), item)?),
+        DataType::Decimal32(p, s)
+        | DataType::Decimal64(p, s)
+        | DataType::Decimal128(p, s)
+        | DataType::Decimal256(p, s) => decimal(a, to, *p, *s)?,
+        DataType::List(item) => match a.data_type() {
+            DataType::LargeList(_) => Arc::new(reoffset::<i64, i32>(a.as_list(), item)?),
+            _ => Arc::new(list(a.as_list::<i32>(), item)?),
+        },
+        DataType::LargeList(item) => match a.data_type() {
+            DataType::List(_) => Arc::new(reoffset::<i32, i64>(a.as_list(), item)?),
+            _ => Arc::new(list(a.as_list::<i64>(), item)?),
+        },
+        DataType::Utf8 => strings::<i32>(a, to)?,
+        DataType::LargeUtf8 => strings::<i64>(a, to)?,
+        DataType::Binary => binaries::<i32>(a, to)?,
+        DataType::LargeBinary => binaries::<i64>(a, to)?,
         DataType::FixedSizeList(item, n) => {
             let l = a.as_fixed_size_list();
             Arc::new(
@@ -235,3 +372,6 @@ pub fn recarried_array(a: &ArrayRef, to: &DataType) -> Result<ArrayRef, KrishivE
         }
     })
 }
+
+#[cfg(test)]
+mod tests;

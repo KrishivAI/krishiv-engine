@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Backend } from "./backend.js";
-import { DataFrame } from "./dataframe.js";
+import { DataFrame, nameParts, q } from "./dataframe.js";
 import { embeddedBackend } from "./embedded.js";
 import { KrishivError } from "./errors.js";
 import { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
@@ -9,12 +9,21 @@ export class Reader {
   /** @internal */
   constructor(private readonly backend: Backend) {}
   /** `SELECT * FROM <format>.`path``, which Spark SQL reads straight from files. */
-  private from(format: "parquet" | "csv" | "json", path: string): DataFrame {
-    return new DataFrame(this.backend, `SELECT * FROM ${format}.\`${path.replaceAll("`", "``")}\``);
+  private from(format: "parquet" | "csv" | "json" | "orc" | "text", path: string): DataFrame {
+    return new DataFrame(this.backend, `SELECT * FROM ${format}.${q(path)}`);
   }
   parquet(path: string): DataFrame { return this.from("parquet", path); }
   csv(path: string): DataFrame { return this.from("csv", path); }
   json(path: string): DataFrame { return this.from("json", path); }
+  orc(path: string): DataFrame { return this.from("orc", path); }
+  text(path: string): DataFrame { return this.from("text", path); }
+  /**
+   * A table or view by name, as `SELECT * FROM <name>`: a dotted name is quoted part by part, and a part already
+   * in backticks keeps its dots.
+   */
+  table(name: string): DataFrame {
+    return new DataFrame(this.backend, `SELECT * FROM ${nameParts(name).map(q).join(".")}`);
+  }
 }
 
 export class Conf {
