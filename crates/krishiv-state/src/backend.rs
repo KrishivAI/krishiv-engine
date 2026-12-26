@@ -15,6 +15,7 @@ use krishiv_types::stream::EpochId;
 
 use crate::key::{KeyRef, MAX_KEY_BYTES, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::verify::{VerifyDepth, VerifyError};
 
 /// Result alias for this crate.
 pub type Result<T, E = KrishivError> = std::result::Result<T, E>;
@@ -22,13 +23,48 @@ pub type Result<T, E = KrishivError> = std::result::Result<T, E>;
 /// A state backend (`Memory` now, `SlateDb` in S6).
 pub trait StateBackend: Send + Sync + fmt::Debug {
     /// Opens the state of `ns` for the key groups `groups` (`end <= KEY_GROUPS`): empty when
-    /// `from` is `None`, else as `from` left it. This is the only restore path.
+    /// `from` is `None`, else as `from` left it. This is the only restore path. `generation` is the
+    /// query generation of the task that opens it: [`sweep`](Self::sweep) goes by it.
     fn open<'a>(
         &'a self,
         ns: &'a StateNamespace,
+        generation: u32,
         groups: Range<u32>,
         from: Option<&'a StateSnapshot>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>>;
+
+    /// Checks that `snapshot` can be restored, reading as much as `depth` says. It opens no
+    /// instance and writes nothing, so it is safe beside a live writer.
+    fn verify<'a>(
+        &'a self,
+        snapshot: &'a StateSnapshot,
+        depth: VerifyDepth,
+    ) -> BoxFuture<'a, Result<(), VerifyError>>;
+
+    /// Removes the durable state of generations below `generation` that none of `retained` (the
+    /// snapshots of every retained checkpoint) names and nothing named still reads. Call it only once
+    /// `generation` has a durable checkpoint, and never when a retained manifest could not be read.
+    /// It is safe to repeat; the next call finishes an interrupted one.
+    fn sweep<'a>(
+        &'a self,
+        generation: u32,
+        retained: &'a [StateSnapshot],
+    ) -> BoxFuture<'a, Result<SweepReport>>;
+}
+
+/// What one [`StateBackend::sweep`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Instances removed.
+    pub deleted: u64,
+    /// Instances kept because a newer one still reads their files.
+    pub pinned: u64,
+    /// Files left in the pinned instances.
+    pub files_left: u64,
+    /// Instances the sweep failed on; the next sweep tries them again.
+    pub failed: u64,
+    /// The first failure.
+    pub first_failure: Option<String>,
 }
 
 /// One open state: reads see committed epochs only; writes are buffered until `commit_epoch`.
@@ -67,6 +103,21 @@ pub trait StateHandle: Send {
 
     /// Commits the epoch's writes; resolves only when everything the snapshot names is durable.
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>>;
+
+    /// Lets go of this handle's own snapshots of epochs up to `through`: no checkpoint names them any
+    /// more. It cannot fail: what could not be removed is tried again at the next call, and the
+    /// [`sweep`](StateBackend::sweep) of a later generation removes the rest.
+    ///
+    /// The epochs are the snapshots' own, so the checkpoint of epoch `e` must name the snapshot committed at
+    /// `e`: a handle commits in every epoch, also without changes, and never reports an older snapshot again.
+    fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()>;
+
+    /// Closes the handle and waits until its background work has stopped. Uncommitted writes are
+    /// lost. Dropping a handle closes it too, without waiting.
+    fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
+        drop(self);
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// `INTERNAL_ERROR`, for a broken engine invariant.

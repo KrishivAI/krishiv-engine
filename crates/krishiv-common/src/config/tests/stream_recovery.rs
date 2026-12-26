@@ -80,7 +80,8 @@ fn stream_recovery_entries_parse_and_refuse() {
             .is_err()
     );
     assert!(c.set("krishiv.stream.recovery.maxAncestors", "-1").is_err());
-    assert!(c.set("krishiv.stream.minEpochsToRetain", "0").is_err());
+    // Spark 4.2.0 accepts 0 when set and refuses it when the query starts (S2 R16 (b)).
+    assert!(c.set("krishiv.stream.minEpochsToRetain", "0").is_ok());
 }
 
 #[test]
@@ -97,4 +98,27 @@ fn min_batches_to_retain_is_the_spark_alias() {
             .and_then(ConfigValue::as_int),
         Some(7)
     );
+}
+
+#[test]
+fn writer_token_and_format_upgrade_are_unset_and_checked() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_WRITER_TOKEN), None);
+    // The start's token decides the default.
+    assert_eq!(c.get(&STREAM_STATE_FORMAT_UPGRADE), None);
+    c.set("krishiv.stream.writerToken", "42").unwrap();
+    assert_eq!(
+        c.get(&STREAM_WRITER_TOKEN).and_then(ConfigValue::as_int),
+        Some(42)
+    );
+    c.set("krishiv.stream.stateFormatUpgrade", "Allow").unwrap();
+    assert_eq!(
+        c.get(&STREAM_STATE_FORMAT_UPGRADE)
+            .and_then(ConfigValue::as_str),
+        Some("allow")
+    );
+    for bad in ["0", "-1", "x"] {
+        assert!(c.set("krishiv.stream.writerToken", bad).is_err(), "{bad}");
+    }
+    assert!(c.set("krishiv.stream.stateFormatUpgrade", "yes").is_err());
 }

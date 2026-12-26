@@ -55,7 +55,8 @@ fn the_three_files_round_trip_at_their_paths() {
         restored_from: Some(7),
         fall_back: Some(FallBack {
             skipped: vec![SkippedManifest {
-                epoch: 9,
+                slot: 12,
+                epoch: Some(9),
                 reason: "checksum".to_owned(),
             }],
             b_max: 9,

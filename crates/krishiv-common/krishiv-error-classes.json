@@ -827,6 +827,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STATE_INSTANCE_LIMIT" : {
+    "message" : [
+      "The streaming query needs <needed> state store instances, and this worker does not have that many free: it opens at most <limit> for all its queries together. Stop another query, raise \"krishiv.state.maxInstancesPerWorker\" (read when the process starts), start with a new checkpoint and fewer \"spark.sql.shuffle.partitions\", or run without a checkpoint location. A query restarted from its checkpoint keeps its partition count."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_STATE_KEY_TOO_LARGE" : {
     "message" : [
       "A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column."
@@ -851,11 +857,45 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STREAM_REAL_TIME_BATCH_DURATION" : {
+    "message" : [
+      "requirement failed: the batch duration should not be negative"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_WRITER_FENCED" : {
+    "message" : [
+      "The streaming query cannot write to its checkpoint location (log entry <slot>):"
+    ],
+    "subClass" : {
+      "LOWER_TOKEN" : {
+        "message" : [
+          "it has the writer token <token>, and the location has already seen <maxToken>. A newer deployment of the query owns the location. Start with \"krishiv.stream.writerToken\" set to <maxToken> or more only if this deployment is the newest one."
+        ]
+      },
+      "REPLACED" : {
+        "message" : [
+          "a newer start or a fence with the writer token <maxToken> replaced this run, which has the token <token>. Nothing this run did since its last checkpoint counts. Stop this run; the newer one continues from that checkpoint."
+        ]
+      },
+      "SEALED" : {
+        "message" : [
+          "the location is sealed, because the query moved to another one. Start the query on its new checkpoint location."
+        ]
+      },
+      "TOKEN_REQUIRED" : {
+        "message" : [
+          "the location has the writer token <maxToken>, and this start has none. Set \"krishiv.stream.writerToken\" to <maxToken> or more."
+        ]
+      }
+    },
+    "sqlState" : "40001"
   },
   "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
     "message" : [

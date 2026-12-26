@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The checkpoint manifest of a checkpoint epoch (S0 §5.2): source offsets, state snapshots,
 //! watermarks, ended splits, the key-group hash and the sinks' lake-commit groups. Written once,
-//! create-if-absent, as `manifests/<e>.json` in the [`checkpoint_file`] form. The JSON uses lists
+//! create-if-absent, as the body of a checkpoint entry of the log ([`crate::log_entry`]). The JSON uses lists
 //! of entries (never maps with encoded keys) and hex for opaque bytes.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,7 +15,7 @@ use krishiv_types::stream::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_file::{self, CheckpointFileError, WriterId, WrittenBy};
+use crate::checkpoint_file::{self, CheckpointFileError, RawFile, WriterId, WrittenBy};
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::sink::{PreparedTxn, TxnPayload};
 
@@ -104,12 +104,6 @@ pub struct SinkGroup {
 }
 
 impl Manifest {
-    /// The manifest's path under the checkpoint root.
-    #[must_use]
-    pub fn path(epoch: EpochId) -> String {
-        format!("manifests/{}.json", epoch.0)
-    }
-
     /// The path of the epoch record this manifest belongs to.
     #[must_use]
     pub fn epoch_record_ref(&self) -> String {
@@ -122,14 +116,22 @@ impl Manifest {
     /// # Errors
     /// When a sink lists an at-least-once txn (`TxnPayload::None` never goes into a manifest).
     pub fn encode(&self, writer: WriterId) -> Result<Vec<u8>, CheckpointFileError> {
-        let json = wire::ManifestJson::from_manifest(self).map_err(|message| {
-            CheckpointFileError::Body {
-                kind: KIND,
-                message,
-                written_by: None,
-            }
-        })?;
-        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, writer, &json)
+        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, writer, &self.to_body(KIND)?)
+    }
+
+    /// The manifest as the JSON body of a file of `kind`.
+    ///
+    /// # Errors
+    /// As [`Self::encode`].
+    pub(crate) fn to_body(
+        &self,
+        kind: &'static str,
+    ) -> Result<impl Serialize + use<>, CheckpointFileError> {
+        wire::ManifestJson::from_manifest(self).map_err(|message| CheckpointFileError::Body {
+            kind,
+            message,
+            written_by: None,
+        })
     }
 
     /// Reads a manifest file.
@@ -140,35 +142,37 @@ impl Manifest {
     /// `plan_features` when a lenient pass still reads them (E22: a newer build's plan is refused
     /// by its features, not by the field it added).
     pub fn decode(bytes: &[u8]) -> Result<Self, CheckpointFileError> {
-        let versions = MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION;
-        let strict = checkpoint_file::decode::<wire::ManifestJson>(KIND, versions.clone(), bytes)
-            .and_then(|(_, json)| {
-                json.into_manifest()
-                    .map_err(|message| CheckpointFileError::Body {
-                        kind: KIND,
-                        message,
-                        written_by: None,
-                    })
-            });
-        match strict {
-            Err(CheckpointFileError::Body { kind, message, .. }) => {
-                let written_by =
-                    checkpoint_file::decode::<wire::WrittenByJson>(KIND, versions, bytes)
-                        .ok()
-                        .map(|(_, w)| {
-                            Box::new(WrittenBy {
-                                engine_version: w.engine_version,
-                                plan_features: w.plan_features,
-                            })
-                        });
-                Err(CheckpointFileError::Body {
-                    kind,
-                    message,
-                    written_by,
-                })
-            }
-            other => other,
-        }
+        let file = RawFile::open(bytes)?;
+        file.check(
+            KIND,
+            &(MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION),
+        )?;
+        Self::from_body(KIND, file.body(KIND)?)
+    }
+
+    /// Reads the intact body of a file of `kind`.
+    ///
+    /// # Errors
+    /// [`CheckpointFileError::Body`], with what a lenient pass reads as in [`Self::decode`].
+    pub(crate) fn from_body(kind: &'static str, body: &[u8]) -> Result<Self, CheckpointFileError> {
+        checkpoint_file::parse::<wire::ManifestJson>(kind, body)
+            .map_err(|e| match e {
+                CheckpointFileError::Body { message, .. } => message,
+                e => e.to_string(),
+            })
+            .and_then(wire::ManifestJson::into_manifest)
+            .map_err(|message| CheckpointFileError::Body {
+                kind,
+                message,
+                written_by: checkpoint_file::parse::<wire::WrittenByJson>(kind, body)
+                    .ok()
+                    .map(|w| {
+                        Box::new(WrittenBy {
+                            engine_version: w.engine_version,
+                            plan_features: w.plan_features,
+                        })
+                    }),
+            })
     }
 }
 
@@ -387,6 +391,7 @@ mod wire {
             .step_by(2)
             .map(|i| {
                 s.get(i..i + 2)
+                    .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
                     .and_then(|d| u8::from_str_radix(d, 16).ok())
                     .ok_or_else(|| format!("bad hex {s:?}"))
             })

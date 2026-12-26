@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tests of the typed checkpoint log (design D7) over an in-memory store: manifests listed and
+//! Tests of the typed checkpoint log (design D7) over an in-memory store: entries listed and
 //! read back, the generation files grouped, and the downgrade check (D5) run against the store.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use krishiv_common::error::ErrorClass;
-use krishiv_types::stream::EpochId;
+use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, ProfileKind};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStoreExt as _, PutPayload};
 
 use super::*;
+use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
+use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
 use crate::manifest::tests::sample;
+use crate::marker::{encode_marker, marker_path};
+use crate::record::encode_record;
 
 const W: WriterId = WriterId([5; 16]);
 const N: u16 = 1;
@@ -21,6 +26,11 @@ fn log() -> (Arc<InMemory>, CheckpointLog) {
     let store = Arc::new(InMemory::new());
     let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
     (store, CheckpointLog::new(root, W))
+}
+
+async fn put(store: &InMemory, rel: &str, bytes: Vec<u8>) {
+    let path = Path::from(format!("q/{rel}"));
+    store.put(&path, bytes.into()).await.unwrap();
 }
 
 async fn put_raw(store: &InMemory, rel: &str, bytes: &'static [u8]) {
@@ -64,47 +74,119 @@ fn manifest_at(epoch: u64) -> Manifest {
     m
 }
 
-#[tokio::test]
-async fn manifests_list_in_epoch_order_and_read_back() {
-    let (store, log) = log();
-    for e in [10, 2, 3] {
-        assert!(log.create_manifest(&manifest_at(e)).await.is_ok());
+/// Generation 0's start, then one checkpoint per epoch, at slots 0, 1, ...
+async fn filled(log: &CheckpointLog, epochs: &[u64]) -> Vec<EntryHeader> {
+    let first = EntryHeader::start(None, None, 0);
+    let body = EntryBody::Start(StartBody {
+        update_id: None,
+        expected_checkpoint: None,
+    });
+    assert!(log.create_entry(0, &first, &body).await.unwrap());
+    let mut headers = vec![first];
+    for (slot, epoch) in (1..).zip(epochs) {
+        let header = EntryHeader::checkpoint(headers.last().unwrap(), None, 0, EpochId(*epoch));
+        let body = EntryBody::Checkpoint(Box::new(manifest_at(*epoch)));
+        assert!(log.create_entry(slot, &header, &body).await.unwrap());
+        headers.push(header);
     }
-    put_raw(&store, "manifests/7.json.tmp", b"x").await;
-    put_raw(&store, "manifests/notes.txt", b"x").await;
-    assert_eq!(log.manifest_epochs().await.ok(), Some(vec![2, 3, 10]));
-    let read = log.manifest(10).await.ok().flatten();
-    assert_eq!(read, Some(Ok(manifest_at(10))));
-    assert_eq!(log.manifest(4).await.ok(), Some(None));
+    headers
 }
 
 #[tokio::test]
-async fn a_damaged_manifest_is_a_decode_error_not_a_store_error() {
+async fn entries_list_in_slot_order_and_read_back() {
     let (store, log) = log();
-    put_raw(&store, "manifests/5.json", b"not a checkpoint file").await;
-    let read = log.manifest(5).await;
-    let decoded = read.ok().flatten();
-    assert!(
-        matches!(&decoded, Some(Err(e)) if e.is_corrupt()),
-        "{decoded:?}"
-    );
+    filled(&log, &[2, 3, 10]).await;
+    put_raw(&store, "log/7.json.tmp", b"x").await;
+    put_raw(&store, "log/notes.txt", b"x").await;
+    assert_eq!(log.slots(None).await.unwrap(), [0, 1, 2, 3]);
+    assert_eq!(log.slots(Some(2)).await.unwrap(), [2, 3]);
+    let view = log.view().await.unwrap();
+    assert_eq!(view.head_slot(), Some(3));
+    let newest = view.candidates().next().unwrap();
+    assert_eq!(newest.slot, 3);
+    assert_eq!(newest.manifest.ok(), Some(&manifest_at(10)));
 }
 
 #[tokio::test]
-async fn another_writers_manifest_is_a_concurrent_update() {
+async fn a_damaged_entry_is_not_a_store_error() {
     let (store, log) = log();
-    assert!(log.create_manifest(&manifest_at(4)).await.is_ok());
+    filled(&log, &[2, 3]).await;
+    let path = Path::from(format!("q/{}", entry_path(2)));
+    let mut bytes = store
+        .get(&path)
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap()
+        .to_vec();
+    // The last bytes of the body; the header line stays whole.
+    let at = bytes.len() - 3;
+    bytes[at] ^= 1;
+    store.put(&path, bytes.into()).await.unwrap();
+    let view = log.view().await.unwrap();
+    assert!(view.head().unwrap().is_some());
+    let newest = view.candidates().next().unwrap();
+    assert_eq!(newest.slot, 2);
+    assert!(newest.manifest.as_ref().is_err_and(|e| e.is_corrupt()));
+}
+
+#[tokio::test]
+async fn another_writers_entry_takes_the_slot() {
+    let (store, log) = log();
+    let headers = filled(&log, &[4]).await;
+    let body = EntryBody::Checkpoint(Box::new(manifest_at(4)));
     let other = CheckpointLog::new(
         CheckpointRoot::new(store, Path::from("q")),
         WriterId([6; 16]),
     );
-    let r = other.create_manifest(&manifest_at(4)).await;
-    assert_eq!(
-        r.err().map(|e| e.error_class()),
-        Some(ErrorClass::ConcurrentStreamLogUpdate)
-    );
+    assert!(!other.create_entry(1, &headers[1], &body).await.unwrap());
     // The writer's own retry is its own create.
-    assert!(log.create_manifest(&manifest_at(4)).await.is_ok());
+    assert!(log.create_entry(1, &headers[1], &body).await.unwrap());
+}
+
+#[tokio::test]
+async fn above_tells_a_checkpoint_from_a_newer_start() {
+    let (_, log) = log();
+    let headers = filled(&log, &[4, 5]).await;
+    assert_eq!(log.above(2, None).await.unwrap(), None);
+    assert_eq!(
+        log.above(1, None).await.unwrap(),
+        Some(Above::Other { slot: 2 })
+    );
+    let newer = EntryHeader::start(headers.last(), None, 1);
+    let body = EntryBody::Start(StartBody {
+        update_id: None,
+        expected_checkpoint: None,
+    });
+    assert!(log.create_entry(3, &newer, &body).await.unwrap());
+    let replaced = Above::Replaced {
+        slot: 3,
+        token: None,
+    };
+    assert_eq!(log.above(1, None).await.unwrap(), Some(replaced));
+    // A start with a token is not replaced by one without.
+    assert_eq!(
+        log.above(1, Some(1)).await.unwrap(),
+        Some(Above::Other { slot: 3 })
+    );
+}
+
+#[tokio::test]
+async fn a_view_lists_from_the_newest_hint() {
+    let (_, log) = log();
+    filled(&log, &[4, 5, 6]).await;
+    assert_eq!(log.hint().await.unwrap(), None);
+    log.create_hint(1).await.unwrap();
+    log.create_hint(2).await.unwrap();
+    // A hint that is already there is no error.
+    log.create_hint(2).await.unwrap();
+    log.clear_hints(2).await.unwrap();
+    assert_eq!(log.hint().await.unwrap(), Some(2));
+    let view = log.view().await.unwrap();
+    let slots: Vec<u64> = view.candidates().map(|c| c.slot).collect();
+    assert_eq!((view.head_slot(), slots.first()), (Some(3), Some(&3)));
+    assert!(!slots.contains(&1), "the list starts at the hint");
 }
 
 #[tokio::test]
@@ -292,4 +374,138 @@ async fn an_intact_record_that_does_not_decode_is_named() {
         "{message}"
     );
     assert!(message.contains("field_of_a_newer_build"), "{message}");
+}
+
+fn epoch_record(epoch: u64) -> EpochRecord {
+    EpochRecord {
+        profile: ProfileKind::EpochBatched,
+        context: EpochContext {
+            epoch: EpochId(epoch),
+            batch_timestamp_us: 0,
+            watermark: WatermarkTracker::epoch_batched(
+                MultipleWatermarkPolicy::Min,
+                BTreeMap::new(),
+            )
+            .next_record_view(),
+        },
+        end_offsets: Some(BTreeMap::new()),
+        start_offsets: BTreeMap::new(),
+        static_versions: BTreeMap::new(),
+        checkpoint: true,
+        conf: BTreeMap::new(),
+    }
+}
+
+/// The files a replay is planned from: only those above the restored checkpoint are read, a
+/// damaged one is kept as its error, and every epoch's name counts for the first new epoch.
+#[tokio::test]
+async fn replay_files_holds_what_is_above_the_restored_checkpoint() {
+    let (store, log) = log();
+    for (epoch, prev) in [(4, 3), (5, 4)] {
+        let header = RecordHeader::new(7, Some(EpochId(prev)));
+        let bytes = encode_record(&epoch_record(epoch), &header, W).unwrap();
+        put(&store, &record_path(EpochId(epoch)), bytes).await;
+    }
+    let cut = EpochCut {
+        epoch: EpochId(4),
+        positions: BTreeMap::new(),
+        ended: BTreeSet::new(),
+    };
+    put(&store, &cut_path(EpochId(4)), cut.encode(7, W).unwrap()).await;
+    for commit in [3, 4] {
+        let marker = encode_marker(EpochId(commit), W).unwrap();
+        put(&store, &marker_path(EpochId(commit)), marker).await;
+    }
+    put_raw(&store, &record_path(EpochId(2)), b"damaged").await;
+    put_raw(&store, &cut_path(EpochId(5)), b"damaged").await;
+    put_raw(&store, &record_path(EpochId(9)), b"damaged").await;
+    put_raw(&store, "epochs/notes.txt", b"not an epoch").await;
+
+    let restored = manifest_at(3);
+    let files = log
+        .replay_files(Some(&restored), Some(EpochId(5)), None)
+        .await
+        .unwrap();
+    assert_eq!(files.restored, Some(EpochId(3)));
+    assert_eq!(files.required, Some(EpochId(5)));
+    assert_eq!(files.newest_name, Some(EpochId(9)));
+    let readable = |ok: bool, epoch: &EpochId| (epoch.0, ok);
+    let records: Vec<_> = files
+        .records
+        .iter()
+        .map(|(e, r)| readable(r.is_ok(), e))
+        .collect();
+    assert_eq!(records, [(4, true), (5, true), (9, false)]);
+    let cuts: Vec<_> = files
+        .cuts
+        .iter()
+        .map(|(e, c)| readable(c.is_ok(), e))
+        .collect();
+    assert_eq!(cuts, [(4, true), (5, false)]);
+    assert_eq!(files.markers, BTreeSet::from([EpochId(4)]));
+    let prev = files
+        .records
+        .get(&EpochId(5))
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|r| r.header.prev_epoch);
+    assert_eq!(prev, Some(EpochId(4)));
+    assert!(
+        restored
+            .source_offsets
+            .keys()
+            .all(|split| files.positioned.contains(split))
+    );
+
+    // Without a checkpoint every file counts.
+    let files = log.replay_files(None, None, None).await.unwrap();
+    assert_eq!(files.restored, None);
+    assert_eq!(files.records.len(), 4);
+    assert_eq!(files.markers.len(), 2);
+    assert!(files.positioned.is_empty());
+}
+
+#[tokio::test]
+async fn files_of_starts_below_the_rollback_are_left_out() {
+    let (store, log) = log();
+    let record = |epoch: u64, slot: u64| {
+        let header = RecordHeader::new(slot, Some(EpochId(epoch - 1)));
+        encode_record(&epoch_record(epoch), &header, W).unwrap()
+    };
+    let damaged = |mut bytes: Vec<u8>| {
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        bytes
+    };
+    put(&store, &record_path(EpochId(4)), record(4, 7)).await;
+    // Its body is damaged, its header still says which start wrote it.
+    put(&store, &record_path(EpochId(5)), damaged(record(5, 7))).await;
+    put(&store, &record_path(EpochId(6)), record(6, 8)).await;
+    put(&store, &record_path(EpochId(7)), damaged(record(7, 8))).await;
+    // Nothing says whose this one is, so it counts.
+    put_raw(&store, &record_path(EpochId(8)), b"damaged").await;
+    for (epoch, slot) in [(4, 7), (6, 8)] {
+        let cut = EpochCut {
+            epoch: EpochId(epoch),
+            positions: BTreeMap::new(),
+            ended: BTreeSet::new(),
+        };
+        let bytes = cut.encode(slot, W).unwrap();
+        put(&store, &cut_path(EpochId(epoch)), bytes).await;
+        let marker = encode_marker(EpochId(epoch), W).unwrap();
+        put(&store, &marker_path(EpochId(epoch)), marker).await;
+    }
+
+    let files = log
+        .replay_files(Some(&manifest_at(3)), None, Some(8))
+        .await
+        .unwrap();
+    let records: Vec<_> = files
+        .records
+        .iter()
+        .map(|(e, r)| (e.0, r.is_ok()))
+        .collect();
+    assert_eq!(records, [(6, true), (7, false), (8, false)]);
+    assert_eq!(files.cuts.keys().map(|e| e.0).collect::<Vec<_>>(), [6]);
+    assert_eq!(files.markers, BTreeSet::from([EpochId(6)]));
+    assert_eq!(files.newest_name, Some(EpochId(8)));
 }

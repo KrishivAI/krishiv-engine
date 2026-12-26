@@ -11,6 +11,13 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = []
+# Durable state for checkpointed stateful queries (ADR 0019).
+slatedb = ["krishiv-state/slatedb"]
+# Tests over an in-memory durable store; never in a shipped build.
+test-store = ["slatedb", "krishiv-state/test-store"]
+
 [dependencies]
 arrow-array.workspace = true
 arrow-cast.workspace = true
@@ -19,17 +26,22 @@ bytes.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }
 krishiv-exec = { path = "../krishiv-exec" }
+krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-memory = { path = "../krishiv-memory" }
 # The plan features a manifest records and a restore checks (ADR 0040, E22).
 krishiv-plan-codec = { path = "../krishiv-plan-codec" }
-# No SlateDB backend yet (krishiv-state `slatedb` feature): the stream runtime opens `Memory` state only.
+# `Memory` state only; the `slatedb` feature adds the durable backend.
 krishiv-state = { path = "../krishiv-state", default-features = false }
+# The object store of a remote checkpoint location.
+krishiv-store = { path = "../krishiv-store" }
 krishiv-types = { path = "../krishiv-types" }
 # The checkpoint root's create-if-absent (S0 §5.1, design D6).
 object_store.workspace = true
 # The checkpoint files' JSON form (S0 §5.2).
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
+# The hash of a file source's options in its log entries (S0 §5.1).
+sha2.workspace = true
 thiserror.workspace = true
 # The checkpoint files' `writer` id (S0 §5.1, design D6).
 uuid = { workspace = true, features = ["v4"] }

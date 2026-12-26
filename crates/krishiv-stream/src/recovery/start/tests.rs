@@ -14,8 +14,15 @@ use object_store::{ObjectStoreExt as _, PutPayload};
 use super::*;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
-use crate::manifest::tests::{newer_version_bytes, sample};
+use crate::log_entry::{LOG_ENTRY_FORMAT_VERSION, encode_entry};
+use crate::manifest::tests::sample;
 use crate::plan_check::{Matching, OperatorDescriptor, check_manifest_operators};
+use crate::record::tests::record;
+use crate::record::{RecordHeader, encode_record};
+
+mod operator;
+mod rollback;
+mod token;
 
 const W: WriterId = WriterId([9; 16]);
 
@@ -26,7 +33,7 @@ enum Bad {
     /// Missing, and a newer manifest appears while the start runs (a live older coordinator).
     MissingWhileWritten,
     Store,
-    /// Damaged, and `manifests/1.json` is retired while the start runs (a live older
+    /// Damaged, and the entry of epoch 1 is retired while the start runs (a live older
     /// coordinator), so the fall-back's read of it fails.
     DamagedWhileRetired,
 }
@@ -35,6 +42,9 @@ enum Bad {
 struct Fake {
     store: Option<Arc<InMemory>>,
     refuse_plan_at: Option<u64>,
+    refuse_fall_back: bool,
+    /// The epoch and `cleaned_past` of every `check_fall_back`.
+    fall_backs: Mutex<Vec<(u64, bool)>>,
     /// When set, `check_plan` is the real D1/D2 check of these operators (ordinal matching).
     plan: Option<Vec<OperatorDescriptor>>,
     depth: Option<u16>,
@@ -59,6 +69,19 @@ impl StartChecks for Fake {
             }
             None => Ok(()),
         }
+    }
+
+    fn check_fall_back(&self, restored: &Manifest, cleaned_past: bool) -> Result<(), KrishivError> {
+        if let Ok(mut f) = self.fall_backs.lock() {
+            f.push((restored.epoch.0, cleaned_past));
+        }
+        if self.refuse_fall_back {
+            return Err(InternalError {
+                message: "`rand` can give other rows".to_owned(),
+            }
+            .into());
+        }
+        Ok(())
     }
 
     fn ancestry_depth(&self, snapshot: &StateSnapshot) -> Option<u16> {
@@ -92,7 +115,7 @@ impl StartChecks for Fake {
                     if let Some(store) = store {
                         let _ = store
                             .put(
-                                &Path::from("q/manifests/99.json"),
+                                &Path::from(format!("q/{}", entry_path(99))),
                                 PutPayload::from_static(b"x"),
                             )
                             .await;
@@ -101,7 +124,9 @@ impl StartChecks for Fake {
                 }
                 Some(Bad::DamagedWhileRetired) => {
                     if let Some(store) = store {
-                        let _ = store.delete(&Path::from("q/manifests/1.json")).await;
+                        let _ = store
+                            .delete(&Path::from(format!("q/{}", entry_path(1))))
+                            .await;
                     }
                     Err(VerifyError::Damaged {
                         file,
@@ -132,6 +157,7 @@ fn config() -> StartConfig {
         key_groups: 4096,
         plan_features: ReaderFeatures::all(),
         started_at_ms: 1_765_000_000_000,
+        claim: WriterClaim::default(),
     }
 }
 
@@ -202,16 +228,85 @@ fn graceful() -> GenerationEnd {
     end(EndReason::Graceful, VerifyOutcome::NotNeeded, false)
 }
 
-/// A query that ran as generation 0, stopped gracefully, and wrote manifests at `epochs`.
-async fn ran(epochs: &[u64]) -> (Arc<InMemory>, CheckpointLog) {
+fn start_body() -> EntryBody {
+    EntryBody::Start(StartBody {
+        update_id: None,
+        expected_checkpoint: None,
+    })
+}
+
+/// The headers of generation 0's `start` entry and then of one checkpoint per epoch.
+fn headers(epochs: &[u64]) -> Vec<EntryHeader> {
+    let mut all = vec![EntryHeader::start(None, None, 0)];
+    for &e in epochs {
+        let next = EntryHeader::checkpoint(&all[all.len() - 1], None, 0, EpochId(e));
+        all.push(next);
+    }
+    all
+}
+
+async fn append(log: &CheckpointLog, slot: u64, header: &EntryHeader, body: &EntryBody) {
+    assert!(log.create_entry(slot, header, body).await.unwrap());
+}
+
+async fn put_record(store: &InMemory, epoch: u64, prev: Option<u64>) {
+    let header = RecordHeader::new(0, prev.map(EpochId));
+    let bytes = encode_record(&record(epoch), &header, W).unwrap();
+    put_raw(store, &record_path(EpochId(epoch)), bytes).await;
+}
+
+/// A query that ran as generation 0, stopped gracefully, and wrote `manifests` at the slots
+/// from 1 with their epoch records.
+async fn ran_with(manifests: Vec<Manifest>) -> (Arc<InMemory>, CheckpointLog) {
     let (store, log) = log();
     put_raw(&store, "metadata", b"{}".to_vec()).await;
+    let epochs: Vec<u64> = manifests.iter().map(|m| m.epoch.0).collect();
+    let headers = headers(&epochs);
+    append(&log, 0, &headers[0], &start_body()).await;
     assert!(log.create_start(0, &gen_start(1)).await.is_ok());
-    for &e in epochs {
-        assert!(log.create_manifest(&manifest(e, 0)).await.is_ok());
+    let mut prev = None;
+    for ((slot, header), m) in (1..).zip(&headers[1..]).zip(manifests) {
+        let epoch = m.epoch.0;
+        append(&log, slot, header, &EntryBody::Checkpoint(Box::new(m))).await;
+        put_record(&store, epoch, prev).await;
+        prev = Some(epoch);
     }
     assert!(log.create_end(0, &graceful()).await.is_ok());
     (store, log)
+}
+
+/// [`ran_with`] the usual manifests at `epochs`.
+async fn ran(epochs: &[u64]) -> (Arc<InMemory>, CheckpointLog) {
+    ran_with(epochs.iter().map(|&e| manifest(e, 0)).collect()).await
+}
+
+/// The `start` entries of generations 1 to `n` after `ran(epochs)`, whose runs died.
+async fn started_again(log: &CheckpointLog, epochs: &[u64], n: u32) {
+    let mut last = headers(epochs).pop().unwrap();
+    let mut slot = u64::try_from(epochs.len()).unwrap();
+    for g in 1..=n {
+        last = EntryHeader::start(Some(&last), None, g);
+        slot += 1;
+        append(log, slot, &last, &start_body()).await;
+    }
+}
+
+/// `ran(&[1])`, then checkpoint 2 with one byte of its body changed: its header still reads.
+async fn ran_then_damaged() -> (Arc<InMemory>, CheckpointLog) {
+    let (store, log) = ran(&[1]).await;
+    let body = EntryBody::Checkpoint(Box::new(manifest(2, 0)));
+    let mut bytes = encode_entry(&headers(&[1, 2])[2], &body, W).unwrap();
+    let at = bytes.len() - 2;
+    bytes[at] ^= 1;
+    put_raw(&store, &entry_path(2), bytes).await;
+    put_record(&store, 2, Some(1)).await;
+    (store, log)
+}
+
+/// A start refused by a read-only check wrote nothing: no slot and no generation file.
+async fn wrote_nothing(log: &CheckpointLog, slots: &[u64], generation: u32) {
+    assert_eq!(log.slots(None).await.unwrap(), slots);
+    assert_eq!(log.newest_generation().await.unwrap(), Some(generation));
 }
 
 fn class(r: &Result<Started, KrishivError>) -> Option<ErrorClass> {
@@ -235,9 +330,9 @@ async fn a_fresh_query_starts_generation_0_with_nothing_to_restore() {
 
 #[tokio::test]
 async fn epochs_or_manifests_without_metadata_are_refused_before_a_generation_is_taken() {
-    for rel in ["epochs/3.json", "manifests/3.json"] {
+    for rel in ["epochs/3.json".to_owned(), entry_path(3)] {
         let (store, log) = log();
-        put_raw(&store, rel, b"x".to_vec()).await;
+        put_raw(&store, &rel, b"x".to_vec()).await;
         let r = start(&log, &config(), &Fake::default()).await;
         assert_eq!(
             class(&r),
@@ -279,6 +374,7 @@ async fn the_previous_record_decides_whether_the_start_is_full() {
         (Some(end(read_error(), NotNeeded, false)), true),
     ] {
         let (_, log) = ran(&[1]).await;
+        started_again(&log, &[1], 1).await;
         assert!(log.create_start(1, &gen_start(1)).await.is_ok());
         assert!(
             log.create_restore(
@@ -319,15 +415,12 @@ async fn verify_state_full_makes_every_start_full() {
 }
 
 #[tokio::test]
-async fn a_commit_marker_above_the_newest_manifest_is_refused_and_ends_the_generation() {
+async fn a_commit_marker_above_the_newest_manifest_is_refused_and_writes_nothing() {
     let (store, log) = ran(&[1, 2]).await;
     put_raw(&store, "commits/3", b"x".to_vec()).await;
     let r = start(&log, &config(), &Fake::default()).await;
     assert_eq!(class(&r), Some(ErrorClass::InternalError));
-    let ended = log.end(1).await.unwrap().unwrap().unwrap();
-    assert!(ended.state_removed);
-    assert_eq!(ended.verify, VerifyOutcome::NotNeeded);
-    assert!(matches!(ended.reason, EndReason::Failed { .. }));
+    wrote_nothing(&log, &[0, 1, 2], 0).await;
     // A marker at or below B_max is expected (after a fall-back).
     let (store, log) = ran(&[1, 2]).await;
     put_raw(&store, "commits/2", b"x".to_vec()).await;
@@ -336,26 +429,68 @@ async fn a_commit_marker_above_the_newest_manifest_is_refused_and_ends_the_gener
 
 #[tokio::test]
 async fn a_damaged_newest_manifest_falls_back_under_previous_and_fails_under_fail() {
-    let (store, log) = ran(&[1]).await;
-    put_raw(&store, "manifests/2.json", b"not a manifest".to_vec()).await;
+    let (_, log) = ran_then_damaged().await;
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!(s.restored, Some(manifest(1, 0)));
     let fb = s.fall_back.unwrap();
     assert_eq!((fb.b_max, fb.skipped.len()), (2, 1));
-    assert_eq!(fb.skipped[0].epoch, 2);
+    assert_eq!(fb.skipped[0].epoch, Some(2));
     let r = log.generations(Some(0)).await.unwrap();
     assert!(r[0].restored);
 
-    let (store, log) = ran(&[1]).await;
-    put_raw(&store, "manifests/2.json", b"not a manifest".to_vec()).await;
+    let (_, log) = ran_then_damaged().await;
     let r = start(&log, &fail(), &Fake::default()).await;
     assert_eq!(
         class(&r),
         Some(ErrorClass::CannotLoadStateStoreUncategorized)
     );
-    let ended = log.end(1).await.unwrap().unwrap().unwrap();
-    assert!(matches!(ended.reason, EndReason::Failed { .. }));
-    assert!(ended.state_removed);
+    wrote_nothing(&log, &[0, 1, 2], 0).await;
+}
+
+/// Damages the header line of the entry at `slot`.
+async fn break_header(store: &InMemory, slot: u64) {
+    put_raw(store, &entry_path(slot), b"not an entry".to_vec()).await;
+}
+
+#[tokio::test]
+async fn an_unreadable_head_is_refused_also_under_previous() {
+    let (store, log) = ran(&[1, 2]).await;
+    break_header(&store, 2).await;
+    let e = start(&log, &config(), &Fake::default()).await.unwrap_err();
+    assert!(e.to_string().contains(&entry_path(2)), "{e}");
+    assert_eq!(log.slots(None).await.unwrap(), [0, 1, 2]);
+    assert_eq!(log.newest_generation().await.unwrap(), Some(0));
+}
+
+#[tokio::test]
+async fn an_unreadable_header_below_the_head_is_a_fall_back() {
+    let (store, log) = ran(&[1, 2]).await;
+    started_again(&log, &[1, 2], 1).await;
+    break_header(&store, 2).await;
+    let e = start(&log, &fail(), &Fake::default()).await.unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("krishiv.stream.recovery.onCorruptCheckpoint"),
+        "{e}"
+    );
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(s.restored, Some(manifest(1, 0)));
+    let skipped = s.fall_back.unwrap().skipped;
+    assert_eq!(
+        (skipped.len(), skipped[0].slot, skipped[0].epoch),
+        (1, 2, None)
+    );
+}
+
+#[tokio::test]
+async fn a_refused_fall_back_writes_nothing() {
+    let (_, log) = ran_then_damaged().await;
+    let fake = Fake {
+        refuse_fall_back: true,
+        ..Fake::default()
+    };
+    assert!(start(&log, &config(), &fake).await.is_err());
+    wrote_nothing(&log, &[0, 1, 2], 0).await;
 }
 
 #[tokio::test]
@@ -369,7 +504,7 @@ async fn a_bad_state_file_falls_back_under_previous_and_ends_with_a_read_error_u
         let s = start(&log, &config(), &fake).await.unwrap();
         assert_eq!(s.restored, Some(manifest(1, 0)));
         let fb = s.fall_back.unwrap();
-        assert_eq!(fb.skipped[0].epoch, 2);
+        assert_eq!(fb.skipped[0].epoch, Some(2));
         assert!(fb.skipped[0].reason.contains("sst-e2a"));
 
         let (_, log) = ran(&[1, 2]).await;
@@ -432,7 +567,7 @@ async fn a_store_error_fails_the_start_and_never_falls_back() {
 #[tokio::test]
 async fn a_newer_builds_manifest_is_the_version_error_under_previous_too() {
     let (store, log) = ran(&[1]).await;
-    put_raw(&store, "manifests/2.json", newer_version_bytes(2)).await;
+    put_versioned(&store, LOG_ENTRY_FORMAT_VERSION + 1, None, &|_| {}).await;
     let r = start(&log, &config(), &Fake::default()).await;
     assert_eq!(
         class(&r),
@@ -445,13 +580,12 @@ async fn a_newer_builds_manifest_is_the_version_error_under_previous_too() {
 #[tokio::test]
 async fn a_manifest_needing_a_missing_plan_feature_is_refused_never_fallen_back_from() {
     for config in [config(), fail()] {
-        let (_, log) = ran(&[1]).await;
         let mut newer = manifest(2, 0);
         newer.engine_version = "0.9.0".to_owned();
         newer
             .plan_features
             .insert("zz_from_a_newer_build".to_owned());
-        assert!(log.create_manifest(&newer).await.is_ok());
+        let (_, log) = ran_with(vec![manifest(1, 0), newer]).await;
         let fake = Fake {
             refuse_plan_at: Some(2),
             ..Fake::default()
@@ -464,9 +598,8 @@ async fn a_manifest_needing_a_missing_plan_feature_is_refused_never_fallen_back_
         let msg = r.unwrap_err().to_string();
         assert!(msg.contains("[zz_from_a_newer_build]"), "{msg}");
         assert!(msg.contains("Krishiv 0.9.0"), "{msg}");
-        assert!(msg.contains("`manifests/2.json`"), "{msg}");
-        let ended = log.end(1).await.unwrap().unwrap().unwrap();
-        assert!(matches!(ended.reason, EndReason::Failed { .. }));
+        assert!(msg.contains(&format!("`{}`", entry_path(2))), "{msg}");
+        wrote_nothing(&log, &[0, 1, 2], 0).await;
         let generations = log.generations(Some(0)).await.unwrap();
         assert!(generations.iter().all(|g| !g.restored));
     }
@@ -495,6 +628,7 @@ async fn an_older_reader_refuses_a_feature_it_lacks() {
 async fn a_newer_builds_live_generation_is_refused_and_not_counted() {
     let (_, log) = ran(&[1]).await;
     // Generation 1, of a build with state format 2, restored and died without a record.
+    started_again(&log, &[1], 1).await;
     assert!(log.create_start(1, &gen_start(2)).await.is_ok());
     assert!(
         log.create_restore(
@@ -512,15 +646,13 @@ async fn a_newer_builds_live_generation_is_refused_and_not_counted() {
         class(&r),
         Some(ErrorClass::InvalidLogVersionMaxSupportedVersion)
     );
-    let ended = log.end(2).await.unwrap().unwrap().unwrap();
-    assert!(ended.state_removed);
-    // Generation 1 died unexplained, so the refusal owes a `Full` check.
-    assert_eq!(ended.verify, VerifyOutcome::Pending);
+    wrote_nothing(&log, &[0, 1, 2], 1).await;
 }
 
 #[tokio::test]
 async fn max_failed_starts_refuses_and_the_refusal_is_not_counted() {
     let (_, log) = ran(&[1]).await;
+    started_again(&log, &[1], 3).await;
     for g in 1..=3 {
         assert!(log.create_start(g, &gen_start(1)).await.is_ok());
     }
@@ -538,7 +670,7 @@ async fn max_failed_starts_refuses_and_the_refusal_is_not_counted() {
         ..config()
     };
     let s = start(&log, &open, &Fake::default()).await.unwrap();
-    assert_eq!((s.generation, s.failed_starts.count), (6, 3));
+    assert_eq!((s.generation, s.failed_starts.count), (4, 3));
 }
 
 #[tokio::test]
@@ -610,7 +742,7 @@ async fn the_ancestry_limit_is_checked_on_the_manifest_restored_after_a_fall_bac
 }
 
 #[tokio::test]
-async fn a_plan_refusal_ends_failed_before_any_state_is_read() {
+async fn a_plan_refusal_writes_nothing_and_reads_no_state() {
     let (_, log) = ran(&[1, 2]).await;
     let fake = Fake {
         refuse_plan_at: Some(2),
@@ -619,14 +751,7 @@ async fn a_plan_refusal_ends_failed_before_any_state_is_read() {
     let r = start(&log, &config(), &fake).await;
     assert_eq!(class(&r), Some(ErrorClass::InternalError));
     assert!(fake.verified.lock().unwrap().is_empty());
-    let ended = log.end(1).await.unwrap().unwrap().unwrap();
-    assert_eq!(
-        ended.reason,
-        EndReason::Failed {
-            error_class: "INTERNAL_ERROR".to_owned()
-        }
-    );
-    assert!(ended.state_removed);
+    wrote_nothing(&log, &[0, 1, 2], 0).await;
 }
 
 /// The manifest's operators in ordinal order, as the plan that wrote them declares them.
@@ -637,8 +762,8 @@ fn sample_plan() -> Vec<OperatorDescriptor> {
 }
 
 /// D2: a refused restart (the aggregate's value type changed), then a corrected one. After a
-/// clean end the correction runs `Structure`; after an unexplained death the refusal's end record
-/// carries the owed `Full`, so the correction still runs it.
+/// clean end the correction runs `Structure`; after an unexplained death the refusal writes
+/// nothing, so the correction still runs the owed `Full`.
 #[tokio::test]
 async fn a_refused_restart_keeps_the_owed_verify() {
     use krishiv_types::{DataType, StructField};
@@ -658,6 +783,7 @@ async fn a_refused_restart_keeps_the_owed_verify() {
         let (_, log) = ran(&[1, 2]).await;
         if died {
             // Generation 1 starts and dies without an end record.
+            started_again(&log, &[1, 2], 1).await;
             assert!(log.create_start(1, &gen_start(1)).await.is_ok());
         }
         let refused_at = if died { 2 } else { 1 };
@@ -667,30 +793,14 @@ async fn a_refused_restart_keeps_the_owed_verify() {
             Some(ErrorClass::StateStoreValueSchemaNotCompatible)
         );
         assert!(refuse.verified.lock().unwrap().is_empty());
-        let ended = log.end(refused_at).await.unwrap().unwrap().unwrap();
-        assert_eq!(
-            ended.reason,
-            EndReason::Failed {
-                error_class: "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE".to_owned()
-            }
-        );
-        let owed = if died {
-            VerifyOutcome::Pending
-        } else {
-            VerifyOutcome::NotNeeded
-        };
-        assert_eq!(ended.verify, owed, "died: {died}");
+        assert!(log.end(refused_at).await.unwrap().is_none());
         let s = start(&log, &config(), &fixed).await.unwrap();
         let want = if died {
             VerifyDepth::Full
         } else {
             VerifyDepth::Structure
         };
-        assert_eq!(
-            (s.generation, s.verify),
-            (refused_at + 1, want),
-            "died: {died}"
-        );
+        assert_eq!((s.generation, s.verify), (refused_at, want), "died: {died}");
     }
     // A removed operator is refused before any state is read too.
     let (_, log) = ran(&[1]).await;
@@ -745,13 +855,11 @@ async fn no_background_check_under_fail_after_a_full_start_or_without_state() {
         (s.background.clone(), s.end_verify(false)),
         (None, VerifyOutcome::NotNeeded)
     );
-    let (store, log) = self::log();
-    put_raw(&store, "metadata", b"{}".to_vec()).await;
     let mut empty = manifest(1, 0);
     for snapshots in empty.state.values_mut() {
         snapshots.clear();
     }
-    assert!(log.create_manifest(&empty).await.is_ok());
+    let (_, log) = ran_with(vec![empty]).await;
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!(s.background, None);
 }
@@ -798,26 +906,35 @@ async fn an_in_run_retry_before_the_check_passes_restarts_structure_and_holds_ag
     assert!(check.holds(1) && check.holds(2));
 }
 
-/// Writes `manifests/<epoch>.json` as a newer build would: an intact file (valid checksum,
-/// format version 1) from Krishiv 0.9.0, with `feature` in its plan features when given and the
-/// body changed by `edit`.
-async fn put_newer(
+/// Writes checkpoint 2 after `ran(&[1])` as a newer build would: an intact entry (valid
+/// checksums) in `format_version` from Krishiv 0.9.0, with `feature` in its plan features when
+/// given and the body changed by `edit`.
+async fn put_versioned(
     store: &InMemory,
-    epoch: u64,
+    format_version: u16,
     feature: Option<&str>,
     edit: &dyn Fn(&mut serde_json::Value),
 ) {
-    let mut newer = manifest(epoch, 0);
+    let mut newer = manifest(2, 0);
     newer.engine_version = "0.9.0".to_owned();
     if let Some(f) = feature {
         newer.plan_features.insert(f.to_owned());
     }
-    let bytes = newer.encode(W).unwrap();
+    let header = &headers(&[1, 2])[2];
+    let entry = EntryBody::Checkpoint(Box::new(newer));
+    let bytes = encode_entry(header, &entry, W).unwrap();
     let (_, body) = bytes.split_at(bytes.iter().position(|&b| b == b'\n').unwrap() + 1);
     let mut body: serde_json::Value = serde_json::from_slice(body).unwrap();
     edit(&mut body);
-    let out = crate::checkpoint_file::encode("manifest", 1, W, &body).unwrap();
-    put_raw(store, &format!("manifests/{epoch}.json"), out).await;
+    let kind = entry.kind().as_str();
+    let out = crate::checkpoint_file::encode_with(kind, format_version, W, header, &body).unwrap();
+    put_raw(store, &entry_path(2), out).await;
+    put_record(store, 2, Some(1)).await;
+}
+
+/// [`put_versioned`] in this build's format version.
+async fn put_newer(store: &InMemory, feature: Option<&str>, edit: &dyn Fn(&mut serde_json::Value)) {
+    put_versioned(store, LOG_ENTRY_FORMAT_VERSION, feature, edit).await;
 }
 
 /// A named change to a manifest body.
@@ -859,7 +976,7 @@ async fn an_intact_newer_manifest_that_does_not_decode_is_refused_by_its_feature
     for (what, edit) in newer_body_edits() {
         for config in [config(), fail()] {
             let (store, log) = ran(&[1]).await;
-            put_newer(&store, 2, Some("zz_from_a_newer_build"), &*edit).await;
+            put_newer(&store, Some("zz_from_a_newer_build"), &*edit).await;
             let r = start(&log, &config, &Fake::default()).await;
             assert_eq!(
                 class(&r),
@@ -870,9 +987,11 @@ async fn an_intact_newer_manifest_that_does_not_decode_is_refused_by_its_feature
             let msg = r.unwrap_err().to_string();
             assert!(msg.contains("[zz_from_a_newer_build]"), "{what}: {msg}");
             assert!(msg.contains("Krishiv 0.9.0"), "{what}: {msg}");
-            assert!(msg.contains("`manifests/2.json`"), "{what}: {msg}");
-            let ended = log.end(1).await.unwrap().unwrap().unwrap();
-            assert!(matches!(ended.reason, EndReason::Failed { .. }), "{what}");
+            assert!(
+                msg.contains(&format!("`{}`", entry_path(2))),
+                "{what}: {msg}"
+            );
+            wrote_nothing(&log, &[0, 1, 2], 0).await;
             let generations = log.generations(Some(0)).await.unwrap();
             assert!(generations.iter().all(|g| !g.restored), "{what}");
         }
@@ -887,11 +1006,14 @@ async fn an_intact_manifest_that_does_not_decode_is_a_hard_error_not_damage() {
     for (what, edit) in newer_body_edits() {
         for config in [config(), fail()] {
             let (store, log) = ran(&[1]).await;
-            put_newer(&store, 2, None, &*edit).await;
+            put_newer(&store, None, &*edit).await;
             let r = start(&log, &config, &Fake::default()).await;
             assert_eq!(class(&r), Some(ErrorClass::InternalError), "{what}");
             let msg = r.unwrap_err().to_string();
-            assert!(msg.contains("`manifests/2.json`"), "{what}: {msg}");
+            assert!(
+                msg.contains(&format!("`{}`", entry_path(2))),
+                "{what}: {msg}"
+            );
             assert!(msg.contains("Krishiv 0.9.0"), "{what}: {msg}");
             let generations = log.generations(Some(0)).await.unwrap();
             assert!(generations.iter().all(|g| !g.restored), "{what}");
@@ -899,12 +1021,15 @@ async fn an_intact_manifest_that_does_not_decode_is_a_hard_error_not_damage() {
     }
     // A body whose writer does not even read is refused too, naming the file.
     let (store, log) = ran(&[1]).await;
-    put_newer(&store, 2, None, &|b| b["engine_version"] = 7.into()).await;
+    put_newer(&store, None, &|b| b["engine_version"] = 7.into()).await;
     let r = start(&log, &config(), &Fake::default()).await;
     assert_eq!(class(&r), Some(ErrorClass::InternalError));
     let msg = r.unwrap_err().to_string();
     assert!(
-        msg.contains("`manifests/2.json` is intact but does not decode"),
+        msg.contains(&format!(
+            "`{}` is intact but does not decode",
+            entry_path(2)
+        )),
         "{msg}"
     );
 }
@@ -912,14 +1037,12 @@ async fn an_intact_manifest_that_does_not_decode_is_a_hard_error_not_damage() {
 /// Manifest 2 over manifest 1, with its first snapshot changed by `edit` (the checksum is kept
 /// valid unless `edit` breaks it) and written by Krishiv 0.9.0.
 async fn with_snapshot(edit: impl Fn(&mut StateSnapshot)) -> CheckpointLog {
-    let (_, log) = ran(&[1]).await;
     let mut m = manifest(2, 0);
     m.engine_version = "0.9.0".to_owned();
     if let Some(s) = m.state.values_mut().flatten().next() {
         edit(s);
     }
-    assert!(log.create_manifest(&m).await.is_ok());
-    log
+    ran_with(vec![manifest(1, 0), m]).await.1
 }
 
 fn resnapshot(s: &mut StateSnapshot, backend: &str, format_version: u16) {
@@ -971,10 +1094,12 @@ async fn a_newer_builds_state_is_a_hard_error_never_fallen_back_from() {
             };
             assert!(msg.contains(text), "{what}: {msg}");
             assert!(msg.contains("Krishiv 0.9.0"), "{what}: {msg}");
-            assert!(msg.contains("`manifests/2.json`"), "{what}: {msg}");
+            assert!(
+                msg.contains(&format!("`{}`", entry_path(2))),
+                "{what}: {msg}"
+            );
             assert!(fake.verified.lock().unwrap().is_empty(), "{what}");
-            let ended = log.end(1).await.unwrap().unwrap().unwrap();
-            assert!(matches!(ended.reason, EndReason::Failed { .. }), "{what}");
+            wrote_nothing(&log, &[0, 1, 2], 0).await;
             let generations = log.generations(Some(0)).await.unwrap();
             assert!(generations.iter().all(|g| !g.restored), "{what}");
             // Not counted: the next start with this build is refused the same way, not by a limit.
@@ -995,7 +1120,7 @@ async fn a_damaged_snapshot_record_is_damage_even_with_a_newer_version() {
     let s = start(&log, &config(), &fake).await.unwrap();
     assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(1)));
     let fb = s.fall_back.unwrap();
-    assert_eq!(fb.skipped[0].epoch, 2);
+    assert_eq!(fb.skipped[0].epoch, Some(2));
     assert!(fb.skipped[0].reason.contains("checksum mismatch"), "{fb:?}");
     let verified = fake.verified.lock().unwrap().clone();
     assert!(
@@ -1009,9 +1134,7 @@ async fn a_damaged_snapshot_record_is_damage_even_with_a_newer_version() {
         class(&r),
         Some(ErrorClass::CannotLoadStateStoreUncategorized)
     );
-    let ended = log.end(1).await.unwrap().unwrap().unwrap();
-    assert!(matches!(ended.reason, EndReason::StateReadError { .. }));
-    assert_eq!(ended.verify, VerifyOutcome::Pending);
+    wrote_nothing(&log, &[0, 1, 2], 0).await;
 }
 
 /// D5: another key-group hash version or count is refused under both values, never fallen back
@@ -1029,11 +1152,10 @@ async fn another_key_group_hash_or_count_is_refused() {
     ];
     for (hash, groups, want) in cases {
         for config in [config(), fail()] {
-            let (_, log) = ran(&[1]).await;
             let mut m = manifest(2, 0);
             m.key_group_hash = hash;
             m.key_groups = groups;
-            assert!(log.create_manifest(&m).await.is_ok());
+            let (_, log) = ran_with(vec![manifest(1, 0), m]).await;
             let r = start(&log, &config, &Fake::default()).await;
             assert_eq!(class(&r), want, "{hash} {groups}");
             let msg = format!("{:?}", r.unwrap_err());

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tests of the checkpoint file form: the checksum covers the header (S0 r28), the version error
+//! Tests of the checkpoint file form: the header and the body have a checksum each, the version error
 //! is apart from damage (design D5), and a create is its own only with its own `writer` (D6).
 
 use krishiv_common::error::ErrorClass;
@@ -64,7 +64,7 @@ fn round_trip_and_refusals() {
 fn a_flipped_version_is_damage_and_a_newer_one_is_the_version_error() {
     let flipped = edit_header(&file(1), "\"format_version\":1", "\"format_version\":3");
     let e = decode::<Body>("test", 1..=1, &flipped).err();
-    assert_eq!(e, Some(CheckpointFileError::Checksum("test")));
+    assert!(matches!(e, Some(CheckpointFileError::Header(_))));
     assert!(e.is_some_and(|e| e.is_corrupt()));
 
     let e = decode::<Body>("test", 1..=1, &file(3)).err();
@@ -85,12 +85,12 @@ fn a_flipped_version_is_damage_and_a_newer_one_is_the_version_error() {
     );
     assert!(k.to_string().contains("v1"), "{k}");
 
-    // The kind and the length are under the checksum too.
+    // The kind is under the header's checksum too.
     let renamed = edit_header(&file(1), "\"kind\":\"test\"", "\"kind\":\"tess\"");
-    assert_eq!(
+    assert!(matches!(
         decode::<Body>("tess", 1..=1, &renamed),
-        Err(CheckpointFileError::Checksum("tess"))
-    );
+        Err(CheckpointFileError::Header(_))
+    ));
 }
 
 /// Fable r1 P1: after a passing checksum the file was written as it reads, so another kind and a
@@ -127,10 +127,10 @@ fn a_create_is_its_own_only_with_its_own_writer() {
         Ok((1, Body { a: 7 }))
     );
     let other_writer = edit_header(&mine, &"07".repeat(16), &"08".repeat(16));
-    assert_eq!(
+    assert!(matches!(
         decode::<Body>("test", 1..=1, &other_writer),
-        Err(CheckpointFileError::Checksum("test"))
-    );
+        Err(CheckpointFileError::Header(_))
+    ));
     let bad_writer = edit_header(&mine, &"07".repeat(16), "zz");
     assert!(matches!(
         decode::<Body>("test", 1..=1, &bad_writer),
@@ -143,21 +143,68 @@ fn a_create_is_its_own_only_with_its_own_writer() {
     );
 }
 
-/// The header's five fields and the digest's input are frozen for every format version (module
-/// doc; Fable delta P2): a change here makes every older build fall back past the newer build's
-/// files. A format change goes in the body under a higher `format_version`, never here.
+/// The header line is frozen for every format version (module doc; Fable delta P2): a change here
+/// makes every older build fall back past the newer build's files. A later version may add fields
+/// before `crc32c`, nothing else.
 #[test]
-fn the_header_and_the_digest_are_frozen() {
+fn the_header_and_the_checksums_are_frozen() {
     let bytes = encode("manifest", 3, W, &Body { a: 7 }).unwrap_or_default();
     assert_eq!(
         String::from_utf8_lossy(&bytes),
         concat!(
             r#"{"kind":"manifest","format_version":3,"length":7,"#,
-            r#""writer":"07070707070707070707070707070707","crc32c":"c0e1ba65"}"#,
+            r#""writer":"07070707070707070707070707070707","#,
+            r#""crc32c":"a6388458","header_crc32c":"0fe5aa36"}"#,
             "\n",
             r#"{"a":7}"#
         )
     );
     let (version, body) = decode::<Body>("manifest", 1..=3, &bytes).unwrap();
     assert_eq!((version, body), (3, Body { a: 7 }));
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Fields {
+    slot: Option<u64>,
+}
+
+/// A damaged body leaves the header readable; a damaged header does not.
+#[test]
+fn the_header_reads_without_the_body() {
+    let mut bytes = encode_with("test", 1, W, &Fields { slot: Some(4) }, &Body { a: 7 }).unwrap();
+    bytes.pop();
+    let file = RawFile::open(&bytes).unwrap();
+    assert_eq!((file.kind(), file.writer()), ("test", W));
+    assert_eq!(file.fields::<Fields>("test"), Ok(Fields { slot: Some(4) }));
+    assert_eq!(
+        file.body("test"),
+        Err(CheckpointFileError::Checksum("test"))
+    );
+
+    let bad = edit_header(&bytes, "\"slot\":4", "\"slot\":5");
+    assert!(matches!(
+        RawFile::open(&bad).err(),
+        Some(CheckpointFileError::Header(_))
+    ));
+}
+
+/// A header field of a later build is ignored in a version this build reads, and does not hide
+/// the version error in one it does not.
+#[test]
+fn an_unknown_header_field_is_no_damage() {
+    let write = |v| encode_with("test", v, W, &Fields { slot: None }, &Body { a: 7 }).unwrap();
+    assert_eq!(decode("test", 1..=1, &write(1)), Ok((1, Body { a: 7 })));
+    assert!(matches!(
+        decode::<Body>("test", 1..=1, &write(2)),
+        Err(CheckpointFileError::Version { found: 2, .. })
+    ));
+}
+
+/// `unhex` takes two hex digits per byte, nothing else (`from_str_radix` alone would take `+f`).
+#[test]
+fn unhex_takes_hex_digits_only() {
+    assert_eq!(&*super::unhex("00ff").unwrap(), &[0, 255]);
+    for bad in ["+f", "0+", "-1", "0g", "f"] {
+        assert!(super::unhex(bad).is_err(), "{bad}");
+    }
 }

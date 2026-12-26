@@ -2,7 +2,7 @@
 //! The state backend conformance suite (P4-T010 acceptance): every case runs over `Memory` and `SlateDb`.
 //! SlateDB's fencing and durability tests are in `src/slate/tests.rs` (they need crate-private access).
 
-#![cfg(feature = "slatedb")]
+#![cfg(feature = "test-store")]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
@@ -17,7 +17,7 @@ use futures::TryStreamExt as _;
 use krishiv_state::key::{encode_key, encode_window_key, group_start, window_bound};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSnapshot,
+    StateNamespace, StateOperatorId, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
@@ -45,7 +45,11 @@ fn b(s: &str) -> Bytes {
 
 fn slate(store: &Arc<InMemory>, root: &str) -> SlateDbBackend {
     let store: Arc<dyn ObjectStore> = Arc::clone(store) as Arc<dyn ObjectStore>;
-    SlateDbBackend::new(store, Path::from(root), &SlateDbOptions::default())
+    SlateDbBackend::new(
+        StateStore::for_tests(store),
+        Path::from(root),
+        &SlateDbOptions::default(),
+    )
 }
 
 /// The backends under test, by name.
@@ -57,7 +61,7 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
 }
 
 async fn open(be: &dyn StateBackend, groups: Range<u32>, from: Option<&StateSnapshot>) -> Handle {
-    be.open(&ns(), groups, from)
+    be.open(&ns(), 1, groups, from)
         .await
         .unwrap_or_else(|e| panic!("open: {e}"))
 }
@@ -222,11 +226,17 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
         let s = commit(&mut *h, 1).await;
         let mut bad = s.clone();
         bad.checksum ^= 1;
-        assert!(be.open(&ns(), 0..16, Some(&bad)).await.is_err(), "{name}");
+        assert!(
+            be.open(&ns(), 1, 0..16, Some(&bad)).await.is_err(),
+            "{name}"
+        );
         let mut wider = s.clone();
         wider.groups = 0..32;
-        assert!(be.open(&ns(), 0..32, Some(&wider)).await.is_err(), "{name}");
-        assert!(be.open(&ns(), 0..32, Some(&s)).await.is_err(), "{name}");
+        assert!(
+            be.open(&ns(), 1, 0..32, Some(&wider)).await.is_err(),
+            "{name}"
+        );
+        assert!(be.open(&ns(), 1, 0..32, Some(&s)).await.is_err(), "{name}");
     }
 }
 

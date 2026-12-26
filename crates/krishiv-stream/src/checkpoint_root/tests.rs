@@ -216,3 +216,52 @@ async fn a_failed_read_back_is_the_stores_error() {
         "{e:?}"
     );
 }
+
+#[tokio::test]
+async fn a_taken_name_is_told_from_an_own_create_and_from_an_error() {
+    let (store, root) = root();
+    assert_eq!(
+        root.create_if_free("log/1.json", file(1)).await.ok(),
+        Some(true)
+    );
+    assert_eq!(
+        root.create_if_free("log/1.json", file(1)).await.ok(),
+        Some(true)
+    );
+    assert_eq!(
+        root.create_if_free("log/1.json", file(2)).await.ok(),
+        Some(false)
+    );
+    let read = root.get("log/1.json").await.ok().flatten();
+    assert_eq!(read.as_deref(), Some(&file(1)[..]));
+
+    // Whose file it is stays unknown when the read-back fails: an error, not "taken".
+    set(
+        &store,
+        Faults {
+            get_fails: true,
+            ..Faults::default()
+        },
+    );
+    assert!(root.create_if_free("log/1.json", file(2)).await.is_err());
+}
+
+#[tokio::test]
+async fn a_delete_of_a_missing_file_is_no_error() {
+    let (_, root) = root();
+    assert!(root.create("log-hints/1", Vec::new()).await.is_ok());
+    assert!(root.delete("log-hints/1").await.is_ok());
+    assert_eq!(root.get("log-hints/1").await.ok(), Some(None));
+    assert!(root.delete("log-hints/1").await.is_ok());
+}
+
+#[tokio::test]
+async fn a_list_after_a_name_leaves_out_that_name_and_other_directories() {
+    let (_, root) = root();
+    for name in ["log/1", "log/2", "log/3", "log-hints/9", "logs/9"] {
+        assert!(root.create(name, Vec::new()).await.is_ok());
+    }
+    let mut names = root.list_after("log", "1").await.unwrap_or_default();
+    names.sort();
+    assert_eq!(names, ["2", "3"]);
+}

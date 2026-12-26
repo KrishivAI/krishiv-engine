@@ -32,7 +32,7 @@ fn key(g: u32, k: &str) -> Bytes {
 
 fn backend() -> SlateDbBackend {
     SlateDbBackend::new(
-        Arc::new(InMemory::new()),
+        StateStore::for_tests(Arc::new(InMemory::new())),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
@@ -43,7 +43,7 @@ async fn flushed_writes_are_invisible_until_commit_and_restore_sees_the_epoch() 
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let a = key(1, "a");
@@ -75,7 +75,7 @@ async fn flushed_writes_are_invisible_until_commit_and_restore_sees_the_epoch() 
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
     let r = b
-        .open(&ns, 0..16, Some(&s1))
+        .open(&ns, 1, 0..16, Some(&s1))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let got = r
@@ -90,7 +90,7 @@ async fn delete_range_and_narrower_restore() {
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     for (g, k) in [(1, "a"), (1, "b"), (2, "c"), (9, "d")] {
@@ -109,7 +109,7 @@ async fn delete_range_and_narrower_restore() {
     let keys: Vec<_> = rows.into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, vec![key(1, "a"), key(9, "d")]);
     let r = b
-        .open(&ns, 8..16, Some(&s))
+        .open(&ns, 1, 8..16, Some(&s))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let rows: Vec<_> = r
@@ -120,7 +120,7 @@ async fn delete_range_and_narrower_restore() {
     assert_eq!(rows.len(), 1);
     let mut bad = s.clone();
     bad.checksum ^= 1;
-    assert!(b.open(&ns, 0..16, Some(&bad)).await.is_err());
+    assert!(b.open(&ns, 1, 0..16, Some(&bad)).await.is_err());
 
     // D5: the checksum covers the version. A version flipped in place is damage (a fall-back),
     // a newer version with its checksum intact is the hard version error.
@@ -128,7 +128,7 @@ async fn delete_range_and_narrower_restore() {
         let b = &b;
         let ns = &ns;
         async move {
-            match b.open(ns, 0..16, Some(&snap)).await {
+            match b.open(ns, 1, 0..16, Some(&snap)).await {
                 Ok(_) => panic!("opened a snapshot of format {}", snap.format_version),
                 Err(e) => e.error_class(),
             }
@@ -175,7 +175,7 @@ async fn a_fenced_writer_names_the_fence_and_stays_broken() {
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let a = key(1, "a");
@@ -210,7 +210,7 @@ async fn a_fenced_writer_names_the_fence_and_stays_broken() {
     );
     drop(newer.close().await);
     let r = b
-        .open(&ns, 0..16, Some(&s1))
+        .open(&ns, 1, 0..16, Some(&s1))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let got = r
@@ -222,7 +222,7 @@ async fn a_fenced_writer_names_the_fence_and_stays_broken() {
 
 /// Small L0 files and a compactor and collector that run every 50 ms and delete at once: the old
 /// writer's compaction and garbage collection get every chance to remove what a clone reads.
-fn small_and_busy(s: &mut Settings) {
+pub(super) fn small_and_busy(s: &mut Settings) {
     use ::slatedb::config::{
         CompactorOptions, GarbageCollectorDirectoryOptions, GarbageCollectorOptions,
     };
@@ -259,14 +259,14 @@ async fn rows(h: &dyn StateHandle, at: EpochId) -> Vec<(Bytes, Bytes)> {
 async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads() {
     let store = Arc::new(InMemory::new());
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
     .with_tuning(small_and_busy);
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let value = |e: u64, i: u32| Bytes::from(format!("e{e}-{i}-{}", "x".repeat(48)));
@@ -282,7 +282,7 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
         .unwrap_or_else(|e| panic!("{e}"));
     let model: Vec<_> = model.into_iter().collect();
     let r = b
-        .open(&ns, 0..16, Some(&s1))
+        .open(&ns, 1, 0..16, Some(&s1))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows(&*r, EpochId(1)).await, model);
@@ -343,7 +343,7 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows(&*r, EpochId(1)).await, model, "after the collection");
     let r2 = b
-        .open(&ns, 0..16, Some(&s1))
+        .open(&ns, 1, 0..16, Some(&s1))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
@@ -444,13 +444,13 @@ async fn commit_waits_until_its_objects_are_durable() {
         held,
     });
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     );
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     h.put(key(1, "a"), Bytes::from_static(b"1"));
@@ -471,12 +471,12 @@ async fn commit_waits_until_its_objects_are_durable() {
     // never closed, and a new backend (its own block cache, so no cached block hides a missing
     // object) restores the snapshot from the store alone.
     let fresh = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     );
     let r = fresh
-        .open(&ns, 0..16, Some(&s1))
+        .open(&ns, 1, 0..16, Some(&s1))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let a = key(1, "a");
@@ -560,7 +560,7 @@ impl Stall {
 async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
     let store = Arc::new(InMemory::new());
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
@@ -583,7 +583,7 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
         }
     };
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     // Four commits, so four L0 files for the compactor to merge into a run.
@@ -643,7 +643,7 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
     drop(h);
     for restart in 1..=10_u32 {
         let mut h = b
-            .open(&ns, 0..16, Some(&snap))
+            .open(&ns, 1, 0..16, Some(&snap))
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         let mut stall = Stall::new();
@@ -705,14 +705,14 @@ async fn misuse_is_refused_and_the_handle_reports_its_buffer() {
     assert!(shown.starts_with("SlateDbBackend"), "{shown}");
     assert!(shown.contains("q1"), "{shown}");
     let ns = ns();
-    let bad = b.open(&ns, 0..KEY_GROUPS + 1, None).await.err();
+    let bad = b.open(&ns, 1, 0..KEY_GROUPS + 1, None).await.err();
     assert!(
         bad.as_ref()
             .is_some_and(|e| e.to_string().contains("invalid key-group range")),
         "{bad:?}"
     );
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(h.buffered_bytes(), 0);
@@ -741,4 +741,60 @@ async fn misuse_is_refused_and_the_handle_reports_its_buffer() {
     let mut other = s1.clone();
     other.backend = Arc::from("memory");
     assert_eq!(SlateDbBackend::ancestry_depth(&other), None);
+}
+
+#[test]
+fn a_missing_directory_is_refused_and_never_created() {
+    let dir = std::env::temp_dir().join(format!("krishiv-no-state-{}", Uuid::new_v4()));
+    let refused = StateStore::local(&dir).err();
+    assert!(
+        refused.as_ref().is_some_and(|e| e.error_class()
+            == ErrorClass::CannotLoadStateStoreUncategorized
+            && e.causes().any(|c| c.message().contains("krishiv-no-state"))),
+        "{refused:?}"
+    );
+    assert!(!dir.exists());
+}
+
+#[test]
+fn a_read_only_scheme_cannot_hold_state() {
+    let registry = krishiv_store::StoreRegistry::new(Arc::new(Config::default()));
+    for url in ["https://example.com/ck", "hf://datasets/a/b/ck"] {
+        let parsed = krishiv_store::parse_object_url(url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let refused = StateStore::remote(&registry, &parsed).err();
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|e| e.error_class() == ErrorClass::KrishivUnsupportedFeature
+                    && e.to_string().contains("read-only")),
+            "{url}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_handle_leaves_its_checkpoint_and_drops_what_was_not_committed() {
+    let b = backend();
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 1, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.put(key(1, "a"), Bytes::from_static(b"1"));
+    let s1 = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.put(key(1, "b"), Bytes::from_static(b"2"));
+    h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+    h.close().await;
+    let again = b
+        .open(&ns, 2, 0..16, Some(&s1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        rows(again.as_ref(), EpochId(1)).await,
+        vec![(key(1, "a"), Bytes::from_static(b"1"))]
+    );
+    again.close().await;
 }

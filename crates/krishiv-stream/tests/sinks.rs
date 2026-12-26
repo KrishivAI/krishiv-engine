@@ -2,7 +2,7 @@
 //! The console, memory, `foreach` and `foreachBatch` sinks against the Spark 4.2.0 goldens in
 //! `tests/spark-golden/streaming/sinks/` (S10b, P4-T024).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::future::Future;
 use std::pin::pin;
@@ -12,11 +12,11 @@ use std::task::{Context, Poll, Waker};
 use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_common::error::ErrorClass;
-use krishiv_stream::sink::{Delivery, PreparedTxn};
+use krishiv_stream::sink::{Delivery, PreparedTxn, StagedCleanup};
 use krishiv_stream::sinks::console::{ConsoleSink, render};
 use krishiv_stream::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use krishiv_stream::sinks::memory::{MemorySink, MemoryTables, OutputMode};
-use krishiv_stream::{StreamCommit, StreamSink, StreamSinkWriter, StreamTaskContext};
+use krishiv_stream::{StreamCommit, StreamSink, StreamSinkWriter, StreamTaskContext, WriterId};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
 use serde_json::Value;
@@ -442,10 +442,23 @@ fn task_ctx(partition: u32) -> TestResult<StreamTaskContext> {
             partition,
         },
         generation: 0,
+        writer: krishiv_stream::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups: 0..1,
+        released: krishiv_stream::ReleasedThrough::default(),
         exec: krishiv_exec::testing::standalone_task_context()?,
     })
+}
+
+fn cleanup(keep: &[PreparedTxn]) -> StagedCleanup<'_> {
+    static WRITERS: BTreeSet<WriterId> = BTreeSet::new();
+    StagedCleanup {
+        generation: 0,
+        committed_through: None,
+        floor: None,
+        keep,
+        writers: &WRITERS,
+    }
 }
 
 fn commit_key() -> StreamCommit {
@@ -471,10 +484,7 @@ fn drive_trait(sink: &dyn StreamSink, delivery: Delivery, partition: u32) -> Tes
     now(sink.recover(
         QueryId(1),
         &SinkId::default_single(),
-        0,
-        None,
-        None,
-        std::slice::from_ref(&txn),
+        cleanup(std::slice::from_ref(&txn)),
     ))?;
     now(sink.abort(QueryId(1), &SinkId::default_single(), vec![txn]))?;
     Ok(())
@@ -517,7 +527,7 @@ fn the_at_least_once_sinks_serve_the_stream_sink_trait() -> TestResult {
     drive_trait(&batch, Delivery::AtLeastOnceBatch, 0)?;
     // Recovery drops what a crashed epoch staged and an abort drops one epoch's: a commit after
     // either has nothing to hand the function.
-    now(batch.recover(QueryId(1), &SinkId::default_single(), 0, None, None, &[]))?;
+    now(batch.recover(QueryId(1), &SinkId::default_single(), cleanup(&[])))?;
     now(batch.commit(commit_key(), Vec::new()))?;
     Ok(())
 }

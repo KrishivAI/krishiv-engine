@@ -51,6 +51,50 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>>;
 
+    /// Whether `AvailableNow` reads this source by its read limit up to targets fixed at the
+    /// run's start (Spark's `SupportsTriggerAvailableNow`, S4 §3.2). Default: no (`rate`, `socket`).
+    fn supports_available_now(&self) -> bool {
+        false
+    }
+
+    /// Spark's `prepareForTriggerAvailableNow`, once per `AvailableNow` run start (S4 §3.2): the
+    /// targets the run reads up to, per split of `start`, in a form only this source reads back
+    /// in [`StreamSource::latest_offset_until`] (the file source keeps its listing). Asked only
+    /// when [`StreamSource::supports_available_now`].
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR`.
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        let _ = start;
+        Box::pin(std::future::ready(Err(
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: format!("source {} does not support AvailableNow", self.id().0),
+            }),
+        )))
+    }
+
+    /// [`StreamSource::latest_offset`] never past `until`, the targets of
+    /// [`StreamSource::prepare_available_now`] (S4 §3.2); a split `until` lacks does not move.
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR`.
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        let _ = (start, limit, until);
+        Box::pin(std::future::ready(Err(
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: format!("source {} does not read up to a target", self.id().0),
+            }),
+        )))
+    }
+
     /// The read units of `split` in `[from, to)` (`to = None`: unbounded, continuous).
     /// Deterministic, so a replay reads the same units.
     fn read_units(
@@ -73,8 +117,11 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset>;
 
-    /// After a checkpoint is durable, with the manifest's offsets: cleanup hooks (file
-    /// `cleanSource`, Kafka consumer-group commit for monitoring).
+    /// After an epoch's commit marker is durable, with a committed manifest's offsets: cleanup
+    /// hooks (file `cleanSource`, Kafka consumer-group commit for monitoring). A destructive
+    /// source may be held one usable manifest behind. A restart repeats the last call, so it must
+    /// be idempotent. After a fall-back or a restart the offsets may be lower than an earlier call's:
+    /// a source ignores what it has already done and never moves a stored position back.
     fn committed<'a>(
         &'a self,
         offsets: &'a BTreeMap<SplitId, SourceOffset>,
@@ -124,6 +171,10 @@ pub enum SplitEvent {
     Idle,
     /// The unit is finished.
     End,
+    /// The unit is finished and so is its split: the source has no more rows for it, ever (a
+    /// bounded split, a removed partition). The task reports the split in its next ack's
+    /// `ended_splits` (S2 R3), so the coordinator stops assigning it.
+    SplitEnd,
 }
 
 /// Reads one [`ReadUnit`].

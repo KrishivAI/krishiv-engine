@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Starts with a writer token, and starts that name their checkpoint.
+
+use super::*;
+use crate::log_entry::OperatorBody;
+use crate::recovery::{NamedOutcome, StateFormatUpgrade};
+
+pub(super) fn with_token(token: u64) -> StartConfig {
+    let mut c = config();
+    c.claim.token = Some(token);
+    c
+}
+
+pub(super) fn naming(token: u64, expected: u64) -> StartConfig {
+    let mut c = with_token(token);
+    c.claim.expected_checkpoint = Some(expected);
+    c
+}
+
+pub(super) async fn head_of(log: &CheckpointLog) -> (u64, EntryHeader) {
+    let view = log.view().await.unwrap();
+    let (slot, entry) = view.head_entry().unwrap().unwrap();
+    (slot, entry.header.clone())
+}
+
+/// An operator's entry with `token` in the next slot.
+pub(super) async fn operator(log: &CheckpointLog, token: u64, sealed: bool) {
+    let (slot, head) = head_of(log).await;
+    let body = OperatorBody { update_id: None };
+    let body = if sealed {
+        EntryBody::Sealed(body)
+    } else {
+        EntryBody::Fence(body)
+    };
+    append(
+        log,
+        slot + 1,
+        &EntryHeader::operator(Some(&head), token),
+        &body,
+    )
+    .await;
+}
+
+/// Asserts the condition of a refused start.
+pub(super) fn refused_as<T>(r: Result<T, KrishivError>, condition: &str) {
+    match r {
+        Ok(_) => panic!("the start was accepted, expected {condition}"),
+        Err(e) => assert!(e.to_string().contains(condition), "{e}"),
+    }
+}
+
+/// Checkpoint `epoch` of the run whose entry is the head.
+pub(super) async fn checkpoint_after(log: &CheckpointLog, epoch: u64) {
+    let (slot, head) = head_of(log).await;
+    let generation = head.generation.unwrap();
+    let header = EntryHeader::checkpoint(&head, head.token, generation, EpochId(epoch));
+    let body = EntryBody::Checkpoint(Box::new(manifest(epoch, generation)));
+    append(log, slot + 1, &header, &body).await;
+}
+
+#[tokio::test]
+async fn a_lower_token_is_refused_and_an_equal_or_higher_one_starts() {
+    let (_, log) = ran(&[1]).await;
+    let s = start(&log, &with_token(5), &Fake::default()).await.unwrap();
+    assert_eq!((s.start_slot, s.start_header.token), (2, Some(5)));
+    let r = start(&log, &with_token(4), &Fake::default()).await;
+    refused_as(r, "KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN");
+    wrote_nothing(&log, &[0, 1, 2], 1).await;
+    let s = start(&log, &with_token(5), &Fake::default()).await.unwrap();
+    assert_eq!((s.start_slot, s.generation), (3, 2));
+    let s = start(&log, &with_token(6), &Fake::default()).await.unwrap();
+    assert_eq!(s.start_header.max_token, Some(6));
+}
+
+#[tokio::test]
+async fn a_start_without_a_token_is_refused_on_a_log_with_tokens() {
+    let (_, log) = ran(&[1]).await;
+    start(&log, &with_token(5), &Fake::default()).await.unwrap();
+    let r = start(&log, &config(), &Fake::default()).await;
+    refused_as(r, "KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED");
+    wrote_nothing(&log, &[0, 1, 2], 1).await;
+}
+
+#[tokio::test]
+async fn a_sealed_log_refuses_every_start() {
+    let (_, log) = ran(&[1]).await;
+    operator(&log, 5, true).await;
+    for token in [5, 9] {
+        let r = start(&log, &with_token(token), &Fake::default()).await;
+        refused_as(r, "KRISHIV_STREAM_WRITER_FENCED.SEALED");
+    }
+    wrote_nothing(&log, &[0, 1, 2], 0).await;
+}
+
+#[tokio::test]
+async fn a_start_that_another_one_followed_was_replaced() {
+    let (_, log) = ran(&[1]).await;
+    let first = start(&log, &with_token(5), &Fake::default()).await.unwrap();
+    start(&log, &with_token(6), &Fake::default()).await.unwrap();
+    let e = with_token(5).claim.moved(&log, first.start_slot).await;
+    assert!(
+        e.to_string()
+            .contains("KRISHIV_STREAM_WRITER_FENCED.REPLACED"),
+        "{e}"
+    );
+    // Without tokens the error stays Spark's.
+    let e = config().claim.replaced(3, None);
+    assert!(
+        e.to_string().contains("CONCURRENT_STREAM_LOG_UPDATE"),
+        "{e}"
+    );
+}
+
+#[tokio::test]
+async fn a_taken_name_is_retried_only_while_the_runs_entry_is_the_newest() {
+    let (_, log) = ran(&[1]).await;
+    let claim = with_token(5).claim;
+    let slot = start(&log, &with_token(5), &Fake::default())
+        .await
+        .unwrap()
+        .start_slot;
+    let taken = concurrent_update(&record_path(EpochId(2)));
+    assert!(claim.name_taken(&log, slot, &taken).await.unwrap());
+    let other = KrishivError::from(InternalError {
+        message: "not a taken name".to_owned(),
+    });
+    assert!(!claim.name_taken(&log, slot, &other).await.unwrap());
+    start(&log, &with_token(6), &Fake::default()).await.unwrap();
+    assert!(!claim.name_taken(&log, slot, &taken).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_in_run_restart_takes_only_the_slot_after_its_own_entry() {
+    let (_, log) = ran(&[1]).await;
+    let first = start(&log, &with_token(5), &Fake::default()).await.unwrap();
+    let mut again = with_token(5);
+    again.claim.restart_after = Some(first.start_slot);
+    let s = start(&log, &again, &Fake::default()).await.unwrap();
+    assert_eq!(s.start_slot, first.start_slot + 1);
+    // The same claim once more: the entry above is not this run's newest any longer.
+    let r = start(&log, &again, &Fake::default()).await;
+    refused_as(r, "KRISHIV_STREAM_WRITER_FENCED.REPLACED");
+    wrote_nothing(&log, &[0, 1, 2, 3], 2).await;
+}
+
+#[tokio::test]
+async fn a_start_with_a_token_raises_the_state_format_only_when_allowed() {
+    let (_, log) = ran(&[1]).await;
+    let mut c = with_token(5);
+    c.state_format_version = 2;
+    let r = start(&log, &c, &Fake::default()).await;
+    refused_as(r, "krishiv.stream.stateFormatUpgrade");
+    wrote_nothing(&log, &[0, 1], 0).await;
+    c.claim.state_format_upgrade = Some(StateFormatUpgrade::Allow);
+    let s = start(&log, &c, &Fake::default()).await.unwrap();
+    assert_eq!((s.formats.build, s.formats.root), (2, Some(1)));
+}
+
+#[tokio::test]
+async fn a_start_without_a_token_raises_the_state_format_unless_refused() {
+    let (_, log) = ran(&[1]).await;
+    let mut c = config();
+    c.state_format_version = 2;
+    c.claim.state_format_upgrade = Some(StateFormatUpgrade::Refuse);
+    let r = start(&log, &c, &Fake::default()).await;
+    refused_as(r, "krishiv.stream.stateFormatUpgrade");
+    c.claim.state_format_upgrade = None;
+    assert!(start(&log, &c, &Fake::default()).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_named_start_needs_a_token_a_fence_and_the_newest_checkpoint() {
+    let (_, log) = ran(&[1, 2]).await;
+    let mut unnamed = config();
+    unnamed.claim.expected_checkpoint = Some(2);
+    let refused = async |c: &StartConfig, text: &str| {
+        let (outcome, r) = start_named(&log, c, &Fake::default()).await;
+        assert_eq!(outcome, NamedOutcome::NotStarted);
+        refused_as(r, text);
+    };
+    refused(&unnamed, "needs `krishiv.stream.writerToken`").await;
+    refused(&naming(5, 2), "no fence with token 5").await;
+    operator(&log, 5, false).await;
+    refused(&naming(5, 1), "is another or cannot be read").await;
+    // A fence of another token does not serve this start.
+    refused(&naming(6, 2), "no fence with token 6").await;
+    wrote_nothing(&log, &[0, 1, 2, 3], 0).await;
+}
+
+#[tokio::test]
+async fn a_named_start_never_falls_back_from_a_damaged_checkpoint() {
+    let (_, log) = ran_then_damaged().await;
+    operator(&log, 5, false).await;
+    for expected in [1, 2] {
+        let (outcome, r) = start_named(&log, &naming(5, expected), &Fake::default()).await;
+        assert_eq!(outcome, NamedOutcome::NotStarted);
+        refused_as(r, "is another or cannot be read");
+    }
+    wrote_nothing(&log, &[0, 1, 2, 3], 0).await;
+}
+
+#[tokio::test]
+async fn a_repeated_named_start_keeps_the_rollback_slot_until_a_checkpoint_follows() {
+    let (_, log) = ran(&[1, 2]).await;
+    operator(&log, 5, false).await;
+    let c = naming(5, 2);
+    for (slot, generation) in [(4, 1), (5, 2)] {
+        let (outcome, r) = start_named(&log, &c, &Fake::default()).await;
+        assert_eq!(outcome, NamedOutcome::Started);
+        let s = r.unwrap().unwrap();
+        assert_eq!((s.start_slot, s.generation), (slot, generation));
+        let h = &s.start_header;
+        assert_eq!(
+            (h.rollback_slot, h.rollback_epoch, h.rollback_token),
+            (Some(4), Some(2), Some(5))
+        );
+        assert_eq!(s.restored.unwrap().epoch, EpochId(2));
+    }
+    checkpoint_after(&log, 3).await;
+    let (outcome, r) = start_named(&log, &c, &Fake::default()).await;
+    assert_eq!(outcome, NamedOutcome::Started);
+    assert!(
+        r.unwrap().is_none(),
+        "a repeat above a checkpoint writes nothing"
+    );
+    wrote_nothing(&log, &[0, 1, 2, 3, 4, 5, 6], 2).await;
+    let r = start(&log, &c, &Fake::default()).await;
+    refused_as(r, "has already started");
+}
+
+#[tokio::test]
+async fn records_from_before_the_rollback_are_not_replayed() {
+    let (store, log) = ran(&[1, 2]).await;
+    // The stopped run got two records further than its checkpoint.
+    put_record(&store, 3, Some(2)).await;
+    put_record(&store, 4, Some(3)).await;
+    operator(&log, 5, false).await;
+    let (_, r) = start_named(&log, &naming(5, 2), &Fake::default()).await;
+    let s = r.unwrap().unwrap();
+    assert!(s.replay.chain.is_empty());
+    assert_eq!(s.replay.first_new, EpochId(5));
+}
+
+#[tokio::test]
+async fn no_later_start_falls_back_below_the_rollback() {
+    let (store, log) = ran(&[1, 2]).await;
+    operator(&log, 5, false).await;
+    let (_, r) = start_named(&log, &naming(5, 2), &Fake::default()).await;
+    assert!(r.is_ok());
+    // Checkpoint 2 goes bad afterwards; checkpoint 1 reads, but lies below the rollback.
+    let view = log.view().await.unwrap();
+    let last = view.head_slot().unwrap();
+    let body = EntryBody::Checkpoint(Box::new(manifest(2, 0)));
+    let mut bytes = encode_entry(&headers(&[1, 2])[2], &body, W).unwrap();
+    let at = bytes.len() - 2;
+    bytes[at] ^= 1;
+    put_raw(&store, &entry_path(2), bytes).await;
+    assert!(start(&log, &with_token(5), &Fake::default()).await.is_err());
+    wrote_nothing(&log, &(0..=last).collect::<Vec<_>>(), 1).await;
+}
