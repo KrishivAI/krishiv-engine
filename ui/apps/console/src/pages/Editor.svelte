@@ -216,7 +216,7 @@
     <div bind:this={host} class="mb-3 overflow-hidden rounded-md border border-border"></div>
     {#if message}<p class="mb-3 text-destructive wrap-anywhere">{message}</p>{/if}
     {#if run?.error && run.state !== "cancelled"}
-      <p class="mb-3 wrap-anywhere" role="alert">{run.error_class ? `[${run.error_class}] ` : ""}{run.error}</p>
+      <p class="mb-3 whitespace-pre-wrap wrap-anywhere" class:font-mono={run.error.includes("\n")} role="alert">{run.error_class ? `[${run.error_class}] ` : ""}{run.error}</p>
     {/if}
   </div>
   <div class="min-w-0">

@@ -48,7 +48,7 @@ tracing.workspace = true
 # enables it, and the route additionally needs `krishiv.metrics.enabled`.
 metrics-prometheus = ["dep:krishiv-exec"]
 # `SessionSource`: the UI backend over an engine runtime (embedded mode), reading the system tables.
-session = ["dep:krishiv-session", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema"]
+session = ["dep:krishiv-session", "dep:krishiv-sql", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema"]
 # `krishiv.admin.v1` (design P3-T066): the control API over gRPC and REST, from one descriptor.
 admin-api = ["dep:prost", "dep:prost-types", "dep:prost-reflect", "dep:tonic", "dep:tonic-prost", "axum/http2"]
 # The `external` access-policy provider (ADR 0049 §3): a `krishiv.access.v1` gRPC client (HTTPS through

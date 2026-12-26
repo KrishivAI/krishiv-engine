@@ -395,13 +395,15 @@ async fn run_to_end(
     tag: String,
     trace: InboundTrace,
 ) {
-    supervise(&run, execute(editor, Arc::clone(&run), sql, tag, trace)).await;
+    let statement = execute(editor, Arc::clone(&run), sql.clone(), tag, trace);
+    supervise(&run, &sql, statement).await;
     drop(runtime);
 }
 
 /// Awaits `statement` on a task of its own and records its end in `run`; a panic is a failed run.
 async fn supervise(
     run: &Mutex<Run>,
+    sql: &str,
     statement: impl std::future::Future<Output = Result<Option<RunOutput>, KrishivError>>
     + Send
     + 'static,
@@ -416,7 +418,7 @@ async fn supervise(
         }));
         return;
     };
-    finish(run, result);
+    finish(run, sql, result);
 }
 
 async fn execute(
@@ -471,7 +473,7 @@ async fn execute(
 /// How often a running editor statement looks for a cancel that found no registered query to stop.
 const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-fn finish(run: &Mutex<Run>, result: Result<Option<RunOutput>, KrishivError>) {
+fn finish(run: &Mutex<Run>, sql: &str, result: Result<Option<RunOutput>, KrishivError>) {
     let mut r = lock(run);
     match result {
         Ok(Some((columns, batches))) => {
@@ -496,12 +498,24 @@ fn finish(run: &Mutex<Run>, result: Result<Option<RunOutput>, KrishivError>) {
             );
             r.state = if cancelled { "cancelled" } else { "failed" };
             r.outcome = Some(serde_json::json!({
-                "error": krishiv_common::redact::redact(e.message()).into_owned(),
+                "error": error_text(sql, &e),
                 "error_class": class,
                 "sql_state": e.sql_state(),
             }));
         }
     }
+}
+
+/// A failed run's message; a syntax error also carries its line, position and the marked statement.
+fn error_text(sql: &str, error: &KrishivError) -> String {
+    let mut text = krishiv_common::redact::redact(error.message()).into_owned();
+    let redacted = krishiv_sql::redact_sql(sql);
+    text.push_str(&krishiv_sql::parse_exception_suffix(
+        redacted.as_str(),
+        0,
+        error,
+    ));
+    text
 }
 
 /// The engine's error with its Spark class and SQLSTATE kept.
@@ -1523,7 +1537,7 @@ mod tests {
     #[tokio::test]
     async fn a_panicking_statement_ends_failed() {
         let run = new_run();
-        supervise(&run, async { panic!("boom") }).await;
+        supervise(&run, "SELECT 1", async { panic!("boom") }).await;
         let r = lock(&run);
         assert_eq!(r.state, "failed");
         let outcome = r.outcome.clone().unwrap();

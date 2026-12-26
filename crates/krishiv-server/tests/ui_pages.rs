@@ -241,6 +241,16 @@ async fn the_editor_runs_a_statement_and_returns_rows() {
     let failed = wait_state(addr, &run, "failed", Duration::from_secs(20)).await;
     assert!(failed["error_class"].is_string(), "{failed}");
 
+    // A syntax error says where it is, as the CLI and PySpark do.
+    let sql = "SELECT 1\nFROM t\nWHERE e e e\n";
+    let (_, body) = post(addr, "/api/internal/sql", &json!({"sql": sql}).to_string()).await;
+    let run = body["run_id"].as_str().unwrap().to_owned();
+    let failed = wait_state(addr, &run, "failed", Duration::from_secs(20)).await;
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("(line 3, pos "), "{error}");
+    assert!(error.contains("== SQL =="), "{error}");
+    assert!(error.contains("^^^"), "{error}");
+
     let (status, _) = post(addr, "/api/internal/sql", "not json").await;
     assert_eq!(status, 400);
 }
