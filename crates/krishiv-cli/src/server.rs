@@ -542,6 +542,8 @@ fn catalog_setup() -> CatalogSetup {
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::IcebergRestFactory));
     #[cfg(feature = "catalog-sql")]
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::IcebergSqlFactory));
+    #[cfg(any(feature = "catalog-iceberg-rest", feature = "catalog-sql"))]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::IcebergHadoopFactory));
     #[cfg(feature = "catalog-unity")]
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::UnityFactory));
     #[cfg(feature = "catalog-hive")]

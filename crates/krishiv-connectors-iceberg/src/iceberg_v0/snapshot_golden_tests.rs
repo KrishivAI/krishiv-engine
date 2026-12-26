@@ -17,11 +17,12 @@ use krishiv_types::DataType;
 use serde_json::{Map, Value, json};
 
 use super::add_files_golden_tests::{
-    SOURCE, arguments, files, fixtures, metadata, now_ms, parens, result_rows,
+    SOURCE, arguments, files, fixtures, metadata, now_ms, parens, refused_by_the_3_5_parser,
+    result_rows, unread_format,
 };
 use super::commit::{CommitClock, CommitTable};
 use super::commit_tests::TestClock;
-use super::maintenance::snapshot::NewTable;
+use super::maintenance::snapshot::SnapshotTable;
 use super::maintenance::{ProcedureTables, SiblingLocations, procedure};
 use super::procedure_golden_tests::{Hadoop, copy_dir, real, serve, split_top, unquote};
 use super::provider_tests::{Env, provider_session, render};
@@ -77,7 +78,7 @@ impl ProcedureTables for Staging {
     fn stage_table<'a>(
         &'a self,
         _name: &'a str,
-        table: NewTable,
+        table: SnapshotTable,
     ) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
         Box::pin(async move {
             let location = match &table.location {
@@ -98,7 +99,7 @@ impl ProcedureTables for Staging {
 }
 
 /// The first metadata of `table`, as Java's `TableMetadata.newTableMetadata` makes it.
-fn table_metadata(table: &NewTable, location: &str) -> Value {
+fn table_metadata(table: &SnapshotTable, location: &str) -> Value {
     let mut properties = table.properties.clone();
     let version: i64 = properties
         .remove("format-version")
@@ -386,7 +387,10 @@ fn scenario(name: &str, golden: &Value, report: &mut Vec<String>) {
     for (i, call) in golden["calls"].as_array().unwrap().iter().enumerate() {
         let sql = call["sql"].as_str().unwrap();
         let error = call["error"]["message"].as_str();
-        if !sql.contains(".system.snapshot(") || not_the_procedures(name, i) {
+        if !sql.contains(".system.snapshot(")
+            || not_the_procedures(name, i)
+            || refused_by_the_3_5_parser(call)
+        {
             continue;
         }
         // Spark 3.5 has no call with both.
@@ -565,6 +569,7 @@ fn compare_table(
             got.sort();
             differs("data", json!(got), json!(want));
         }
+        Err(e) if unread_format(name) && e.to_string().contains("not supported yet") => {}
         Err(e) => differs("reading fails", json!(e.to_string()), json!(want)),
     }
 }

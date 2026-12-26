@@ -1129,6 +1129,66 @@ fn a_retried_update_and_delete_with_the_same_idempotency_key_apply_once() {
     );
 }
 
+/// E34: a retried `MERGE` under the same key commits once and reports zero rows. The source has two
+/// rows for key 2, both inserted by the first run: run again without the key, both match one
+/// another's rows and the statement fails, so the retry must stop before it joins.
+#[test]
+fn a_retried_merge_with_the_same_idempotency_key_applies_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("k");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE k (id INT, v INT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    run(&s, "INSERT INTO k VALUES (1, 10)").unwrap();
+    let merge = "MERGE INTO k t \
+                 USING (SELECT * FROM VALUES (1, 1), (2, 5), (2, 6) AS s(id, v)) src ON t.id = src.id \
+                 WHEN MATCHED THEN UPDATE SET v = t.v + src.v \
+                 WHEN NOT MATCHED THEN INSERT (id, v) VALUES (src.id, src.v)";
+    let all = "SELECT id, v FROM k ORDER BY id, v";
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "merge-1")
+        .unwrap();
+    // num_affected_rows, num_updated_rows, num_deleted_rows, num_inserted_rows
+    assert_eq!(query(&s, merge), serde_json::json!([[3, 1, 0, 2]]));
+    assert!(
+        last_commit(&dir)
+            .iter()
+            .any(|a| a["txn"]["appId"] == "krishiv.idempotency:merge-1")
+    );
+    let after_first = versions(&dir);
+    let merged = serde_json::json!([[1, 11], [2, 5], [2, 6]]);
+    assert_eq!(query(&s, all), merged);
+
+    assert_eq!(query(&s, merge), serde_json::json!([[0, 0, 0, 0]]));
+    assert_eq!(versions(&dir), after_first, "the retry committed nothing");
+    assert_eq!(query(&s, all), merged);
+
+    // Without the key the same statement fails: the lookup is what makes the retry succeed.
+    s.conf().unset("krishiv.write.idempotencyKey").unwrap();
+    let e = run(&s, merge).unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE",
+        "{e}"
+    );
+
+    // A new key applies again.
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "merge-2")
+        .unwrap();
+    run(
+        &s,
+        "MERGE INTO k t USING (SELECT * FROM VALUES (1, 1) AS s(id, v)) src ON t.id = src.id \
+         WHEN MATCHED THEN UPDATE SET v = t.v + src.v",
+    )
+    .unwrap();
+    assert_eq!(query(&s, all), serde_json::json!([[1, 12], [2, 5], [2, 6]]));
+}
+
 /// E34: a keyed `save` whose key the table records succeeds under `errorifexists` and `overwrite`
 /// and writes nothing (as a directory write does); without the key the path still exists.
 #[test]

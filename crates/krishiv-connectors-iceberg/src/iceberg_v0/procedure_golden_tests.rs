@@ -78,7 +78,7 @@ impl Hadoop {
 #[async_trait]
 impl CommitTable for Hadoop {
     fn name(&self) -> String {
-        "ns.t".to_owned()
+        "cat.ns.t".to_owned()
     }
 
     async fn commit(
@@ -126,7 +126,8 @@ impl CommitTable for Hadoop {
 pub(super) struct Tables {
     pub(super) env: Arc<Env>,
     pub(super) catalog: Arc<Hadoop>,
-    /// The recorded run's clock ([`run_time_ms`]).
+    /// The recorded run's clock ([`run_time_ms`]), or the real one where the table is committed to:
+    /// the metadata builder stamps a commit with the real time, and a snapshot may not be older.
     pub(super) clock: Arc<TestClock>,
 }
 

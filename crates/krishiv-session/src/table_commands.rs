@@ -351,6 +351,9 @@ impl Session {
         a: &AlterNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_alter_namespace(a, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = match &a.action {
             AlterNamespaceAction::SetComment(_) => self.commented_namespace(&a.name, &env)?,
@@ -1340,6 +1343,9 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
         if let AlterTableAction::RenameTo { name: to, .. } = &a.action {
+            if let Some(done) = self.declared_rename_table(&a.table, to).await? {
+                return Ok(done);
+            }
             // `AlterTableRenameCommand` renames a temporary view before it checks the table's type.
             self.check_new_name_parts(&a.table, to, &env)?;
             let name = self.table_name(&a.table, &env)?;

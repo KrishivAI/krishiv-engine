@@ -38,7 +38,7 @@ pub(super) fn imported_metrics(
         let Some(nulls) = col.null_count.exact().copied() else {
             continue;
         };
-        let has_bounds = col.min.exact().is_some() && col.max.exact().is_some();
+        let has_bounds = col.min.value().is_some() && col.max.value().is_some();
         // An INT96 timestamp (what Spark writes by default) has no metrics in Java; its footer
         // shows here as a column with values and no bounds.
         if format == DataFileFormat::Parquet
@@ -48,8 +48,10 @@ pub(super) fn imported_metrics(
         {
             continue;
         }
+        // A bound may be a shortened string (the footer need not say so), which bounds the column all
+        // the same: Java takes it as it is.
         let bound = |v: &Precision<ScalarValue>| {
-            v.exact()
+            v.value()
                 .and_then(|v| promote(v, &field.ty))
                 .map_or(Precision::Absent, Precision::Exact)
         };

@@ -179,6 +179,7 @@ impl IcebergRestFactory {
     ) -> Result<RestConfig, KrishivError> {
         writes(decl)?;
         let act_as_user = acts_as_user(decl)?;
+        store_options::check_allowed(decl)?;
         if decl.options.contains_key("prefix") {
             // The client takes the prefix from the catalog's `/v1/config` only.
             return Err(unsupported(format!(
@@ -337,20 +338,46 @@ mod glue;
 mod glue_commit;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_commit_tests;
+#[cfg(feature = "glue-session")]
+mod glue_ddl;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_ddl_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_write_tests;
+mod hadoop;
+mod hadoop_commit;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_commit_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_spark_tests;
 #[cfg(feature = "hive-session")]
 mod hive;
 #[cfg(feature = "hive-session")]
 mod hive_commit;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_commit_tests;
+#[cfg(feature = "hive-session")]
+mod hive_ddl;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_ddl_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+#[cfg(any(feature = "hive-session", feature = "glue-session", feature = "sqlite"))]
+mod iceberg_ddl;
+mod local_iceberg;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+mod metastore_ddl;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "sqlite")]
+mod sql_commit;
+#[cfg(feature = "sqlite")]
+mod sql_ddl;
+mod store_options;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -364,6 +391,7 @@ mod vended;
 
 #[cfg(feature = "glue-session")]
 pub use glue::GlueFactory;
+pub use hadoop::IcebergHadoopFactory;
 #[cfg(feature = "hive-session")]
 pub use hive::HiveFactory;
 #[cfg(feature = "sqlite")]
@@ -376,23 +404,47 @@ pub use unity::UnityFactory;
 mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(test)]
+mod ctas_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
 mod dml_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_tests;
+#[cfg(test)]
+mod interop_tests;
+#[cfg(all(test, unix, any(feature = "hive-session", feature = "glue-session")))]
+mod merge_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+mod replace_tests;
+#[cfg(test)]
 mod rewrite_sort_tests;
+#[cfg(test)]
+mod snapshot_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_ddl_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_merge_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_write_tests;
+#[cfg(test)]
+mod store_options_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "unity-session"))]

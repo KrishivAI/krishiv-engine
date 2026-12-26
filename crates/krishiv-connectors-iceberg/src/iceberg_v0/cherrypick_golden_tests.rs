@@ -18,11 +18,12 @@ use krishiv_plan::procedure::{ProcedureContext, ProcedureValue as V};
 use krishiv_types::{DataType, StructField, StructType};
 use serde_json::{Map, Value, json};
 
+use super::add_files_golden_tests::now_ms;
 use super::commit::{CommitClock, CommitContext, CommitOutcome, CommitTable};
 use super::commit_tests::TestClock;
 use super::cow_tests::Over;
 use super::maintenance::{ProcedureTables, cherrypick};
-use super::procedure_golden_tests::{Hadoop, Ids, Tables, copy_dir, run_time_ms, split_top};
+use super::procedure_golden_tests::{Hadoop, Ids, Tables, copy_dir, split_top};
 use super::provider_tests::{Env, env_in, provider_session, render, session};
 use super::sink::io_clock;
 use crate::plan::VersionSpec;
@@ -62,7 +63,7 @@ impl Replay {
             env: Arc::clone(&env),
             catalog: Arc::clone(&catalog),
             clock: Arc::new(TestClock {
-                now: AtomicI64::new(run_time_ms(&base)),
+                now: AtomicI64::new(now_ms()),
                 waits: Mutex::new(Vec::new()),
                 max_jitter: AtomicBool::new(false),
             }),

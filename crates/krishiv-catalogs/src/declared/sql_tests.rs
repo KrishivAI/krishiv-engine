@@ -23,13 +23,13 @@ use super::read_tests::{pairs, rows};
 use super::tests::{FORM, deps, ident};
 use crate::iceberg_sql::IcebergSqlCatalog;
 
-fn ns(parts: &[&str]) -> Vec<String> {
+pub(super) fn ns(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
 /// The catalog file `dir/catalog.db` with namespace `db` and table `db.t` at `metadata_location`, as PyIceberg's
 /// `SqlCatalog("lake", uri=...)` leaves it.
-fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
+pub(super) fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
     let file = IcebergSqlCatalog::open("lake", "lake", &dir.join("catalog.db")).unwrap();
     file.create_namespace(&ns(&["db"]), &BTreeMap::new())
         .unwrap();
@@ -39,7 +39,7 @@ fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
 }
 
 /// The `sqlite:///` URI of `dir/catalog.db`.
-fn uri(dir: &Path) -> String {
+pub(super) fn uri(dir: &Path) -> String {
     format!("sqlite:///{}", dir.join("catalog.db").display())
 }
 
@@ -58,7 +58,7 @@ fn decl(pairs: &[(&str, &str)], mode: DeclMode) -> Result<CatalogDecl, KrishivEr
     Ok(d.catalogs.remove(0))
 }
 
-fn build(
+pub(super) fn build(
     pairs: &[(&str, &str)],
     mode: DeclMode,
     deps: &CatalogDeps,
@@ -81,7 +81,7 @@ fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
     .unwrap()
 }
 
-fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
+pub(super) fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
     let mut setup = CatalogSetup::new(mode).factory(Arc::new(IcebergSqlFactory));
     for (k, v) in pairs {
         setup = setup.setting(*k, *v);
@@ -96,12 +96,36 @@ fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> S
         .unwrap()
 }
 
-fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+pub(super) fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
 
-fn class(e: &KrishivError) -> &'static str {
+pub(super) fn class(e: &KrishivError) -> &'static str {
     e.error_class().name()
+}
+
+#[test]
+fn opens_end_on_few_blocking_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let _file = catalog_file(dir.path(), &table.metadata_location);
+    let uri = uri(dir.path());
+    for (threads, at_once) in super::read_tests::FEW_THREADS {
+        let s = session(
+            DeclMode::Embedded,
+            &[
+                ("krishiv.catalog.lake.type", "sql"),
+                ("krishiv.catalog.lake.uri", uri.as_str()),
+            ],
+            &[("krishiv.io.blockingThreads", threads)],
+        );
+        super::read_tests::every_open_ends(
+            s,
+            "SELECT id, name FROM lake.db.t",
+            at_once,
+            super::read_tests::pairs(&[(1, "a"), (2, "b"), (3, "c")]),
+        );
+    }
 }
 
 #[test]
@@ -421,7 +445,7 @@ fn metadata_the_catalog_cannot_read_is_refused() {
         .to_owned();
     let not_json = dir.path().join("not.json");
     std::fs::write(&not_json, "{").unwrap();
-    // `write.metadata.compression-codec = gzip`: the gzip header, then a deflate stream.
+    // A gzip header and a deflate stream without its trailer: cut short.
     let gzip = dir.path().join("00001-x.gz.metadata.json");
     std::fs::write(
         &gzip,
@@ -448,12 +472,13 @@ fn metadata_the_catalog_cannot_read_is_refused() {
         |name: &str| block_on(catalog.load_table(&caller, &ident(&["db"], name), None, FORM));
     assert!(load("bare").unwrap().is_some());
     for (name, want) in [
+        // This load is outside a query, so it has no I/O to read an object store with.
         ("store", "KRISHIV_UNSUPPORTED_FEATURE"),
         ("relative", "KRISHIV_CATALOG_LOCATION_REFUSED"),
         ("escape", "KRISHIV_CATALOG_LOCATION_REFUSED"),
         ("gone", "KRISHIV_CATALOG_FAILURE"),
         ("bad", "KRISHIV_CATALOG_FAILURE"),
-        ("gzip", "KRISHIV_UNSUPPORTED_FEATURE"),
+        ("gzip", "KRISHIV_CATALOG_FAILURE"),
     ] {
         let e = load(name).unwrap_err();
         assert_eq!(class(&e), want, "{name}: {e}");
@@ -517,4 +542,39 @@ fn a_missing_directory_fails_the_call_and_the_next_call_tries_again() {
         block_on(catalog.list_namespaces(&caller, &[])).unwrap(),
         Some(Vec::new())
     );
+}
+
+/// A policy that records the locations it is asked about and passes them all.
+struct Recording(std::sync::Mutex<Vec<String>>);
+
+impl crate::location::LocationPolicy for Recording {
+    fn check(&self, location: &str) -> Result<(), crate::location::LocationRule> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(location.to_owned());
+        Ok(())
+    }
+}
+
+/// #1324: the check after the open is on the file that is open, whatever the path names by then.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_metadata_check_follows_the_open_file_not_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let inside = dir.join("inside.json");
+    let outside = dir.join("outside.json");
+    std::fs::write(&inside, "{}").unwrap();
+    std::fs::write(&outside, "{}").unwrap();
+    let link = dir.join("link.json");
+    std::os::unix::fs::symlink(&inside, &link).unwrap();
+    let file = std::fs::File::open(&link).unwrap();
+    // The link is retargeted after the open, as an attacker would.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let policy = Recording(std::sync::Mutex::new(Vec::new()));
+    crate::opened::check_opened("lake", &file, &link, "t", &policy, "metadata file").unwrap();
+    let seen = policy.0.lock().unwrap().clone();
+    assert_eq!(seen, vec![format!("file://{}", inside.display())]);
 }

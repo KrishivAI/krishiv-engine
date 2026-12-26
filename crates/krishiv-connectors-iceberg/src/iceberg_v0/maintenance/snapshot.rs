@@ -41,11 +41,11 @@ const NOT_COPIED: [&str; 8] = [
 
 /// The table a catalog stages for `snapshot`.
 ///
-/// The catalog adds what it gives every new table (`write.parquet.compression-codec=zstd` unless set) and takes
-/// `format-version` out of the properties, where it always is.
+/// `properties` always has `format-version`, which a catalog takes as the table's format and does not keep as a
+/// property. A REST catalog gets the properties as they are: its server does that, and adds its own defaults.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
-pub struct NewTable {
+pub struct SnapshotTable {
     /// Where the table goes; `None` lets the catalog choose.
     pub location: Option<String>,
     /// The columns, all nullable. Field ids go to a struct's fields first and then into each field's type, from 1,
@@ -297,7 +297,7 @@ fn new_table(
     source: &ProcedureSource,
     location: Option<String>,
     call: &[(String, String)],
-) -> (NewTable, Option<String>) {
+) -> (SnapshotTable, Option<String>) {
     let columns: Vec<TableColumn> = source
         .columns
         .iter()
@@ -323,7 +323,7 @@ fn new_table(
         properties.insert(NAME_MAPPING.to_owned(), mapping.clone());
         mapping
     });
-    let table = NewTable {
+    let table = SnapshotTable {
         location,
         columns,
         column_comments: source.column_comments.clone(),

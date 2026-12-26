@@ -165,6 +165,46 @@ impl FileMetadata for ParquetMetadata {
             })
             .collect()
     }
+
+    /// As parquet-mr hands them to a table format: a string or binary column keeps the bounds whose
+    /// writer did not say they are exact, and has none when a row group's are the deprecated ones or a
+    /// legacy writer's, which were ordered by signed bytes.
+    fn footer_columns(&self) -> Vec<ColumnStatistics> {
+        let meta = self.reader.metadata();
+        let descr = meta.file_metadata().schema_descr();
+        let unusable: Vec<&[String]> = descr
+            .columns()
+            .iter()
+            .enumerate()
+            .filter(|(j, d)| {
+                is_bytes(d)
+                    && (self.legacy_writer
+                        || meta.row_groups().iter().any(|rg| {
+                            rg.columns()
+                                .get(*j)
+                                .and_then(|c| c.statistics())
+                                .is_some_and(Statistics::is_min_max_deprecated)
+                        }))
+            })
+            .map(|(_, d)| d.path().parts())
+            .collect();
+        let mut columns = self.statistics.columns.clone();
+        for c in &mut columns {
+            if unusable.contains(&c.path.0.as_slice()) {
+                c.min = Precision::Absent;
+                c.max = Precision::Absent;
+            }
+        }
+        columns
+    }
+}
+
+/// Whether a leaf is stored as bytes, whose order old writers got wrong.
+fn is_bytes(d: &ColumnDescriptor) -> bool {
+    matches!(
+        d.physical_type(),
+        PhysicalType::BYTE_ARRAY | PhysicalType::FIXED_LEN_BYTE_ARRAY
+    )
 }
 
 fn footer_error(e: impl std::fmt::Display) -> FormatError {
@@ -649,10 +689,7 @@ pub(super) fn column_statistics(
     if let Some(n) = s.nan_count_opt() {
         c.nan_count = Precision::Exact(n);
     }
-    let bytes_typed = matches!(
-        d.physical_type(),
-        PhysicalType::BYTE_ARRAY | PhysicalType::FIXED_LEN_BYTE_ARRAY
-    );
+    let bytes_typed = is_bytes(d);
     let unsigned = matches!(d.logical_type_ref(), Some(LogicalType::Integer(i)) if !i.is_signed)
         || matches!(
             d.converted_type(),

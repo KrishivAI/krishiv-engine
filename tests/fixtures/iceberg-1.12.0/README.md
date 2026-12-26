@@ -58,3 +58,7 @@ schema, specs, snapshot summaries, files, data). `$n` is the scenario's namespac
 `$w` the warehouse. The session catalog is Iceberg's `SparkSessionCatalog` over a Hive metastore, `cat` a Hadoop
 catalog. Spark 3.5.9 refuses a call that mixes named and positional arguments. Files that Spark itself writes
 (`*_then_write`) have a new name in every run. Regenerate with `tests/scripts/gen_iceberg_snapshot_migrate_goldens.py`.
+
+`rest-ddl.json`: CREATE/DROP TABLE, namespace DDL and TRUNCATE against an Iceberg REST catalog, Spark 4.1.0 (the 4.1 runtime does not load on 4.2.0). Recorded by `tests/scripts/iceberg_rest_ddl_goldens.sh`; `<out>` replaces the run folder.
+
+`rest-replace.json`: `REPLACE TABLE`, `CREATE OR REPLACE TABLE` and both `AS SELECT` against an Iceberg REST catalog, Spark 4.1.0: per statement the schema, rows or error, and every request it posted with its body (uuids and the run folder are replaced). Snapshot ids and `created-at` differ from run to run. Recorded by `tests/scripts/iceberg_rest_ddl_goldens.sh <out> gen_iceberg_rest_replace_goldens.py`.

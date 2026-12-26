@@ -43,6 +43,12 @@ default = ["collations-icu"]
 iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/iceberg-rest"]
 # Declared `unity` catalogs on the session builder: `krishiv::catalogs` (UnityFactory).
 unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
+# Declared `hive` catalogs (a Hive metastore) on the session builder: `krishiv::catalogs` (HiveFactory).
+hive = ["dep:krishiv-catalogs", "krishiv-catalogs/hive-session"]
+# Kerberos logins of declared `hive` catalogs. Not in `full`.
+hive-kerberos = ["hive", "krishiv-catalogs/kerberos"]
+# Declared `glue` catalogs (AWS Glue) on the session builder: `krishiv::catalogs` (GlueFactory).
+glue = ["dep:krishiv-catalogs", "krishiv-catalogs/glue-session"]
 delta = ["krishiv-session/delta"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
@@ -67,4 +73,4 @@ tokio-console = ["dep:krishiv-exec", "krishiv-exec/tokio-console"]
 telemetry-logs = ["krishiv-session/telemetry-logs"]
 # OTLP export of the query spans and engine metrics (`krishiv_session::otlp`), off by default.
 telemetry-otlp = ["krishiv-session/telemetry-otlp"]
-full = ["iceberg", "unity", "delta", "connect", "flight-sql", "mcp", "ui", "cloud"]
+full = ["iceberg", "unity", "hive", "glue", "delta", "connect", "flight-sql", "mcp", "ui", "cloud"]

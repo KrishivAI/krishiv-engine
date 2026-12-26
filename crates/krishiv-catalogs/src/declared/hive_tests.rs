@@ -21,7 +21,7 @@ use super::HiveFactory;
 use super::metastore_test_tables::{
     EVOLVED_QUERY, delta_table, evolved_iceberg, evolved_result, evolved_rows,
 };
-use super::read_tests::{pairs, rows};
+use super::read_tests::{FEW_THREADS, every_open_ends, pairs, rows};
 use super::tests::deps;
 use crate::hive::test_server::fake::{
     field, map_field, reply_with, serve_connections, string_field, struct_field,
@@ -106,13 +106,95 @@ fn declaration(pairs: &[(&str, &str)]) -> Result<CatalogDecl, KrishivError> {
 }
 
 fn session(address: &str) -> Session {
-    let uri = format!("thrift://{address}");
+    session_at(&format!("thrift://{address}"))
+}
+
+fn session_at(uri: &str) -> Session {
+    session_with(uri, "8")
+}
+
+/// A session with `threads` `krishiv.io.blockingThreads`.
+fn session_on(address: &str, threads: &str) -> Session {
+    session_with(&format!("thrift://{address}"), threads)
+}
+
+fn session_with(uri: &str, threads: &str) -> Session {
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(HiveFactory))
         .setting("krishiv.catalog.hms.type", "hive")
-        .setting("krishiv.catalog.hms.uri", uri.as_str());
-    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+        .setting("krishiv.catalog.hms.uri", uri);
+    let runtime = EngineRuntime::builder()
+        .catalogs(setup)
+        .config("krishiv.io.blockingThreads", threads)
+        .build()
+        .unwrap();
     Session::builder().runtime(runtime).build().unwrap()
+}
+
+#[test]
+fn a_table_reads_past_a_metastore_that_is_down() {
+    // Whichever is tried first: nothing listens on port 1.
+    let dir = tempfile::tempdir().unwrap();
+    let (address, server) = metastore(
+        1,
+        iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]),
+    );
+    let s = session_at(&format!(
+        "thrift://127.0.0.1:1,thrift://{address},thrift://127.0.0.1:1,"
+    ));
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM hms.db.t"),
+        pairs(&[(1, "a"), (2, "b"), (3, "c")])
+    );
+    server.join().unwrap();
+}
+
+/// Against a real metastore (nightly; skipped unless `KRISHIV_HMS_INTEROP_URI` is set): tables Spark made
+/// (`tests/scripts/metastore_interop.sh`, which checks Spark's rows against the same list), each read by
+/// sessions of their own so that the dead address is the first one tried in some of them.
+#[test]
+fn a_real_metastore_gives_sparks_rows_past_a_dead_uri() {
+    let Ok(uri) = std::env::var("KRISHIV_HMS_INTEROP_URI") else {
+        return;
+    };
+    for table in ["r", "p", "s"] {
+        for _ in 0..8 {
+            let s = session_at(&format!("thrift://127.0.0.1:1,{uri}"));
+            assert_eq!(
+                rows(
+                    &s,
+                    &format!("SELECT id, name FROM hms.interop.{table} ORDER BY id")
+                ),
+                pairs(&[(1, "a"), (2, "b"), (3, "Zoë")]),
+                "{table}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_uri_of_the_list_is_checked() {
+    for (uri, ok) in [
+        ("thrift://a:9083,thrift://b:9083", true),
+        // Spark ignores a trailing comma, and refuses a space or an empty entry.
+        ("thrift://a:9083,", true),
+        ("thrift://a:9083,,", true),
+        ("thrift://a:9083, thrift://b:9083", false),
+        ("thrift://a:9083 ,thrift://b:9083", false),
+        ("thrift://a:9083,,thrift://b:9083", false),
+        ("thrift://a:9083,b:9083", false),
+        ("thrift://a:9083,http://b:9083", false),
+        ("thrift://a:9083,thrift://b", false),
+    ] {
+        let decl = declaration(&[
+            ("krishiv.catalog.hms.type", "hive"),
+            ("krishiv.catalog.hms.uri", uri),
+        ])
+        .unwrap();
+        let checked =
+            HiveFactory.validate(&decl, &deps(DeclMode::Embedded, PrivateAddresses::Allow));
+        assert_eq!(checked.is_ok(), ok, "{uri}: {checked:?}");
+    }
 }
 
 fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
@@ -183,22 +265,56 @@ fn an_iceberg_table_reads_with_the_schema_of_its_metadata_file() {
     server.join().unwrap();
 }
 
+/// A Delta table under `dir` as Spark registers it: no usable columns, its directory as the serde
+/// `path` and a placeholder location.
+fn spark_delta(dir: &Path) -> Table {
+    let data = dir.join("t");
+    delta_table(&data);
+    Table {
+        cols: vec![("col", "array<string>")],
+        location: krishiv_exec::files::file_url(&dir.join("t-__PLACEHOLDER__")),
+        input_format: "org.apache.hadoop.mapred.SequenceFileInputFormat",
+        serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        serde_params: vec![("path", krishiv_exec::files::file_url(&data))],
+        params: vec![("spark.sql.sources.provider", "delta".to_owned())],
+    }
+}
+
+#[test]
+fn opens_end_on_few_blocking_threads() {
+    for (threads, at_once) in FEW_THREADS {
+        let dir = tempfile::tempdir().unwrap();
+        let cols = vec![("id", "bigint"), ("name", "string")];
+        let (address, _server) = metastore(1, iceberg(dir.path(), cols));
+        every_open_ends(
+            session_on(&address, threads),
+            "SELECT id, name FROM hms.db.t",
+            at_once,
+            pairs(&[(1, "a"), (2, "b"), (3, "c")]),
+        );
+    }
+}
+
+#[test]
+fn delta_opens_end_on_few_blocking_threads() {
+    for (threads, at_once) in FEW_THREADS {
+        let dir = tempfile::tempdir().unwrap();
+        let (address, _server) = metastore(1, spark_delta(dir.path()));
+        every_open_ends(
+            session_on(&address, threads),
+            "SELECT id, name FROM hms.db.t",
+            at_once,
+            pairs(&[(1, "a"), (2, "b")]),
+        );
+    }
+}
+
 /// Spark registers a Delta table with no usable columns and its directory as the serde `path`;
 /// the location is a placeholder. The load reads the columns from the log.
 #[test]
 fn a_spark_delta_table_reads_its_log_at_the_serde_path() {
     let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("t");
-    delta_table(&data);
-    let t = Table {
-        cols: vec![("col", "array<string>")],
-        location: krishiv_exec::files::file_url(&dir.path().join("t-__PLACEHOLDER__")),
-        input_format: "org.apache.hadoop.mapred.SequenceFileInputFormat",
-        serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
-        serde_params: vec![("path", krishiv_exec::files::file_url(&data))],
-        params: vec![("spark.sql.sources.provider", "delta".to_owned())],
-    };
-    let (address, _server) = metastore(1, t);
+    let (address, _server) = metastore(1, spark_delta(dir.path()));
     assert_eq!(
         rows(&session(&address), "SELECT id, name FROM hms.db.t"),
         pairs(&[(1, "a"), (2, "b")])
@@ -420,4 +536,64 @@ fn a_session_write_takes_the_declared_tables_defaults() {
         rows(&s, "SELECT id, name FROM hms.db.t"),
         pairs(&[(1, "z"), (2, "b"), (3, "z"), (4, "z"), (5, "z"), (6, "z")])
     );
+}
+
+const KERBEROS: [(&str, &str); 6] = [
+    ("krishiv.catalog.hms.type", "hive"),
+    ("krishiv.catalog.hms.uri", "thrift://hms.example.com:9083"),
+    (
+        "krishiv.catalog.hms.option.kerberos.principal",
+        "krishiv@EXAMPLE.COM",
+    ),
+    (
+        "krishiv.catalog.hms.option.kerberos.keytab",
+        "/etc/krishiv/krishiv.keytab",
+    ),
+    (
+        "krishiv.catalog.hms.option.kerberos.servicePrincipal",
+        "hive/_HOST@EXAMPLE.COM",
+    ),
+    (
+        "krishiv.catalog.hms.option.kerberos.kdc",
+        "kdc1.example.com,kdc2.example.com:750",
+    ),
+];
+
+#[cfg(feature = "kerberos")]
+#[test]
+fn a_kerberos_login_needs_all_its_options() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let decl = declaration(&KERBEROS).unwrap();
+    HiveFactory.validate(&decl, &deps).unwrap();
+    // The KDCs are declared hosts, so the egress rule lets them be private addresses.
+    let hosts = decl.declared_hosts();
+    for host in ["hms.example.com", "kdc1.example.com", "kdc2.example.com"] {
+        assert!(hosts.iter().any(|h| h == host), "{hosts:?}");
+    }
+    for left_out in 2..KERBEROS.len() {
+        let mut pairs = KERBEROS.to_vec();
+        let (key, _) = pairs.remove(left_out);
+        let e = HiveFactory
+            .validate(&declaration(&pairs).unwrap(), &deps)
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+        assert!(e.to_string().contains(key), "{e}");
+    }
+    let mut pairs = KERBEROS.to_vec();
+    pairs.push(("krishiv.catalog.hms.option.kerberos.protection", "none"));
+    let e = HiveFactory
+        .validate(&declaration(&pairs).unwrap(), &deps)
+        .unwrap_err();
+    assert!(e.to_string().contains("integrity or privacy"), "{e}");
+}
+
+#[cfg(not(feature = "kerberos"))]
+#[test]
+fn a_build_without_kerberos_refuses_its_options() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let e = HiveFactory
+        .validate(&declaration(&KERBEROS).unwrap(), &deps)
+        .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(e.to_string().contains("feature `kerberos`"), "{e}");
 }

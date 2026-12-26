@@ -8,16 +8,16 @@ For files and file formats (Parquet, CSV, JSON, Avro, text) see [Reading and wri
 formats, catalogs, object stores and other systems.
 
 **Source** means Krishiv reads from it; **sink** means it writes to it. Everything in 0.3 is **batch**: there is no streaming
-source or sink yet. The artifact columns are the 0.3 release builds ([what each artifact includes](../get-started/install.md#what-each-artifact-includes)).
+source or sink yet. The artifact columns are the 0.3 release builds, unless a cell names a later version ([what each artifact includes](../get-started/install.md#what-each-artifact-includes)).
 
 | Connector | Source | Sink | Mode | Python wheel | `krishiv` binary | Docker image | Page |
 |---|---|---|---|---|---|---|---|
 | Delta Lake tables | yes | yes | batch | yes | yes | yes | [Delta](delta.md) |
 | Iceberg tables | yes (through a declared REST catalog) | no | batch | yes (0.3.1) | yes | yes | [Iceberg](iceberg.md) |
 | Iceberg REST catalog | yes | no | n/a | yes (0.3.1) | yes | yes | [Iceberg REST catalog](iceberg-rest-catalog.md) |
-| Hive metastore catalog | declared, not served (source builds: `catalog-hive`) | no | n/a | no | no | no | [Hive metastore](hive-metastore.md) |
-| AWS Glue catalog | declared, not served (source builds: `catalog-glue`) | no | n/a | no | no | no | [AWS Glue](aws-glue.md) |
-| Unity Catalog | yes (through a declared catalog) | not yet (the write path exists behind `option.write = true`, but `INSERT` is not routed to declared tables) | n/a | yes | yes | yes | [Unity Catalog](unity-catalog.md) |
+| Hive metastore catalog | yes (through a declared catalog) | Iceberg tables, with `option.write = true` | n/a | from 0.4 | from 0.4 | from 0.4 | [Hive metastore](hive-metastore.md) |
+| AWS Glue catalog | yes (through a declared catalog) | Iceberg tables, with `option.write = true` | n/a | from 0.4 | from 0.4 | from 0.4 | [AWS Glue](aws-glue.md) |
+| Unity Catalog | yes (through a declared catalog) | not yet (the write path exists behind `option.write = true`, but `INSERT` is not routed to declared tables) | n/a | from 0.4 | from 0.4 | from 0.4 | [Unity Catalog](unity-catalog.md) |
 | Object stores: S3, GCS, Azure | yes | yes | batch | yes | yes | yes | [Object stores](object-stores.md) |
 | `hf://` Hugging Face datasets | yes | no | batch | yes | yes | yes | [Object stores](object-stores.md#hugging-face-datasets-hf) |
 | `http://`, `https://` | limited | no | batch | yes | yes | yes | [Object stores](object-stores.md#http-and-https) |
@@ -43,4 +43,4 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Docker image | yes | yes | yes | yes | yes |
 
 The 0.3.0 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no `oidc`, no Kafka). A build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). Building the `krishiv` binary from source with the
-`delta`, `iceberg`, `catalog-iceberg-rest`, `cloud` and `flight-sql` features gives the Docker image's set.
+`delta`, `iceberg`, `catalog-iceberg-rest`, `catalog-unity`, `catalog-hive`, `catalog-glue`, `cloud` and `flight-sql` features gives the Docker image's set.

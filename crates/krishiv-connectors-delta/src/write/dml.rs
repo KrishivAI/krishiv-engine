@@ -232,6 +232,13 @@ impl RowLevelTable for DeltaRowLevel {
         c
     }
 
+    fn has_idempotency_key<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_exec::Result<bool>> {
+        Box::pin(self.table.has_idempotency_key(key))
+    }
+
     /// A `MERGE` marks rows whenever the command writes vectors; a `DELETE` or `UPDATE` only
     /// when its condition has a data predicate: without a condition, or with one on partition
     /// columns only, delta-spark removes (and an `UPDATE` rewrites) whole files
@@ -629,7 +636,7 @@ impl RowLevelPlan {
         *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(Outcome {
             removed_files: 0,
             rows: Some(0),
-            merge: None,
+            merge: Some(super::merge::MergeOutcome::default()),
         });
     }
 

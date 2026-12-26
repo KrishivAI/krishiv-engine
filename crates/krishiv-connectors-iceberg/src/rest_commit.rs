@@ -75,6 +75,12 @@ pub trait RestCommitTransport: Send + Sync {
     /// The table's name, for messages (`catalog.ns.table`).
     fn name(&self) -> String;
 
+    /// Whether the commit creates or replaces the table: a conflict is then final, and a request
+    /// without an answer is never sent again. By default `false`.
+    fn commits_once(&self) -> bool {
+        false
+    }
+
     /// Sends `body` (a `CommitTableRequest`, JSON) once; never retried blind: only a 401 may be
     /// resent once after a token refresh.
     ///

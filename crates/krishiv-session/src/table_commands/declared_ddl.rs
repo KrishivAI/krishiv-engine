@@ -1,19 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `CREATE|DROP SCHEMA` and `CREATE|DROP TABLE` in a declared catalog (U2 / UC-8 step 3, design
+//! `CREATE|ALTER|DROP SCHEMA`, `CREATE|DROP TABLE` and `ALTER TABLE ... RENAME TO` in a declared catalog (U2 / UC-8 step 3, design
 //! `0.4-unity-uc8-ddl`): the statement's name has a declared catalog as its first part (or the
 //! catalog is current, for a table), and the catalog's write half ([`CatalogWrite`]) makes the
 //! change under the session's principal. A catalog without `option.write` refuses by name.
 //!
-//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER` and
-//! `RENAME` (the catalog refuses them), `TEMPORARY`, and the clauses a catalog table cannot hold.
+//! `REPLACE TABLE` and `CREATE OR REPLACE TABLE` need a catalog that replaces a table in one step
+//! ([`CatalogWrite::replaces_tables`]).
+//!
+//! Not here, refused by name: `CREATE TABLE LIKE`, `ALTER TABLE` other
+//! than `RENAME TO` (the catalog refuses it), `TEMPORARY`, and the clauses a catalog table cannot hold.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::{Catalog, CreateMode, NamespaceInfo, TableColumn, TableIdent};
-use krishiv_sql::ast::{CreateNamespace, CreateTable, DropBehavior, DropNamespace, DropTable};
+use krishiv_exec::planner::WriteMode;
+use krishiv_plan::analyzer::{
+    Catalog, CreateMode, NamespaceChange, NamespaceInfo, TableColumn, TableIdent,
+};
+use krishiv_sql::ast::{
+    AlterNamespace, AlterNamespaceAction, CreateNamespace, CreateTable, DdlName, DropBehavior,
+    DropNamespace, DropTable, TableElement,
+};
 
+use super::assign::names_match;
 use super::{options_of, unsupported};
 use crate::catalog::CATALOG;
 use crate::dataframe::DataFrame;
@@ -74,6 +84,43 @@ impl Session {
         Ok(Some(self.empty_frame().await?))
     }
 
+    /// `ALTER SCHEMA ... SET PROPERTIES | SET LOCATION` and `COMMENT ON SCHEMA` in a declared
+    /// catalog; `None` when the name is not one. As Spark's v2 commands, each is a property change.
+    pub(crate) async fn declared_alter_namespace(
+        &self,
+        a: &AlterNamespace,
+        original: &str,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let Some((catalog, canonical, namespace)) = self.declared_namespace_target(&a.name)? else {
+            return Ok(None);
+        };
+        let set = |key: &str, value: String| NamespaceChange::SetProperty {
+            key: key.to_owned(),
+            value,
+        };
+        let changes: Vec<NamespaceChange> = match &a.action {
+            AlterNamespaceAction::SetProperties(properties) => options_of(properties, original)
+                .into_iter()
+                .map(|(key, value)| NamespaceChange::SetProperty { key, value })
+                .collect(),
+            AlterNamespaceAction::SetLocation(l) => vec![set("location", l.clone())],
+            // `IS NULL` is an empty comment, as Spark's parser reads it.
+            AlterNamespaceAction::SetComment(c) => {
+                vec![set("comment", c.clone().unwrap_or_default())]
+            }
+            _ => {
+                return Err(unsupported(
+                    "this ALTER SCHEMA action on a declared catalog",
+                ));
+            }
+        };
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&canonical, "ALTER SCHEMA"));
+        };
+        write.alter_namespace(&namespace, &changes).await?;
+        Ok(Some(self.empty_frame().await?))
+    }
+
     /// `DROP SCHEMA` in a declared catalog; `None` when the name is not one.
     pub(crate) async fn declared_drop_namespace(
         &self,
@@ -94,12 +141,16 @@ impl Session {
         Ok(Some(self.empty_frame().await?))
     }
 
-    /// `CREATE TABLE` (columns, `USING`, `LOCATION`, `COMMENT`) in a declared catalog; `None`
-    /// when the name is no declared catalog's.
+    /// `CREATE TABLE` (columns or `AS SELECT`, `USING`, `LOCATION`, `COMMENT`) in a declared
+    /// catalog; `None` when the name is no declared catalog's.
+    ///
+    /// `AS SELECT` stages the table, writes the query's rows and commits once, so the catalog
+    /// never holds it without them.
     pub(crate) async fn declared_create_table(
         &self,
         t: &CreateTable,
         original: &str,
+        ids: &[krishiv_sql::ast::Span],
     ) -> Result<Option<DataFrame>, KrishivError> {
         let env = self.query_env();
         let Some(parts) = self.declared_write_parts(&t.name, &env)? else {
@@ -108,22 +159,22 @@ impl Session {
         let Some(id) = ident(&parts) else {
             return Ok(None);
         };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+        // The statement's I/O: a Hive metastore or Glue table's first metadata file is written here.
+        let Some(catalog) = self
+            .declared_catalogs()
+            .for_query(self.procedure_inputs(), true)
+            .catalog(&id.catalog)
+        else {
             return Ok(None);
         };
         let Some(write) = catalog.as_write() else {
             return Err(refused(&id.catalog, "CREATE TABLE"));
         };
-        if t.or_replace || t.replace_only {
+        if (t.or_replace || t.replace_only) && !write.replaces_tables() {
             return Err(unsupported("CREATE OR REPLACE TABLE in a declared catalog"));
         }
         if t.temporary {
             return Err(unsupported("CREATE TEMPORARY TABLE"));
-        }
-        if t.as_query.is_some() {
-            return Err(unsupported(
-                "CREATE TABLE ... AS SELECT in a declared catalog",
-            ));
         }
         if t.bucket.is_some() {
             return Err(unsupported(
@@ -150,23 +201,63 @@ impl Session {
         }
         // Registering a Delta table writes no `_delta_log`, so a later read or write of it would fail: refused until
         // the initial commit is written (Spark's DeltaCatalog does). File sources drop NOT NULL, as Spark does.
-        let provider = match &t.using {
+        let provider: Option<String> = match &t.using {
             Some(using) => using
                 .parts
                 .iter()
                 .map(|p| p.value.as_str())
                 .collect::<Vec<_>>()
-                .join("."),
+                .join(".")
+                .into(),
+            // An Iceberg catalog does not look at spark.sql.sources.default (Spark 4.1.0 with Iceberg 1.12.0, run).
+            None if write.creates_iceberg() => None,
             // Spark resolves a missing USING from spark.sql.sources.default.
-            None => self.provider_of(None)?,
+            None => Some(self.provider_of(None)?),
         };
-        if provider.eq_ignore_ascii_case("delta") {
+        let is = |format: &str| {
+            provider
+                .as_ref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(format))
+        };
+        if is("delta") {
             return Err(unsupported(
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
         }
+        // The query of `AS SELECT` is analyzed before the catalog is asked about the table, as
+        // Spark does; its columns are all nullable (`query.schema.asNullable`).
+        let (described, analysis) = match &t.as_query {
+            Some(query) => {
+                let plan = krishiv_sql::lower_identified(
+                    query,
+                    self.next_source_id(),
+                    self.parser_options().case_sensitive,
+                    ids,
+                )
+                .map_err(|e| e.error)?;
+                let analysis = DataFrame::new(self.clone(), Arc::clone(plan.root()))
+                    .action_analysis()
+                    .await?;
+                crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
+                let described = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+                let names: Vec<String> = described.iter().map(|c| c.name.clone()).collect();
+                crate::partitions::check_duplicates(&names, env.analysis.conf.case_sensitive)?;
+                (described, Some(analysis))
+            }
+            None => (self.columns_of(t, original)?, None),
+        };
+        // An Iceberg table keeps NOT NULL, of nested fields too. A CTAS declares no column and keeps none.
+        let iceberg = t.as_query.is_none() && (write.creates_iceberg() || is("iceberg"));
+        let not_null = t
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                TableElement::Column(def) => Some(def.not_null),
+                _ => None,
+            })
+            .chain(std::iter::repeat(false));
         let mut columns: Vec<TableColumn> = Vec::new();
-        for c in self.columns_of(t, original)? {
+        for (c, not_null) in described.into_iter().zip(not_null) {
             if c.default.is_some() || c.comment.is_some() {
                 return Err(unsupported(
                     "column DEFAULT and COMMENT in a declared catalog",
@@ -175,24 +266,58 @@ impl Session {
             columns.push(TableColumn {
                 name: c.name,
                 // A file source's schema is nullable at every level, as Spark's `asNullable` makes it.
-                data_type: c.data_type.as_nullable(),
-                nullable: c.nullable,
+                data_type: if iceberg {
+                    c.data_type
+                } else {
+                    c.data_type.as_nullable()
+                },
+                nullable: c.nullable && !(iceberg && not_null),
                 char_varchar: c.char_varchar,
             });
         }
         let mut properties: BTreeMap<String, String> = options_of(&t.tblproperties, original);
-        properties.insert("provider".to_owned(), provider);
+        if let Some(provider) = provider {
+            properties.insert("provider".to_owned(), provider);
+        }
         let mut info = krishiv_plan::analyzer::TableInfo::new(id, columns);
         info.comment.clone_from(&t.comment);
         info.location.clone_from(&t.location);
         info.properties = properties;
-        info.partition_columns = partitions;
-        let mode = if t.if_not_exists {
+        // A partition column is named under the session's case rule; the catalog matches exactly.
+        let case_sensitive = env.analysis.conf.case_sensitive;
+        info.partition_columns = partitions
+            .into_iter()
+            .map(|p| {
+                info.columns
+                    .iter()
+                    .find(|c| names_match(&c.name, &p, case_sensitive))
+                    .map_or(p, |c| c.name.clone())
+            })
+            .collect();
+        let mode = if t.replace_only {
+            CreateMode::Replace
+        } else if t.or_replace {
+            CreateMode::CreateOrReplace
+        } else if t.if_not_exists {
             CreateMode::IgnoreIfExists
         } else {
             CreateMode::ErrorIfExists
         };
-        write.create_table(info, mode).await?;
+        let Some(analysis) = analysis else {
+            write.create_table(info, mode).await?;
+            return Ok(Some(self.empty_frame().await?));
+        };
+        // The staged table is loaded by the analysis that is planned, where the writer looks.
+        if let Some(meta) = analysis.env.catalog.stage_declared(info, mode).await? {
+            // Spark writes a replaced table's rows as an overwrite of everything.
+            let write = if mode.replaces() {
+                WriteMode::Truncate
+            } else {
+                WriteMode::Append
+            };
+            self.run_declared_write(&analysis, &meta, write, BTreeMap::new())
+                .await?;
+        }
         Ok(Some(self.empty_frame().await?))
     }
 
@@ -222,6 +347,35 @@ impl Session {
             }
             .into());
         }
+        Ok(Some(self.empty_frame().await?))
+    }
+
+    /// `ALTER TABLE cat.schema.t RENAME TO <to>` in a declared catalog, or `None` when `from` is not in one. As
+    /// Spark's `RenameTableExec`, the new name is a name inside the table's catalog, taken as written: neither the
+    /// current catalog nor the current schema is added.
+    pub(crate) async fn declared_rename_table(
+        &self,
+        from: &DdlName,
+        to: &DdlName,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let env = self.query_env();
+        let Some(parts) = self.declared_write_parts(from, &env)? else {
+            return Ok(None);
+        };
+        let Some(id) = ident(&parts) else {
+            return Ok(None);
+        };
+        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+            return Ok(None);
+        };
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&id.catalog, "ALTER TABLE .. RENAME TO"));
+        };
+        let parts = crate::access::ddl_parts(to, &env)?;
+        let Some(to) = crate::access::declared_new_name(&id.catalog, parts) else {
+            return Ok(None);
+        };
+        write.rename_table(&id, &to).await?;
         Ok(Some(self.empty_frame().await?))
     }
 }

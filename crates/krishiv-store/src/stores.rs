@@ -110,6 +110,8 @@
 //! cloud store fails with `KRISHIV_UNSUPPORTED_FEATURE`, while parsing URLs
 //! and pacing policies keep working so plans still qualify paths.
 
+#[cfg(feature = "cloud")]
+pub use aws_credentials::{AwsCredentialChain, AwsKeys};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1670,6 +1672,8 @@ fn gcs_store(
     Ok(refreshing(store, provider.as_ref()))
 }
 
+#[cfg(feature = "cloud")]
+mod aws_credentials;
 #[cfg(feature = "cloud")]
 mod azure;
 #[cfg(feature = "cloud")]

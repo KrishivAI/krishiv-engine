@@ -84,7 +84,7 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
     fn stage_table<'a>(
         &'a self,
         name: &'a str,
-        table: snapshot::NewTable,
+        table: snapshot::SnapshotTable,
     ) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
         let _ = (name, table);
         Box::pin(async { Err(unsupported("snapshot")) })
