@@ -13,6 +13,7 @@ use krishiv_session::catalog_registry::{
 use krishiv_store::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 
 use super::IcebergRestFactory;
+use crate::auth::tokens::RestAuth;
 use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 
 const NO_TABLE: &str =
@@ -229,22 +230,62 @@ fn an_undeclared_private_address_is_refused_before_sending() {
 }
 
 #[test]
+fn signing_name_declares_sigv4_and_refuses_another_auth_kind() {
+    let deps = deps(DeclMode::Server, PrivateAddresses::Deny);
+    let base = [
+        ("krishiv.catalog.lake.type", "iceberg-rest"),
+        (
+            "krishiv.catalog.lake.uri",
+            "https://catalog.example.com/api",
+        ),
+        ("krishiv.catalog.lake.option.signingName", "s3tables"),
+        ("krishiv.catalog.lake.option.region", "eu-central-1"),
+        ("krishiv.catalog.lake.option.accessKeyId", "AKIDEXAMPLE"),
+        (
+            "krishiv.catalog.lake.option.secretAccessKey",
+            "env:KRISHIV_TEST_SIGV4_SECRET",
+        ),
+    ];
+    let signed = decl(&base, DeclMode::Server);
+    let auth = super::rest_auth(&signed, &deps, false).unwrap();
+    assert!(matches!(auth, RestAuth::SigV4 { .. }));
+
+    let mut both = base.to_vec();
+    both.push(("krishiv.catalog.lake.auth", "token"));
+    both.push(("krishiv.catalog.lake.token", "env:KRISHIV_TEST_TOKEN"));
+    let err = super::rest_auth(&decl(&both, DeclMode::Server), &deps, false).unwrap_err();
+    assert!(err.to_string().contains("signingName"), "{err}");
+}
+
+#[test]
 fn startup_validation_refuses_what_the_client_cannot_do() {
     let deps = deps(DeclMode::Server, PrivateAddresses::Deny);
-    let d = decl(
-        &[
-            ("krishiv.catalog.lake.type", "iceberg-rest"),
-            (
-                "krishiv.catalog.lake.uri",
-                "https://catalog.example.com/api",
-            ),
-            ("krishiv.catalog.lake.option.prefix", "p"),
-        ],
-        DeclMode::Server,
-    );
-    let e = IcebergRestFactory.validate(&d, &deps).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.to_string().contains("option.prefix"), "{e}");
+    for (prefix, ok) in [
+        ("p", true),
+        ("warehouses/a", true),
+        ("../admin", false),
+        ("", false),
+    ] {
+        let d = decl(
+            &[
+                ("krishiv.catalog.lake.type", "iceberg-rest"),
+                (
+                    "krishiv.catalog.lake.uri",
+                    "https://catalog.example.com/api",
+                ),
+                ("krishiv.catalog.lake.option.prefix", prefix),
+            ],
+            DeclMode::Server,
+        );
+        match IcebergRestFactory.validate(&d, &deps) {
+            Ok(()) => assert!(ok, "{prefix}"),
+            Err(e) => {
+                assert!(!ok, "{prefix}: {e}");
+                assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+                assert!(e.to_string().contains("option.prefix"), "{e}");
+            }
+        }
+    }
     // A uri with credentials, refused by the client's own check, never echoed.
     let d = decl(
         &[

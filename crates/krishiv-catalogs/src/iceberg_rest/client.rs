@@ -19,8 +19,9 @@
 //!   stop at `max_pages` and `max_list_entries` and refuse a page token the server repeats or one past 4 KiB.
 //! - **Names.** An empty, `.` or `..` namespace level or table name is refused before a URL is built, and any path
 //!   the URL parser would rewrite is refused (it would address another resource).
-//! - **Not here yet (the `Catalog` step, PR-58a/b).** Which table `config` keys reach a store: endpoint and signer
-//!   overrides (`s3.endpoint`, `signer.uri`, refresh endpoints), `remote-signing-config` and the delegated-token
+//! - **Table `config` keys.** `declared/table.rs` decides which reach a store. A signer URL is followed by
+//!   `signer.rs` on the catalog's own origin only; refresh endpoints are never followed. `remote-signing-config`
+//!   and the delegated-token
 //!   keys are returned as they are (secret-typed) and the `Catalog` over this client decides on them, with the
 //!   endpoint-override case of `catalog_location_confined`. `load_credentials` sends the caller's token; using a
 //!   table's vended `token` for its later requests (T067 §4.1) comes with PR-58b. Copies of the client secret and
@@ -40,14 +41,14 @@ use serde_json::Value;
 use url::Url;
 
 use super::auth::Tokens;
-use super::config::RestConfig;
+use super::config::{RestAuth, RestConfig};
 use super::delegated::RestCaller;
 use super::encode::{
     DEFAULT_NAMESPACE_SEPARATOR, namespace_path, namespace_query, path_segment, prefix_is_safe,
     separator_is_safe,
 };
 use super::error::{RestError, RestLimit, quoted};
-use super::transport::{Request, Transport};
+use super::transport::{Request, Signer, Transport};
 use super::types::{self, CatalogConfig, LoadedTable, Page, StorageCredential, TableIdent};
 use crate::location::{LocationPolicy, check_location, check_scheme};
 
@@ -320,12 +321,28 @@ impl RestClient {
     ) -> Result<Self, KrishivError> {
         config.validate()?;
         let start = || -> Result<(Transport, Tokens), RestError> {
-            let http = Transport::start(
+            let http = Transport::start_with(
                 "krishiv-iceberg-rest",
                 &config.connector(),
                 config.allow_http,
                 config.limits.request_timeout,
                 config.limits.max_response_bytes,
+                match &config.auth {
+                    RestAuth::SigV4 {
+                        region,
+                        service,
+                        access_key_id,
+                        secret_access_key,
+                        session_token,
+                    } => Some(Signer {
+                        region: region.clone(),
+                        service: service.clone(),
+                        access_key_id: access_key_id.clone(),
+                        secret: secret_access_key.clone(),
+                        session_token: session_token.clone(),
+                    }),
+                    _ => None,
+                },
             )?;
             let mut tokens = Tokens::new(
                 &name,
@@ -512,7 +529,12 @@ impl RestClient {
                     "the Iceberg REST catalog's config names a `uri`; it is ignored (requests go to the declared URI only)"
                 );
             }
-            let prefix = match config.get("prefix").filter(|p| !p.is_empty()) {
+            let declared = self.config.prefix.as_deref();
+            let merged = match declared {
+                Some(p) if !config.overrides.contains_key("prefix") => Some(p),
+                _ => config.get("prefix"),
+            };
+            let prefix = match merged.filter(|p| !p.is_empty()) {
                 Some(p) if prefix_is_safe(p) => Some(p.to_owned()),
                 Some(_) => {
                     return Err(RestError::Protocol(
@@ -938,6 +960,85 @@ impl RestClient {
                 body: response.body,
             });
         }
+    }
+
+    #[cfg(feature = "session")]
+    /// The signer URL for `endpoint` under `uri` (the catalog URI when absent). The catalog token
+    /// goes there, so it has to be on the catalog's own origin.
+    pub(crate) fn signer_url(&self, uri: Option<&str>, endpoint: &str) -> Result<Url, RestError> {
+        let base = uri.unwrap_or(self.config.uri.as_str());
+        let url = Url::parse(&format!(
+            "{}/{}",
+            base.trim_end_matches('/'),
+            endpoint.trim_start_matches('/')
+        ))
+        .map_err(|_| RestError::Protocol("the signer URI is not a URL".to_owned()))?;
+        if url.origin() == self.config.uri.origin() {
+            Ok(url)
+        } else {
+            Err(RestError::Protocol(
+                "the signer URI is not on the catalog's origin".to_owned(),
+            ))
+        }
+    }
+
+    #[cfg(feature = "session")]
+    /// Asks the signer at `url` to sign a storage request, as `caller`, with the table's own token
+    /// when it has one; a token the signer refuses is cleared and the caller's used instead.
+    /// Returns the answer's body and whether it may be cached.
+    pub(crate) fn sign_storage(
+        &self,
+        caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
+        url: &Url,
+        body: &[u8],
+    ) -> Result<(Vec<u8>, bool), RestError> {
+        let deadline = self.deadline();
+        let mut headers = self.delegation_headers();
+        headers.extend(self.act_as(caller)?);
+        let mut retried = false;
+        loop {
+            let bearer = match *table_token {
+                Some(t) => Some(t.clone()),
+                None => self.tokens.token(caller, &self.http, deadline)?,
+            };
+            let mut request = Request::get(url.clone());
+            request.post = true;
+            request.json = Some(body.to_vec());
+            request.headers.clone_from(&headers);
+            request.bearer.clone_from(&bearer);
+            let response = self.http.call(request, deadline)?;
+            // As `get_with`: an expired table token is answered 401 or 419.
+            if matches!(response.status, 401 | 419) && table_token.is_some() {
+                *table_token = None;
+                continue;
+            }
+            if response.status == 401
+                && !retried
+                && self.tokens.refreshable()
+                && bearer.as_ref().is_none_or(|b| self.tokens.worth_retry(b))
+            {
+                if let Some(refused) = bearer.as_ref() {
+                    self.tokens.invalidate(refused);
+                }
+                retried = true;
+                continue;
+            }
+            if response.status != 200 {
+                return Err(RestError::Status {
+                    status: response.status,
+                    kind: None,
+                    message: None,
+                });
+            }
+            return Ok((response.body, response.cache_private));
+        }
+    }
+
+    #[cfg(feature = "session")]
+    /// `error` as the engine error for `relation` in this catalog.
+    pub(crate) fn signing_error(&self, error: RestError, relation: &str) -> KrishivError {
+        error.into_error(&self.name, relation, &self.config.limits)
     }
 
     fn check_locations(&self, what: &str, t: &LoadedTable) -> Result<(), KrishivError> {

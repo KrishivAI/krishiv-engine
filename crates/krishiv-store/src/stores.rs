@@ -619,7 +619,31 @@ type ReleaseHook = Arc<dyn Fn(&StoreId) + Send + Sync>;
 struct ScopeEntry {
     scope: CredentialScope,
     nonce: String,
-    cache: Arc<CredentialCache>,
+    auth: ScopeAuth,
+}
+
+/// How a scope's requests are authorised.
+enum ScopeAuth {
+    /// Signed here with the scope's credentials.
+    #[cfg_attr(
+        not(feature = "cloud"),
+        expect(dead_code, reason = "only the S3 client reads it")
+    )]
+    Credentials(Arc<CredentialCache>),
+    /// Signed by a remote service.
+    #[cfg(feature = "remote-signing")]
+    Signer(Arc<dyn RemoteSigner>),
+}
+
+impl ScopeAuth {
+    #[cfg(feature = "cloud")]
+    fn cache(&self) -> Option<&Arc<CredentialCache>> {
+        match self {
+            Self::Credentials(cache) => Some(cache),
+            #[cfg(feature = "remote-signing")]
+            Self::Signer(_) => None,
+        }
+    }
 }
 
 /// A process-unique, unguessable-enough suffix for a scoped store id: the `IoScheduler` is
@@ -711,7 +735,24 @@ impl StoreRegistry {
         self.scopes.push(ScopeEntry {
             scope,
             nonce: scope_nonce(),
-            cache,
+            auth: ScopeAuth::Credentials(cache),
+        });
+        self
+    }
+
+    /// Has `signer` sign the requests of the S3 stores under `scope`, which then hold no
+    /// storage key.
+    #[cfg(feature = "remote-signing")]
+    #[must_use]
+    pub fn with_remote_signer(
+        mut self,
+        scope: CredentialScope,
+        signer: Arc<dyn RemoteSigner>,
+    ) -> Self {
+        self.scopes.push(ScopeEntry {
+            scope,
+            nonce: scope_nonce(),
+            auth: ScopeAuth::Signer(signer),
         });
         self
     }
@@ -789,7 +830,7 @@ impl StoreRegistry {
             self.config.as_ref(),
             options,
             url,
-            scoped.map(|e| &e.cache),
+            scoped.map(|e| &e.auth),
             self.clients.as_ref(),
         )?;
         if scoped.is_some() {
@@ -1023,7 +1064,7 @@ fn build(
     config: &dyn StoreSettings,
     options: &BTreeMap<String, OptionValue>,
     url: &ParsedUrl,
-    scope: Option<&Arc<CredentialCache>>,
+    scope: Option<&ScopeAuth>,
     clients: Option<&SharedHttpClients>,
 ) -> Result<Arc<dyn ObjectStore>> {
     // Configuration errors keep their class; only builder failures become
@@ -1056,10 +1097,15 @@ fn build(
         ObjectScheme::S3 => path_style_access(config, options)?,
         _ => None,
     };
+    let cache = scope.and_then(ScopeAuth::cache);
+    // Only an S3 request can be signed remotely.
+    if scope.is_some() && cache.is_none() && !matches!(url.scheme, ObjectScheme::S3) {
+        return Err(unsupported("remote signing of a location that is not S3"));
+    }
     match url.scheme {
         ObjectScheme::S3 => s3_store(config, options, url, path_style, scope, clients),
-        ObjectScheme::Gcs => gcs_store(config, options, url, scope, clients),
-        ObjectScheme::Azure => azure::azure_store(config, options, url, scope, clients),
+        ObjectScheme::Gcs => gcs_store(config, options, url, cache, clients),
+        ObjectScheme::Azure => azure::azure_store(config, options, url, cache, clients),
         ObjectScheme::Http => http_store(url, clients),
         // The token is a default header, which the shared clients' fingerprint does not see:
         // this store builds its own client, a policy client when the cache enforces the egress
@@ -1204,7 +1250,7 @@ fn build(
     _config: &dyn StoreSettings,
     _options: &BTreeMap<String, OptionValue>,
     url: &ParsedUrl,
-    _scope: Option<&Arc<CredentialCache>>,
+    _scope: Option<&ScopeAuth>,
     _clients: Option<&SharedHttpClients>,
 ) -> Result<Arc<dyn ObjectStore>> {
     Err(unsupported(format!(
@@ -1567,7 +1613,7 @@ fn s3_store(
     options: &BTreeMap<String, OptionValue>,
     url: &ParsedUrl,
     path_style: Option<bool>,
-    scope: Option<&Arc<CredentialCache>>,
+    scope: Option<&ScopeAuth>,
     clients: Option<&SharedHttpClients>,
 ) -> Result<Arc<dyn ObjectStore>> {
     use object_store::aws::{AmazonS3Builder, AwsCredential};
@@ -1577,8 +1623,19 @@ fn s3_store(
         builder = builder.with_endpoint(endpoint);
     }
     // Under a credential scope the source is the only credential: session keys do not apply.
-    let provider = scope.map(|c| RefreshingProvider::<AwsCredential>::from_cache(Arc::clone(c)));
-    if let Some(provider) = &provider {
+    let provider = scope
+        .and_then(ScopeAuth::cache)
+        .map(|c| RefreshingProvider::<AwsCredential>::from_cache(Arc::clone(c)));
+    #[cfg(feature = "remote-signing")]
+    let signer = match scope {
+        Some(ScopeAuth::Signer(signer)) => Some(signer),
+        _ => None,
+    };
+    #[cfg(not(feature = "remote-signing"))]
+    let signer: Option<()> = None;
+    if signer.is_some() {
+        builder = builder.with_skip_signature(true);
+    } else if let Some(provider) = &provider {
         builder = builder.with_credentials(Arc::new(provider.clone()));
     } else {
         if let Some(key) = cred(config, options, S3_ACCESS_KEY)? {
@@ -1591,10 +1648,15 @@ fn s3_store(
             builder = builder.with_token(token.expose_secret());
         }
     }
-    if let Some(region) = text(config, options, S3_ENDPOINT_REGION)? {
-        builder = builder.with_region(checked_region(S3_ENDPOINT_REGION, region)?);
+    let region = if let Some(region) = text(config, options, S3_ENDPOINT_REGION)? {
+        Some(checked_region(S3_ENDPOINT_REGION, region)?)
     } else if let Some(region) = text(config, options, S3_REGION)? {
-        builder = builder.with_region(checked_region(S3_REGION, region)?);
+        Some(checked_region(S3_REGION, region)?)
+    } else {
+        None
+    };
+    if let Some(region) = region {
+        builder = builder.with_region(region);
     }
     if let Some(path_style) = path_style {
         builder = builder.with_virtual_hosted_style_request(!path_style);
@@ -1603,7 +1665,22 @@ fn s3_store(
         builder = builder.with_http_connector(clients.clone());
     }
     let failed = |e: object_store::Error| store_failed(&url.display, 1, &e.to_string());
-    if provider.is_none() && instance_role::applies(&builder) {
+    #[cfg(feature = "remote-signing")]
+    if let Some(signer) = signer {
+        let inner: Arc<dyn object_store::client::HttpConnector> = match clients {
+            Some(clients) => Arc::new(clients.data_only()),
+            None => Arc::new(object_store::client::ReqwestConnector::default()),
+        };
+        // The region object_store itself signs for: the settings, else `AWS_REGION`.
+        let signing_region =
+            builder.get_config_value(&object_store::aws::AmazonS3ConfigKey::Region);
+        builder = builder.with_http_connector(remote_signing::SigningConnector {
+            inner,
+            signer: Arc::clone(signer),
+            region: signing_region.unwrap_or_else(|| "us-east-1".to_owned()),
+        });
+    }
+    if signer.is_none() && provider.is_none() && instance_role::applies(&builder) {
         let role =
             instance_role::InstanceRole::new(&builder, &url.bucket, clients).map_err(failed)?;
         builder = builder.with_credentials(Arc::new(role));
@@ -1674,5 +1751,9 @@ fn gcs_store(
 mod azure;
 #[cfg(feature = "cloud")]
 mod instance_role;
+#[cfg(feature = "remote-signing")]
+mod remote_signing;
+#[cfg(feature = "remote-signing")]
+pub use remote_signing::{RemoteSigner, SignRequest, SignedRequest};
 #[cfg(test)]
 mod tests;

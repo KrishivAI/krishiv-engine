@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! AWS Signature Version 4 for one JSON POST (design P3-lakehouse §2.3): Krishiv signs its own Glue requests with
-//! `sha2` and a small HMAC instead of taking the AWS SDK (decision 8's reasoning for the REST client holds: a
-//! credential is never handed to code that follows a server's redirect or override). Signed headers are exactly
-//! `content-type`, `host`, `x-amz-date`, `x-amz-target` and, with temporary credentials, `x-amz-security-token`.
+//! AWS Signature Version 4 (design P3-lakehouse §2.3): Krishiv signs its own Glue and Iceberg REST
+//! requests with `sha2` and a small HMAC instead of an AWS SDK. The caller gives the canonical path,
+//! query and the headers to sign; `host` and `x-amz-date` are added here.
 
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -75,6 +74,10 @@ pub(crate) fn now_amz_date() -> String {
 /// What one signature covers.
 pub(crate) struct Signing<'a> {
     pub(crate) method: &'a str,
+    /// The URI-encoded canonical path.
+    pub(crate) path: &'a str,
+    /// The encoded query, sorted by name.
+    pub(crate) query: &'a str,
     /// The `host` header value (the authority, with a non-default port).
     pub(crate) host: &'a str,
     pub(crate) service: &'a str,
@@ -89,7 +92,7 @@ pub(crate) struct Signing<'a> {
 }
 
 impl Signing<'_> {
-    /// The value of the `Authorization` header. The path is `/` and there is no query, as every Glue call has.
+    /// The value of the `Authorization` header over `method`, the path, the query and the headers.
     pub(crate) fn authorization(&self) -> String {
         let mut headers: Vec<(&str, &str)> = self.headers.to_vec();
         headers.push(("host", self.host));
@@ -105,8 +108,10 @@ impl Signing<'_> {
             .collect::<Vec<_>>()
             .join(";");
         let canonical = format!(
-            "{}\n/\n\n{canonical_headers}\n{signed}\n{}",
+            "{}\n{}\n{}\n{canonical_headers}\n{signed}\n{}",
             self.method,
+            self.path,
+            self.query,
             hex(&sha256(self.body))
         );
         let day = &self.date[..8.min(self.date.len())];
@@ -166,6 +171,8 @@ mod tests {
     fn the_aws_get_vanilla_vector() {
         let s = Signing {
             method: "GET",
+            path: "/",
+            query: "",
             host: "example.amazonaws.com",
             service: "service",
             region: "us-east-1",

@@ -41,8 +41,9 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 | `tenants` | every tenant | the tenants that may use the catalog |
 | `allowInsecure` | `false` | allows an `http://` uri; server mode only |
 | `allowConfigKeys` | none | catalog-supplied config keys that may be applied. The declaration accepts it, but no key is applied yet: a vended `s3.endpoint` is ignored, so set the store's endpoint in the session (`fs.s3a.endpoint`) |
-| `option.prefix` | none | not supported: declaring it fails; the REST path prefix comes from the catalog's `/v1/config` |
+| `option.prefix` | none | the REST path prefix (`v1/<prefix>/...`): plain segments separated by `/`. A `prefix` in the server's `/v1/config` `overrides` wins over it; it wins over one in `defaults` |
 | `option.write` | `false` | `true` lets `INSERT` and the DataFrame appends write the catalog's tables; `false` keeps every table read-only |
+| `option.signingName` | | turns on AWS SigV4 signing of catalog requests for this service name; needs `option.region`, `option.accessKeyId` and `option.secretAccessKey` (optional `option.sessionToken`; secrets are `env:NAME` or `file:/path`), cannot be combined with another auth setting, and is required for Amazon S3 Tables |
 
 `krishiv.catalog.default` names the catalog used for unqualified names. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and `maxColumns`
 bound one request, one piece of metadata and one schema. With `auth = delegated` every request carries the calling user's identity, so the

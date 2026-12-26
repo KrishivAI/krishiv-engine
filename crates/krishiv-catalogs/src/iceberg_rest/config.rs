@@ -86,6 +86,9 @@ pub struct RestConfig {
     pub uri: Url,
     /// The `warehouse` sent to `/v1/config`, if any.
     pub warehouse: Option<String>,
+    /// The client's own path prefix (`option.prefix`). A `prefix` in the server's `overrides` wins over it, and it
+    /// wins over one in the server's `defaults`, as Iceberg merges the two configs.
+    pub prefix: Option<String>,
     /// How requests are authenticated.
     pub auth: RestAuth,
     /// Ask the catalog for vended storage credentials (`X-Iceberg-Access-Delegation: vended-credentials`).
@@ -123,6 +126,7 @@ impl RestConfig {
         Ok(Self {
             uri,
             warehouse: None,
+            prefix: None,
             auth: RestAuth::None,
             vended_credentials: false,
             allow_http: false,
@@ -170,15 +174,37 @@ impl RestConfig {
     /// Checks the declaration before anything connects: scheme, credentials in the URL, S3 Tables.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for an S3 Tables catalog (decision 15) or `http://` without `allow_http`;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for an S3 Tables catalog without SigV4 auth or `http://` without `allow_http`;
     /// `KRISHIV_INVALID_CONFIG_VALUE` for a malformed URI or token endpoint.
     pub fn validate(&self) -> Result<(), KrishivError> {
         check_url(&self.uri, self.allow_http, "uri", false)?;
         self.limits.validate()?;
-        if is_s3_tables(&self.uri, self.warehouse.as_deref()) {
+        let signed = matches!(self.auth, RestAuth::SigV4 { .. });
+        if !signed && is_s3_tables(&self.uri, self.warehouse.as_deref()) {
             return Err(unsupported("Iceberg S3 Tables catalog"));
         }
         match &self.auth {
+            RestAuth::SigV4 {
+                region,
+                service,
+                access_key_id,
+                ..
+            } => {
+                for (key, value) in [
+                    ("sigv4.region", region),
+                    ("sigv4.signingName", service),
+                    ("sigv4.accessKeyId", access_key_id),
+                ] {
+                    // Each goes into the `Authorization` header, between `/` separators.
+                    if value.is_empty()
+                        || !value
+                            .bytes()
+                            .all(|b| b.is_ascii_graphic() && b != b'/' && b != b',')
+                    {
+                        return Err(invalid(key, "it must be visible ASCII without `/` or `,`"));
+                    }
+                }
+            }
             RestAuth::ClientCredentials {
                 token_endpoint: Some(endpoint),
                 ..

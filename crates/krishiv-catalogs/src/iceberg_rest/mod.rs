@@ -22,6 +22,8 @@ pub mod error;
 mod fixture_tests;
 #[cfg(test)]
 pub(crate) use crate::http_test_server as test_server;
+#[cfg(feature = "session")]
+pub(crate) mod signer;
 #[cfg(test)]
 mod tests;
 pub(crate) use crate::http::transport;

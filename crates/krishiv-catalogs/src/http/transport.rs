@@ -20,8 +20,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "iceberg-rest")]
+use crate::sigv4;
 use krishiv_common::secret::{SecretString, wipe};
 use krishiv_store::PolicyConnector;
+#[cfg(feature = "iceberg-rest")]
+use reqwest::header::HeaderName;
 use reqwest::header::{
     ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue,
 };
@@ -71,6 +75,12 @@ pub(crate) struct Response {
         )
     )]
     pub(crate) retry_after: Option<Duration>,
+    /// Whether `Cache-Control` says `private`.
+    #[cfg_attr(
+        not(feature = "session"),
+        expect(dead_code, reason = "only the remote signer reads it")
+    )]
+    pub(crate) cache_private: bool,
     pub(crate) body: Vec<u8>,
 }
 
@@ -119,12 +129,25 @@ const REPLY_GRACE: Duration = Duration::from_millis(500);
 
 impl Transport {
     /// Starts the client thread, named `thread`; requests go out on `connector`'s catalog client.
+    #[cfg(feature = "unity")]
     pub(crate) fn start(
         thread: &str,
         connector: &PolicyConnector,
         allow_http: bool,
         timeout: Duration,
         max_bytes: usize,
+    ) -> Result<Self, HttpError> {
+        Self::start_with(thread, connector, allow_http, timeout, max_bytes, None)
+    }
+
+    /// Starts the client thread, named `thread`, signing every request with `signer` when one is given.
+    pub(crate) fn start_with(
+        thread: &str,
+        connector: &PolicyConnector,
+        allow_http: bool,
+        timeout: Duration,
+        max_bytes: usize,
+        signer: Option<Signer>,
     ) -> Result<Self, HttpError> {
         // Built here, outside any runtime: the policy client needs none to be built, and an error is
         // the caller's at once.
@@ -159,11 +182,12 @@ impl Transport {
                     while let Some(job) = rx.recv().await {
                         let client = client.clone();
                         let connector = connector.clone();
+                        let signer = signer.clone();
                         tokio::spawn(async move {
                             let deadline = tokio::time::Instant::from_std(job.deadline);
                             let result = tokio::time::timeout_at(
                                 deadline,
-                                send(&client, &connector, job.request, max_bytes),
+                                send(&client, &connector, signer.as_ref(), job.request, max_bytes),
                             )
                             .await
                             .unwrap_or(Err(SendFailure::sent(HttpError::Timeout)));
@@ -239,6 +263,16 @@ fn transport_error(e: reqwest::Error) -> HttpError {
 }
 
 /// `Retry-After` as delta-seconds; an HTTP date (or anything else) is ignored.
+fn cache_private(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get_all(reqwest::header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|directive| directive.trim().eq_ignore_ascii_case("private"))
+}
+
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     response
         .headers()
@@ -251,9 +285,107 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
+/// The AWS credentials every request of a transport is signed with (SigV4).
+#[cfg(feature = "iceberg-rest")]
+#[derive(Debug, Clone)]
+pub(crate) struct Signer {
+    pub(crate) region: String,
+    pub(crate) service: String,
+    pub(crate) access_key_id: String,
+    pub(crate) secret: SecretString,
+    pub(crate) session_token: Option<SecretString>,
+}
+
+/// No request signing without the Iceberg REST catalog.
+#[cfg(not(feature = "iceberg-rest"))]
+#[derive(Debug, Clone)]
+pub(crate) enum Signer {}
+
+#[cfg(feature = "iceberg-rest")]
+impl Signer {
+    /// The headers that sign one request.
+    fn headers(
+        &self,
+        method: &str,
+        url: &Url,
+        body: &[u8],
+    ) -> Result<Vec<(HeaderName, HeaderValue)>, HttpError> {
+        let date = sigv4::now_amz_date();
+        let host = match (url.host_str(), url.port()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (host, _) => host.unwrap_or_default().to_owned(),
+        };
+        let mut pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(name, value)| (encode(&name), encode(&value)))
+            .collect();
+        pairs.sort();
+        let query: Vec<String> = pairs.iter().map(|(n, v)| format!("{n}={v}")).collect();
+        let token = self.session_token.as_ref().map(SecretString::expose_secret);
+        let signed: Vec<(&str, &str)> = token
+            .iter()
+            .map(|token| ("x-amz-security-token", *token))
+            .collect();
+        let path = canonical_path(&self.service, url.path());
+        let authorization = sigv4::Signing {
+            method,
+            path: &path,
+            query: &query.join("&"),
+            host: &host,
+            service: &self.service,
+            region: &self.region,
+            date: &date,
+            headers: &signed,
+            body,
+            access_key_id: &self.access_key_id,
+            secret_access_key: self.secret.expose_secret(),
+        }
+        .authorization();
+        let mut out = Vec::new();
+        for (name, value) in [
+            ("x-amz-date", date.as_str()),
+            ("authorization", authorization.as_str()),
+        ]
+        .into_iter()
+        .chain(signed.iter().copied())
+        {
+            let mut value = HeaderValue::from_str(value).map_err(|_invalid| {
+                HttpError::Protocol("a signing value is not a valid HTTP header".to_owned())
+            })?;
+            value.set_sensitive(true);
+            out.push((HeaderName::from_static(name), value));
+        }
+        Ok(out)
+    }
+}
+
+/// The path SigV4 signs: every service but S3 encodes the already encoded segments again.
+#[cfg(feature = "iceberg-rest")]
+fn canonical_path(service: &str, path: &str) -> String {
+    if service == "s3" {
+        return path.to_owned();
+    }
+    path.split('/').map(encode).collect::<Vec<_>>().join("/")
+}
+
+/// Percent-encodes all but the unreserved characters, as SigV4 reads a query.
+#[cfg(feature = "iceberg-rest")]
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 async fn send(
     client: &reqwest::Client,
     connector: &PolicyConnector,
+    signer: Option<&Signer>,
     request: Request,
     max_bytes: usize,
 ) -> Result<Response, SendFailure> {
@@ -303,7 +435,26 @@ async fn send(
     if let Some(json) = json {
         builder = builder.header(CONTENT_TYPE, "application/json").body(json);
     }
-    let mut response = builder.send().await.map_err(|e| {
+    #[cfg_attr(
+        not(feature = "iceberg-rest"),
+        expect(unused_mut, reason = "only request signing changes it")
+    )]
+    let mut built = builder
+        .build()
+        .map_err(|e| SendFailure::unsent(transport_error(e)))?;
+    #[cfg(feature = "iceberg-rest")]
+    if let Some(signer) = signer {
+        let body = built.body().and_then(|b| b.as_bytes()).unwrap_or_default();
+        let headers = signer
+            .headers(built.method().as_str(), built.url(), body)
+            .map_err(SendFailure::unsent)?;
+        for (name, value) in headers {
+            built.headers_mut().insert(name, value);
+        }
+    }
+    #[cfg(not(feature = "iceberg-rest"))]
+    let _ = signer;
+    let mut response = client.execute(built).await.map_err(|e| {
         // Only a request that was never built or never connected provably did not leave.
         if e.is_builder() || e.is_connect() {
             SendFailure::unsent(transport_error(e))
@@ -316,6 +467,7 @@ async fn send(
         return Err(SendFailure::sent(HttpError::Redirect(status)));
     }
     let retry_after = retry_after(&response);
+    let cache_private = cache_private(&response);
     if let Some(encoding) = response.headers().get(CONTENT_ENCODING) {
         let identity = encoding
             .to_str()
@@ -347,6 +499,19 @@ async fn send(
     Ok(Response {
         status,
         retry_after,
+        cache_private,
         body,
     })
+}
+
+#[cfg(all(test, feature = "iceberg-rest"))]
+mod tests {
+    use super::canonical_path;
+
+    #[test]
+    fn s3_signs_the_path_as_sent_and_other_services_encode_it_again() {
+        assert_eq!(canonical_path("s3", "/a%1F/b"), "/a%1F/b");
+        assert_eq!(canonical_path("glue", "/a%1F/b"), "/a%251F/b");
+        assert_eq!(canonical_path("execute-api", "/v1/ns"), "/v1/ns");
+    }
 }
