@@ -464,6 +464,16 @@ pub const CATALOGUE: &[MetricDef] = &[
         source: MetricSource::Scrape,
     },
     MetricDef {
+        name: "krishiv.python.workers.resident",
+        kind: MetricKind::Gauge,
+        unit: "By",
+        labels: &[],
+        description: "Memory the server's Python UDF workers use now, idle ones included, in \
+                      bytes; absent when the server has no worker pool.",
+        since: "0.4.0",
+        source: MetricSource::Scrape,
+    },
+    MetricDef {
         name: "krishiv.memory.arbitration.spills",
         kind: MetricKind::Counter,
         unit: "1",

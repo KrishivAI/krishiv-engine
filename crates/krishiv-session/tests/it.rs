@@ -118,6 +118,8 @@ mod cast_named_functions;
 mod char_varchar_write;
 #[path = "charset_switches.rs"]
 mod charset_switches;
+#[path = "check_statement.rs"]
+mod check_statement;
 #[path = "checkpoint.rs"]
 mod checkpoint;
 #[path = "clause_forms.rs"]

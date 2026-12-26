@@ -455,6 +455,103 @@ pub struct SetConfigDefaultsResponse {
     #[prost(int32, tag = "2")]
     pub unset_count: i32,
 }
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CheckStatementRequest {
+    /// One statement. The whole request is at most 1 MiB.
+    #[prost(string, tag = "1")]
+    pub sql: ::prost::alloc::string::String,
+    /// The current catalog the statement runs with. Required: a blank one is refused, not defaulted.
+    #[prost(string, tag = "2")]
+    pub catalog: ::prost::alloc::string::String,
+    /// The current namespace the statement runs with. Required, as `catalog`.
+    #[prost(string, tag = "3")]
+    pub namespace: ::prost::alloc::string::String,
+    /// The Spark profile (`4.2`); empty for the server's own.
+    #[prost(string, tag = "4")]
+    pub spark_profile: ::prost::alloc::string::String,
+    /// Session settings; only keys a user session may set.
+    #[prost(btree_map = "string, string", tag = "5")]
+    pub settings: ::prost::alloc::collections::BTreeMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CheckStatementResponse {
+    /// SHA-256 of the exact bytes of `sql`, in lower-case hexadecimal.
+    #[prost(string, tag = "1")]
+    pub statement_sha256: ::prost::alloc::string::String,
+    /// What the statement was checked with. Compare it as well as the hash before a run, and run in a
+    /// new session: the same text can be another statement under other settings, and a temporary view,
+    /// variable or function of an existing session can shadow a name.
+    #[prost(message, optional, tag = "2")]
+    pub context: ::core::option::Option<StatementContext>,
+    /// The statement class, as in `krishiv.analyze.v1`.
+    #[prost(string, tag = "3")]
+    pub statement_class: ::prost::alloc::string::String,
+    #[prost(message, repeated, tag = "4")]
+    pub objects: ::prost::alloc::vec::Vec<StatementObject>,
+    /// Whether `objects` is the full list. The caller must refuse the statement when it is false.
+    ///
+    /// Every table, view, namespace, function and path that the statement names, or reaches through a
+    /// view, and that a run would ask the policy about, with the privilege its target asks. It does
+    /// not cover the questions a run adds about directories: the storage directory of a table or
+    /// namespace that is itself in `objects`, and a second privilege on a `Path` that is listed. A
+    /// `CREATE TABLE ... LOCATION` lists its path with `MODIFY`, for example, and a run also asks
+    /// `CREATE` on it.
+    ///
+    /// When it is false, `objects` may miss entries or be empty, and is for display only.
+    #[prost(bool, tag = "5")]
+    pub complete: bool,
+    /// Why `complete` is false: codes such as `PATH_READ` or `DYNAMIC_SQL`. New codes may be added.
+    #[prost(string, repeated, tag = "6")]
+    pub incomplete_reasons: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The warnings of the analysis.
+    #[prost(string, repeated, tag = "7")]
+    pub warnings: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// The context a statement was checked with.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StatementContext {
+    #[prost(string, tag = "1")]
+    pub catalog: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub namespace: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub spark_profile: ::prost::alloc::string::String,
+    #[prost(btree_map = "string, string", tag = "4")]
+    pub settings: ::prost::alloc::collections::BTreeMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::string::String,
+    >,
+}
+/// An object a statement needs, and the privilege it needs on it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StatementObject {
+    /// `table`, `view`, `namespace`, `function`, `path` and so on.
+    #[prost(string, tag = "1")]
+    pub kind: ::prost::alloc::string::String,
+    /// The parts of its name, outermost first.
+    #[prost(string, repeated, tag = "2")]
+    pub name: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, tag = "3")]
+    pub privilege: ::prost::alloc::string::String,
+    /// `read` or `write`.
+    #[prost(string, tag = "4")]
+    pub access: ::prost::alloc::string::String,
+    /// The views it is reached through, outermost first; empty when the statement names it.
+    #[prost(message, repeated, tag = "5")]
+    pub via: ::prost::alloc::vec::Vec<ObjectName>,
+    /// Whether a run asks for the owner of a view (`SECURITY DEFINER`), not for the caller.
+    #[prost(bool, tag = "6")]
+    pub definer: bool,
+}
+/// The parts of an object's name, outermost first.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ObjectName {
+    #[prost(string, repeated, tag = "1")]
+    pub parts: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
 /// Generated server implementations.
 pub mod admin_service_server {
     #![allow(
@@ -616,6 +713,18 @@ pub mod admin_service_server {
             request: tonic::Request<super::SetConfigDefaultsRequest>,
         ) -> std::result::Result<
             tonic::Response<super::SetConfigDefaultsResponse>,
+            tonic::Status,
+        >;
+        /// The objects one SQL statement needs, without running it (ADR 0077). Needs the principal
+        /// privilege `check-statement`: a service principal acting for no one, on a server with
+        /// authentication. A role, administrator included, is not enough. The answer grants nothing: a run
+        /// is analyzed and authorized again. At most 8 checks run at once on a server
+        /// (`RESOURCE_EXHAUSTED`), each for at most 10 seconds.
+        async fn check_statement(
+            &self,
+            request: tonic::Request<super::CheckStatementRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CheckStatementResponse>,
             tonic::Status,
         >;
     }
@@ -1517,6 +1626,51 @@ pub mod admin_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SetConfigDefaultsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/CheckStatement" => {
+                    #[allow(non_camel_case_types)]
+                    struct CheckStatementSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::CheckStatementRequest>
+                    for CheckStatementSvc<T> {
+                        type Response = super::CheckStatementResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::CheckStatementRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::check_statement(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = CheckStatementSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

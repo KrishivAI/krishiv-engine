@@ -38,6 +38,7 @@ The `denied` value of `status` is reserved: access-policy denials fail before ex
 | `krishiv.events.queue_depth` | `krishiv_events_queue_depth` | gauge | `{event}` | — | scrape | Query events waiting for their sinks, summed over the sinks. |
 | `krishiv.memory.reserved` | `krishiv_memory_reserved_bytes` | gauge | `By` | — | scrape | Bytes the session's memory pool subtree holds now, in bytes. |
 | `krishiv.memory.limit` | `krishiv_memory_limit_bytes` | gauge | `By` | — | scrape | The most the session's pool subtree can hold, in bytes; absent when unbounded. |
+| `krishiv.python.workers.resident` | `krishiv_python_workers_resident_bytes` | gauge | `By` | — | scrape | Memory the server's Python UDF workers use now, idle ones included, in bytes; absent when the server has no worker pool. |
 | `krishiv.memory.arbitration.spills` | `krishiv_memory_arbitration_spills_total` | counter | `1` | — | query fold | Spill requests the memory arbitrator sent, as per-query deltas of the pool tree totals. Under concurrent queries a delta may be attributed to whichever query ends first. |
 | `krishiv.memory.arbitration.aborts` | `krishiv_memory_arbitration_aborts_total` | counter | `1` | — | query fold | Queries the memory arbitrator aborted, as per-query deltas of the pool tree totals (see `krishiv.memory.arbitration.spills` on attribution). |
 | `krishiv.spill.disk.used` | `krishiv_spill_disk_used_bytes` | gauge | `By` | — | scrape | Bytes spill files occupy on disk now (written, not yet dropped), in bytes; zero before the first query opens the spill directory. |

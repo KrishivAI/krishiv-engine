@@ -764,6 +764,14 @@ SQLSTATE `54000`.
 <operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: "<setting>" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise "<setting>", or call fewer Python UDFs in one operator.
 ~~~
 
+## KRISHIV_PYTHON_WORKER_MEMORY
+
+SQLSTATE `53200`.
+
+~~~text
+A Python UDF worker holding <residentBytes> bytes was stopped: its query needed <requestedBytes> more bytes and <availableBytes> were free. The memory of Python workers counts as their query's. Raise "krishiv.session.memoryLimit" (or "krishiv.memory.limit" when that is the smaller), or lower "krishiv.python.worker.maxPerSession" so fewer workers run at once.
+~~~
+
 ## KRISHIV_PYTHON_WORKER_MODULE_MISSING
 
 SQLSTATE `0A000`.
@@ -945,7 +953,7 @@ This session runs in <mode> mode, which does not allow <what>. Ask for a session
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase "krishiv.spill.maxBytes" or run fewer spilling queries at once.
+Writing <requestedBytes> more bytes to disk would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use: <spillBytes> by spill files, <shuffleBytes> by shuffle files, <pythonBytes> by Python workers). Increase "krishiv.spill.maxBytes" or run fewer queries at once.
 ~~~
 
 ## KRISHIV_SPILL_FILE_CORRUPT
@@ -970,6 +978,22 @@ SQLSTATE `42501`.
 
 ~~~text
 The statement <statementId> does not exist or belongs to another caller.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+The server already checks <limit> statements, the most at once. Retry when one has finished.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_TIMEOUT
+
+SQLSTATE `HY008`.
+
+~~~text
+The check of the statement took longer than <limit> and was stopped.
 ~~~
 
 ## KRISHIV_STATEMENT_EXPIRED

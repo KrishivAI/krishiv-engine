@@ -124,8 +124,12 @@ impl crate::Session {
 
     /// Whether `${env:..}` and `${system:..}` read the process environment: always outside a served
     /// session; in one only when the operator turned `krishiv.server.sql.substituteEnvironment` on at
-    /// startup (a cluster key: no `SET` or session builder changes it).
+    /// startup (a cluster key: no `SET` or session builder changes it). Never in a check session, whose caller
+    /// would learn the values.
     pub(crate) fn reads_environment(&self, config: &krishiv_common::config::Config) -> bool {
+        if self.state.mode == crate::session::SessionMode::Check {
+            return false;
+        }
         !self.serves_others()
             || config
                 .get(&krishiv_common::config::SERVER_SQL_SUBSTITUTE_ENVIRONMENT)

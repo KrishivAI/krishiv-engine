@@ -185,6 +185,11 @@ pub(crate) struct ManagerInner {
     lock_path: PathBuf,
     cap: u64,
     used: AtomicU64,
+    /// The part of `used` charged as [`DiskUse::Shuffle`]. Only reported:
+    /// the cap is on `used`.
+    shuffle_used: AtomicU64,
+    /// The part of `used` charged as [`DiskUse::PythonWorker`].
+    python_used: AtomicU64,
     codec: SpillCodec,
     zstd_level: i64,
     pub(crate) drop_behind: u64,
@@ -317,6 +322,8 @@ impl ManagerInner {
                 SpillError::CapExceeded {
                     requested: bytes,
                     used,
+                    shuffle: self.shuffle_used.load(Ordering::Acquire),
+                    python_workers: self.python_used.load(Ordering::Acquire),
                     cap: self.cap,
                 },
             )?;
@@ -332,12 +339,15 @@ impl ManagerInner {
 
     /// Returns `bytes` to the cap.
     pub(crate) fn uncharge(&self, bytes: u64) {
-        // The closure always returns `Some`, so the update cannot fail.
-        let _ = self
-            .used
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |u| {
-                Some(u.saturating_sub(bytes))
-            });
+        give_back(&self.used, bytes);
+    }
+
+    /// The bytes of [`used`](Self::used) charged for `kind`.
+    fn used_for(&self, kind: DiskUse) -> &AtomicU64 {
+        match kind {
+            DiskUse::Shuffle => &self.shuffle_used,
+            DiskUse::PythonWorker => &self.python_used,
+        }
     }
 
     pub(crate) fn write_options(&self) -> Result<IpcWriteOptions, ArrowError> {
@@ -508,6 +518,8 @@ impl SpillManager {
                     lock_path,
                     cap: config.max_bytes,
                     used: AtomicU64::new(0),
+                    shuffle_used: AtomicU64::new(0),
+                    python_used: AtomicU64::new(0),
                     codec: config.codec,
                     zstd_level: config.zstd_level,
                     drop_behind: config.drop_behind,
@@ -550,7 +562,8 @@ impl SpillManager {
         })
     }
 
-    /// Bytes spill files occupy now (written, not yet dropped).
+    /// Bytes counted against the cap now: spill files (written, not yet
+    /// dropped) and every [`DiskCharge`] held.
     pub fn used_bytes(&self) -> u64 {
         self.inner.used.load(Ordering::Acquire)
     }
@@ -621,6 +634,68 @@ impl Drop for ScopeInner {
     }
 }
 
+/// Gives `bytes` back to a counter of disk use.
+fn give_back(counter: &AtomicU64, bytes: u64) {
+    // The closure always returns `Some`, so the update cannot fail.
+    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |u| {
+        debug_assert!(u >= bytes, "gave back {bytes} disk bytes, {u} charged");
+        Some(u.saturating_sub(bytes))
+    });
+}
+
+/// What disk space outside the spill files is used for. It counts against
+/// the same cap (`krishiv.spill.maxBytes`), and the error of a refused write
+/// names each use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskUse {
+    /// The map outputs of a shuffle.
+    Shuffle,
+    /// The files a Python worker writes in its own directory.
+    PythonWorker,
+}
+
+/// Disk space counted against the spill cap from
+/// [`SpillScope::charge`] until this is dropped. Keep it with the file it
+/// is for, and drop it after the file is deleted.
+#[derive(Debug)]
+pub struct DiskCharge {
+    scope: Arc<ScopeInner>,
+    kind: DiskUse,
+    bytes: u64,
+}
+
+impl DiskCharge {
+    /// Charges `more` bytes on top, before they are written.
+    ///
+    /// # Errors
+    /// As [`SpillScope::charge`]; the bytes held stay as they were.
+    pub fn grow(&mut self, more: u64) -> Result<(), SpillError> {
+        self.scope.check_cancelled()?;
+        let manager = self.scope.manager();
+        manager.try_charge(more)?;
+        manager
+            .used_for(self.kind)
+            .fetch_add(more, Ordering::AcqRel);
+        self.bytes += more;
+        Ok(())
+    }
+
+    /// The bytes held.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+impl Drop for DiskCharge {
+    fn drop(&mut self) {
+        let manager = self.scope.manager();
+        // The part first, so that it is never reported larger than the whole.
+        give_back(manager.used_for(self.kind), self.bytes);
+        manager.uncharge(self.bytes);
+    }
+}
+
 /// One query's spill directory. Cloning shares it (hand a clone to the
 /// cancellation path). Files and writers keep it alive, so the directory
 /// outlives the handle that made it for as long as they do.
@@ -655,6 +730,25 @@ impl SpillScope {
     /// the window each pay that cost alone.
     pub fn drop_behind_bytes(&self) -> u64 {
         self.inner.manager().drop_behind
+    }
+
+    /// Counts `bytes` of disk space used for `kind` against the spill cap
+    /// (`krishiv.spill.maxBytes`), until the returned guard is dropped. For
+    /// files that are not spill files: a [`writer`](Self::writer) charges
+    /// its own. Charge before the bytes are written.
+    ///
+    /// # Errors
+    /// [`SpillError::CapExceeded`] if they do not fit under the cap (nothing
+    /// is charged then); [`SpillError::Cancelled`] after
+    /// [`cancel`](Self::cancel).
+    pub fn charge(&self, kind: DiskUse, bytes: u64) -> Result<DiskCharge, SpillError> {
+        let mut charge = DiskCharge {
+            scope: Arc::clone(&self.inner),
+            kind,
+            bytes: 0,
+        };
+        charge.grow(bytes)?;
+        Ok(charge)
     }
 
     /// Starts a spill file for batches of `schema`. `reservation` accounts

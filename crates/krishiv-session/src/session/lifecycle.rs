@@ -194,6 +194,7 @@ impl Session {
                 policy: parts.policy,
                 mode: parts.mode,
                 managed: parts.managed,
+                check: parts.check,
                 grants: parts.grants,
                 functions,
                 base_functions,
@@ -206,6 +207,7 @@ impl Session {
                 commit_log_probes: Mutex::new(HashMap::new()),
                 number: runtime.next_session(),
                 closed: AtomicBool::new(false),
+                grant: crate::session_grant::GrantHolder::default(),
                 activity: crate::sessions::Activity::default(),
                 runtime,
                 memory,
@@ -284,6 +286,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
             managed: state.managed.clone(),
+            check: state.check.clone(),
         };
         // The runtime's starting configuration, validated when it was built
         // (for a private runtime, the builder's configuration).
@@ -321,6 +324,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::ReadOnly,
             managed: None,
+            check: None,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -360,6 +364,7 @@ impl Session {
             SessionMode::Full => {
                 self.session_as(principal, policy, profile, SessionMode::Full, None)
             }
+            SessionMode::Check => self.new_check_session(principal, policy, profile),
         }
     }
 
@@ -413,6 +418,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: SessionMode::NoPaths,
             managed: Some(managed),
+            check: None,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -460,6 +466,24 @@ impl Session {
         self.state.mode.restricted()
     }
 
+    /// The private session one `CheckStatement` call analyzes in (ADR 0077 §4.1): built as the server
+    /// builds a user's, but for the calling service and under the check's own `policy`.
+    pub(crate) fn new_check_session(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        self.session_as(principal, policy, profile, SessionMode::Check, None)
+    }
+
+    /// Whether an app acts for this session's principal (DP-E2): such a session reads and writes
+    /// rows, and changes no catalog object, grant, managed setting or table schema.
+    #[must_use]
+    pub fn is_app(&self) -> bool {
+        self.state.principal.acting_app.is_some()
+    }
+
     fn session_as(
         &self,
         principal: krishiv_common::principal::Principal,
@@ -469,17 +493,23 @@ impl Session {
         managed: Option<Arc<crate::grants::ManagedDirs>>,
     ) -> Self {
         let state = &self.state;
+        // A session derived from an app's stays the app's, whoever it is for.
+        let principal = match (&principal.acting_app, &state.principal.acting_app) {
+            (None, Some(app)) => principal.with_acting_app(app.clone()),
+            _ => principal,
+        };
         let runtime = Arc::clone(&state.runtime);
         let parts = SessionParts {
             profile,
+            policy: crate::access::app_policy(&principal, policy),
             principal: Arc::new(principal),
-            policy,
             // The base session's grants policy is its own principal's: never the caller's. Without
             // one, the grant statements are refused and nothing created gets an owner (the admins'
             // until granted), which fails closed.
             grants: None,
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
+            check: (mode == SessionMode::Check).then(Arc::default),
             mode,
             managed,
         };
@@ -534,6 +564,7 @@ impl Session {
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
             managed: state.managed.clone(),
+            check: state.check.clone(),
         };
         let python_runtime = state
             .python_runtime
@@ -603,6 +634,7 @@ impl Session {
         if self.state.closed.swap(true, Ordering::AcqRel) {
             return 0;
         }
+        self.state.grant.end();
         // The session's cached relations go with it: their memory, and the
         // spill scopes of those on disk (once no cancelled query reads them).
         self.state.cache.close();

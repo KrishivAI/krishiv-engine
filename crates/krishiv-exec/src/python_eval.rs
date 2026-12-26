@@ -55,7 +55,7 @@ use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use futures::task::noop_waker_ref;
 use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
-use krishiv_memory::{Reservation, SpillScope};
+use krishiv_memory::{MemoryPool, Reservation, SpillScope};
 use krishiv_plan::PythonEvalType;
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
@@ -145,6 +145,18 @@ pub trait PreparedUdf: Send + Sync {
     /// polled without a waker that ever fires. The result must have
     /// [`UdfCallSpec::return_arrow`]'s type and one value per row.
     fn call(&self, args: RecordBatch) -> BoxFuture<'static, Result<ArrayRef>>;
+
+    /// [`Self::call`], with the memory the runtime needs outside the engine
+    /// (a worker process) reserved in `pool`, the query's. A runtime that
+    /// keeps no such memory ignores `pool`.
+    fn call_in(
+        &self,
+        pool: &Arc<dyn MemoryPool>,
+        args: RecordBatch,
+    ) -> BoxFuture<'static, Result<ArrayRef>> {
+        let _ = pool;
+        self.call(args)
+    }
 }
 
 /// One call site of a [`PythonEvalSink`]: its argument expressions over the
@@ -394,6 +406,8 @@ struct EvalLocal {
     held_rows: usize,
     /// The reservation of the held rows' bytes.
     held_bytes: Reservation,
+    /// The query's pool, which the UDF runtime reserves its workers in.
+    pool: Arc<dyn MemoryPool>,
 }
 
 /// What a combined driver still holds: its partition id, a finished slice the
@@ -478,7 +492,7 @@ impl PythonEvalSink {
                 .calls
                 .iter()
                 .zip(args)
-                .map(|(call, args)| Slot::Pending(call.udf.call(args)))
+                .map(|(call, args)| Slot::Pending(call.udf.call_in(&l.pool, args)))
                 .collect();
             slices.push(InFlight {
                 input: slice,
@@ -550,6 +564,7 @@ impl Sink for PythonEvalSink {
             held: Vec::new(),
             held_rows: 0,
             held_bytes: ctx.consumer().consumer().reservation(),
+            pool: Arc::clone(ctx.query().python_pool()),
         }))
     }
 

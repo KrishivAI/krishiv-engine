@@ -27,6 +27,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -59,6 +60,8 @@ use crate::catalog_decl::{
 /// the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 /// acting for it; for every other mode the catalog alone (every caller is the server). No token,
 /// token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
+/// Nor is `Principal::acting_app`: what a query may read is the person's right, with or without an
+/// app.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct IdentityKey {
@@ -129,6 +132,9 @@ pub struct CatalogCaller {
     pub credential: Option<InboundCredential>,
     /// How the session's latest RPC authenticated; `None` for an embedded session.
     pub method: Option<Method>,
+    /// The call reads metadata only, to answer a `CheckStatement` (ADR 0077): the catalog is not
+    /// asked for storage credentials, and none is kept from its answer.
+    pub metadata_only: bool,
 }
 
 impl CatalogCaller {
@@ -139,6 +145,7 @@ impl CatalogCaller {
             identity: IdentityKey::server(catalog),
             credential: None,
             method: None,
+            metadata_only: false,
         }
     }
 
@@ -153,7 +160,15 @@ impl CatalogCaller {
             identity,
             credential,
             method,
+            metadata_only: false,
         }
+    }
+
+    /// The same caller, reading metadata only (`on`).
+    #[must_use]
+    pub fn with_metadata_only(mut self, on: bool) -> Self {
+        self.metadata_only = on;
+        self
     }
 
     /// How error messages name the session's authentication.
@@ -1348,7 +1363,7 @@ impl CatalogRegistry {
     /// and a catalog with `option.actAsUser` for want of an end user to name.
     #[must_use]
     pub fn catalog(&self, name: &str, tenant: Option<&str>) -> Option<Arc<dyn Catalog>> {
-        self.catalog_for(name, tenant, None, None, &Arc::default())
+        self.catalog_for(name, tenant, None, None, None, &Arc::default())
     }
 
     /// [`Self::catalog`] for `principal` with its session's latest authentication `inbound`.
@@ -1358,13 +1373,18 @@ impl CatalogRegistry {
         tenant: Option<&str>,
         principal: Option<&Principal>,
         inbound: Option<&Inbound>,
+        check: Option<&CheckNotes>,
         loads: &Arc<DeclaredLoads>,
     ) -> Option<Arc<dyn Catalog>> {
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound);
+        if check.is_some_and(|c| c.refuses(&declared.decl)) {
+            return None;
+        }
+        let caller =
+            caller_of(&declared.decl, principal, inbound).with_metadata_only(check.is_some());
         Some(Arc::new(DeclaredCatalog(
             Arc::clone(declared),
             caller,
@@ -1382,13 +1402,42 @@ impl CatalogRegistry {
         tenant: Option<&str>,
         principal: Option<&Principal>,
         inbound: Option<&Inbound>,
+        check: Option<&CheckNotes>,
     ) -> Option<Result<BuiltCatalog, KrishivError>> {
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound);
+        if check.is_some_and(|c| c.refuses(&declared.decl)) {
+            return None;
+        }
+        let caller =
+            caller_of(&declared.decl, principal, inbound).with_metadata_only(check.is_some());
         Some(declared.catalog().map(|c| (c, caller)))
+    }
+}
+
+/// What the declared catalogs tell the `CheckStatement` call they answer (ADR 0077 §4.3).
+#[derive(Debug, Default)]
+pub(crate) struct CheckNotes {
+    /// The statement named a `delegated` catalog, which answers only a user's own token.
+    delegated: AtomicBool,
+}
+
+impl CheckNotes {
+    /// Whether `decl` is a `delegated` catalog, which a check never asks: the calling service has
+    /// no user token for it, and the server's own rights are no substitute. Notes that it was named.
+    fn refuses(&self, decl: &CatalogDecl) -> bool {
+        let refused = matches!(decl.auth, CatalogAuth::Delegated { .. });
+        if refused {
+            self.delegated.store(true, Ordering::SeqCst);
+        }
+        refused
+    }
+
+    /// Whether the statement named a `delegated` catalog.
+    pub(crate) fn named_delegated(&self) -> bool {
+        self.delegated.load(Ordering::SeqCst)
     }
 }
 
@@ -1457,6 +1506,8 @@ pub(crate) struct DeclaredView {
     principal: Option<Arc<Principal>>,
     /// The session's latest authentication, snapshotted for this view's query.
     inbound: Option<Inbound>,
+    /// Set when the view answers a `CheckStatement` call.
+    check: Option<Arc<CheckNotes>>,
     /// The declared tables this view's query loaded.
     loads: Arc<DeclaredLoads>,
 }
@@ -1468,6 +1519,7 @@ impl Default for DeclaredView {
             tenant: None,
             principal: None,
             inbound: None,
+            check: None,
             loads: Arc::default(),
         }
     }
@@ -1495,8 +1547,15 @@ impl DeclaredView {
             tenant: principal.tenant.clone(),
             principal: Some(principal),
             inbound,
+            check: None,
             loads: Arc::default(),
         }
+    }
+
+    /// This view for the `CheckStatement` call `check` belongs to, if any.
+    pub(crate) fn for_check(mut self, check: Option<Arc<CheckNotes>>) -> Self {
+        self.check = check;
+        self
     }
 
     /// Whether what a declared catalog's tables read is confined to the server's roots and
@@ -1528,6 +1587,7 @@ impl DeclaredView {
             self.tenant.as_deref(),
             self.principal.as_deref(),
             self.inbound.as_ref(),
+            self.check.as_deref(),
             &self.loads,
         )
     }
@@ -1539,6 +1599,7 @@ impl DeclaredView {
             self.tenant.as_deref(),
             self.principal.as_deref(),
             self.inbound.as_ref(),
+            self.check.as_deref(),
         )
     }
 
@@ -1594,6 +1655,7 @@ impl crate::Session {
             Arc::clone(&self.state.principal),
             inbound,
         )
+        .for_check(self.state.check.clone())
     }
 
     /// Records how the session's latest RPC authenticated and the user token it carried (an

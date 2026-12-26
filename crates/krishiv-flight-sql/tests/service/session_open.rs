@@ -37,6 +37,8 @@ impl SessionOpenCheck for Platform {
             Ok(AccessCheckAnswer::Allowed {
                 principal: None,
                 actor: None,
+                delegated_by: None,
+                acting_app: None,
                 grant: None,
             })
         };

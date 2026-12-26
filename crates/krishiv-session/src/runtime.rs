@@ -539,6 +539,28 @@ impl EngineRuntime {
         Arc::<TreePool>::clone(&self.memory_tree)
     }
 
+    /// A pool under the memory root for memory no query owns, such as a
+    /// server's idle Python workers; bounded by the root alone.
+    #[must_use]
+    pub fn external_memory(&self, name: &str) -> Arc<dyn MemoryPool> {
+        let cap = self.memory_tree.effective_limit().unwrap_or(usize::MAX);
+        self.memory_tree.external(name, cap)
+    }
+
+    /// Adds a gauge the embedding program reads for the runtime's metrics
+    /// (`/metrics` and OTLP); `None` reads emit no sample.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a name that is not an unlabelled gauge of the
+    /// metric catalogue.
+    pub fn add_gauge(
+        &self,
+        metric: &str,
+        read: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Result<(), KrishivError> {
+        self.metrics.add_gauge(metric, Vec::new(), read)
+    }
+
     /// The executor every query of the runtime runs on.
     #[must_use]
     pub fn executor(&self) -> &Arc<dyn Executor> {
@@ -918,14 +940,25 @@ impl EngineRuntime {
         reason: CancelReason,
         end: crate::sessions::End,
     ) -> Option<usize> {
-        let (number, state) = self.sessions.find(session_id)?;
+        let (_, state) = self.sessions.find(session_id)?;
+        self.end_state(&state, reason, end)
+    }
+
+    /// [`Self::end_session`] for the session `state` is of; `None` when it already ended.
+    pub(crate) fn end_state(
+        &self,
+        state: &crate::session::SessionState,
+        reason: CancelReason,
+        end: crate::sessions::End,
+    ) -> Option<usize> {
         // One caller ends it: a second kill, expire or `close` finds the flag set.
         if state.closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
-        let n = self.cancel_session(number, reason);
-        self.sessions.retire(number, || {
-            crate::sessions::SessionRow::of(&state, Some(end), 0)
+        state.grant.end();
+        let n = self.cancel_session(state.number, reason);
+        self.sessions.retire(state.number, || {
+            crate::sessions::SessionRow::of(state, Some(end), 0)
         });
         Some(n)
     }

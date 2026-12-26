@@ -18,6 +18,7 @@ krishiv.events.dropped gauge {event} [] -> krishiv_events_dropped
 krishiv.events.queue_depth gauge {event} [] -> krishiv_events_queue_depth
 krishiv.memory.reserved gauge By [] -> krishiv_memory_reserved_bytes
 krishiv.memory.limit gauge By [] -> krishiv_memory_limit_bytes
+krishiv.python.workers.resident gauge By [] -> krishiv_python_workers_resident_bytes
 krishiv.memory.arbitration.spills counter 1 [] -> krishiv_memory_arbitration_spills_total
 krishiv.memory.arbitration.aborts counter 1 [] -> krishiv_memory_arbitration_aborts_total
 krishiv.spill.disk.used gauge By [] -> krishiv_spill_disk_used_bytes

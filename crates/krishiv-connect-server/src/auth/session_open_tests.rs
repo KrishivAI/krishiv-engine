@@ -60,6 +60,8 @@ fn allowed() -> Scripted {
     Ok(AccessCheckAnswer::Allowed {
         principal: None,
         actor: None,
+        delegated_by: None,
+        acting_app: None,
         grant: None,
     })
 }
@@ -170,6 +172,8 @@ async fn an_answer_naming_another_principal_is_a_denial() {
                 role: "user".to_owned(),
             }),
             actor: None,
+            delegated_by: None,
+            acting_app: None,
             grant: None,
         })
     };
@@ -273,6 +277,8 @@ fn answer(name: &str, role: &str, groups: Vec<String>, actor: Option<&str>) -> S
             role: role.to_owned(),
         }),
         actor: actor.map(str::to_owned),
+        delegated_by: None,
+        acting_app: None,
         grant: None,
     })
 }
@@ -290,7 +296,7 @@ fn program_answer() -> Scripted {
 async fn a_program_open_is_built_from_the_answer_and_is_never_cached() {
     let stub = Stub::new([program_answer()]);
     let g = gate(&stub);
-    let admitted = g.admit(&program_caller(), S1).await.unwrap();
+    let admitted = g.admit(&program_caller(), S1).await.unwrap().identity;
     assert_eq!(admitted.principal.name, "alice");
     assert_eq!(admitted.principal.tenant.as_deref(), Some("acme"));
     assert_eq!(admitted.principal.groups, ["analysts"]);
@@ -331,6 +337,8 @@ async fn a_program_answer_that_does_not_fit_the_request_is_a_denial() {
                 role: "user".to_owned(),
             }),
             actor: agent.map(str::to_owned),
+            delegated_by: None,
+            acting_app: None,
             grant: None,
         })
     };
@@ -378,7 +386,11 @@ async fn a_program_answer_may_use_spaces_non_ascii_and_256_byte_group_names() {
         "g".repeat(256),
     ];
     let stub = Stub::new([answer("alice", "user", groups.clone(), Some("agent-7"))]);
-    let admitted = gate(&stub).admit(&program_caller(), S1).await.unwrap();
+    let admitted = gate(&stub)
+        .admit(&program_caller(), S1)
+        .await
+        .unwrap()
+        .identity;
     assert_eq!(admitted.principal.groups, groups);
 }
 
@@ -427,6 +439,33 @@ async fn a_kept_answer_is_for_one_method_and_one_delegate() {
         seen[2].subject.delegated_by.as_deref(),
         Some("spiffe://acme-install/platformd/statements")
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kept_answer_is_for_the_person_or_for_one_app() {
+    let stub = Stub::new([allowed(), allowed(), denied()]);
+    let g = gate(&stub);
+    let person = caller("alice", Some("acme"));
+    let app = |id: &str| {
+        let mut c = person.clone();
+        c.principal = c.principal.with_acting_app(id);
+        c
+    };
+    for c in [&person, &app("a")] {
+        g.admit(c, S1).await.unwrap();
+        g.admit(c, S2).await.unwrap();
+    }
+    assert_eq!(
+        stub.calls(),
+        2,
+        "one question for the person, one for the app"
+    );
+    let e = g.admit(&app("b"), S1).await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivComputeRunRequired);
+    let seen = stub.seen.lock().unwrap();
+    let apps: Vec<_> = seen.iter().map(|r| r.acting_app.as_deref()).collect();
+    assert_eq!(apps, [None, Some("a"), Some("b")]);
+    assert_eq!(seen[0].subject, seen[1].subject);
 }
 
 /// Answers a second after it is asked (paused clock), with `answer`.

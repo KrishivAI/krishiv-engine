@@ -941,6 +941,8 @@ mod open_gate {
                 AccessCheckAnswer::Allowed {
                     principal: None,
                     actor: None,
+                    delegated_by: None,
+                    acting_app: None,
                     grant: None,
                 }
             };
@@ -1105,6 +1107,8 @@ mod open_gate {
                         role: "user".to_owned(),
                     }),
                     actor: request.actor.clone(),
+                    delegated_by: None,
+                    acting_app: None,
                     grant: None,
                 })
             })
@@ -1252,5 +1256,78 @@ mod open_gate {
         assert_eq!(e.error_class(), ErrorClass::KrishivComputeRunRequired);
         assert_eq!(check.calls.load(Ordering::SeqCst), 3);
         assert_eq!(m.counts().live, 2);
+    }
+}
+
+/// A manager whose sessions act for their caller, app included, as a server's with authentication.
+fn manager_as(limits: SessionLimits) -> SessionManager {
+    let base = Session::new().expect("session");
+    SessionManager::new(
+        Box::new(move |caller: &Authenticated, _, _| {
+            Ok(base.new_session_as(
+                caller.principal.clone(),
+                Arc::new(krishiv_session::AllowAll),
+            ))
+        }),
+        limits,
+    )
+}
+
+/// `alice`'s session opened by `app`.
+fn alice_in(app: &str) -> Authenticated {
+    let mut a = alice();
+    a.principal = a.principal.with_acting_app(app);
+    a
+}
+
+fn session_id(n: usize) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+#[test]
+fn an_app_has_a_share_of_its_persons_sessions() {
+    let m = manager_as(SessionLimits {
+        max_sessions_per_principal: 8,
+        ..SessionLimits::default()
+    });
+    let mut next = 0;
+    let mut open = |who: &Authenticated| {
+        next += 1;
+        m.get_or_create(who, &session_id(next), None, "u").map(drop)
+    };
+    // One app: a quarter of 8.
+    for _ in 0..2 {
+        open(&alice_in("a")).expect("within the app's share");
+    }
+    let e = open(&alice_in("a")).unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_SESSION_LIMIT");
+    // All apps: three quarters.
+    for app in ["b", "c"] {
+        for _ in 0..2 {
+            open(&alice_in(app)).expect("within the apps' share");
+        }
+    }
+    assert_eq!(
+        class(&open(&alice_in("d")).unwrap_err()),
+        "KRISHIV_SESSION_LIMIT"
+    );
+    // The rest is the person's.
+    for _ in 0..2 {
+        open(&alice()).expect("the person's own");
+    }
+    assert_eq!(class(&open(&alice()).unwrap_err()), "KRISHIV_SESSION_LIMIT");
+    // An app's released session is its own to open again (the first two are app:a's).
+    m.release(&alice_in("a"), &session_id(1), false);
+    open(&alice_in("a")).expect("the slot came back");
+}
+
+#[test]
+fn an_app_never_reaches_its_persons_session() {
+    let m = manager_as(SessionLimits::default());
+    m.get_or_create(&alice(), ID, None, "u").expect("alice's");
+    m.get_or_create(&alice_in("a"), ID2, None, "u")
+        .expect("the app's");
+    for (who, id) in [(alice_in("a"), ID), (alice(), ID2), (alice_in("b"), ID2)] {
+        assert!(m.get_or_create(&who, id, None, "u").is_err());
     }
 }

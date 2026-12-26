@@ -58,7 +58,7 @@ use krishiv_session::{DataFrame, QueryId, Session, Transport};
 
 use crate::artifacts::SessionArtifacts;
 use crate::auth::SessionOwner;
-use crate::auth::session_open::SessionOpenGate;
+use crate::auth::session_open::{Admitted, SessionOpenGate};
 use crate::errors::SessionErrors;
 use crate::operation::{Operation, Operations};
 use crate::udf::{FunctionStore, SessionPython, UdfHost};
@@ -436,12 +436,55 @@ struct OpKey {
     operation: QueryId,
 }
 
+/// The live sessions of one principal: all of them, and those of each app acting for it (DP-E1).
+#[derive(Debug, Default)]
+struct OwnerCount {
+    total: usize,
+    apps: HashMap<String, usize>,
+}
+
+impl OwnerCount {
+    /// The limit one more session (of `app`, if any) would pass, or `None` when it fits. One app
+    /// has at most a quarter of `max`, all apps together at most three quarters, so an app never
+    /// takes the sessions the person opens; each share is at least one session.
+    fn full(&self, app: Option<&str>, max: usize) -> Option<usize> {
+        if self.total >= max {
+            return Some(max);
+        }
+        let app = app?;
+        let (one, all) = ((max / 4).max(1), (max - max / 4).max(1));
+        if self.apps.get(app).is_some_and(|n| *n >= one) {
+            return Some(one);
+        }
+        (self.apps.values().sum::<usize>() >= all).then_some(all)
+    }
+
+    fn add(&mut self, app: Option<&str>) {
+        self.total += 1;
+        if let Some(app) = app {
+            *self.apps.entry(app.to_owned()).or_insert(0) += 1;
+        }
+    }
+
+    fn remove(&mut self, app: Option<&str>) {
+        self.total = self.total.saturating_sub(1);
+        if let Some(app) = app
+            && let Some(n) = self.apps.get_mut(app)
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.apps.remove(app);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     live: HashMap<Key, Arc<SessionEntry>>,
     /// The owner holding each live session id.
     owners: HashMap<String, SessionOwner>,
-    per_principal: HashMap<SessionOwner, usize>,
+    per_principal: HashMap<SessionOwner, OwnerCount>,
     closed: Tombstones<Key>,
     /// Abandoned operations (Spark's `abandonedTombstones`).
     abandoned: Tombstones<OpKey>,
@@ -595,6 +638,15 @@ impl SessionManager {
     pub fn with_open_gate(mut self, gate: Arc<SessionOpenGate>) -> Self {
         self.open_gate = Some(gate);
         self
+    }
+
+    /// Reports the close of every session's platform grant and waits at most `limit` for it, when the server stops
+    /// ([`SessionOpenGate::close_grants`]). `true` when nothing is left to report.
+    pub async fn close_grants(&self, limit: Duration) -> bool {
+        match &self.open_gate {
+            Some(gate) => gate.close_grants(limit).await,
+            None => true,
+        }
     }
 
     /// The limits in force.
@@ -772,7 +824,7 @@ impl SessionManager {
             (session_id, observed, client_user_id),
             Transport::Connect,
             client_type,
-            admitted.as_ref(),
+            admitted,
         )
     }
 
@@ -795,7 +847,7 @@ impl SessionManager {
             (session_id, observed, client_user_id),
             transport,
             None,
-            admitted.as_ref(),
+            admitted,
         )
     }
 
@@ -807,7 +859,7 @@ impl SessionManager {
         &self,
         caller: &Authenticated,
         session_id: &str,
-    ) -> Result<Option<Authenticated>, KrishivError> {
+    ) -> Result<Option<Admitted>, KrishivError> {
         let Some(gate) = &self.open_gate else {
             return Ok(None);
         };
@@ -839,7 +891,7 @@ impl SessionManager {
         (session_id, observed, client_user_id): (&str, Option<&str>, &str),
         transport: Transport,
         client_type: Option<&str>,
-        admitted: Option<&Authenticated>,
+        admitted: Option<Admitted>,
     ) -> Result<Arc<SessionEntry>, KrishivError> {
         let surface = Surface::of(transport).unwrap_or(Surface::Connect);
         let key = Self::key(caller, session_id);
@@ -871,7 +923,8 @@ impl SessionManager {
         }
         // The lookups above and below use what the connection asked for (`caller`); the session is
         // built for the identity the platform answered.
-        let identity = admitted.unwrap_or(caller);
+        let (admitted, guard) = admitted.map_or((None, None), |a| (Some(a.identity), a.guard));
+        let identity = admitted.as_ref().unwrap_or(caller);
         // Built without the lock; a racing create of the same key wins and
         // this one is closed unused.
         let session = (self.factory)(identity, transport, self.profiles.for_client(client_type))?;
@@ -884,6 +937,8 @@ impl SessionManager {
         } else {
             session
         };
+        // DP-E2, fail closed the same way: such a factory that dropped the app opens nothing.
+        crate::auth::app::ensure_kept(identity, &session)?;
         let python = SessionPython::new(
             self.udfs.as_ref(),
             &principal_id(identity),
@@ -899,6 +954,10 @@ impl SessionManager {
             python,
             transport,
         );
+        // Closing an entry that loses the race or is refused below closes its grant too.
+        if let Some(guard) = guard {
+            entry.session().attach_grant(guard);
+        }
         let mut retired = None;
         let raced = {
             let mut inner = self.lock();
@@ -1431,16 +1490,16 @@ impl SessionManager {
             }
             .into());
         }
-        if inner
+        let full = inner
             .per_principal
             .get(&key.owner.cap_key())
-            .copied()
-            .unwrap_or(0)
-            >= limits.max_sessions_per_principal
-        {
+            .and_then(|count| count.full(key.owner.acting_app(), limits.max_sessions_per_principal))
+            // A cap of 0 admits nobody, counted or not.
+            .or_else(|| (limits.max_sessions_per_principal == 0).then_some(0));
+        if let Some(limit) = full {
             return Err(KrishivSessionLimit {
                 limit_name: "krishiv.connect.maxSessionsPerPrincipal".to_owned(),
-                limit: limits.max_sessions_per_principal.to_string(),
+                limit: limit.to_string(),
             }
             .into());
         }
@@ -1454,16 +1513,20 @@ impl SessionManager {
         inner
             .owners
             .insert(key.session_id.clone(), key.owner.clone());
-        *inner.per_principal.entry(key.owner.cap_key()).or_insert(0) += 1;
+        inner
+            .per_principal
+            .entry(key.owner.cap_key())
+            .or_default()
+            .add(key.owner.acting_app());
     }
 
     fn remove_locked(inner: &mut Inner, key: &Key) -> Option<Arc<SessionEntry>> {
         let entry = inner.live.remove(key)?;
         inner.owners.remove(&key.session_id);
         let cap = key.owner.cap_key();
-        if let Some(n) = inner.per_principal.get_mut(&cap) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
+        if let Some(count) = inner.per_principal.get_mut(&cap) {
+            count.remove(key.owner.acting_app());
+            if count.total == 0 {
                 inner.per_principal.remove(&cap);
             }
         }
@@ -1499,6 +1562,7 @@ fn write_foreign_record(caller: &Authenticated, handle: &'static str, surface: S
         role = caller.role.map_or("none", Role::as_str),
         delegated_by = caller.principal.delegated_by.as_deref(),
         actor = caller.principal.actor.as_deref(),
+        acting_app = caller.principal.acting_app.as_deref(),
         surface = surface.as_str(),
         handle,
         "refused an id another principal holds, answered as unknown"

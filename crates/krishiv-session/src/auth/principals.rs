@@ -7,7 +7,7 @@
 //! so an OIDC user or a user certificate carrying the same name never holds them:
 //!
 //! ```text
-//! krishiv.auth.principals.<name>.privileges  = impersonate          (closed list; default none)
+//! krishiv.auth.principals.<name>.privileges  = impersonate, check-statement   (closed list; default none)
 //! krishiv.auth.principals.<name>.impersonates = alice, team-*, group:analysts
 //! krishiv.auth.principals.<name>.expires      = 2027-03-01           (UTC date: a static token stops working, and the privileges end)
 //! ```
@@ -33,6 +33,8 @@ use super::secret_ref::invalid;
 pub enum PrincipalPrivilege {
     /// Act for another principal (trusted impersonation, ADR 0046 §5).
     Impersonate,
+    /// Ask which objects a statement would use without running it (`CheckStatement`, ADR 0077).
+    CheckStatement,
 }
 
 impl PrincipalPrivilege {
@@ -41,11 +43,12 @@ impl PrincipalPrivilege {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Impersonate => "impersonate",
+            Self::CheckStatement => "check-statement",
         }
     }
 
     fn parse(s: &str) -> Option<Self> {
-        [Self::Impersonate]
+        [Self::Impersonate, Self::CheckStatement]
             .into_iter()
             .find(|p| p.as_str().eq_ignore_ascii_case(s))
     }
@@ -196,8 +199,13 @@ fn items(raw: &str) -> impl Iterator<Item = &str> {
 fn parse_privileges(key: &str, raw: &str) -> Result<Vec<PrincipalPrivilege>, KrishivError> {
     let mut out = Vec::new();
     for item in items(raw) {
-        let p = PrincipalPrivilege::parse(item)
-            .ok_or_else(|| invalid(key, item, "expected a list of: impersonate"))?;
+        let p = PrincipalPrivilege::parse(item).ok_or_else(|| {
+            invalid(
+                key,
+                item,
+                "expected a list of: impersonate, check-statement",
+            )
+        })?;
         if !out.contains(&p) {
             out.push(p);
         }

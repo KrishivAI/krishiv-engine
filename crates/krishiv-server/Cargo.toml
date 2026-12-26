@@ -76,6 +76,8 @@ tls = ["dep:tokio-rustls", "krishiv-session?/tls"]
 # under default features too (the coverage gate runs them; without this they were compiled out).
 krishiv-server = { path = ".", features = ["session", "access-external", "access-check"] }
 krishiv-session = { path = "../krishiv-session" }
+# The catalog types of the stuck catalog in the `CheckStatement` timeout test.
+krishiv-plan = { path = "../krishiv-plan" }
 # The end-to-end test of the `external` provider builds sessions through `provider_sessions`.
 krishiv-connect-server = { path = "../krishiv-connect-server" }
 krishiv-exec = { path = "../krishiv-exec" }

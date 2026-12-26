@@ -15,22 +15,33 @@
 //! - `platformd` away: any status but 200, a body over [`MAX_BODY`] or that does not parse to the
 //!   answer's shape, a timeout, a transport failure, an
 //!   unreadable or empty token file.
+//!
+//! With `krishiv.platform.accessCheck.grants` it is also the [`GrantKeeper`] of the sessions the check admits (SES-E1b;
+//! `design/platform-specs/ai-gateway.md` §4.0): the check asks with `grant: true`, and `session-grants:renew` and
+//! `session-grants:close` are beside the check's own path on the same host, with the same token and rules. Without the
+//! setting the request is what a platform without grants knows. A grant's lifetime counts from before its request was sent. A grant that cannot be read is not kept; it
+//! does not refuse the open it came with.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::future::BoxFuture;
 use krishiv_common::config::{
     COMPUTE_ID, Config, ConfigEntry, ConfigValue, PLATFORM_ACCESS_CHECK_CA_FILE,
-    PLATFORM_ACCESS_CHECK_TOKEN_FILE, PLATFORM_ACCESS_CHECK_URL,
+    PLATFORM_ACCESS_CHECK_GRANTS, PLATFORM_ACCESS_CHECK_TOKEN_FILE, PLATFORM_ACCESS_CHECK_URL,
 };
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
+use krishiv_common::principal::Principal;
+use krishiv_common::secret::SecretString;
 use krishiv_connect_server::auth::SessionOpenCheck;
 use krishiv_connect_server::auth::session_open::{
     AccessCheckAnswer, AccessCheckRequest, AnsweredPrincipal, CheckKind, DenyReason, Grant,
     PlatformAway,
+};
+use krishiv_session::session_grant::{
+    GrantDenial, GrantError, GrantKeeper, GrantRef, SessionGrant,
 };
 use serde_json::{Map, Value, json};
 
@@ -51,6 +62,8 @@ pub struct AccessCheckConfig {
     pub ca_file: Option<PathBuf>,
     /// This compute.
     pub compute_id: String,
+    /// Ask for a grant with each session.
+    pub grants: bool,
 }
 
 impl AccessCheckConfig {
@@ -85,6 +98,10 @@ impl AccessCheckConfig {
             token_file: PathBuf::from(token_file),
             ca_file,
             compute_id,
+            grants: matches!(
+                config.get(&PLATFORM_ACCESS_CHECK_GRANTS),
+                Some(ConfigValue::Bool(true))
+            ),
         }))
     }
 }
@@ -160,6 +177,10 @@ fn invalid(entry: &ConfigEntry, value: &str, reason: &str) -> KrishivError {
 pub struct HttpAccessCheck {
     client: Mutex<Built>,
     url: String,
+    renew_url: String,
+    close_url: String,
+    compute_id: String,
+    grants: bool,
     token_file: PathBuf,
     ca_file: Option<PathBuf>,
     timeout: Duration,
@@ -211,6 +232,10 @@ impl HttpAccessCheck {
         Ok(Self {
             client: Mutex::new(built),
             url: config.url.clone(),
+            renew_url: beside(&config.url, "session-grants:renew"),
+            close_url: beside(&config.url, "session-grants:close"),
+            compute_id: config.compute_id.clone(),
+            grants: config.grants,
             token_file: config.token_file.clone(),
             ca_file: config.ca_file.clone(),
             timeout,
@@ -278,6 +303,42 @@ impl HttpAccessCheck {
     }
 
     async fn call(&self, request: &AccessCheckRequest) -> Result<AccessCheckAnswer, PlatformAway> {
+        let asked_at = Instant::now();
+        let mut body = request_body(request);
+        if self.grants {
+            body["grant"] = json!(true);
+        }
+        let body = self.post(&self.url, &body).await?;
+        parse_answer(&body, asked_at)
+    }
+
+    async fn renew_grant(&self, of: GrantRef<'_>) -> Result<SessionGrant, GrantError> {
+        let asked_at = Instant::now();
+        let body = renewal_body(&self.compute_id, of);
+        let answer = match self.post(&self.renew_url, &body).await {
+            Ok(answer) => renewed(&answer, asked_at, of.principal),
+            Err(away) => Err(Refusal::Away(away)),
+        };
+        answer.map_err(|refusal| match refusal {
+            Refusal::Denied(denial) => GrantError::Denied(denial),
+            Refusal::Away(away) => unanswered("renewal", of.session, &away),
+        })
+    }
+
+    async fn close_grant(
+        &self,
+        session: &str,
+        grant: Option<&SessionGrant>,
+    ) -> Result<(), GrantError> {
+        let body = grant_body(&self.compute_id, session, grant);
+        match self.post(&self.close_url, &body).await {
+            Ok(_) => Ok(()),
+            Err(away) => Err(unanswered("close", session, &away)),
+        }
+    }
+
+    /// Posts `body` to `url` with the member token; the answer's body of a 200 (or an empty 204).
+    async fn post(&self, url: &str, body: &Value) -> Result<Vec<u8>, PlatformAway> {
         let token = tokio::fs::read_to_string(&self.token_file)
             .await
             .map_err(|e| PlatformAway::new(format!("cannot read the member token file: {e}")))?;
@@ -287,10 +348,10 @@ impl HttpAccessCheck {
         }
         let mut response = self
             .client()
-            .post(&self.url)
+            .post(url)
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(request_body(request).to_string())
+            .body(body.to_string())
             .send()
             .await
             .map_err(|e| PlatformAway::new(format!("request failed: {e}")))?;
@@ -303,7 +364,7 @@ impl HttpAccessCheck {
                 self.token_file.display()
             )));
         }
-        if status != reqwest::StatusCode::OK {
+        if status != reqwest::StatusCode::OK && status != reqwest::StatusCode::NO_CONTENT {
             return Err(PlatformAway::new(format!("status {status}")));
         }
         let mut body = Vec::new();
@@ -317,8 +378,110 @@ impl HttpAccessCheck {
             }
             body.extend_from_slice(&chunk);
         }
-        parse_answer(&body)
+        Ok(body)
     }
+}
+
+impl GrantKeeper for HttpAccessCheck {
+    fn renew<'a>(&'a self, of: GrantRef<'a>) -> BoxFuture<'a, Result<SessionGrant, GrantError>> {
+        Box::pin(self.renew_grant(of))
+    }
+
+    fn close<'a>(
+        &'a self,
+        session: &'a str,
+        grant: Option<&'a SessionGrant>,
+    ) -> BoxFuture<'a, Result<(), GrantError>> {
+        Box::pin(self.close_grant(session, grant))
+    }
+}
+
+/// `route` in place of the last path segment of `url`; at the host's root when `url` has no path.
+fn beside(url: &str, route: &str) -> String {
+    let host = url.find("://").map_or(0, |i| i + 3);
+    let base = match url.rfind('/') {
+        Some(i) if i >= host => &url[..i],
+        _ => url,
+    };
+    format!("{base}/{route}")
+}
+
+/// The body of a close, which may not know the grant.
+fn grant_body(compute_id: &str, session: &str, grant: Option<&SessionGrant>) -> Value {
+    let mut body = Map::new();
+    body.insert("compute_id".into(), json!(compute_id));
+    body.insert("session_id".into(), json!(session));
+    if let Some(grant) = grant {
+        body.insert("grant_id".into(), json!(grant.expose_secret()));
+    }
+    Value::Object(body)
+}
+
+/// The body of a renewal: a close's, and everyone in the session.
+fn renewal_body(compute_id: &str, of: GrantRef<'_>) -> Value {
+    let mut body = grant_body(compute_id, of.session, Some(of.grant));
+    body["subject"] = json!({"name": of.principal.name});
+    if let Some(delegated_by) = &of.principal.delegated_by {
+        body["delegated_by"] = json!(delegated_by);
+    }
+    if let Some(actor) = &of.principal.actor {
+        body["actor"] = json!(actor);
+    }
+    if let Some(acting_app) = &of.principal.acting_app {
+        body["acting_app"] = json!(acting_app);
+    }
+    body
+}
+
+/// Why a renewal brought no grant.
+enum Refusal {
+    Denied(GrantDenial),
+    Away(PlatformAway),
+}
+
+/// The grant in the answer to a renewal, when it names exactly whom the renewal was for. The tenant is not compared:
+/// the platform answers with its own. A denial for a reason this engine does not know is a denial.
+fn renewed(body: &[u8], asked_at: Instant, of: &Principal) -> Result<SessionGrant, Refusal> {
+    let object = match serde_json::from_slice(body) {
+        Ok(Value::Object(object)) => object,
+        _ => return Err(Refusal::Away(PlatformAway::new("malformed answer"))),
+    };
+    match parse_answer(body, asked_at).map_err(Refusal::Away)? {
+        AccessCheckAnswer::Denied(DenyReason::UnknownGrant) => {
+            Err(Refusal::Denied(GrantDenial::Unknown))
+        }
+        AccessCheckAnswer::Denied(_) => Err(Refusal::Denied(GrantDenial::NotAllowed)),
+        AccessCheckAnswer::Allowed {
+            principal,
+            actor,
+            delegated_by,
+            acting_app,
+            ..
+        } => {
+            let same = principal.is_some_and(|p| p.name == of.name)
+                && actor == of.actor
+                && delegated_by == of.delegated_by
+                && acting_app == of.acting_app;
+            if !same {
+                let away = PlatformAway::new("the renewed grant is for someone else");
+                return Err(Refusal::Away(away));
+            }
+            object
+                .get("grant")
+                .and_then(|g| grant(g, asked_at))
+                .ok_or_else(|| Refusal::Away(PlatformAway::new("the answer has no usable grant")))
+        }
+    }
+}
+
+fn unanswered(what: &str, session: &str, away: &PlatformAway) -> GrantError {
+    tracing::debug!(
+        target: "krishiv::connect",
+        platform_session = session,
+        error = %away.detail,
+        "platform session grant: the {what} was not answered"
+    );
+    GrantError::Away
 }
 
 impl SessionOpenCheck for HttpAccessCheck {
@@ -393,6 +556,9 @@ pub fn request_body(request: &AccessCheckRequest) -> Value {
     if let Some(delegated_by) = &request.subject.delegated_by {
         body.insert("delegated_by".into(), json!(delegated_by));
     }
+    if let Some(app) = &request.acting_app {
+        body.insert("acting_app".into(), json!(app));
+    }
     if let Some(actor) = &request.actor {
         body.insert("actor".into(), json!(actor));
     }
@@ -411,9 +577,10 @@ pub fn request_body(request: &AccessCheckRequest) -> Value {
 /// The answer in `body`, or "away" when it does not have the answer's shape.
 ///
 /// # Errors
-/// [`PlatformAway`] for anything but `{allowed: true, principal?, actor?, grant?}` or
-/// `{allowed: false, reason}` with a known reason.
-pub fn parse_answer(body: &[u8]) -> Result<AccessCheckAnswer, PlatformAway> {
+/// [`PlatformAway`] for anything but `{allowed: true, principal?, actor?, delegated_by?, acting_app?, grant?}` or
+/// `{allowed: false, reason?}`. A grant that cannot be read is left out: the session opens without one. `asked_at`:
+/// a moment before the request was sent, from which a grant's lifetime counts.
+pub fn parse_answer(body: &[u8], asked_at: Instant) -> Result<AccessCheckAnswer, PlatformAway> {
     let malformed = |what: &str| PlatformAway::new(format!("malformed answer: {what}"));
     let value: Value = serde_json::from_slice(body).map_err(|_| malformed("not JSON"))?;
     let object = value
@@ -436,13 +603,28 @@ pub fn parse_answer(body: &[u8]) -> Result<AccessCheckAnswer, PlatformAway> {
                 Some(p) => Some(principal(p).ok_or_else(|| malformed("principal"))?),
             };
             let actor = optional_string(object, "actor").map_err(|()| malformed("actor"))?;
+            let delegated_by =
+                optional_string(object, "delegated_by").map_err(|()| malformed("delegated_by"))?;
+            let acting_app =
+                optional_string(object, "acting_app").map_err(|()| malformed("acting_app"))?;
             let grant = match object.get("grant") {
                 None | Some(Value::Null) => None,
-                Some(g) => Some(grant(g).ok_or_else(|| malformed("grant"))?),
+                Some(g) => {
+                    let read = grant(g, asked_at).map(Grant::new);
+                    if read.is_none() {
+                        tracing::warn!(
+                            target: "krishiv::connect",
+                            "platform access check: the answer's grant cannot be read and is not kept"
+                        );
+                    }
+                    read
+                }
             };
             Ok(AccessCheckAnswer::Allowed {
                 principal,
                 actor,
+                delegated_by,
+                acting_app,
                 grant,
             })
         }
@@ -479,12 +661,11 @@ fn principal(value: &Value) -> Option<AnsweredPrincipal> {
     })
 }
 
-fn grant(value: &Value) -> Option<Grant> {
+/// `{id, lifetime_seconds}`, the lifetime in seconds from `asked_at`.
+fn grant(value: &Value, asked_at: Instant) -> Option<SessionGrant> {
     let object = value.as_object()?;
-    Some(Grant {
-        id: object.get("id")?.as_str()?.to_owned(),
-        expires: object.get("expires")?.as_str()?.to_owned(),
-    })
+    let id = SecretString::from(object.get("id")?.as_str()?.to_owned());
+    SessionGrant::new(id, object.get("lifetime_seconds")?.as_u64()?, asked_at)
 }
 
 #[cfg(test)]

@@ -241,6 +241,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
             ("hints", Hints, true),
             ("planning_ns", Long, true),
             ("actor", Text, true),
+            ("acting_app", Text, true),
         ],
         "partition_advice" => crate::partition_advice::layout(),
         "resource_groups" => crate::system_groups::layout(),
@@ -555,6 +556,7 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
             columns::hints_column(&rows.iter().map(|r| r.hints.as_deref()).collect::<Vec<_>>()),
             long(rows.iter().map(|r| r.planning_ns)),
             text(rows.iter().map(|r| r.actor.as_deref())),
+            text(rows.iter().map(|r| r.acting_app.as_deref())),
         ];
     }
     let rows = capability_rows();
@@ -647,6 +649,8 @@ pub(crate) struct QueryRow {
     pub(crate) delegated_by: Option<String>,
     /// The agent or token that acted for the principal, as the platform named it, if any (MCP-E3).
     pub(crate) actor: Option<String>,
+    /// The app whose session it is, if any (DP-E1).
+    pub(crate) acting_app: Option<String>,
     /// [`crate::sessions::owner_key`] of the principal: what the own-rows filter compares.
     pub(crate) owner: String,
     pub(crate) tags: Vec<(String, String)>,
@@ -865,6 +869,8 @@ pub(crate) struct QueryLog {
     delegated_by: Option<String>,
     /// The agent or token that acted for the principal, if any (fixed for life).
     actor: Option<String>,
+    /// The app whose session it is, if any (DP-E1).
+    acting_app: Option<String>,
     /// [`crate::sessions::owner_key`] of the principal.
     owner: String,
     /// The W3C trace the session's next queries belong to, and the caller's
@@ -894,6 +900,7 @@ impl QueryLog {
             principal: principal.name.clone(),
             delegated_by: principal.delegated_by.clone(),
             actor: principal.actor.clone(),
+            acting_app: principal.acting_app.clone(),
             owner: crate::sessions::owner_key(principal),
             history,
             ..Self::default()
@@ -988,6 +995,7 @@ impl QueryLog {
             principal: self.principal.clone(),
             delegated_by: self.delegated_by.clone(),
             actor: self.actor.clone(),
+            acting_app: self.acting_app.clone(),
             owner: self.owner.clone(),
             tags: self.tags(),
             trace_id: self.trace_id(),
@@ -1459,6 +1467,7 @@ impl QueryRow {
             + self.principal.len()
             + self.delegated_by.as_ref().map_or(0, String::len)
             + self.actor.as_ref().map_or(0, String::len)
+            + self.acting_app.as_ref().map_or(0, String::len)
             + self.owner.len()
             + self
                 .tags

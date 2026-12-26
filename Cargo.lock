@@ -4169,6 +4169,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-memory",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-types",

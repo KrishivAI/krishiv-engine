@@ -475,6 +475,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PLATFORM_ACCESS_CHECK_CA_FILE,
     ),
     (
+        "krishiv.platform.accessCheck.grants",
+        &PLATFORM_ACCESS_CHECK_GRANTS,
+    ),
+    (
         "krishiv.python.worker.maxPerSession",
         &PYTHON_WORKER_MAX_PER_SESSION,
     ),

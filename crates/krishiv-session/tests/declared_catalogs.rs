@@ -1035,6 +1035,79 @@ fn delegated_catalog_calls_carry_the_sessions_caller() {
     assert!(!all.contains("fresher-jwt"), "{all}");
 }
 
+/// ADR 0077 §5, test 2 of the design: a check asks a catalog of the server's own identity as the server, and
+/// a catalog that answers for the user nothing at all, whatever credential the session holds. The answer
+/// then says that the user's identity is missing.
+#[test]
+fn a_statement_check_asks_a_delegated_catalog_nothing() {
+    use krishiv_session::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
+    let factory = Arc::new(RecordingFactory::default());
+    let calls = Arc::clone(&factory.0);
+    let mut setup = CatalogSetup::new(DeclMode::Server).factory(factory);
+    for (k, v) in [
+        ("krishiv.catalog.lake.type", "memory"),
+        ("krishiv.catalog.lake.auth", "delegated"),
+        ("krishiv.catalog.lake.delegation", "forward"),
+        ("krishiv.catalog.lake.audience", "lake"),
+        ("krishiv.catalog.plain.type", "memory"),
+    ] {
+        setup = setup.setting(k, v);
+    }
+    let rt = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let s = session_as(&rt, None, Role::Operator);
+    s.set_inbound_credential(
+        Method::Oidc,
+        Some(InboundCredential::new(
+            CredentialKind::Oidc,
+            krishiv_common::secret::SecretString::new("users-jwt"),
+            ExchangeClaims::with_audiences(vec!["lake".to_owned()]),
+            std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+        )),
+    );
+    let check = |sql: &str| {
+        let request = krishiv_session::StatementCheck {
+            sql: sql.to_owned(),
+            catalog: "spark_catalog".to_owned(),
+            namespace: "default".to_owned(),
+            profile: None,
+            settings: std::collections::BTreeMap::new(),
+        };
+        let service = Principal::new("statements", PrincipalKind::Service);
+        block_on(s.check_statement(service, request, ())).unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+    };
+    let codes = |a: &krishiv_session::StatementCheckAnswer| -> Vec<&'static str> {
+        a.incomplete.iter().map(|r| r.code()).collect()
+    };
+
+    let plain = check("SELECT * FROM plain.db.t");
+    assert!(plain.complete(), "{:?}", codes(&plain));
+    let seen = std::mem::take(&mut *calls.lock().unwrap());
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|c| *c == (None, None, None)),
+        "the server's identity only: {seen:?}"
+    );
+
+    // Test 4: what the check loaded is not kept for a user's read.
+    schema_of(&s, "SELECT * FROM plain.db.t").unwrap();
+    assert!(!std::mem::take(&mut *calls.lock().unwrap()).is_empty());
+
+    for sql in [
+        "SELECT * FROM lake.db.t",
+        "SELECT * FROM plain.db.t JOIN lake.db.t USING (x)",
+        "INSERT INTO lake.db.t SELECT * FROM plain.db.t",
+    ] {
+        let a = check(sql);
+        assert!(codes(&a).contains(&"CATALOG_IDENTITY"), "{sql}: {a:?}");
+        // Both catalogs record into one list; the one of the delegated catalog would carry the caller.
+        let seen = std::mem::take(&mut *calls.lock().unwrap());
+        assert!(
+            seen.iter().all(|c| *c == (None, None, None)),
+            "{sql}: {seen:?}"
+        );
+    }
+}
+
 /// Review 58b1-r1 m6: a statement uses the token of the request that started it
 /// (`QueryOptions::inbound_credential`), not the session's latest; nit 10: a plain act-as session
 /// is named as such in the refusal, not by the service's method.

@@ -296,7 +296,8 @@ impl Session {
             }
             .into());
         }
-        let evolve = flag(AUTO_MERGE_CONF) == Some(true);
+        // An app session changes no schema, even under a server-wide default (DP-E2).
+        let evolve = flag(AUTO_MERGE_CONF) == Some(true) && !self.is_app();
         let columns: Vec<TableColumn> = probe
             .analyzed
             .output

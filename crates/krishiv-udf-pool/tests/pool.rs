@@ -27,6 +27,7 @@ use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::python_eval::{UdfCallSpec, UdfRuntime};
+use krishiv_memory::{ConsumerHandle, MemoryConfig, MemoryPool, TreePool};
 use krishiv_plan::function::PythonEvalType;
 use krishiv_types::DataType;
 use krishiv_udf_pool::{Launcher, Owner, Pool, PoolConfig, PythonPayload, SessionUdfs};
@@ -429,6 +430,59 @@ fn the_sandbox_confines_udfs() {
         .value(0)
         .to_owned();
     assert_eq!(out, "passwd=denied socket=denied fork=denied");
+}
+
+/// What would give a UDF a session's platform grant: the compute's member token file, the memory, environment
+/// and open files of the server, and a connection to the platform.
+#[test]
+fn a_udf_reaches_neither_the_servers_secrets_nor_the_platform() {
+    let Some(py) = python() else { return };
+    let dir = tempfile::tempdir().expect("directory");
+    let token = dir.path().join("token");
+    std::fs::write(&token, "member-token").expect("token");
+    let platform = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let port = platform.local_addr().expect("address").port();
+    let pid = std::process::id();
+    // The server itself can do each of these, so a refusal below is the sandbox's.
+    std::fs::read(&token).expect("token");
+    std::fs::read(format!("/proc/{pid}/environ")).expect("environ");
+    std::fs::File::open(format!("/proc/{pid}/mem")).expect("mem");
+    std::fs::read_dir(format!("/proc/{pid}/fd")).expect("fd");
+
+    let pool = Pool::new(config(&py)).expect("pool");
+    let udfs = SessionUdfs::new(pool, owner("s1"));
+    let body = format!(
+        "import os, socket\n\
+        def f(x):\n    \
+        out = []\n    \
+        for name, op in [('token', lambda: open('{token}').read()), \
+        ('environ', lambda: open('/proc/{pid}/environ', 'rb').read()), \
+        ('mem', lambda: open('/proc/{pid}/mem', 'rb')), \
+        ('fd', lambda: os.listdir('/proc/{pid}/fd')), \
+        ('platform', lambda: socket.create_connection(('127.0.0.1', {port}), 2))]:\n        \
+        try:\n            op()\n            out.append(name + '=open')\n        \
+        except OSError:\n            out.append(name + '=denied')\n    \
+        return ' '.join(out)",
+        token = token.display()
+    );
+    let out = call(
+        &udfs,
+        command(&py, &body, "StringType()"),
+        ARROW_BATCHED,
+        ArrowType::Utf8View,
+        longs(&[Some(1)]),
+    )
+    .expect("runs");
+    let out = out
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .expect("string")
+        .value(0)
+        .to_owned();
+    assert_eq!(
+        out,
+        "token=denied environ=denied mem=denied fd=denied platform=denied"
+    );
 }
 
 /// The parent-death signal is per thread and new threads start without it, so an `exec` from a second thread
@@ -1138,4 +1192,135 @@ fn a_principal_without_a_tenant_is_capped_like_a_tenant() {
     assert_ne!(first, pid_and_limit(&m2, &py));
     assert_eq!(pool.live_workers(), 2, "one per principal");
     assert_eq!(pid_and_limit(&a1, &py), other, "alice's worker was kept");
+}
+
+const MIB: usize = 1 << 20;
+
+fn memory_root(limit: usize) -> Arc<TreePool> {
+    TreePool::new(&MemoryConfig {
+        limit: Some(limit),
+        resident_guard: false,
+        ..MemoryConfig::default()
+    })
+}
+
+/// Registers `payload` as `name` and calls it once over one row, charged to `query`.
+fn call_charged(
+    udfs: &SessionUdfs,
+    name: &str,
+    payload: PythonPayload,
+    query: &Arc<dyn MemoryPool>,
+) -> Result<ArrayRef, KrishivError> {
+    udfs.register(name.to_owned(), 1, payload);
+    let prepared = udfs.prepare(&spec(name, ARROW_BATCHED.1, ArrowType::Int64))?;
+    block_on(prepared.call_in(query, longs(&[Some(1)])))
+}
+
+/// A UDF that writes `mib` MiB, keeps them for `seconds` and frees them.
+fn allocating(py: &std::path::Path, mib: usize, seconds: f64) -> PythonPayload {
+    command(
+        py,
+        &format!(
+            "def f(x):\n    import time\n    b = b'x' * ({mib} << 20)\n    time.sleep({seconds})\n    return len(b)"
+        ),
+        "LongType()",
+    )
+}
+
+#[test]
+fn a_worker_charges_its_memory_to_the_query_only_during_the_call() {
+    let Some(py) = python() else { return };
+    let pool = Pool::new(config(&py)).expect("pool");
+    let udfs = SessionUdfs::new(pool, owner("s1"));
+    let query = memory_root(8 << 30).child("q", None);
+    let payload = allocating(&py, 300, 1.5);
+    let most = std::thread::scope(|scope| {
+        let call = scope.spawn(|| call_charged(&udfs, "f", payload, &query));
+        let mut most = 0;
+        while !call.is_finished() {
+            most = most.max(query.reserved());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let result = call.join().expect("thread").expect("runs");
+        assert_eq!(as_longs(&result), [Some(300 << 20)]);
+        most
+    });
+    assert!(most >= 300 * MIB, "{most}");
+    assert_eq!(query.reserved(), 0);
+}
+
+#[test]
+fn a_worker_its_query_has_no_room_for_fails_that_query_only() {
+    let Some(py) = python() else { return };
+    let pool = Pool::new(config(&py)).expect("pool");
+    let udfs = SessionUdfs::new(pool, owner("s1"));
+    let root = memory_root(8 << 30);
+    let small = root.child("small", Some(400 * MIB));
+    let err = call_charged(&udfs, "f", allocating(&py, 600, 5.0), &small).expect_err("no room");
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivPythonWorkerMemory,
+        "{err}"
+    );
+    assert_eq!(small.reserved(), 0);
+    let other = root.child("other", None);
+    call_charged(&udfs, "g", allocating(&py, 1, 0.0), &other).expect("another query runs");
+    assert_eq!(root.reserved(), 0);
+}
+
+#[test]
+fn address_space_a_worker_never_touches_is_not_charged() {
+    let Some(py) = python() else { return };
+    let pool = Pool::new(config(&py)).expect("pool");
+    let udfs = SessionUdfs::new(pool, owner("s1"));
+    // Less than the reserved range, more than an interpreter with pyarrow and pandas.
+    let query = memory_root(8 << 30).child("q", Some(500 * MIB));
+    let payload = command(
+        &py,
+        "def f(x):\n    import mmap, time\n    m = mmap.mmap(-1, 700 << 20)\n    time.sleep(0.5)\n    return len(m)",
+        "LongType()",
+    );
+    let result = call_charged(&udfs, "f", payload, &query).expect("runs");
+    assert_eq!(as_longs(&result), [Some(700 << 20)]);
+}
+
+#[test]
+fn idle_workers_make_room_for_a_query() {
+    let Some(py) = python() else { return };
+    let mut config = config(&py);
+    config.idle_timeout = Duration::from_secs(600);
+    let pool = Pool::new(config).expect("pool");
+    let limit = 2 << 30;
+    let root = memory_root(limit);
+    pool.attach_memory(Arc::clone(&root) as Arc<dyn MemoryPool>);
+    let udfs = SessionUdfs::new(pool.clone(), owner("s1"));
+    let query = root.child("q", None);
+    call_charged(&udfs, "f", allocating(&py, 1, 0.0), &query).expect("runs");
+    assert_eq!(query.reserved(), 0);
+    assert_eq!(pool.live_workers(), 1);
+    let idle = root.reserved();
+    assert!(idle > 0, "the idle worker is charged to the process");
+
+    // All but half of what the idle worker holds (and the pool's spill floor).
+    let consumer = ConsumerHandle::register(Arc::clone(&query), "sort", None);
+    let mut held = consumer.reservation();
+    let wanted = limit - MIB - idle / 2;
+    block_on(held.grow_without_abort(wanted)).expect("the idle worker stops");
+    assert_eq!(pool.live_workers(), 0);
+    assert_eq!(root.reserved(), held.size());
+}
+
+#[test]
+fn a_crashed_worker_leaves_nothing_charged() {
+    let Some(py) = python() else { return };
+    let pool = Pool::new(config(&py)).expect("pool");
+    let udfs = SessionUdfs::new(pool, owner("s1"));
+    let query = memory_root(8 << 30).child("q", None);
+    let payload = command(
+        &py,
+        "def f(x):\n    import os\n    os._exit(3)",
+        "LongType()",
+    );
+    call_charged(&udfs, "f", payload, &query).expect_err("crashes");
+    assert_eq!(query.reserved(), 0);
 }

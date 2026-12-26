@@ -413,6 +413,9 @@ impl Session {
     }
 
     async fn authorize_view_root(&self, root: &str) -> Result<(), KrishivError> {
+        // The view's path is one the session chose (`CREATE TEMPORARY VIEW ... USING`), so an app
+        // session would write where it likes through it.
+        self.refuse_app(StatementClass::Write, "a write to a path")?;
         self.authorize_qualified_root(root, &[Privilege::Modify], StatementClass::Write)
             .await
     }

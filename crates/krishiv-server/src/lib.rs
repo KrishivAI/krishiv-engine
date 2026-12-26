@@ -6,6 +6,9 @@
 //! [`guard::Guard`] (P3-T002).
 
 #![forbid(unsafe_code)]
+// `CheckStatement` awaits a whole analysis: the `Send` check of its future nests deeper than the default limit, as in
+// `krishiv-session`.
+#![recursion_limit = "256"]
 
 use std::io;
 use std::net::SocketAddr;

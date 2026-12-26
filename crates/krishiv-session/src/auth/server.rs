@@ -29,6 +29,8 @@ use super::mtls::{ClientCertificates, MtlsConfig};
 use super::oidc::{Oidc, Verified, unix_now};
 use super::principals::PrincipalTable;
 use super::program::ProgramClass;
+#[cfg(feature = "oidc")]
+use super::scope::ScopeGuard;
 use super::throttle::FailureThrottle;
 use super::tokens::StaticTokens;
 use super::{AuthFailure, Authenticated, Authenticator, Credentials, Method, Surface};
@@ -48,6 +50,13 @@ pub struct FailureCount {
     pub count: u64,
 }
 
+/// A bearer token that names the same principal as the certificate beside it.
+#[derive(Debug, Default)]
+struct Agreed {
+    /// The app the token was made for.
+    acting_app: Option<String>,
+}
+
 /// The authenticator a server builds once from its settings.
 #[derive(Debug)]
 pub struct ServerAuth {
@@ -61,6 +70,9 @@ pub struct ServerAuth {
     /// The roles of OIDC role-claim values.
     #[cfg(feature = "oidc")]
     oidc_roles: RoleLists,
+    /// `krishiv.auth.oidc.scopeCheck`.
+    #[cfg(feature = "oidc")]
+    scope: ScopeGuard,
     /// Indexed by `surface * Method::ALL.len() + method`.
     failures: [AtomicU64; Surface::ALL.len() * Method::ALL.len()],
     /// The denials of this server's callers (its guards and sessions count into it).
@@ -204,6 +216,8 @@ impl ServerAuth {
             oidc,
             #[cfg(feature = "oidc")]
             oidc_roles: config.oidc.roles.clone(),
+            #[cfg(feature = "oidc")]
+            scope: ScopeGuard::new(config.oidc.scope_check),
             failures: std::array::from_fn(|_| AtomicU64::new(0)),
             denied: std::sync::Arc::new(super::DeniedCounts::new()),
             principals: config.principals.clone(),
@@ -373,16 +387,21 @@ impl ServerAuth {
             return Err(self.fail(credentials, Method::Mtls, AuthFailure::Invalid));
         };
         match self.bearer_agrees(credentials, &name, now) {
-            Ok(true) => Ok(match program {
+            Ok(Some(Agreed { acting_app })) => Ok(match program {
                 // The platform names this session's role, so the program itself has none.
-                Some(program) => Authenticated::new(Principal::new(name, kind), None, Method::Mtls)
-                    .with_program(program),
+                Some(program) => {
+                    let mut principal = Principal::new(name, kind);
+                    principal.acting_app = acting_app;
+                    Authenticated::new(principal, None, Method::Mtls).with_program(program)
+                }
                 None => {
                     let role = self.roles.role_of(&name);
-                    Authenticated::new(Principal::new(name, kind), role, Method::Mtls)
+                    let mut principal = Principal::new(name, kind);
+                    principal.acting_app = acting_app;
+                    Authenticated::new(principal, role, Method::Mtls)
                 }
             }),
-            Ok(false) => {
+            Ok(None) => {
                 self.record_failure(credentials, now);
                 Err(self.fail(credentials, Method::Mtls, AuthFailure::Invalid))
             }
@@ -390,32 +409,40 @@ impl ServerAuth {
         }
     }
 
-    /// Whether the bearer token sent next to a certificate names `name` (no token agrees). An
-    /// OIDC token is checked with the cached keys only; one that cannot be checked now or has
-    /// expired is that failure.
+    /// Whether the bearer token sent next to a certificate names `name` (no token agrees):
+    /// `None` when it does not. An OIDC token is checked with the cached keys only; one that
+    /// cannot be checked now, has expired or is for another surface is that failure.
     fn bearer_agrees(
         &self,
         credentials: &Credentials<'_>,
         name: &str,
         #[cfg_attr(not(feature = "oidc"), expect(unused_variables, reason = "OIDC only"))]
         now: Instant,
-    ) -> Result<bool, AuthFailure> {
+    ) -> Result<Option<Agreed>, AuthFailure> {
+        let agreed = |yes: bool| yes.then(Agreed::default);
         match (credentials.bearer, credentials.malformed) {
-            (None, false) => Ok(true),
+            (None, false) => Ok(agreed(true)),
             #[cfg(feature = "oidc")]
             (Some(t), _) if self.oidc.is_some() && jose::looks_like_jws(t) => {
                 match self.verify_oidc(t, now, false) {
-                    Ok(Some(id)) => Ok(id.act.is_none() && id.principal == name),
+                    Ok(Some(id)) if id.act.is_some() || id.principal != name => Ok(None),
+                    Ok(Some(id)) if !self.scope_admits(credentials, t, &id, now) => {
+                        Err(AuthFailure::Invalid)
+                    }
+                    Ok(Some(id)) => Ok(Some(Agreed {
+                        acting_app: id.acting_app,
+                    })),
                     Ok(None) => Err(AuthFailure::Unavailable),
-                    Err(AuthFailure::Invalid) => Ok(false),
+                    Err(AuthFailure::Invalid) => Ok(None),
                     Err(f) => Err(f),
                 }
             }
-            (Some(t), _) if t.len() <= MAX_TOKEN_BYTES => Ok(self
-                .tokens
-                .lookup_at(t, std::time::SystemTime::now())
-                .is_some_and(|(p, _, expired)| !expired && p.name == name)),
-            _ => Ok(false),
+            (Some(t), _) if t.len() <= MAX_TOKEN_BYTES => Ok(agreed(
+                self.tokens
+                    .lookup_at(t, std::time::SystemTime::now())
+                    .is_some_and(|(p, _, expired)| !expired && p.name == name),
+            )),
+            _ => Ok(None),
         }
     }
 
@@ -508,6 +535,20 @@ impl ServerAuth {
             std::time::SystemTime::now(),
         );
         self.audit(caller, surface, peer, Some(act_as), None, decision)
+    }
+
+    /// Whether `caller` may call `CheckStatement` (ADR 0077): it acts for no one, is a service
+    /// principal that holds `check-statement`, and its entry has not expired.
+    ///
+    /// # Errors
+    /// The [`Denial`]; an audit record's reason, never the caller's answer.
+    pub fn may_check_statement(&self, caller: &Authenticated) -> Result<(), Denial> {
+        impersonation::holds(
+            &self.principals,
+            caller,
+            super::principals::PrincipalPrivilege::CheckStatement,
+            std::time::SystemTime::now(),
+        )
     }
 
     /// `caller` (authenticated by this server, on `surface` from `peer`) presenting the signed
@@ -651,7 +692,9 @@ impl ServerAuth {
             identity.exp,
         );
         Ok((
-            ActAs::new(identity.principal).with_groups(identity.groups),
+            ActAs::new(identity.principal)
+                .with_groups(identity.groups)
+                .with_acting_app(identity.acting_app),
             identity.token_id,
             Some(subject),
         ))
@@ -699,6 +742,11 @@ impl ServerAuth {
                 .map(|a| tracing::field::display(&a.user)),
             malformed = act_as.is_some_and(|a| !a.is_well_formed()),
             groups_hash = act_as.map(|a| impersonation::groups_hash(&a.groups)),
+            // The app of the end user's token, or the caller's own when that is the refusal.
+            acting_app = act_as
+                .filter(|a| a.is_well_formed())
+                .and_then(|a| a.acting_app.as_deref())
+                .or(caller.principal.acting_app.as_deref()),
             tenant = caller.principal.tenant.as_deref(),
             decision = outcome,
             reason_code = reason,
@@ -816,6 +864,11 @@ impl ServerAuth {
                 self.record_failure(credentials, now);
                 Err(self.fail(credentials, Method::Oidc, AuthFailure::Invalid))
             }
+            // The provider signed it, for another surface: not a guess, so it does not count
+            // toward the peer's throttle (an app's front serves many people from one address).
+            Ok(Some(identity)) if !self.scope_admits(credentials, token, &identity, now) => {
+                Err(self.fail(credentials, Method::Oidc, AuthFailure::Invalid))
+            }
             Ok(Some(identity)) => Ok(self.oidc_principal(identity, token)),
             // Only `authenticate` asks to wait; reaching here without waiting is a refusal.
             Ok(None) => Err(self.fail(credentials, Method::Oidc, AuthFailure::Unavailable)),
@@ -829,6 +882,24 @@ impl ServerAuth {
                 Err(self.fail(credentials, Method::Oidc, failure))
             }
         }
+    }
+
+    /// Whether `identity`'s token may be used on the surface of `credentials`.
+    fn scope_admits(
+        &self,
+        credentials: &Credentials<'_>,
+        token: &str,
+        identity: &Identity,
+        now: Instant,
+    ) -> bool {
+        self.scope.admits(
+            credentials,
+            token,
+            &identity.principal,
+            identity.token_id.as_deref(),
+            identity.claims.scope.as_deref(),
+            now,
+        )
     }
 
     /// An OIDC principal: a user, with its groups; the role is the highest any role-claim value
@@ -845,6 +916,7 @@ impl ServerAuth {
             krishiv_common::principal::PrincipalKind::User,
         );
         principal.groups = identity.groups;
+        principal.acting_app = identity.acting_app;
         // The token itself is kept for delegated catalogs (P3-T067 §3.3), secret-typed.
         let credential = super::InboundCredential::from_exp(
             super::CredentialKind::Oidc,

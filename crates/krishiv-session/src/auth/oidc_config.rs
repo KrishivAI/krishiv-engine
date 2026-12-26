@@ -12,6 +12,7 @@
 //! krishiv.auth.oidc.clockSkew           = 60s                       (0s to 5m)
 //! krishiv.auth.oidc.maxLifetime         = 24h                       (1m to 24h; `exp - iat`, or `exp - now` without `iat`)
 //! krishiv.auth.oidc.jwksRefresh         = 10m                       (1m to 24h)
+//! krishiv.auth.oidc.scopeCheck          = log                       (off, log or enforce: a token whose `scope` names other surfaces)
 //! krishiv.auth.oidc.allowInsecureIssuer = false                     (http:// issuer and JWKS; tests only)
 //! ```
 //!
@@ -37,6 +38,7 @@ use krishiv_common::error::KrishivError;
 
 use super::config::{RoleLists, parse_duration};
 use super::jose::Alg;
+use super::scope::ScopeCheck;
 use super::secret_ref::invalid;
 
 const PREFIX: &str = "krishiv.auth.oidc.";
@@ -71,6 +73,8 @@ pub struct OidcConfig {
     pub jwks_refresh: Duration,
     /// `http://` issuer and JWK set locations are allowed (tests only).
     pub allow_insecure_issuer: bool,
+    /// What happens to a token whose `scope` names other surfaces.
+    pub scope_check: ScopeCheck,
     /// The key prefix these settings are read from: OIDC access tokens, or signed act-as
     /// assertions.
     prefix: &'static str,
@@ -92,6 +96,7 @@ impl Default for OidcConfig {
             max_lifetime: Duration::from_hours(24),
             jwks_refresh: Duration::from_mins(10),
             allow_insecure_issuer: false,
+            scope_check: ScopeCheck::default(),
             prefix: PREFIX,
             compute_audience: None,
         }
@@ -175,6 +180,11 @@ impl OidcConfig {
             }
             "principalClaim" => self.principal_claim = text()?,
             "roleClaim" => self.role_claim = text()?,
+            // Not a key of the assertion's verifier: an assertion names no surface.
+            "scopeCheck" if self.prefix == PREFIX => {
+                self.scope_check = ScopeCheck::parse(raw.trim())
+                    .ok_or_else(|| invalid(key, raw, "expected off, log or enforce"))?;
+            }
             "clockSkew" => {
                 self.clock_skew = parse_duration(key, raw)?;
                 if self.clock_skew > Duration::from_mins(5) {

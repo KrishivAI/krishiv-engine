@@ -28,7 +28,9 @@
 
 #![forbid(unsafe_code)]
 
+mod app_limits;
 pub mod ast;
+mod check_rule;
 mod classify;
 mod error;
 pub mod explain_incremental;
@@ -48,6 +50,10 @@ mod summary;
 mod types;
 mod validate;
 
+pub use app_limits::{
+    AUTO_MERGE_KEY, app_refusal, is_app_refused_setting, is_schema_change_option,
+};
+pub use check_rule::{CheckRule, IncompleteReason, OwnOptions, check_rule};
 pub use classify::{
     ExplainKind, StatementClass, Target, TargetObject, classify, classify_with, explain_kind,
     immediate_statement, immediate_text, needs_cluster_manage, statement_queries,
