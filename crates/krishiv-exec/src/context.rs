@@ -758,6 +758,12 @@ impl QueryContext {
         listener.await;
     }
 
+    /// Whether the query finished and nothing counted by
+    /// [`blocking_started`](Self::blocking_started) is still running.
+    pub fn is_ended(&self) -> bool {
+        self.is_finished() && self.blocking.load(Ordering::Acquire) == 0
+    }
+
     /// Completes once no blocking closure of the query is running (they
     /// may hold memory; a cancelled query's closures stop at their next
     /// cancellation check).
