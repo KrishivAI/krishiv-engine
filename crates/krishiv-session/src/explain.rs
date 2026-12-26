@@ -428,8 +428,12 @@ pub(crate) fn estimate_of(
         }
     }
     let root = optimized.root();
-    let rows = estimates
-        .has_statistics(root)
+    // Neither number for a read through a policy: both count the rows it hides (E14).
+    let guarded = root.reads_through_barrier();
+    if guarded {
+        scan_bytes = None;
+    }
+    let rows = (!guarded && estimates.has_statistics(root))
         .then(|| estimates.rows(root))
         .map(f64_to_u64);
     let plan = physical
@@ -515,7 +519,13 @@ impl DataFrame {
         // Which estimates came from distinct-value samples and which stayed
         // the defaults (only when a table was sampled, so a query that
         // samples nothing prints Spark's text).
-        let samples = planned.analysis.env.catalog.sample_notes(false);
+        // A table read through a policy shows neither them nor the advice of other queries (E14).
+        let guarded = planned.optimized.root().reads_through_barrier();
+        let samples = if guarded {
+            Vec::new()
+        } else {
+            planned.analysis.env.catalog.sample_notes(false)
+        };
         if mode == ExplainMode::Cost && !samples.is_empty() {
             let _ = write!(
                 text,
@@ -529,7 +539,7 @@ impl DataFrame {
         }
         // Only with a history that has advice for a table the query reads (P3-T025); read here, after
         // planning, so no query's planning pays for it.
-        if let Some(section) = self.session.partition_advice_section(&scanned).await {
+        if !guarded && let Some(section) = self.session.partition_advice_section(&scanned).await {
             let _ = write!(text, "\n{section}");
         }
         Ok(text)
@@ -678,7 +688,12 @@ fn analyzed_section(parsed_analysis: &Analysis) -> String {
 /// selectivities and sizes by Spark's default column widths.
 fn costed(optimized: &Plan, stats: &ProviderStatistics) -> String {
     let estimates = PlanStats::compute(optimized.root(), stats);
-    let note = |p: &LogicalPlan| estimates.describe(p);
+    // At and above a security barrier the numbers come from the rows its policy hides (E14).
+    let note = |p: &LogicalPlan| {
+        (!p.reads_through_barrier())
+            .then(|| estimates.describe(p))
+            .flatten()
+    };
     optimized.root().display_with(&note).to_string()
 }
 

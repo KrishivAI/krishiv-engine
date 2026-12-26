@@ -1353,8 +1353,15 @@ impl Session {
             .await;
         }
         let name = self.writer_table_name(&spec.table, &env)?;
-        self.authorize_table_write(&name, mode != V2Mode::Append, &env)
-            .await?;
+        match mode {
+            // A replace asks what `CREATE OR REPLACE TABLE ... AS SELECT` asks.
+            V2Mode::Replace | V2Mode::CreateOrReplace => {
+                self.authorize_equivalent(&name, "CREATE OR REPLACE TABLE {} AS SELECT 1", &env)
+                    .await?;
+            }
+            V2Mode::Create => self.authorize_table_write(&name, true, &env).await?,
+            V2Mode::Append => self.authorize_table_write(&name, false, &env).await?,
+        }
         match mode {
             // An append ignores the layout the builder was given: the
             // existing table's layout rules.
@@ -1377,6 +1384,8 @@ impl Session {
             }
             V2Mode::Replace | V2Mode::CreateOrReplace | V2Mode::Create => {}
         }
+        self.authorize_write_options(&spec.options, &BTreeMap::new())
+            .await?;
         if !spec.cluster_by.is_empty() {
             return Err(unsupported("clustered tables"));
         }
@@ -1420,6 +1429,17 @@ impl Session {
             };
             options.insert(k.clone(), text.to_owned());
         }
+        // The table goes to its managed location (a replaced one keeps its own), so a `path` option
+        // is never stored: it would name a directory the table is not in.
+        let path_key = options
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case("path"))
+            .cloned();
+        #[cfg_attr(
+            not(feature = "delta"),
+            expect(unused_variables, reason = "only a Delta table is replaced")
+        )]
+        let path_option = path_key.and_then(|k| options.remove(&k));
         let mut table = CatalogTable {
             namespace: name.namespace.clone(),
             name: name.name.clone(),
@@ -1449,8 +1469,8 @@ impl Session {
             // delta-spark keeps the replaced table's location; a `path` option naming another is
             // refused, as `LOCATION` is.
             #[cfg(feature = "delta")]
-            if let Some(path) = table.options.remove("path") {
-                self.refuse_moved_replace(&name, &replaced.old, std::path::Path::new(&path))?;
+            if let Some(path) = &path_option {
+                self.refuse_moved_replace(&name, &replaced.old, std::path::Path::new(path))?;
             }
             table.location.clone_from(&replaced.old.location);
             table.managed = replaced.old.managed;

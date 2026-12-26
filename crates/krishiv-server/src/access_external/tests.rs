@@ -35,6 +35,10 @@ enum Mode {
     /// Answer by the rule; a call that asks about a table named `old` reports the version, every
     /// other call the next one.
     OldTable,
+    /// `ALLOW_WITH` for tables named `rows*` (filter `a > 1`, mask of `b`), with a policy that is
+    /// missing (`nopolicy*`), given twice (`twice*`) or does not parse (`broken*`), and a
+    /// plain `ALLOW` that carries a policy for tables named `plainallow*`.
+    Filtered,
 }
 
 struct Fake {
@@ -78,8 +82,44 @@ impl AccessPolicyService for Fake {
                 }
             })
             .collect();
+        let mut policies = Vec::new();
+        if matches!(self.mode, Mode::Filtered) {
+            for (i, item) in message.items.iter().enumerate() {
+                let Some(pb::securable::Kind::Table(t)) =
+                    item.securable.as_ref().and_then(|s| s.kind.as_ref())
+                else {
+                    continue;
+                };
+                let policy = |filter: &str| pb::RowColumnPolicy {
+                    item: u32::try_from(i).unwrap(),
+                    row_filter: filter.to_owned(),
+                    column_masks: [("b".to_owned(), "0".to_owned())].into_iter().collect(),
+                };
+                let n = ["rows", "nopolicy", "twice", "broken", "blank"]
+                    .iter()
+                    .position(|p| t.name.starts_with(p));
+                if n.is_some() {
+                    decisions[i] = pb::Decision::AllowWith.into();
+                }
+                match n {
+                    Some(0) => policies.push(policy("a > 1")),
+                    Some(2) => {
+                        policies.push(policy("a > 1"));
+                        policies.push(policy("a > 2"));
+                    }
+                    Some(3) => policies.push(policy("a >")),
+                    Some(4) => policies.push(policy("  ")),
+                    _ if t.name.starts_with("plainallow") => policies.push(policy("a > 1")),
+                    _ if t.name.starts_with("stray") => policies.push(pb::RowColumnPolicy {
+                        item: u32::try_from(message.items.len()).unwrap(),
+                        ..policy("a > 1")
+                    }),
+                    _ => {}
+                }
+            }
+        }
         match self.mode {
-            Mode::Rule | Mode::Moving | Mode::OldTable => {}
+            Mode::Rule | Mode::Moving | Mode::OldTable | Mode::Filtered => {}
             Mode::Revoke => {
                 if self.calls.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                     decisions.fill(pb::Decision::Deny.into());
@@ -119,6 +159,7 @@ impl AccessPolicyService for Fake {
         Ok(tonic::Response::new(pb::CheckResponse {
             decisions,
             policy_version,
+            policies,
         }))
     }
 
@@ -233,6 +274,52 @@ async fn the_service_decides_each_pair() {
     // The version a response carried is the policy's.
     assert_eq!(policy.version(), PolicyVersion(41));
     assert_eq!(policy.refusal_label(), Some("external"));
+}
+
+/// E14: an `ALLOW_WITH` with exactly one policy that parses is the analyzer's `AllowWith`, from a
+/// check and from a prefetch alike; anything else about it is a denial.
+#[tokio::test]
+async fn a_row_filter_and_masks_reach_the_analyzer() {
+    let s = serve(Mode::Filtered, None).await;
+    let policy = s.access.policy();
+    let p = ana();
+    let expect_policy = |d: AccessDecision| match d {
+        AccessDecision::AllowWith(rc) => {
+            assert!(rc.row_filter.is_some());
+            assert_eq!(rc.column_masks.keys().collect::<Vec<_>>(), ["b"]);
+        }
+        other => panic!("{other:?}"),
+    };
+    expect_policy(
+        policy
+            .check(&p, &table("rows"), Privilege::Select)
+            .await
+            .unwrap(),
+    );
+    for name in ["nopolicy", "twice", "broken", "blank", "plainallow"] {
+        let d = policy
+            .check(&p, &table(name), Privilege::Select)
+            .await
+            .unwrap();
+        assert!(matches!(d, AccessDecision::Deny { .. }), "{name}: {d:?}");
+    }
+    // Only a table's `Select` may be filtered.
+    let d = policy
+        .check(&p, &table("rows"), Privilege::Modify)
+        .await
+        .unwrap();
+    assert!(matches!(d, AccessDecision::Deny { .. }), "{d:?}");
+    // A prefetched answer keeps its policy.
+    let items = [(table("rows2"), Privilege::Select)];
+    policy.prefetch(&p, &items).await;
+    let calls = s.requests().len();
+    expect_policy(
+        policy
+            .check(&p, &table("rows2"), Privilege::Select)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(s.requests().len(), calls, "answered from the prefetch");
 }
 
 #[tokio::test]
@@ -399,6 +486,46 @@ async fn a_wrong_length_answer_leaves_the_version_untrusted() {
     let v = s.access.current_version();
     assert_ne!(v.0, 41);
     assert_ne!(v.0 & (1 << 63), 0, "{v:?}");
+}
+
+/// E14: a policy for an item that was not asked about denies the whole answer: the `ALLOW` it was
+/// meant for would otherwise read every row. The answer is a failed call, so its version is not
+/// trusted either.
+#[tokio::test]
+async fn a_policy_for_an_unknown_item_denies_the_whole_answer() {
+    let s = serve(Mode::Filtered, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let policy = s.access.policy();
+    let items = [
+        (table("plain"), Privilege::Select),
+        (table("rows"), Privilege::Select),
+        (table("stray"), Privilege::Select),
+    ];
+    policy.prefetch(&ana(), &items).await;
+    assert_eq!(s.requests().len(), 1);
+    assert_eq!(
+        *told.lock().unwrap(),
+        [ServiceState::Failing(CallFailure::PolicyItem)]
+    );
+    let v = s.access.current_version();
+    assert_ne!(v.0 & (1 << 63), 0, "{v:?}");
+    let d = policy
+        .check(&ana(), &table("stray"), Privilege::Select)
+        .await
+        .unwrap();
+    assert!(matches!(d, AccessDecision::Deny { .. }), "{d:?}");
+    // The other items of a malformed answer are denied with it.
+    let (answers, version, _) = s.access.decide_versioned(&ana(), &items).await;
+    assert!(
+        answers
+            .iter()
+            .all(|d| matches!(d, AccessDecision::Deny { .. })),
+        "{answers:?}"
+    );
+    assert_eq!(version, None);
 }
 
 /// A prefetch whose calls report two policy versions keeps none of their answers: each check

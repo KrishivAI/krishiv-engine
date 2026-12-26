@@ -8,8 +8,8 @@ use krishiv_common::error::{
 use krishiv_common::secret::{OptionValue, SecretValue};
 
 use super::catalog::{
-    AccessDecision, AccessPolicy, CatalogResolver, Principal, Privilege, Securable, TableIdent,
-    quoted,
+    AccessDecision, AccessPolicy, CatalogResolver, Principal, Privilege, RowColumnPolicy,
+    Securable, TableIdent, quoted,
 };
 
 /// `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501) for `principal` lacking
@@ -139,6 +139,66 @@ async fn decide_quietly(
     securable: &Securable,
     privilege: Privilege,
 ) -> Result<(), KrishivError> {
+    match decide_with_policy(policy, principal, securable, privilege).await? {
+        None => Ok(()),
+        // Only a read the analyzer guards may take a row filter or column mask
+        // ([`authorize_read`]); every other caller fails closed.
+        Some(_) => Err(KrishivUnsupportedFeature {
+            feature: format!("row filters and column masks (on {securable})"),
+        }
+        .into()),
+    }
+}
+
+/// [`authorize_reported`] for the read of a catalog table that the analyzer guards: a row
+/// filter or column mask on `Select` is returned (E14, design `0.3.3-E14-row-filters-masks.md`)
+/// instead of refused, so the caller places a [`crate::PlanNode::SecurityBarrier`] over the read.
+/// A policy on a view, or on any privilege other than `Select`, is refused as before.
+///
+/// # Errors
+/// As [`authorize_reported`].
+pub async fn authorize_read(
+    policy: &dyn AccessPolicy,
+    principal: &Principal,
+    securable: &Securable,
+    asked: Privilege,
+    reported: Privilege,
+) -> Result<Option<RowColumnPolicy>, KrishivError> {
+    if asked != Privilege::Select || !matches!(securable, Securable::Table(_)) {
+        return authorize_reported(policy, principal, securable, asked, reported)
+            .await
+            .map(|()| None);
+    }
+    tracing::trace!(
+        target: "krishiv::authorize",
+        principal = %principal.name,
+        privilege = %asked,
+        securable = %securable,
+        "authorize"
+    );
+    match decide_with_policy(policy, principal, securable, asked).await {
+        Err(e)
+            if e.error_class()
+                == krishiv_common::error::ErrorClass::KrishivInsufficientPermissions =>
+        {
+            policy.denied(principal, securable, reported);
+            Err(if asked == reported {
+                e
+            } else {
+                insufficient_permissions(principal, securable, reported)
+            })
+        }
+        other => other,
+    }
+}
+
+/// The decision of [`decide_quietly`], with a `Select`'s row filter and column masks returned.
+async fn decide_with_policy(
+    policy: &dyn AccessPolicy,
+    principal: &Principal,
+    securable: &Securable,
+    privilege: Privilege,
+) -> Result<Option<RowColumnPolicy>, KrishivError> {
     let denied = || insufficient_permissions(principal, securable, privilege);
     if privilege.changes() {
         match policy.check(principal, securable, Privilege::Select).await {
@@ -167,13 +227,8 @@ async fn decide_quietly(
         other => other,
     };
     match decision {
-        Ok(AccessDecision::Allow) => Ok(()),
-        Ok(AccessDecision::AllowWith(_)) if privilege == Privilege::Select => {
-            Err(KrishivUnsupportedFeature {
-                feature: format!("row filters and column masks (on {securable})"),
-            }
-            .into())
-        }
+        Ok(AccessDecision::Allow) => Ok(None),
+        Ok(AccessDecision::AllowWith(p)) if privilege == Privilege::Select => Ok(Some(p)),
         Ok(AccessDecision::AllowWith(_) | AccessDecision::Deny { .. }) | Err(_) => Err(denied()),
     }
 }

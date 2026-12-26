@@ -849,6 +849,14 @@ are `INTERNAL_ERROR` with Spark's text.
 lists only `spark_catalog`. A declared catalog (`krishiv.catalog.<name>.*`, or Spark's `spark.sql.catalog.<name>`) appears in the list as well. The names
 `spark_catalog`, `system`, `delegation` and `vended` cannot be used for a declared catalog.
 
+## Row filters and column masks (Krishiv extension)
+
+Spark has no row filter or column mask of its own. When an access policy service answers a table read with one
+([Access control](../guides/access-control.md#row-filters-and-column-masks)), a query sees only the admitted rows and
+the masked values, `EXPLAIN` prints `SecurityBarrier [<table>]` in place of the plan below it, a statement that reads
+the table writes nothing, and an error the filter or a mask raises is `KRISHIV_INSUFFICIENT_PERMISSIONS`. A session
+without such a policy behaves as Spark does.
+
 ## `remote("local")` is not supported
 
 In Spark 4.3, `SparkSession.builder.remote("local")` starts a JVM `SparkContext` with the Connect plugin and

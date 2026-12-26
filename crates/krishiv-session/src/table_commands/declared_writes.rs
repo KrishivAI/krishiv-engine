@@ -488,6 +488,7 @@ impl Session {
         // The target is loaded and opened in the analysis that is planned, so the worker's
         // resolver finds the provider in this query's loads.
         let analysis = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         // The mode is read from the configuration snapshot the write runs under, never from a
         // later one a concurrent `SET` could have changed.
         let mode = if !overwrite {

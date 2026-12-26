@@ -57,6 +57,7 @@ access-external = [
     "session",
     "dep:krishiv-access-proto",
     "dep:krishiv-plan",
+    "dep:krishiv-sql",
     "dep:prost",
     "dep:tonic",
     "dep:tonic-prost",

@@ -68,6 +68,16 @@ pub(super) fn session_with(
     pairs: &[(&str, &str)],
     config: &[(&str, &str)],
 ) -> Session {
+    session_under(None, mode, pairs, config)
+}
+
+/// [`session_with`] under the access policy `policy`.
+pub(super) fn session_under(
+    policy: Option<Arc<dyn krishiv_session::AccessPolicy>>,
+    mode: DeclMode,
+    pairs: &[(&str, &str)],
+    config: &[(&str, &str)],
+) -> Session {
     let mut setup = CatalogSetup::new(mode).factory(Arc::new(IcebergRestFactory));
     for (k, v) in pairs {
         setup = setup.setting(*k, *v);
@@ -76,10 +86,11 @@ pub(super) fn session_with(
     for (k, v) in config {
         builder = builder.config(*k, *v);
     }
-    Session::builder()
-        .runtime(builder.build().unwrap())
-        .build()
-        .unwrap()
+    let mut session = Session::builder().runtime(builder.build().unwrap());
+    if let Some(policy) = policy {
+        session = session.access_policy(policy);
+    }
+    session.build().unwrap()
 }
 
 /// An embedded session with `lake` on `server` (and `storage`, when given).

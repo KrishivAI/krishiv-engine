@@ -22,6 +22,7 @@ fn event(kind: QueryEventKind, seq: u64) -> EngineEvent {
             task_id: None,
             attempt: None,
             worker_id: None,
+            owner: "p".into(),
         },
         kind,
     })

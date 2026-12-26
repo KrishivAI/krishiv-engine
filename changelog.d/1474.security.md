@@ -1,0 +1,1 @@
+`SHOW TABLE EXTENDED .. PARTITION (..)` needs `SELECT` on the table, as `SHOW PARTITIONS` does. It was checked on the schema only, so a principal with `SELECT` on the schema could learn whether a partition of a table it may not read exists.

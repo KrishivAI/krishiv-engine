@@ -423,11 +423,17 @@ impl Resolver<'_> {
                 FunctionLookup::Found(_) | FunctionLookup::KnownUnsupported
             )
         {
+            // A policy's call is the built-in's, whatever the session's function order.
+            let qualifier = if self.in_policy {
+                vec!["system".to_owned(), "builtin".to_owned()]
+            } else {
+                Vec::new()
+            };
             let call = Arc::new(
                 Expr::new(ExprNode::Function(FunctionCall {
                     sql_operator: None,
                     name: function.to_owned(),
-                    qualifier: Vec::new(),
+                    qualifier,
                     arg_names: Vec::new(),
                     args: Vec::new(),
                     distinct: false,
@@ -437,6 +443,11 @@ impl Resolver<'_> {
                 .with_origin(origin),
             );
             return self.expr(&call, cx);
+        }
+        // Everything below belongs to the reader's query or session (aliases, outer columns,
+        // function parameters, variables): it must not answer a name an access policy holds.
+        if self.in_policy {
+            return Err(unresolved(&c.name, cx.scope, origin));
         }
         if let ([name], Some(lateral)) = (&c.name[..], cx.lateral) {
             let cs = self.ctx.conf.case_sensitive;

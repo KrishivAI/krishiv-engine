@@ -720,7 +720,6 @@ impl Binder<'_> {
             | PlanNode::SubqueryAlias { .. }
             | PlanNode::Window { .. }
             | PlanNode::Generate { .. }
-            | PlanNode::SecurityBarrier { .. }
             | PlanNode::JoinHint { .. }
             | PlanNode::Sample { .. }
             | PlanNode::CollectMetrics { .. } => self.widen_input(p),
@@ -748,6 +747,8 @@ impl Binder<'_> {
             }
             PlanNode::CteRef(r) => self.cte_instance(r),
             // Pipeline breaks (aggregates, sorts, limits, exchanges, set operations) and leaves with no file.
+            // A file path names the partition values, which the policy may mask, and the byte range tells of
+            // hidden rows: nothing of the files leaves a `SecurityBarrier`.
             _ => None,
         }
     }

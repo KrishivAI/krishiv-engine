@@ -15,6 +15,8 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | Table | Rows |
 |---|---|
 | `system.queries` | one per query: its session, principal, tags, state, text, timings and usage |
+| `system.query_history` | one per ended statement, kept longer than `system.queries` ([below](#systemquery_history)) |
+| `system.usage` | what each statement used: CPU time, bytes, rows, files, spill and memory ([below](#systemusage)) |
 | `system.sessions` | one per client session, with its principal, client type, state and running queries |
 | `system.streams` | one per streaming query: its principal, state, delivery guarantee, source and watermark lag, input rate, epoch latency, checkpoint time, size and alignment, backpressure, state size and late rows dropped; a metric not measured yet is NULL. Experimental, as the other tables |
 | `system.operators` | one per operator of a query, with its metrics |
@@ -28,8 +30,61 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 
 Run `DESCRIBE system.<table>` for the columns of your version.
 
-In `system.queries` and `system.sessions`, `delegated_by` names the service that acted for the principal and `actor` the
-agent or token it acted for them with, as the platform named it. Both are null when the principal connected directly.
+In `system.queries`, `system.sessions`, `system.query_history` and `system.usage`, `delegated_by` names the service that
+acted for the principal and `actor` the agent or token it acted for them with, as the platform named it. Both are null when the principal connected directly.
+
+## `system.query_history`
+
+Stability: experimental since 0.4. New columns are added at the end.
+
+One row per ended statement: who ran it, its masked text, its outcome and what it used. The outcome is `finished`,
+`failed`, `denied` or `cancelled`. A statement that is still running is in `system.queries` only.
+
+```sql
+SELECT principal, outcome, count(*) AS statements, sum(cpu_ns) / 1e9 AS cpu_seconds
+FROM system.query_history
+GROUP BY principal, outcome;
+```
+
+- **Rows arrive a moment after the statement ends.** The query event stream writes them in the background, so a
+  statement never waits for its row.
+- **You see your own rows.** A principal with `MONITOR` on `system` sees every row, as for `system.queries`.
+- **A value that was not measured is NULL, never 0.** `reads` and `writes`, the tables a statement read and wrote, are
+  always NULL in this version.
+- **`query_id` can repeat.** A Spark Connect client may use an operation id again, and each execution has its row;
+  `submitted_at` tells them apart. When the outcome of an execution changes after it ended (a write whose commit
+  failed), its row is replaced.
+- **Never stored:** literals in the text, error messages, configuration values and results. `error_class` holds the
+  error's class.
+- **The history is in memory.** The runtime keeps the newest 10,000 rows, or fewer when they and those of
+  `system.usage` exceed 64 MiB, and loses them when it stops. To keep every statement, use the [query event file](../guides/query-events.md).
+
+## `system.usage`
+
+Stability: experimental since 0.4. New columns are added at the end.
+
+What each statement used, with who ran it and its tags, workload class and resource group. Add `WHERE is_latest`
+whenever you sum:
+
+```sql
+SELECT principal, sum(cpu_ns) / 1e9 AS cpu_seconds, sum(bytes_scanned) AS bytes_scanned
+FROM system.usage
+WHERE is_latest
+GROUP BY principal;
+```
+
+- **The figures are cumulative.** Each row counts from the start of its execution (`window_start`) to `window_end`, so
+  the rows of one execution must not be added up. `is_latest` marks the one row to count for each execution and
+  worker.
+- **`record_kind` is `final` or `progress`.** A `final` row has the exact figures at the end (`fidelity` is `exact`).
+  A `progress` row is a sample of a running statement (`sampled`); one is kept per hour. This version writes `final`
+  rows only.
+- **An execution can have two `final` rows** when its outcome changed after it ended. The older one is not
+  `is_latest`.
+- **A value that was not measured is NULL, never 0.** `sum` skips it.
+- **You see your own rows**, or every row with `MONITOR` on `system`. Rows arrive a moment after the statement ends.
+- **The rows are in memory**, with the same limits as [`system.query_history`](#systemquery_history). They are not a
+  billing record: a dropped event or a full table loses rows.
 
 ## `system.capabilities`
 

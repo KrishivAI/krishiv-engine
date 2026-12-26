@@ -51,6 +51,8 @@ zstd.workspace = true
 krishiv-catalogs = { path = "../krishiv-catalogs", features = ["session", "testing"] }
 # The local Iceberg table `tests/delegated_catalog.rs` reads rows of (`testing::write_table`).
 krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", version = "=0.3.0", features = ["testing"] }
+# Parses the row filter of `tests/analyze_access.rs` (E14).
+krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 # Signs act-as assertions in `tests/impersonation.rs` (feature `oidc`).
 aws-lc-rs.workspace = true
 hyper-util = { workspace = true, features = ["tokio"] }

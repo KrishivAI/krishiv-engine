@@ -6,7 +6,9 @@ description: "The query event stream: kinds, the krishiv.event.v1 JSON schema, u
 
 The engine emits one event for every transition of a query, from one choke point: the rows of `system.queries`.
 A consumer subscribes with a sink: the JSON-lines file sink (`krishiv.events.file.path`) or a sink a host links
-with `EngineRuntimeBuilder::event_sink`. With no sink registered no event is built.
+with `EngineRuntimeBuilder::event_sink`. The runtime has one sink of its own, `records`, which keeps the rows of
+[`system.query_history`](system-tables.md#systemquery_history) and [`system.usage`](system-tables.md#systemusage); its drops count in `krishiv.events.dropped` like those
+of any other sink.
 
 ## Kinds
 

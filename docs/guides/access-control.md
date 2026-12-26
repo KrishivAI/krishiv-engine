@@ -13,7 +13,8 @@ In server mode, who can read or change what is decided by an **access-policy pro
 | `external` | data objects, by your policy service (`krishiv.access.external.endpoint`); the role matrix still decides the server's own objects, so a `viewer` may write if the service allows it |
 | `roles+external` | both must allow |
 
-`external` and `roles+external` need authentication. The policy service can only allow or deny.
+`external` and `roles+external` need authentication. The policy service answers allow, deny, or allow with a
+[row filter and column masks](#row-filters-and-column-masks).
 
 **While the policy service does not answer, everything it decides is denied**, and a client gets the same
 `KRISHIV_INSUFFICIENT_PERMISSIONS` as for a missing privilege. `krishiv server` tells the two apart on standard error:
@@ -24,9 +25,6 @@ a `krishiv::access` log record.
 **`krishiv server` does not apply object grants.** A provider list that names `grants` is refused at startup, and
 `GRANT`, `REVOKE`, `SHOW GRANTS` and role statements are refused. `GRANT` works only in a
 [library session](#grants-in-a-library-session).
-
-**Row filters and column masks are planned and cannot be used yet.** No SQL statement or policy-service field declares
-one, and a provider decision that carries one is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
 
 Without authentication a session has no access policy at all: it allows everything. Configure authentication before you
 rely on any provider.
@@ -46,6 +44,58 @@ confine paths. `catalog` is refused for now.
 A principal with no role is denied everything. The matrix has no per-table rules: for allow or deny per object on a
 server, use the `external` provider. For authentication and token roles see
 [Securing a single-node server](single-node-server-security.md).
+
+## Row filters and column masks
+
+A policy service can let a principal read a table only in part. It answers a table read with
+`DECISION_ALLOW_WITH` and, for that item, a row filter, column masks or both. A view read answered so is refused, and so
+is a policy sent with `DECISION_ALLOW`
+([`access.proto`](https://github.com/KrishivAI/krishiv-engine/blob/main/proto/krishiv/access/v1/access.proto)):
+
+| Field | Is |
+|---|---|
+| `row_filter` | a boolean Spark SQL expression over the table's columns, such as `region = 'EU'`; empty for no filter |
+| `column_masks` | for each masked column, the Spark SQL expression read in its place, such as `concat('***', right(card, 4))` |
+
+Every read of the table then sees only the admitted rows and the masked values: SQL, DataFrames, joins, views and
+cached tables. No SQL statement declares a filter or a mask; they come only from the service.
+
+The service combines its own rules first and sends one answer per table. Under `roles+external` both must still allow.
+
+**What an expression may use.** The table's own columns, literals and built-in deterministic functions, `current_user()`
+included. Subqueries, aggregates, window functions and user-defined functions are refused, and so are
+`current_catalog()`, `current_schema()`, `current_database()`, `current_path()` and `current_timezone()`, which the
+reader sets with `USE`, `SET PATH` and `SET TIME ZONE`. A mask keeps its column's type. The
+expressions need a Spark 4.2 or later profile.
+
+A name in an expression that is no column of the table, for example because the column was renamed, denies the read. A
+session variable or a function parameter of the reader never answers it. String literals compare as `UTF8_BINARY`, also
+when the table is read through a view with another `DEFAULT COLLATION`. The expressions run with the reader's session
+settings, such as the time zone and the ANSI mode, so write them so that these do not change the answer: compare with
+typed literals, not with `current_date()`, and avoid arithmetic that can overflow. With ANSI mode off an overflow wraps
+around instead of failing, so a filter such as `a * 2 < 100` can admit a row it should hide.
+
+**What is refused**, with `KRISHIV_INSUFFICIENT_PERMISSIONS` and no text of the policy:
+
+- reading the table when the policy cannot be applied as written: it does not parse, names a column the table does not
+  have, changes a column's type, or uses something from the list above;
+- any write by a statement that reads a filtered or masked table: `INSERT`, `CREATE TABLE AS SELECT`, `MERGE`, a
+  DataFrame write, a checkpoint. This is no copy protection: a reader can still keep the values they may see, for
+  example in a session variable, and write those;
+- a read of a `SQL SECURITY DEFINER` view when its definer, or the owner of a view or SQL function it uses, may read one
+  of its tables only filtered or masked;
+- the table's Delta change data feed (`table_changes`, or a read with `readChangeFeed` or `readChangeData`): its
+  rows are past versions of rows, which the filter does not reach;
+- a query in which the filter or a mask raises an error, such as a failed cast. The error can hold a value of a hidden
+  row, so it goes to the audit log (`krishiv::audit`) only. An error of your own expression is shown as usual. Write
+  policies with `try_cast` and `try_divide` so one bad row does not refuse every read.
+
+Time travel (`VERSION AS OF`, `@v1`) and materialized views are not supported for any reader yet, so they give no way
+around a filter. Counts, minimums and maximums of a filtered table are computed from the rows the filter admits, never
+answered from the table's file statistics.
+
+**What you see of such a query.** `EXPLAIN` prints `SecurityBarrier [<table>]` and nothing below it, and
+`system.queries` and the query profile hold no operators or byte counts for it.
 
 ## Read-only sessions
 
@@ -173,6 +223,10 @@ issue `GRANT`: the policy that decides the session's system objects must also al
 
 `SHOW GRANTS` (a Krishiv extension, 7 columns) lists grants; `SHOW GRANTS ON TABLE t` narrows it to one object. Without the `Monitor` privilege both return only the caller's own
 effective grants, so an empty result is not an audit that nobody else has access. A listing of tables, views or functions shows only the ones the caller may see.
+
+A `GRANT`, `REVOKE` or role statement that changes something writes one `krishiv::audit` log record: who ran it, the
+object or role, the privileges, the grantees and the policy epoch after the change. A statement that changes nothing
+writes none.
 
 ### Views and functions
 

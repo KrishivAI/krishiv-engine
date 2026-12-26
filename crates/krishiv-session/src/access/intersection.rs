@@ -4,8 +4,9 @@
 //! Every member that [decides](AccessPolicy::decides) a securable is asked, in order, and access
 //! is allowed only when each of them allows; a securable no member decides is refused. A denial
 //! or an error from any member ends the check (fail closed), so adding a provider only ever
-//! narrows access. `AllowWith` from a member is passed on, and the analyzer refuses it until row
-//! filters and column masks exist (P5-T045).
+//! narrows access. `AllowWith` from several members is combined so that it narrows too (E14): the
+//! row filters are combined with AND, and two different masks of one column are a refusal (no
+//! member's mask may be dropped, and none is stronger than another by inspection).
 //!
 //! Reads per column: the list [decides columns](AccessPolicy::column_level) when any member does.
 //! A member that decides whole tables only is then asked as it would be alone: a column read is
@@ -23,7 +24,8 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{
-    AccessDecision, AccessPolicy, PolicyVersion, Principal, Privilege, Securable, TableIdent,
+    AccessDecision, AccessPolicy, PolicyVersion, Principal, Privilege, RowColumnPolicy, Securable,
+    TableIdent,
 };
 
 /// The most table kinds and refusals the list remembers; past it, the memory is cleared (a
@@ -177,9 +179,10 @@ impl IntersectionPolicy {
                         self.note_answer(key, before);
                     }
                 }
-                AccessDecision::AllowWith(policy) => {
-                    with.get_or_insert(policy);
-                }
+                AccessDecision::AllowWith(policy) => match combined(with.take(), policy) {
+                    Some(c) => with = Some(c),
+                    None => return Ok(conflicting_masks()),
+                },
                 deny @ AccessDecision::Deny { .. } => return Ok(deny),
                 // A decision this build does not know is a refusal (fail closed).
                 _ => {
@@ -304,9 +307,13 @@ impl AccessPolicy for IntersectionPolicy {
                     .await
                 {
                     Ok(AccessDecision::Allow) => {}
-                    Ok(AccessDecision::AllowWith(policy)) => {
-                        with.get_or_insert(policy);
-                    }
+                    Ok(AccessDecision::AllowWith(policy)) => match combined(with.take(), policy) {
+                        Some(c) => with = Some(c),
+                        None => {
+                            self.note_refusal(securable, privilege, i);
+                            return Ok(conflicting_masks());
+                        }
+                    },
                     Ok(deny) => {
                         self.note_refusal(securable, privilege, i);
                         return Ok(deny);
@@ -436,6 +443,39 @@ impl AccessPolicy for SystemOnlyPolicy {
 
     fn decides(&self, securable: &Securable) -> bool {
         matches!(securable, Securable::System(_))
+    }
+}
+
+/// `seen` narrowed by `next`: filters combined with AND (in member order), masks merged; `None`
+/// when one column gets two different masks.
+fn combined(seen: Option<RowColumnPolicy>, next: RowColumnPolicy) -> Option<RowColumnPolicy> {
+    let Some(mut seen) = seen else {
+        return Some(next);
+    };
+    seen.row_filter = match (seen.row_filter.take(), next.row_filter) {
+        (Some(a), Some(b)) if a == b => Some(a),
+        (Some(a), Some(b)) => Some(Arc::new(krishiv_plan::Expr::function(
+            "and",
+            vec![(*a).clone(), (*b).clone()],
+        ))),
+        (a, b) => a.or(b),
+    };
+    for (column, mask) in next.column_masks {
+        match seen.column_masks.get(&column) {
+            Some(m) if *m != mask => return None,
+            Some(_) => {}
+            None => {
+                seen.column_masks.insert(column, mask);
+            }
+        }
+    }
+    Some(seen)
+}
+
+/// The refusal of two members masking one column differently.
+fn conflicting_masks() -> AccessDecision {
+    AccessDecision::Deny {
+        reason: "two access providers mask one column differently".to_owned(),
     }
 }
 

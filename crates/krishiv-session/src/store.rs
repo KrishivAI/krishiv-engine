@@ -997,7 +997,7 @@ impl Warehouse {
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
         let own = own.get_or_insert_with(OwnDir::named);
         if !own.made {
-            std::fs::create_dir_all(&own.dir)?;
+            make_private_dir(&own.dir)?;
             own.made = true;
         }
         Ok(own.dir.clone())
@@ -1018,6 +1018,19 @@ impl Warehouse {
 fn configured_dir(configured: Option<&str>) -> Option<PathBuf> {
     let dir = configured.filter(|d| !d.is_empty())?;
     Some(krishiv_exec::files::native_path(dir))
+}
+
+/// Makes `dir`, which must not exist yet, for this user alone (mode 0700 on Unix), and its
+/// parents when missing.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "the mode is set on Unix only"))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 impl OwnDir {
@@ -1057,6 +1070,20 @@ pub(crate) fn managed_location(warehouse: &Path, namespace: &str, name: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The warehouse a session makes for itself is this user's alone.
+    #[cfg(unix)]
+    #[test]
+    fn the_default_warehouse_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("parent").join("wh");
+        make_private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // A directory that already exists is refused.
+        assert!(make_private_dir(&dir).is_err());
+    }
 
     fn table(ns: &str, name: &str) -> CatalogTable {
         CatalogTable {

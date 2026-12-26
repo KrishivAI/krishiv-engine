@@ -925,3 +925,77 @@ fn drop_and_rename_denials_name_the_directory_as_written() {
     }
     assert_eq!(texts[0], texts[1]);
 }
+
+/// Allows everything but `Drop`.
+struct NoDrop;
+
+impl AccessPolicy for NoDrop {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        _: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let decision = if privilege == Privilege::Drop {
+            AccessDecision::Deny {
+                reason: "no Drop".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// The table writer's replace modes ask what `CREATE OR REPLACE TABLE ... AS SELECT` asks.
+#[test]
+fn a_writer_replace_asks_what_the_statement_asks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wh = warehouse(tmp.path());
+    let (owner, subject) = sessions(&written(&wh, false), Arc::new(NoDrop));
+    run(&owner, "CREATE TABLE t (a INT) USING parquet").unwrap();
+    let sql = "CREATE OR REPLACE TABLE t USING parquet AS SELECT 1 AS a";
+    assert_eq!(outcome(run(&subject, sql)), DENIED);
+    let df = block_on(subject.sql("SELECT 1 AS a")).unwrap();
+    let writer = || df.write_to_table("t").using("parquet");
+    assert_eq!(outcome(block_on(writer().replace())), DENIED);
+    assert_eq!(outcome(block_on(writer().create_or_replace())), DENIED);
+    assert_eq!(outcome(block_on(writer().append())), "ok");
+    // `CREATE OR REPLACE` asks for `Drop` whether or not the table exists.
+    let sql = "CREATE OR REPLACE TABLE new USING parquet AS SELECT 1 AS a";
+    assert_eq!(outcome(run(&subject, sql)), DENIED);
+    let new = || df.write_to_table("new").using("parquet");
+    assert_eq!(outcome(block_on(new().create_or_replace())), DENIED);
+    assert_eq!(outcome(block_on(new().create())), "ok");
+}
+
+/// A `path` option of the table writer does not place the table, so it is not stored as if it did.
+#[test]
+fn a_writer_path_option_is_not_stored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wh = warehouse(tmp.path());
+    let (owner, _) = sessions(&written(&wh, false), Arc::new(AllowAll));
+    let elsewhere = tmp.path().join("elsewhere");
+    let df = block_on(owner.sql("SELECT 1 AS a")).unwrap();
+    for (name, key) in [("lower", "path"), ("mixed", "Path")] {
+        let w = df
+            .write_to_table(name)
+            .using("parquet")
+            .option(key, elsewhere.to_str().unwrap());
+        block_on(w.create()).unwrap();
+        assert!(wh.join(name).is_dir() && !elsewhere.exists(), "{name}");
+        let shown = block_on(async {
+            owner
+                .sql(&format!("SHOW CREATE TABLE {name}"))
+                .await?
+                .collect()
+                .await
+        })
+        .unwrap();
+        assert!(!format!("{shown:?}").contains("elsewhere"), "{shown:?}");
+    }
+}

@@ -136,6 +136,7 @@ mod reads;
 mod recursive;
 mod repartition;
 mod resolve;
+mod row_policy;
 mod setops;
 mod sqlfn;
 mod subquery;
@@ -172,8 +173,8 @@ use krishiv_common::stack::on_big_stack;
 use twox_hash::XxHash3_128;
 
 pub use access::{
-    allowed, authorize, authorize_quietly, authorize_reported, authorize_secret_refs,
-    insufficient_permissions, namespace_parts, secret_scopes, table_ident,
+    allowed, authorize, authorize_quietly, authorize_read, authorize_reported,
+    authorize_secret_refs, insufficient_permissions, namespace_parts, secret_scopes, table_ident,
 };
 pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;

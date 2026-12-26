@@ -45,8 +45,10 @@ mod nested_cast;
 mod short_circuit_tests;
 mod strings;
 mod variant_cast;
+mod withheld;
 
 pub(crate) use cast::canonical_carrier;
+pub(crate) use withheld::compile_root;
 
 use std::fmt;
 use std::sync::Arc;

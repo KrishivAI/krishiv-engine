@@ -294,6 +294,10 @@ pub(super) struct Resolver<'a> {
     /// The relation being resolved, or one around it, is in a permanent view's text: no session
     /// variable resolves (review r5 Z2).
     pub(super) in_stored_view: bool,
+    /// The expression being resolved is a row filter's or a column mask's: a name in it is a
+    /// column of the guarded table or a built-in written without parentheses, never something
+    /// of the reader's session (`row_policy.rs`).
+    pub(super) in_policy: bool,
     /// SQL function calls inlined so far in this analysis (a budget).
     pub(super) sql_calls: usize,
     /// The inlined SQL function calls in the order they were inlined (an inner call before the
@@ -387,6 +391,7 @@ pub(super) fn resolve(
         collation_scopes: None,
         default_collation: ctx.conf.default_collation,
         in_stored_view: false,
+        in_policy: false,
         sql_calls: 0,
         inlined_calls: Vec::new(),
         pending_nondeterministic: None,
@@ -1821,7 +1826,8 @@ impl Resolver<'_> {
 }
 
 impl<'a> Resolver<'a> {
-    /// The session variables a name may read where resolution is: none in a permanent view's text.
+    /// The session variables a name may read where resolution is: none in a permanent view's text
+    /// or an access policy's expression.
     pub(super) fn variables(&self) -> &'a super::VariableSnapshot {
         static NONE: super::VariableSnapshot = super::VariableSnapshot {
             variables: BTreeMap::new(),
@@ -1829,7 +1835,7 @@ impl<'a> Resolver<'a> {
             locals: Vec::new(),
         };
         let ctx: &'a AnalysisContext = self.ctx;
-        if self.in_stored_view {
+        if self.in_stored_view || self.in_policy {
             &NONE
         } else {
             &ctx.variables
