@@ -290,12 +290,11 @@ def test_writeto_overwrite_reports_insert_as_unsupported(df: DataFrame) -> None:
     assert len(df.sparkSession.table("t").collect()) == 3
 
 
-def test_writeto_overwrite_partitions_reports_insert_as_unsupported(df: DataFrame) -> None:
+def test_writeto_overwrite_partitions_refuses_a_v1_table(df: DataFrame) -> None:
     df.writeTo("t").create()
-    with pytest.raises(errors.UnsupportedOperationException) as bad:
+    with pytest.raises(errors.AnalysisException) as bad:
         df.writeTo("t").overwritePartitions()
-    assert bad.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
-    assert "INSERT" in str(bad.value)
+    assert bad.value.getCondition() == "_LEGACY_ERROR_TEMP_1012"
     assert len(df.sparkSession.table("t").collect()) == 3
 
 
