@@ -82,6 +82,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/system_groups.rs` the `system.resource_groups` table
 - `src/python_udfs.rs` the session's Python UDF registrations and the encoded name of an unregistered UDF's call
 - `src/wasm_udfs.rs` `CREATE TEMPORARY FUNCTION ... LANGUAGE`: the session's WebAssembly functions
+- `src/js_udfs.rs` `LANGUAGE JAVASCRIPT | TYPESCRIPT`: from the body to the setup of the JavaScript module
 - `src/python_sources.rs` the table of a Python data source's load
 - `src/telemetry.rs` the `krishiv.query` span each action of a `Session::sql` frame runs
 - `src/otlp.rs`: `OtlpTracing`, `encode_metrics` and `OtlpMetrics`

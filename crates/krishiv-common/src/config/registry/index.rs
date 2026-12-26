@@ -447,6 +447,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.sql.shuffle.partitionsHint",
         &SHUFFLE_PARTITIONS_HINT,
     ),
+    (
+        "krishiv.udf.javascript.memoryLimit",
+        &UDF_JAVASCRIPT_MEMORY_LIMIT,
+    ),
     ("spark.connect.grpc.binding.address", &CONNECT_ADDRESS),
     (
         "spark.sql.defaultCacheStorageLevel",

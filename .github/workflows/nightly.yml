@@ -1006,9 +1006,53 @@ jobs:
           cargo xtask docs-config "$RUNNER_TEMP/configuration.md"
           diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"
 
+  # The guest modules of JavaScript UDFs are a workspace of their own (crates/krishiv-ext-js/guest), which the root
+  # commands never see: its lints and tests, and a build that must give the committed modules byte for byte.
+  # The image has the clang that crates/krishiv-ext-js/modules/BUILD names.
+  js-udf-guests:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - name: Pinned tools (cargo-deny)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-deny
+      - name: Lints, licenses and tests
+        working-directory: crates/krishiv-ext-js/guest
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo deny --config ../../../deny.toml --target wasm32-unknown-unknown check
+          cargo test --workspace --locked
+      - name: The committed modules are what the sources build
+        run: |
+          sysroot=$(rustc --print sysroot)
+          docker run --rm -v "$PWD:/w" -v "$sysroot:/toolchain:ro" -v "$HOME/.cargo/registry:/cargo/registry" \
+            -w /w/crates/krishiv-ext-js/guest \
+            -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/build -e CLANG=clang-21 \
+            ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd bash -euc '
+              apt-get -o Acquire::Retries=3 update -qq
+              apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends \
+                ca-certificates clang-21 llvm-21 gcc libc6-dev python3 > /dev/null
+              export PATH=/toolchain/bin:$PATH
+              ./build.sh --check'
+
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, js-udf-guests, unity-catalog-fixture, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1026,7 +1070,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, js-udf-guests, unity-catalog-fixture]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

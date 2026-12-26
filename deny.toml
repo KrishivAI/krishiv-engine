@@ -132,7 +132,9 @@ deny = [
     { crate = "actix-rt", reason = "axum/tokio only (ADR 0028)" },
     # SlateDB (ADR 0019; this exception: ADR 0028 update 2026-12-17) reads its own `Settings` with figment;
     # Krishiv never calls it (krishiv-state builds `Settings` from Krishiv config keys).
-    { crate = "figment", wrappers = ["slatedb"], reason = "typed config registry is our own (ADR 0028)" },
+    { crate = "figment", wrappers = [
+        "slatedb",
+    ], reason = "typed config registry is our own (ADR 0028)" },
     { crate = "chrono-tz", reason = "jiff only (ADR 0028)" },
     { crate = "pyo3-arrow", reason = "own PyCapsule bridge (ADR 0028)" },
     { crate = "arrow-pyarrow", reason = "own PyCapsule bridge (ADR 0028)" },
@@ -150,7 +152,13 @@ deny = [
     # anyhow): only `krishiv-ext-wasm`, which is behind a feature no artifact turns on, and which
     # maps wasmtime errors to its own (ADR 0022 update 2026-12-22; owner decision 2026-12-25:
     # the exception is for wasmtime's crates only).
-    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg", "wasmtime-environ", "wasmprinter"], reason = "libraries use thiserror (ADR 0028)" },
+    { crate = "anyhow", wrappers = [
+        "codspeed",
+        "prost-derive",
+        "iceberg",
+        "wasmtime-environ",
+        "wasmprinter",
+    ], reason = "libraries use thiserror (ADR 0028)" },
     # OpenDAL stays off every path (design/P3-lakehouse.md §5.1): iceberg file access goes
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },

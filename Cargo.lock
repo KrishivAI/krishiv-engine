@@ -3827,6 +3827,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-ext-js"
+version = "0.3.0"
+dependencies = [
+ "arrow-ipc 60.2.0",
+ "arrow-schema 60.2.0",
+ "krishiv-common",
+ "krishiv-functions",
+ "krishiv-types",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "krishiv-ext-wasm"
 version = "0.3.0"
 dependencies = [
@@ -4202,6 +4214,7 @@ dependencies = [
  "krishiv-connector-sdk",
  "krishiv-connectors-delta",
  "krishiv-exec",
+ "krishiv-ext-js",
  "krishiv-ext-wasm",
  "krishiv-functions",
  "krishiv-io",

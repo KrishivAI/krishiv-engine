@@ -217,10 +217,13 @@ close(): Promise<void>
 ```ts
 readonly conf: Conf
 readonly read: Reader
+readonly udf: UdfRegistration
 sql(text: string): DataFrame
 close(): Promise<void>
 static builder(): SessionBuilder
 ```
+
+- `udf`: Registers JavaScript and TypeScript functions.
 
 ### `SessionBuilder`
 
@@ -235,6 +238,18 @@ getOrCreate(): Promise<Session>
 
 - `remote`: Connect to a Krishiv server: `krishiv://host:port` (plaintext) or `krishivs://host:port` (TLS).
 - `token`: Bearer token for the server's authentication.
+
+### `UdfRegistration`
+
+JavaScript and TypeScript functions for SQL and DataFrames: `session.udf`.
+
+```ts
+register(name: string, fn: (...args: any[]) => unknown, options: UdfOptions): Promise<RegisteredUdf>
+register(name: string, body: string, options: UdfSourceOptions): Promise<RegisteredUdf>
+register(name: string, fn: string | ((...args: any[]) => unknown), options: UdfOptions | UdfSourceOptions): Promise<RegisteredUdf>
+```
+
+- `register`: Registers a function for this session under `name`, replacing one of that name, and returns a caller for DataFrames. The engine gets the source text of the function and runs it in its own sandbox: the function sees its arguments and the JavaScript language, but no variable around it, no import and no Node API. Registers a function body given as source text, as `CREATE FUNCTION ... AS $$ ... $$` does.
 
 ### `Window`
 
@@ -4379,6 +4394,36 @@ readonly schema: Schema
 batches(): AsyncIterable<RecordBatch>
 ```
 
+### `UdfOptions`
+
+The types of a function registered from a JavaScript function. Types are SQL type names, such as `"ARRAY<INT>"`.
+
+```ts
+args: readonly string[]
+returns: string
+deterministic?: boolean
+```
+
+- `args`: The SQL type of each argument, in order.
+- `returns`: The SQL type of the result.
+- `deterministic`: False when equal arguments can give different results, for example with `Math.random()`. Default: true.
+
+### `UdfSourceOptions`
+
+The types of a function registered from source text.
+
+```ts
+args: Readonly<Record<string, string>>
+returns: string
+language?: "javascript" | "typescript"
+deterministic?: boolean
+```
+
+- `args`: The name and SQL type of each argument, in order. The body reads an argument by its name.
+- `returns`: The SQL type of the result.
+- `language`: The language of the source. TypeScript types are removed, not checked. Default: `"javascript"`.
+- `deterministic`: False when equal arguments can give different results, for example with `Math.random()`. Default: true.
+
 ## Type aliases
 
 ### `Cols`
@@ -4401,6 +4446,14 @@ What a comparison or arithmetic method takes: a column, or a value used as a lit
 
 ```ts
 type Operand = Column | string | number | boolean | bigint | null
+```
+
+### `RegisteredUdf`
+
+Calls a registered function: a string argument is a column name, as in the built-in functions.
+
+```ts
+type RegisteredUdf = (...args: ColumnOrName[]) => Column
 ```
 
 ### `Row`

@@ -1597,6 +1597,13 @@ fn wasm_udf_limits_are_the_operators() {
                 .and_then(ConfigValue::as_duration),
         )
     };
+    let js_limit = |c: &Config| {
+        c.get(&UDF_JAVASCRIPT_MEMORY_LIMIT)
+            .and_then(ConfigValue::as_size)
+    };
+    assert_eq!(js_limit(&c), Some(128 << 20));
+    c.set("krishiv.udf.javascript.memoryLimit", "256m").unwrap();
+    assert_eq!(js_limit(&c), Some(256 << 20));
     assert_eq!(limits(&c), (Some(64 << 20), Some(Duration::from_secs(30))));
     c.set("krishiv.udf.wasm.memoryLimit", "128m").unwrap();
     c.set("krishiv.udf.wasm.batchTimeout", "5s").unwrap();
@@ -1605,6 +1612,7 @@ fn wasm_udf_limits_are_the_operators() {
         &UDF_WASM_ENABLED,
         &UDF_WASM_MEMORY_LIMIT,
         &UDF_WASM_BATCH_TIMEOUT,
+        &UDF_JAVASCRIPT_MEMORY_LIMIT,
     ] {
         assert_eq!(entry.scope, Scope::Cluster);
         assert_eq!(entry.settable_by, SettableBy::Startup);

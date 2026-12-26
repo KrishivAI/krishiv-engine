@@ -10,6 +10,8 @@ process, in a sandbox: it reads its arguments, returns its result, and reaches n
 Rust. A Rust application that embeds Krishiv can also register a [native Rust UDF](../reference/rust-udfs.md), which is
 faster and has no sandbox.
 
+To write the function in JavaScript or TypeScript instead, see [JavaScript functions](javascript-udfs.md).
+
 Krishiv must be built with the feature `extensions-wasm`, which is not part of `full`. Without it `CREATE FUNCTION`
 fails and names the feature.
 
