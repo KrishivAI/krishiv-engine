@@ -1606,3 +1606,25 @@ async fn a_restart_tells_the_last_committed_checkpoint_again() {
     let calls = again.told.lock().map(|t| t.clone()).unwrap_or_default();
     assert_eq!(calls, [(last, restored)]);
 }
+
+/// S4 §3.2: an io that does not say its source supports `AvailableNow` refuses the two calls.
+#[tokio::test]
+async fn an_io_refuses_available_now_by_default() {
+    let io = FakeIo::new(&Log::default());
+    let (source, none) = (SourceId(0), Offsets::new());
+    assert!(!io.supports_available_now(source));
+    let targets = io.prepare_available_now(source, &none).await;
+    let error = targets.unwrap_err().to_string();
+    assert!(
+        error.contains("source 0 does not support AvailableNow"),
+        "{error}"
+    );
+    let cut = io
+        .latest_offset_until(source, &none, &ReadLimit::All, &none)
+        .await;
+    let error = cut.unwrap_err().to_string();
+    assert!(
+        error.contains("source 0 does not read up to a target"),
+        "{error}"
+    );
+}

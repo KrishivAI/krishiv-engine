@@ -190,6 +190,7 @@ pub trait SplitReader: Send {
 #[cfg(test)]
 mod tests {
     use arrow_schema::Schema;
+    use futures::FutureExt as _;
     use futures::future::pending;
     use krishiv_common::error::InternalError;
 
@@ -273,5 +274,26 @@ mod tests {
     fn a_source_may_lose_rows_only_when_it_says_so() {
         let sources: [&dyn StreamSource; 2] = [&Strict, &Tolerant];
         assert_eq!(sources.map(StreamSource::may_lose), [false, true]);
+    }
+
+    /// S4 §3.2: a source that does not say it supports `AvailableNow` refuses its two calls.
+    #[test]
+    fn a_source_refuses_available_now_by_default() {
+        let none = BTreeMap::new();
+        assert!(!Strict.supports_available_now());
+        let targets = Strict.prepare_available_now(&none).now_or_never();
+        let error = targets.unwrap().unwrap_err().to_string();
+        assert!(
+            error.contains("source 0 does not support AvailableNow"),
+            "{error}"
+        );
+        let cut = Strict
+            .latest_offset_until(&none, &ReadLimit::All, &none)
+            .now_or_never();
+        let error = cut.unwrap().unwrap_err().to_string();
+        assert!(
+            error.contains("source 0 does not read up to a target"),
+            "{error}"
+        );
     }
 }

@@ -477,3 +477,22 @@ fn the_open_and_sweep_futures_are_send() {
     let opened = assert_send(TtlState::open(run.handle.as_mut(), 0..4, None, None, at));
     drop(opened);
 }
+
+/// A clock's stored tag reads back as that clock, an unknown tag as none; the event clock reads
+/// the eviction watermark, the processing clock the epoch's own timestamp.
+#[test]
+fn a_clock_reads_back_from_its_tag_and_has_its_own_now() {
+    let epoch = EpochContext {
+        epoch: krishiv_types::stream::EpochId(4),
+        batch_timestamp_us: 30,
+        watermark: krishiv_types::stream::WatermarkView {
+            for_late_events_us: 10,
+            for_eviction_us: 20,
+        },
+    };
+    for (clock, now) in [(TtlClock::Event, 20), (TtlClock::Processing, 30)] {
+        assert_eq!(TtlClock::from_tag(clock.tag()), Some(clock));
+        assert_eq!(clock.now_us(&epoch), now);
+    }
+    assert_eq!(TtlClock::from_tag(2), None);
+}
