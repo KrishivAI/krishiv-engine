@@ -33,7 +33,9 @@ use krishiv_common::error::{
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{WriteMode, WriteRequest};
-use krishiv_plan::analyzer::{NameForm, TableColumn, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{
+    NameForm, Privilege, Securable, TableColumn, TableIdent, TableMeta, authorize,
+};
 use krishiv_plan::{
     BoundColumn, Canonical, ReadSource, Scan, TableRead, TimeTravel, WriteBranchRequest,
 };
@@ -41,6 +43,7 @@ use krishiv_sql::ast::DdlName;
 use krishiv_types::{DataType, StructField};
 
 use super::{TableName, unsupported};
+use crate::access::audit;
 use crate::catalog::CATALOG;
 use crate::catalog_registry::DeclaredKey;
 use crate::dataframe::DataFrame;
@@ -512,8 +515,13 @@ impl Session {
     /// The declared table `parts` names, loaded through `env`'s catalogs (so recorded in its
     /// query's loads), or `None` when there is no such table.
     ///
+    /// A written name that could also be read as a branch of another table is checked again:
+    /// the statement was authorized against what it named then, and this lookup is the one the
+    /// write follows.
+    ///
     /// # Errors
-    /// The catalog's failures.
+    /// The catalog's failures; `INSUFFICIENT_PERMISSIONS` when the principal may not modify the
+    /// table such a name resolves to now.
     async fn find_declared_target(
         &self,
         parts: &[String],
@@ -535,6 +543,17 @@ impl Session {
             return Ok(None);
         };
         refuse_version_target(&meta)?;
+        if catalog.base_table(&id).is_some() {
+            let resolved = Securable::Table(meta.ident.clone());
+            let allowed = authorize(
+                &*self.state.policy,
+                &self.state.principal,
+                &resolved,
+                Privilege::Modify,
+            )
+            .await;
+            audit(self, krishiv_sql::StatementClass::Write, allowed)?;
+        }
         Ok(Some(DeclaredTarget {
             parts: meta.ident.parts(),
             written: parts.to_vec(),
