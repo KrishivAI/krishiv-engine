@@ -9,9 +9,6 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-# Not on crates.io until a crate that is depends on it (the `vortex` feature, bundle V1); it then joins
-# `publish-crates.txt` in dependency order.
-publish = false
 
 [lints]
 workspace = true
