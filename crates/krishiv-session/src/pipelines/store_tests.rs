@@ -23,6 +23,7 @@ fn write(id: &str, version: u64, members: &[(&str, Option<StoredDecision>)]) -> 
         expected: deployment.parent_version,
         deployment: Arc::new(deployment),
         name: None,
+        alias: None,
         storage: None,
         retention: Retention {
             keep: 100,
@@ -82,6 +83,7 @@ fn two_first_deploys_of_one_name_make_one_pipeline() {
     let mut catalog = PipelineCatalog::default();
     let named = |id| DeployWrite {
         name: Some("nightly".to_owned()),
+        alias: None,
         ..write(id, 1, &[])
     };
     catalog.deploy(named("p")).unwrap();

@@ -95,6 +95,9 @@ pub(crate) struct DeployWrite {
     pub(crate) deployment: Arc<PipelineDeployment>,
     /// The explicit name, for a first deploy of a pipeline keyed by one.
     pub(crate) name: Option<String>,
+    /// The name a pipeline keyed by storage was defined with: it finds the pipeline unless another
+    /// one has it already, and never refuses the deploy.
+    pub(crate) alias: Option<String>,
     /// Set by the first deploy only: a location never changes.
     pub(crate) storage: Option<StorageClaim>,
     pub(crate) retention: Retention,
@@ -271,6 +274,7 @@ impl PipelineCatalog {
             expected: _,
             deployment,
             name,
+            alias,
             storage,
             mut retention,
         } = write;
@@ -279,6 +283,7 @@ impl PipelineCatalog {
         retention.held.extend(self.versions_in_use(&id));
         let version = deployment.version;
 
+        let unnamed = name.is_none() && self.name_of(&id).is_none();
         let row = self.rows.entry(id.clone()).or_insert_with(|| PipelineRow {
             current_version: version,
             owner: deployment.owner.clone(),
@@ -291,6 +296,11 @@ impl PipelineCatalog {
         row.current_version = version;
         if let Some(name) = name {
             self.names.insert(name, id.clone());
+        }
+        if let Some(alias) = alias
+            && unnamed
+        {
+            self.names.entry(alias).or_insert_with(|| id.clone());
         }
         if let Some(claim) = storage {
             self.storage.insert(
