@@ -65,9 +65,13 @@ impl SessionStore {
     /// in `<directory>/sessions`, which only its owner can open. Does blocking IO, as do
     /// [`list`](Self::list) and the two that remove.
     ///
+    /// Every directory above it must belong to the caller or to root, and one that other users
+    /// can write to must have the sticky bit: otherwise they could put another directory in its
+    /// place. Symbolic links are followed once, here.
+    ///
     /// # Errors
-    /// The directory cannot be made, belongs to another user or can be written to by one, or the
-    /// platform has no way to tell (every one but Unix).
+    /// The directory cannot be made, belongs to another user or can be written to or replaced by
+    /// one, or the platform has no way to tell (every one but Unix).
     pub fn open(directory: impl Into<PathBuf>) -> Result<Self, KrishivError> {
         let directory = directory.into();
         let root = disk::prepare(&directory).map_err(|reason| failed(&directory, reason))?;
@@ -235,8 +239,12 @@ mod disk {
         // Checked before anything is made in it: while no other user can write to the directory,
         // none can put something else in the place of `sessions`.
         make_private(directory)?;
-        let found = fs::metadata(directory).map_err(|e| e.to_string())?;
+        // The canonical path is the one checked and used from here on, so that a link another
+        // user can change cannot lead a later read elsewhere.
+        let directory = fs::canonicalize(directory).map_err(|e| e.to_string())?;
+        let found = fs::metadata(&directory).map_err(|e| e.to_string())?;
         check(&found, 0o022, "can be written to by other users")?;
+        check_above(&directory)?;
 
         let root = directory.join("sessions");
         make_private(&root)?;
@@ -267,6 +275,24 @@ mod disk {
         if found.mode() & refused != 0 {
             let mode = found.mode() & 0o777;
             return Err(format!("it {problem} (mode {mode:o})"));
+        }
+        Ok(())
+    }
+
+    /// Refuses a directory that another user could rename, and so replace, through one above it.
+    #[cfg(unix)]
+    fn check_above(directory: &Path) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt as _;
+        let user = rustix::process::geteuid().as_raw();
+        for above in directory.ancestors().skip(1) {
+            let found = fs::symlink_metadata(above).map_err(|e| e.to_string())?;
+            let mode = found.mode();
+            // With the sticky bit, only an entry's owner can rename it.
+            let open = mode & 0o022 != 0 && mode & 0o1000 == 0;
+            if open || (found.uid() != user && found.uid() != 0) {
+                let above = above.display();
+                return Err(format!("another user could replace it through {above}"));
+            }
         }
         Ok(())
     }
