@@ -136,8 +136,54 @@ def run_tpch(args: argparse.Namespace) -> int:
     return 0
 
 
+def check_browse(conn, cur) -> None:
+    """What a BI tool asks while a person opens a table: the table types, the table with its
+    columns in order, and the table's Arrow schema."""
+    import pyarrow as pa
+
+    for sql in [
+        "DROP TABLE IF EXISTS adbc_browse",
+        "CREATE TABLE adbc_browse (id INT, `first name` STRING, amount DECIMAL(10,2), day DATE) USING parquet",
+    ]:
+        cur.execute(sql)
+        cur.fetchall()
+    columns = ["id", "first name", "amount", "day"]
+    types = conn.adbc_get_table_types()
+    if "TABLE" not in types:
+        raise SystemExit(f"adbc_get_table_types: {types}")
+    objects = conn.adbc_get_objects(depth="all", table_name_filter="adbc_browse").read_all().to_pylist()
+    found = [
+        (c["catalog_name"], s["db_schema_name"], [col["column_name"] for col in t["table_columns"] or []])
+        for c in objects
+        for s in c["catalog_db_schemas"] or []
+        for t in s["db_schema_tables"] or []
+    ]
+    if found != [("spark_catalog", "default", columns)]:
+        raise SystemExit(f"adbc_get_objects: adbc_browse is listed as {found}")
+    schema = conn.adbc_get_table_schema("adbc_browse", db_schema_filter="default")
+    expected = [pa.int32(), pa.string(), pa.decimal128(10, 2), pa.date32()]
+    if schema.names != columns or list(schema.types) != expected:
+        raise SystemExit(f"adbc_get_table_schema: {schema}")
+    print(f"browse: table types {types}, adbc_browse with {len(columns)} columns")
+
+
+# One column per Spark type a tool can meet (BI compatibility case 4).
+TYPES = """
+SELECT CAST(-1 AS TINYINT) AS t_tinyint, CAST(2 AS SMALLINT) AS t_smallint, 3 AS t_int,
+       9223372036854775807 AS t_bigint,
+       CAST('12345678901234567890.123456789012345678' AS DECIMAL(38,18)) AS t_decimal,
+       CAST('NaN' AS FLOAT) AS t_float, CAST('-Infinity' AS DOUBLE) AS t_double, true AS t_boolean,
+       'h\u00e9' AS t_string, X'00FF' AS t_binary, DATE'2026-01-31' AS t_date,
+       TIMESTAMP'2026-01-31 23:59:59.999999' AS t_timestamp,
+       TIMESTAMP_NTZ'2026-01-31 23:59:59' AS t_timestamp_ntz,
+       INTERVAL '3 04:05:06' DAY TO SECOND AS t_day_time,
+       array(1, NULL) AS t_array, map('a', 1) AS t_map, named_struct('a', 1, 'b', 'x') AS t_struct,
+       parse_json('{"a":1}') AS t_variant, CAST(NULL AS STRING) AS t_null
+"""
+
+
 def connect_adbc(addr: str, token: str, ca: str | None):
-    import adbc_driver_flightsql.dbapi as flight_sql  # ty: ignore[unresolved-import]  # the script's own uv env
+    import adbc_driver_flightsql.dbapi as flight_sql  # the script's own uv env
 
     kwargs = {
         "adbc.flight.sql.rpc.with_cookie_middleware": "true",
@@ -161,6 +207,7 @@ def via_adbc(addr: str, token: str, ca: str | None, q1: str):
         if cur.fetchall() != [(7,)]:
             raise SystemExit("the temporary view did not reach the next statement")
         check_objects(conn)
+        check_browse(conn, cur)
         check_update_counts(cur)
         check_ingest(cur, temporary=True)
         check_ingest(cur, temporary=False)
@@ -252,6 +299,32 @@ def via_connect(addr: str, token: str, ca: str | None, q1: str):
         spark.stop()
 
 
+def check_types(addr: str, token: str, ca: str | None) -> list[str]:
+    """Each column of `TYPES` through ADBC has the type and value Spark Connect gives it."""
+    with connect_adbc(addr, token, ca) as conn, conn.cursor() as cur:
+        cur.execute(TYPES)
+        flight = cur.fetch_arrow_table()
+        # PySpark cannot convert a year-month interval to Arrow: print what ADBC gets.
+        cur.execute("SELECT INTERVAL '1-2' YEAR TO MONTH AS t_year_month")
+        months = cur.fetch_arrow_table()
+        print(f"year-month interval: {months.schema.field(0).type}")
+    connect = via_connect(addr, token, ca, TYPES)
+    if flight.schema.names != connect.schema.names:
+        return [f"types: names {flight.schema.names} != {connect.schema.names}"]
+    problems = []
+    for name in flight.schema.names:
+        f, c = flight.column(name), connect.column(name)
+        # Arrow labels a timestamp with the session zone; PySpark's `toArrow` relabels it UTC.
+        if name == "t_timestamp" and f.type.tz and c.type.tz:
+            f = f.cast(c.type)
+        # NaN is not equal to itself: compare the printed values.
+        if f.type != c.type or repr(f.to_pylist()) != repr(c.to_pylist()):
+            problems.append(f"{name}: {f.type} {f.to_pylist()!r} != {c.type} {c.to_pylist()!r}")
+    if not problems:
+        print(f"types: {flight.num_columns} columns equal to Spark Connect")
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--addr", required=True, help="host:port of krishiv server's Connect listener")
@@ -268,7 +341,7 @@ def main() -> int:
     q1 = Q1.format(path=write_lineitem(Path(args.data)))
     flight = via_adbc(args.addr, args.token, args.ca, q1)
     connect = via_connect(args.addr, args.token, args.ca, q1)
-    problems = []
+    problems = check_types(args.addr, args.token, args.ca)
     if flight.schema.names != connect.schema.names:
         problems.append(f"names: {flight.schema.names} != {connect.schema.names}")
     else:
