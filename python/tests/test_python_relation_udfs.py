@@ -300,17 +300,23 @@ print("rows", len(res.collect()))
 
 @pytest.mark.parametrize("threads", [1, 2])
 def test_two_grouped_aggregate_udfs_in_one_agg_share_a_worker(threads: int) -> None:
+    # Different kinds (pandas 202, Arrow 252), argument columns and return types, so a result that is
+    # null, swapped or from the wrong column shows.
     out = _run_isolated(
         threads,
         """
-df = spark.range(200).repartition(4)
+import pyarrow.compute as pc
+from krishiv.sql.functions import arrow_udf
+
+df = spark.range(200).selectExpr("id % 2 AS k", "id", "cast(id * 3 AS double) AS x").repartition(4)
 s = pandas_udf(lambda v: v.sum(), "long", 202)
-m = pandas_udf(lambda v: v.max(), "long", 202)
-res = df.groupBy("id").agg(s(df["id"]).alias("s"), m(df["id"]).alias("m"))
-print("rows", len(res.collect()))
+m = arrow_udf(lambda v: pc.max(v), "double", 252)
+grouped = df.groupBy("k").agg(s(df["id"]).alias("s"), m(df["x"]).alias("m"))
+whole = df.agg(s(df["id"]).alias("s"), m(df["x"]).alias("m"))
+print(sorted(tuple(r) for r in grouped.collect()), [tuple(r) for r in whole.collect()])
 """,
     )
-    assert out == "rows 200"
+    assert out == "[(0, 9900, 594.0), (1, 10000, 597.0)] [(19900, 597.0)]"
 
 
 @pytest.mark.parametrize("threads", [1, 2])
