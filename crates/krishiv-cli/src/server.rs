@@ -30,8 +30,8 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use krishiv_common::config::{
@@ -62,7 +62,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::stderr_report;
-use crate::tls_watch::TlsWatch;
+use crate::tls_watch::{SharedWatch, TlsWatch};
 
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
@@ -706,6 +706,7 @@ async fn run_listeners(
     admin_addr: SocketAddr,
 ) -> Result<(), String> {
     let (tls, tls_watch) = tls.unzip();
+    let tls_watch: Option<SharedWatch> = tls_watch.map(|watch| Arc::new(Mutex::new(watch)));
     // Read before anything listens, so a bad file stops the start; the statement routes'
     // `CorsLayer`.
     let statement_origins = statement_origins(config)?;
@@ -928,7 +929,7 @@ async fn run_listeners(
     // readiness must reload, not end the process (SIGHUP's default action).
     let reloads = (tls.is_some() || statement_origins.is_some()).then(|| {
         tokio::spawn(reload_on_hangup(
-            tls.clone(),
+            tls.clone().zip(tls_watch.clone()),
             statement_origins,
             Hangups::install(),
         ))
@@ -936,7 +937,7 @@ async fn run_listeners(
     let tls_watch = tls
         .clone()
         .zip(tls_watch)
-        .map(|(tls, watch)| tokio::spawn(watch.run(tls)));
+        .map(|(tls, watch)| tokio::spawn(TlsWatch::run(watch, tls)));
     let (sc_suffix, http) = if tls.is_some() {
         ("/;use_ssl=true", "https")
     } else {
@@ -1319,7 +1320,7 @@ fn statement_origins(config: &Config) -> Result<Option<(PathBuf, AllowedOrigins)
 /// logged and the old material or list serves on.
 #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
 async fn reload_on_hangup(
-    tls: Option<ServerTls>,
+    tls: Option<(ServerTls, SharedWatch)>,
     origins: Option<(PathBuf, AllowedOrigins)>,
     hangups: Hangups,
 ) {
@@ -1329,8 +1330,12 @@ async fn reload_on_hangup(
             return;
         };
         while hangups.recv().await.is_some() {
-            if let Some(tls) = tls.clone() {
-                match tokio::task::spawn_blocking(move || tls.reload()).await {
+            if let Some((tls, watch)) = tls.clone() {
+                let load = move || {
+                    let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
+                    watch.load_now(|| tls.reload())
+                };
+                match tokio::task::spawn_blocking(load).await {
                     Ok(Ok(())) => eprintln!("krishiv server: TLS files reloaded"),
                     Ok(Err(e)) => {
                         eprintln!(

@@ -11,8 +11,8 @@ use kube::ResourceExt;
 
 use crate::crd::{CoordinatorStatus, KrishivCluster, KrishivClusterStatus, ServerEnd};
 use crate::objects::{
-    ADMIN_PORT, CONNECT_PORT, CONTAINER, Desired, HASH_ANNOTATION, SpecError, VERSION_ANNOTATION,
-    nodes_name, pod_name,
+    ADMIN_PORT, CONNECT_PORT, CONTAINER, COPIED_ANNOTATION, Desired, HASH_ANNOTATION, SpecError,
+    VERSION_ANNOTATION, nodes_name, pod_name,
 };
 use crate::replace::{ReadPod, Replacement, replacement};
 
@@ -286,8 +286,19 @@ fn replace_pod(cluster: &KrishivCluster, desired: &Desired, seen: &Seen) -> Opti
 /// The StatefulSet as it is, with no pod.
 fn stop(seen: &Seen) -> Option<Step> {
     let mut set = seen.stateful_set.clone()?;
-    let spec = set.spec.as_mut().filter(|s| s.replicas != Some(0))?;
+    let spec = set.spec.as_mut()?;
+    // Scaling down must never delete the volume, whatever was edited by hand.
+    let deletes = spec
+        .persistent_volume_claim_retention_policy
+        .as_ref()
+        .is_some_and(|p| p.when_scaled.as_deref() == Some("Delete"));
+    if spec.replicas == Some(0) && !deletes {
+        return None;
+    }
     spec.replicas = Some(0);
+    if let Some(policy) = spec.persistent_volume_claim_retention_policy.as_mut() {
+        policy.when_scaled = Some("Retain".to_owned());
+    }
     Some(Step::ReplaceStatefulSet(Box::new(set)))
 }
 
@@ -295,7 +306,8 @@ fn same(want: &ObjectMeta, have: &ObjectMeta) -> bool {
     annotation(want, HASH_ANNOTATION) == annotation(have, HASH_ANNOTATION)
 }
 
-/// The metadata of what exists, `resourceVersion` too, with our labels and annotations over it.
+/// The metadata of what exists, `resourceVersion` too, with our labels and annotations over it, and without the labels
+/// an earlier write copied from the cluster that this one does not.
 fn merged(want: &ObjectMeta, have: &ObjectMeta) -> ObjectMeta {
     let over = |have: &Option<BTreeMap<String, String>>,
                 want: &Option<BTreeMap<String, String>>| {
@@ -303,9 +315,18 @@ fn merged(want: &ObjectMeta, have: &ObjectMeta) -> ObjectMeta {
         all.extend(want.clone().unwrap_or_default());
         Some(all)
     };
+    let (mut labels, mut annotations) = (have.labels.clone(), have.annotations.clone());
+    if let Some(keys) = annotations
+        .as_mut()
+        .and_then(|a| a.remove(COPIED_ANNOTATION))
+    {
+        for key in keys.split(',') {
+            labels.as_mut().and_then(|l| l.remove(key));
+        }
+    }
     ObjectMeta {
-        labels: over(&have.labels, &want.labels),
-        annotations: over(&have.annotations, &want.annotations),
+        labels: over(&labels, &want.labels),
+        annotations: over(&annotations, &want.annotations),
         ..have.clone()
     }
 }
@@ -367,10 +388,14 @@ fn last_end(cluster: &KrishivCluster, pod: Option<&Pod>, conflict: bool) -> Opti
     let seen = pod.and_then(|pod| {
         let server = server(pod)?;
         let ended = |state: Option<&ContainerState>| state?.terminated.clone();
-        // The restart count rises when the next container starts.
+        // The restart count rises when the next container starts: until then it still numbers the run that ended.
+        let next_runs = server.state.as_ref().is_some_and(|s| s.running.is_some());
         let (end, run) = match ended(server.state.as_ref()) {
             Some(end) => (end, server.restart_count),
-            None => (ended(server.last_state.as_ref())?, server.restart_count - 1),
+            None => {
+                let before = server.restart_count - i32::from(next_runs);
+                (ended(server.last_state.as_ref())?, before.max(0))
+            }
         };
         let process = format!("{}/{run}", pod.metadata.uid.as_ref()?);
         Some(ServerEnd {
@@ -642,6 +667,29 @@ pub(crate) mod tests {
         assert_eq!(d.status.endpoint.as_deref(), Some(endpoint));
     }
 
+    /// Stopping a server must not delete its volume, whatever the set it replaces says.
+    #[test]
+    fn a_stop_keeps_the_volume_of_a_set_that_deletes_it_when_scaled() {
+        let mut cluster = cluster();
+        let mut seen = settled(&cluster, up());
+        let spec = seen.stateful_set.as_mut().unwrap().spec.as_mut().unwrap();
+        let policy = spec.persistent_volume_claim_retention_policy.as_mut();
+        policy.unwrap().when_scaled = Some("Delete".to_owned());
+        cluster.spec.suspend = true;
+        for replicas in [1, 0] {
+            let spec = seen.stateful_set.as_mut().unwrap().spec.as_mut();
+            spec.unwrap().replicas = Some(replicas);
+            let d = run(&cluster, &seen);
+            let [Step::ReplaceStatefulSet(set)] = d.steps.as_slice() else {
+                panic!("{:?}", d.steps);
+            };
+            let spec = set.spec.as_ref().unwrap();
+            assert_eq!(spec.replicas, Some(0));
+            let policy = spec.persistent_volume_claim_retention_policy.as_ref();
+            assert_eq!(policy.unwrap().when_scaled.as_deref(), Some("Retain"));
+        }
+    }
+
     #[test]
     fn suspend_scales_to_zero_and_keeps_what_others_added() {
         let mut cluster = cluster();
@@ -819,6 +867,47 @@ pub(crate) mod tests {
         let d = run(&cluster, &settled(&cluster, status));
         assert_eq!(d.status.coordinators[0].process, None);
         assert!(!d.status.coordinators[0].ready);
+    }
+
+    #[test]
+    fn a_label_that_is_no_longer_copied_is_taken_off() {
+        let mut settings = settings();
+        settings.copied_labels = ["copied/team".to_owned()].into_iter().collect();
+        let mut cluster = cluster();
+        cluster
+            .labels_mut()
+            .insert("copied/team".to_owned(), "a".to_owned());
+        let mut have = desired(&cluster, &settings).unwrap().client.metadata;
+        let labels = have.labels.as_mut().unwrap();
+        labels.insert("set/by-hand".to_owned(), "b".to_owned());
+        cluster.labels_mut().remove("copied/team");
+        let want = desired(&cluster, &settings).unwrap().client.metadata;
+
+        assert!(!same(&want, &have));
+        let written = merged(&want, &have);
+        let labels = written.labels.unwrap();
+        assert_eq!(labels.get("copied/team"), None);
+        assert_eq!(labels.get("set/by-hand").map(String::as_str), Some("b"));
+        assert_eq!(written.annotations.unwrap().get(COPIED_ANNOTATION), None);
+    }
+
+    #[test]
+    fn a_waiting_container_still_numbers_the_run_that_ended() {
+        let cluster = cluster();
+        let terminated = json!({"terminated": {"exitCode": 1}});
+        for (state, process) in [
+            (
+                json!({"waiting": {"reason": "CrashLoopBackOff"}}),
+                "uid-pod/2",
+            ),
+            (json!({"running": {}}), "uid-pod/1"),
+        ] {
+            let mut status = up();
+            status["containerStatuses"][0]["state"] = state;
+            status["containerStatuses"][0]["lastState"] = terminated.clone();
+            let d = run(&cluster, &settled(&cluster, status));
+            assert_eq!(d.status.last_end.unwrap().process, process);
+        }
     }
 
     #[test]

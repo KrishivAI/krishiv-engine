@@ -77,7 +77,7 @@ read by the server itself and never become session configuration):
 A viewer sees metadata and its own queries and sessions, an operator also reads data and acts on others' running
 work, an admin may also write, create, drop and change the cluster. A caller with no role is refused.
 
-TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others) turn on TLS for
+TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others, except that a key owned by root may be readable by its group: 0440 or 0640) turn on TLS for
 both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. The server refuses to start
 when the settings do not fit: a non-loopback address without an authentication method, a token or OIDC on a
 non-loopback address without TLS, or client certificates without TLS. The server looks at the certificate, the key and

@@ -220,6 +220,9 @@ YAML
 echo "== create =="
 k apply -f "$work/cluster.yaml"
 k wait krishivcluster/analytics --for=condition=Ready --timeout=300s
+# The same volume has to be there at the end: a new claim of the same name would hold nothing.
+volume() { k get persistentvolumeclaim data-analytics-0 -o 'jsonpath={.metadata.uid}'; }
+first_volume=$(volume)
 query write
 
 echo "== refused changes =="
@@ -305,7 +308,7 @@ echo "== stop =="
 k patch krishivcluster analytics --type merge -p '{"spec":{"suspend":true}}'
 reason analytics Ready Suspended
 [ -z "$(k get pods -l app.kubernetes.io/instance=analytics -o name)" ] || fail "a stopped cluster has a pod"
-k get persistentvolumeclaim data-analytics-0
+[ "$(volume)" = "$first_volume" ] || fail "the volume claim was made anew"
 
 echo "== start with an image that does not exist, then correct it =="
 k patch krishivcluster analytics --type merge -p '{"spec":{"suspend":false,"image":"krishiv:missing"}}'
@@ -347,7 +350,7 @@ restarts=$(k get pod analytics-0 -o 'jsonpath={.status.containerStatuses[0].rest
 echo "== delete =="
 k delete krishivcluster analytics --timeout=60s
 k wait statefulset/analytics service/analytics service/analytics-nodes pod/analytics-0 --for=delete --timeout=120s
-k get persistentvolumeclaim data-analytics-0
+[ "$(volume)" = "$first_volume" ] || fail "the volume claim was made anew"
 
 restarts=$(k get pods -l app.kubernetes.io/name=krishiv-cluster-operator \
   -o 'jsonpath={.items[*].status.containerStatuses[*].restartCount}')

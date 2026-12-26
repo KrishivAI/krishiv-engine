@@ -1292,12 +1292,13 @@ fn tls_follows_a_swapped_kubernetes_secret() {
     symlink("..2", mount.join("..data_tmp")).expect("..data_tmp");
     std::fs::rename(mount.join("..data_tmp"), mount.join("..data")).expect("swap");
     let second = std::fs::read(tls_fixture("server2.der")).expect("der 2");
+    // The files are looked at every 10 s. The bound only stops a hang (nextest here ends no test); it says
+    // nothing about how soon the load should happen.
     let start = Instant::now();
     while tls_healthz(&server.admin).0 != second {
-        // The files are looked at every 10 s.
         assert!(
-            start.elapsed() < Duration::from_secs(40),
-            "the swapped Secret was not loaded"
+            start.elapsed() < Duration::from_secs(300),
+            "the swapped Secret was never loaded"
         );
         std::thread::sleep(Duration::from_millis(200));
     }

@@ -8,6 +8,7 @@
 //! check; the same failure of the same files is reported once.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use krishiv_session::auth::{MtlsConfig, ServerTls, TlsConfig};
@@ -15,10 +16,10 @@ use krishiv_session::auth::{MtlsConfig, ServerTls, TlsConfig};
 /// How often the files are looked at. The kubelet updates a mounted Secret about once a minute.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
 
-/// What tells one state of a file from another without reading it. On Unix: device, inode, size, and the
-/// times of the last change to the contents and to the inode (a `chmod` that makes a key acceptable).
+/// What tells one state of a file from another without reading it. On Unix: device, inode, size, mode (a
+/// `chmod` that makes a key acceptable), and the times of the last change to the contents and to the inode.
 #[cfg(unix)]
-type FileState = (u64, u64, u64, (i64, i64), (i64, i64));
+type FileState = (u64, u64, u64, u32, (i64, i64), (i64, i64));
 #[cfg(not(unix))]
 type FileState = (u64, Option<std::time::SystemTime>);
 
@@ -32,6 +33,7 @@ fn state(path: &Path) -> Option<FileState> {
             meta.dev(),
             meta.ino(),
             meta.size(),
+            meta.mode(),
             (meta.mtime(), meta.mtime_nsec()),
             (meta.ctime(), meta.ctime_nsec()),
         ))
@@ -52,6 +54,9 @@ enum Check {
     /// The changed files did not load.
     Failed(String),
 }
+
+/// One watch, shared by the file check and the SIGHUP handler, so a load by either is known to both.
+pub(crate) type SharedWatch = Arc<Mutex<TlsWatch>>;
 
 /// The TLS files and their state at the last good load.
 #[derive(Debug)]
@@ -77,6 +82,16 @@ impl TlsWatch {
             loaded,
             reported: None,
         }
+    }
+
+    /// Calls `load` whether or not the files changed (SIGHUP), and records what it loaded.
+    pub(crate) fn load_now<E>(&mut self, load: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        // Taken before the load, as in `check`.
+        let now: Vec<_> = self.files.iter().map(|f| state(f)).collect();
+        load()?;
+        self.loaded = now;
+        self.reported = None;
+        Ok(())
     }
 
     /// Calls `load` if the files are not as they were at the last good load.
@@ -107,20 +122,17 @@ impl TlsWatch {
 
     /// Checks the files every [`CHECK_EVERY`] and reloads `tls` when they changed, until aborted.
     #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
-    pub(crate) async fn run(mut self, tls: ServerTls) {
+    pub(crate) async fn run(watch: SharedWatch, tls: ServerTls) {
         loop {
             tokio::time::sleep(CHECK_EVERY).await;
-            let shared = tls.clone();
+            let (watch, tls) = (Arc::clone(&watch), tls.clone());
             let checked = tokio::task::spawn_blocking(move || {
-                let found = self.check(|| shared.reload());
-                (self, found)
+                let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
+                watch.check(|| tls.reload())
             })
             .await;
             let found = match checked {
-                Ok((watch, found)) => {
-                    self = watch;
-                    found
-                }
+                Ok(found) => found,
                 Err(e) => {
                     eprintln!("krishiv server: the TLS file watch stopped: {e}");
                     return;
@@ -167,6 +179,18 @@ mod tests {
         assert_eq!(watch.check(not_called), Check::Quiet);
         std::fs::write(&cert, "longer").unwrap();
         assert_eq!(watch.check(ok), Check::Reloaded);
+        assert_eq!(watch.check(not_called), Check::Quiet);
+    }
+
+    #[test]
+    fn a_load_on_demand_is_recorded_only_if_it_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, _, mut watch) = pair(dir.path());
+        std::fs::write(&cert, "longer").unwrap();
+        assert!(watch.load_now(|| Err("mismatch")).is_err());
+        assert_eq!(watch.check(ok), Check::Reloaded);
+        std::fs::write(&cert, "longer again").unwrap();
+        assert_eq!(watch.load_now(ok), Ok(()));
         assert_eq!(watch.check(not_called), Check::Quiet);
     }
 
@@ -221,8 +245,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let (_, key, mut watch) = pair(dir.path());
-        // Past the granularity of the file system's clock.
-        std::thread::sleep(Duration::from_millis(50));
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o400)).unwrap();
         assert_eq!(watch.check(ok), Check::Reloaded);
     }

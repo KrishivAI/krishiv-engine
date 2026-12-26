@@ -153,11 +153,18 @@ fn file_settings(file: &str, allowed: Option<&str>) -> Result<Vec<(String, Strin
 /// Whether a settings file may set `key`. Each line of `allowed` is `NAME`, `NAME=VALUE` or `PREFIX.*`.
 fn may_set(key: &str, value: &str, allowed: &str) -> bool {
     let lower = key.to_ascii_lowercase();
+    // Services and probes use fixed ports and give no client certificate, whatever the list says.
+    if lower == "krishiv.connect.port"
+        || (lower == "krishiv.auth.clientcertificates" && value.eq_ignore_ascii_case("required"))
+    {
+        return false;
+    }
     if !RESERVED.iter().any(|prefix| lower.starts_with(prefix)) {
         return true;
     }
     // A token is an identity of its own: no list allows one.
     !lower.starts_with("krishiv.auth.tokens.")
+        && lower != "spark.connect.authenticate.token"
         && allowed.lines().any(|item| match item.split_once('=') {
             Some((name, only)) => name == key && only == value,
             None => match item.strip_suffix('*') {
@@ -454,6 +461,10 @@ mod tests {
             let error = with(reserved, &["server"], &nothing).unwrap_err();
             assert!(error.contains("may not be set"), "{error}");
         }
+        // No list allows a token.
+        let all = [("KRISHIV_SETTINGS_ALLOWED", "spark.connect.authenticate.*")];
+        let error = with("spark.connect.authenticate.token=t", &["server"], &all).unwrap_err();
+        assert!(error.contains("may not be set"), "{error}");
         let some = [(
             "KRISHIV_SETTINGS_ALLOWED",
             "krishiv.auth.clientCa\nkrishiv.auth.clientCertificates=optional\nkrishiv.auth.*",
@@ -719,5 +730,21 @@ mod tests {
         let env = [("KRISHIV_TLS_DIR", under.to_str().unwrap())];
         let err = line(&["server"], &env).unwrap_err();
         assert!(err.starts_with("cannot create "), "{err}");
+    }
+
+    #[test]
+    fn no_list_allows_what_would_break_the_services_or_probes() {
+        let allowed = "krishiv.connect.port\nkrishiv.auth.*";
+        assert!(!may_set("krishiv.connect.port", "1", allowed));
+        assert!(!may_set(
+            "krishiv.auth.clientCertificates",
+            "Required",
+            allowed
+        ));
+        assert!(may_set(
+            "krishiv.auth.clientCertificates",
+            "optional",
+            allowed
+        ));
     }
 }

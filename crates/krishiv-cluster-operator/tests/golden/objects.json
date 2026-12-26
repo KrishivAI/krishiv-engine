@@ -165,6 +165,10 @@
                   "value": "/run/krishiv/auth/token"
                 },
                 {
+                  "name": "KRISHIV_AUTH_TOKEN",
+                  "value": ""
+                },
+                {
                   "name": "KRISHIV_TLS_DIR",
                   "value": "/var/lib/krishiv/tls"
                 },

@@ -44,6 +44,9 @@ pub(crate) const OWN_PREFIX: &str = "cluster.krishiv.ai/";
 pub const COORDINATOR_LABEL: &str = "cluster.krishiv.ai/coordinator";
 /// On a Service and a StatefulSet: the hash of what the operator last wrote.
 pub const HASH_ANNOTATION: &str = "cluster.krishiv.ai/hash";
+/// On a Service and a StatefulSet: the keys of the labels copied from the cluster, joined with `,`. A later write takes
+/// off those that are no longer copied.
+pub const COPIED_ANNOTATION: &str = "cluster.krishiv.ai/copied-labels";
 /// On a pod: the hash of the template it was made from.
 pub const TEMPLATE_ANNOTATION: &str = "cluster.krishiv.ai/template-hash";
 /// On a pod: the hash of the parts of the spec it was made from that need a new pod when they change. An operator upgrade
@@ -80,6 +83,9 @@ pub(crate) const SHUTDOWN_TIMEOUT: &str = "krishiv.server.shutdownTimeout";
 pub(crate) const AUTH: &str = "krishiv.auth.";
 /// The image sets these itself. It stops doing so when one is on the command line, unless [`KEEP_SECURITY`] is set.
 const RESERVED: [&str; 3] = [AUTH, "krishiv.server.tls.", "spark.connect.authenticate."];
+/// Two settings the Services and the probes depend on.
+const CONNECT_PORT_SETTING: &str = "krishiv.connect.port";
+const CLIENT_CERTIFICATES: &str = "krishiv.auth.clientCertificates";
 /// The variable that makes the image add its own token and certificate although an argument sets authentication.
 const KEEP_SECURITY: &str = "KRISHIV_KEEP_SECURITY";
 /// The time a pod has past its drain grace. The server needs 15 seconds of it.
@@ -181,6 +187,7 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
     let meta = Meta {
         namespace: cluster.metadata.namespace.clone(),
         labels: with_copied(&copied, &selector),
+        copied: (!copied.is_empty()).then(|| copied.keys().cloned().collect::<Vec<_>>().join(",")),
         // The operator may not set `blockOwnerDeletion`: that needs the right to change the owner's finalizers.
         owner: OwnerReference {
             block_owner_deletion: None,
@@ -269,7 +276,12 @@ pub fn desired(cluster: &KrishivCluster, settings: &Settings) -> Result<Desired,
 fn check_settings(given: &BTreeMap<String, String>, settings: &Settings) -> Result<(), SpecError> {
     for (key, value) in given {
         let reserved = key == SHUTDOWN_TIMEOUT || RESERVED.iter().any(|r| key.starts_with(r));
-        if reserved && !settings.allows(key, value) {
+        // The Services and the probes use fixed ports and always reach the server without a client
+        // certificate: no list allows these.
+        let fixed = key == CONNECT_PORT_SETTING
+            || (key == CLIENT_CERTIFICATES && value.trim().eq_ignore_ascii_case("required"))
+            || key == "spark.connect.authenticate.token";
+        if fixed || reserved && !settings.allows(key, value) {
             return Err(SpecError::Reserved(key.clone()));
         }
         let known = key.starts_with("krishiv.") || key.starts_with("spark.");
@@ -332,6 +344,8 @@ fn service_names(cluster: &str, namespace: Option<&str>) -> String {
 struct Meta {
     namespace: Option<String>,
     labels: BTreeMap<String, String>,
+    /// The value of [`COPIED_ANNOTATION`], when labels are copied.
+    copied: Option<String>,
     owner: OwnerReference,
 }
 
@@ -341,7 +355,16 @@ impl Meta {
             name: Some(name),
             namespace: self.namespace.clone(),
             labels: Some(self.labels.clone()),
-            annotations: Some(BTreeMap::from([(HASH_ANNOTATION.to_owned(), hash)])),
+            annotations: Some(
+                [(HASH_ANNOTATION.to_owned(), hash)]
+                    .into_iter()
+                    .chain(
+                        self.copied
+                            .clone()
+                            .map(|keys| (COPIED_ANNOTATION.to_owned(), keys)),
+                    )
+                    .collect(),
+            ),
             owner_references: Some(vec![self.owner.clone()]),
             ..ObjectMeta::default()
         }
@@ -520,6 +543,10 @@ fn variables(spec: &KrishivClusterSpec, settings: &Settings, names: &str) -> Vec
             "KRISHIV_AUTH_TOKEN_FILE",
             &format!("{TOKEN_DIR}/token"),
         ));
+        if !spec.environment_secrets.is_empty() {
+            // An empty variable counts as unset: one from `environmentSecrets` must not replace the token.
+            all.push(env("KRISHIV_AUTH_TOKEN", ""));
+        }
     }
     all.push(env("KRISHIV_TLS_DIR", TLS_DIR));
     if spec.trust_secret.is_none() {
@@ -839,6 +866,7 @@ pub(crate) mod tests {
             "krishiv.auth.tokens.b.secret",
             "krishiv.server.tls.certFile",
             "spark.connect.authenticate.token",
+            "krishiv.connect.port",
             SHUTDOWN_TIMEOUT,
         ] {
             assert_eq!(refused(key), SpecError::Reserved(key.to_owned()));
@@ -904,6 +932,11 @@ pub(crate) mod tests {
         let refused = desired(&cluster, &settings()).unwrap_err();
         assert_eq!(refused, SpecError::Reserved(key.to_owned()));
         cluster.spec.settings = [(key.to_owned(), "off".to_owned())].into();
+        let refused = desired(&cluster, &allowing).unwrap_err();
+        assert_eq!(refused, SpecError::Reserved(key.to_owned()));
+        // The kubelet's probes present no client certificate, so no allow list allows requiring one.
+        allowing.allowed_settings = vec![Allowed::parse(&format!("{key}=required")).unwrap()];
+        cluster.spec.settings = [(key.to_owned(), "required".to_owned())].into();
         let refused = desired(&cluster, &allowing).unwrap_err();
         assert_eq!(refused, SpecError::Reserved(key.to_owned()));
     }

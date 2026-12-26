@@ -59,6 +59,8 @@ pub async fn run(
         pod,
     };
     let mut decision = decide(&cluster, &desired(&cluster, settings), &seen, now);
+    // The first refused write is the one the status shows; the writes that do not depend on it are still made.
+    let mut shown = false;
     for step in &decision.steps {
         let answer = match step {
             Step::CreateService(s) => api.create_service(s).await,
@@ -88,19 +90,22 @@ pub async fn run(
                     "{} refused: {message}",
                     describe(step)
                 );
-                refused(&mut decision.status, &cluster, now, message.clone());
-                if cluster.status.as_ref() != Some(&decision.status) {
-                    if code == 500 {
-                        decision.again = Next::Soon;
+                // Later refusals of this pass are only logged, so one notice stands for them.
+                if !shown {
+                    refused(&mut decision.status, &cluster, now, message.clone());
+                    shown = true;
+                    if cluster.status.as_ref() != Some(&decision.status) {
+                        if code == 500 {
+                            decision.again = Next::Soon;
+                        }
+                        let notice = Notice {
+                            warning: true,
+                            reason: "WriteRefused",
+                            message: format!("cannot {}: {message}", describe(step)),
+                        };
+                        notify(api, &cluster, &notice, now).await;
                     }
-                    let notice = Notice {
-                        warning: true,
-                        reason: "WriteRefused",
-                        message: format!("cannot {}: {message}", describe(step)),
-                    };
-                    notify(api, &cluster, &notice, now).await;
                 }
-                break;
             }
             Err(e) => return Err(e.into()),
         }

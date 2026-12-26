@@ -189,7 +189,7 @@ impl ServerTls {
     ///
     /// # Errors
     /// `KRISHIV_INVALID_CONFIG_VALUE` when a file cannot be read or parsed, the key file is
-    /// readable by group or others, the key does not match the certificate, or the client CA
+    /// open to group or others (a root-owned key may be group-readable, 0440 or 0640), the key does not match the certificate, or the client CA
     /// holds no usable certificate.
     pub fn new(tls: &TlsConfig, mtls: &MtlsConfig) -> Result<Option<Self>, KrishivError> {
         let (Some(cert_file), Some(key_file)) = (&tls.cert_file, &tls.key_file) else {

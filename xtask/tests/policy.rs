@@ -1676,8 +1676,9 @@ fn release_publishing_is_manual_and_gated() {
         let body = job(&operator, name);
         assert!(
             body.contains(&format!("    needs: {needs}\n"))
-                && body.contains("    environment:\n      name: ghcr\n"),
-            "publish-operator.yml: {name} needs `{needs}` and declares the ghcr environment"
+                && body.contains("    environment:\n      name: ghcr\n")
+                && body.contains("      packages: write\n"),
+            "publish-operator.yml: {name} needs `{needs}`, declares the ghcr environment and may push"
         );
     }
     assert!(
