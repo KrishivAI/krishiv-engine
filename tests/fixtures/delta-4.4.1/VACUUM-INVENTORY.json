@@ -44,6 +44,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "all_dry_run": {
@@ -70,6 +76,12 @@
     "file:{path}/sub/_hidden",
     "file:{path}/sub/_hidden/f.parquet",
     "file:{path}/sub/f.parquet"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS DRY RUN"
   },
@@ -106,6 +118,12 @@
    ],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -219,6 +237,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "directory_flag": {
@@ -255,6 +279,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "directory_not_empty": {
@@ -289,6 +319,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "directory_trailing_slash": {
@@ -322,6 +358,12 @@
    "removed": [],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -359,6 +401,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "double_slash": {
@@ -366,7 +414,7 @@
    "error": {
     "condition": null,
     "jvm_class": "org.apache.spark.SparkException",
-    "message": "Job aborted due to stage failure: Task 0 in stage 1262.0 failed 1 times, most recent failure: Lost task 0.0 in stage 1262.0 (TID 7077) (79a2e1b53642 executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
+    "message": "Job aborted due to stage failure: Task 0 in stage 293.0 failed 1 times, most recent failure: Lost task 0.0 in stage 293.0 (TID 1618) (9b7d669776fd executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
     "parameters": {},
     "sqlstate": null
    },
@@ -407,6 +455,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "duplicate_same_time": {
@@ -443,6 +497,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "empty": {
@@ -477,6 +537,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "encoded_space": {
@@ -510,6 +576,12 @@
    "removed": [],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -547,6 +619,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "file_as_directory": {
@@ -583,6 +661,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "future_time": {
@@ -616,6 +700,12 @@
    "removed": [],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -652,6 +742,12 @@
    ],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -736,6 +832,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "lite_keyword": {
@@ -758,7 +860,7 @@
    "error": {
     "condition": null,
     "jvm_class": "org.apache.spark.SparkException",
-    "message": "Job aborted due to stage failure: Task 0 in stage 632.0 failed 1 times, most recent failure: Lost task 0.0 in stage 632.0 (TID 3672) (79a2e1b53642 executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
+    "message": "Job aborted due to stage failure: Task 0 in stage 747.0 failed 1 times, most recent failure: Lost task 0.0 in stage 747.0 (TID 4268) (08974997d95a executor driver): java.lang.AssertionError: assertion failed: Shouldn't have any absolute paths for deletion here.",
     "parameters": {},
     "sqlstate": null
    },
@@ -800,6 +902,12 @@
    ],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -850,6 +958,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "missing_file": {
@@ -883,6 +997,12 @@
    "removed": [],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -921,6 +1041,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "negative_length": {
@@ -956,6 +1082,12 @@
    ],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -993,6 +1125,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "no_scheme": {
@@ -1026,6 +1164,12 @@
    "removed": [],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -1075,6 +1219,12 @@
    "removed": [],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -1140,6 +1290,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "null_path": {
@@ -1175,6 +1331,12 @@
    ],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -1227,6 +1389,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "one_not_null": {
@@ -1276,6 +1444,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "parent_segment": {
@@ -1311,6 +1485,12 @@
    ],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -1348,6 +1528,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "percent_name_encoded": {
@@ -1381,6 +1567,12 @@
    "removed": [],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
@@ -1418,6 +1610,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "relative": {
@@ -1452,6 +1650,12 @@
    "rows": [
     "file:{path}"
    ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
+   ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   },
   "root_itself": {
@@ -1459,7 +1663,7 @@
    "error": {
     "condition": null,
     "jvm_class": "org.apache.spark.SparkException",
-    "message": "Job aborted due to stage failure: Task 0 in stage 1220.0 failed 1 times, most recent failure: Lost task 0.0 in stage 1220.0 (TID 6858) (79a2e1b53642 executor driver): java.lang.IllegalArgumentException: Can not create a Path from an empty string",
+    "message": "Job aborted due to stage failure: Task 0 in stage 251.0 failed 1 times, most recent failure: Lost task 0.0 in stage 251.0 (TID 1399) (9b7d669776fd executor driver): java.lang.IllegalArgumentException: Can not create a Path from an empty string",
     "parameters": {},
     "sqlstate": null
    },
@@ -1514,6 +1718,12 @@
    "removed": [],
    "rows": [
     "file:{path}"
+   ],
+   "schema": [
+    [
+     "path",
+     "string"
+    ]
    ],
    "statement": "VACUUM <table> USING INVENTORY (<inventory>) RETAIN 0 HOURS"
   }
