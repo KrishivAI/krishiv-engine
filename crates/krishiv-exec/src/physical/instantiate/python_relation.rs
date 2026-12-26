@@ -16,6 +16,7 @@ use krishiv_types::arrow::client_arrow_type;
 use super::python_eval::udf_arg_types;
 use crate::operators::ScalarExpr;
 use crate::physical::{PythonCallPlan, PythonRelationPlan, PythonUdtfPlan};
+use crate::python_eval::{ARG_NAMES_CONF, arg_names_conf};
 use crate::python_relation::{
     DEFAULT_WINDOW, InputColumn, PreparedRelationUdf, RelationCallSpec, RelationLane,
     RelationLimits, RelationShape, RelationSink, RunnerConf,
@@ -530,7 +531,7 @@ impl Instantiation<'_> {
             let client = client_arrow_type(&canonical);
             let name = format!("{}{i}", prefix.unwrap_or("pythonUDAF"));
             let arg_names: Vec<String> = (0..args.len()).map(|j| format!("_{j}")).collect();
-            let spec = RelationCallSpec {
+            let mut spec = RelationCallSpec {
                 name: udf.name.clone(),
                 version: udf.version,
                 eval_type: udf.eval_type,
@@ -545,9 +546,16 @@ impl Instantiation<'_> {
                 conf: conf.clone(),
                 udtf: None,
             };
-            let spec = match window.and_then(|w| w.get(i)) {
-                Some(&bounded) => {
-                    let mut spec = spec;
+            let bound = window.and_then(|w| w.get(i)).copied();
+            // The names of the UDF's own arguments: a bounded window's two frame
+            // columns are not among them.
+            let own = if bound == Some(true) { 2 } else { 0 };
+            let named = f.id.arg_names().get(own..).unwrap_or_default();
+            if let Some(names) = arg_names_conf(named) {
+                spec.conf.settings.insert(ARG_NAMES_CONF.to_owned(), names);
+            }
+            let spec = match bound {
+                Some(bounded) => {
                     spec.conf.settings.insert(
                         WINDOW_BOUND_TYPES.to_owned(),
                         if bounded { "bounded" } else { "unbounded" }.to_owned(),

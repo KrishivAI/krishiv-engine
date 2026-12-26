@@ -1703,6 +1703,7 @@ Krishiv raises.
 | [`DELTA_CREATE_TABLE_SCHEME_MISMATCH`](delta.md#delta_create_table_scheme_mismatch) | `42KD7` |
 | [`DELTA_CREATE_TABLE_WITH_DIFFERENT_PARTITIONING`](delta.md#delta_create_table_with_different_partitioning) | `42KD7` |
 | [`DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION`](delta.md#delta_create_table_with_non_empty_location) | `42601` |
+| [`DELTA_DROP_COLUMN_ON_SINGLE_FIELD_SCHEMA`](delta.md#delta_drop_column_on_single_field_schema) | `0AKDC` |
 | [`DELTA_DUPLICATE_COLUMNS_ON_INSERT`](delta.md#delta_duplicate_columns_on_insert) | `42701` |
 | [`DELTA_FAILED_TO_MERGE_FIELDS`](delta.md#delta_failed_to_merge_fields) | `22005` |
 | [`DELTA_ILLEGAL_OPTION`](delta.md#delta_illegal_option) | `42616` |
@@ -1725,6 +1726,7 @@ Krishiv raises.
 | [`DELTA_MULTIPLE_CDC_BOUNDARY`](delta.md#delta_multiple_cdc_boundary) | `42614` |
 | [`DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE`](delta.md#delta_multiple_source_row_matching_target_row_in_merge) | `21506` |
 | [`DELTA_NON_DETERMINISTIC_FUNCTION_NOT_SUPPORTED`](delta.md#delta_non_deterministic_function_not_supported) | `0AKDC` |
+| [`DELTA_NON_PARTITION_COLUMN_ABSENT`](delta.md#delta_non_partition_column_absent) | `KD005` |
 | [`DELTA_NOT_A_DELTA_TABLE`](delta.md#delta_not_a_delta_table) | `0AKDD` |
 | [`DELTA_NOT_NULL_CONSTRAINT_VIOLATED`](delta.md#delta_not_null_constraint_violated) | `23502` |
 | [`DELTA_NO_COMMITS_FOUND`](delta.md#delta_no_commits_found) | `KD006` |
@@ -1733,6 +1735,7 @@ Krishiv raises.
 | [`DELTA_ONEOF_IN_TIMETRAVEL`](delta.md#delta_oneof_in_timetravel) | `42601` |
 | [`DELTA_OPERATION_NOT_ALLOWED`](delta.md#delta_operation_not_allowed) | `0AKDC` |
 | [`DELTA_PARSING_ILLEGAL_TABLE_NAME`](delta.md#delta_parsing_illegal_table_name) | `KD009` |
+| [`DELTA_PARTITION_COLUMN_NOT_FOUND`](delta.md#delta_partition_column_not_found) | `42703` |
 | [`DELTA_PATH_EXISTS`](delta.md#delta_path_exists) | `42K04` |
 | [`DELTA_PROTOCOL_CHANGED`](delta.md#delta_protocol_changed) | `2D521` |
 | [`DELTA_REPLACE_WHERE_MISMATCH`](delta.md#delta_replace_where_mismatch) | `44000` |
@@ -1743,7 +1746,9 @@ Krishiv raises.
 | [`DELTA_TIMESTAMP_GREATER_THAN_COMMIT`](delta.md#delta_timestamp_greater_than_commit) | `42816` |
 | [`DELTA_TIMESTAMP_INVALID`](delta.md#delta_timestamp_invalid) | `42816` |
 | [`DELTA_TIME_TRAVEL_INVALID_BEGIN_VALUE`](delta.md#delta_time_travel_invalid_begin_value) | `42604` |
+| [`DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE`](delta.md#delta_unsupported_column_mapping_mode_change) | `0AKDC` |
 | [`DELTA_UNSUPPORTED_DROP_COLUMN`](delta.md#delta_unsupported_drop_column) | `0AKDC` |
+| [`DELTA_UNSUPPORTED_DROP_PARTITION_COLUMN`](delta.md#delta_unsupported_drop_partition_column) | `0AKDC` |
 | [`DELTA_UNSUPPORTED_EXPRESSION`](delta.md#delta_unsupported_expression) | `0A000` |
 | [`DELTA_UNSUPPORTED_FEATURES_FOR_READ`](delta.md#delta_unsupported_features_for_read) | `56038` |
 | [`DELTA_UNSUPPORTED_FEATURES_FOR_WRITE`](delta.md#delta_unsupported_features_for_write) | `56038` |
@@ -1848,6 +1853,7 @@ Krishiv raises.
 | [`KRISHIV_MV_TABLE_STATE_MISMATCH`](krishiv.md#krishiv_mv_table_state_mismatch) | `XX000` |
 | [`KRISHIV_NATIVE_ENGINE_UNAVAILABLE`](krishiv.md#krishiv_native_engine_unavailable) | `58030` |
 | [`KRISHIV_NO_OBSERVE_BEFORE_GET`](krishiv.md#krishiv_no_observe_before_get) | `42K0E` |
+| [`KRISHIV_OBJECT_STORE_ACCESS_DENIED`](krishiv.md#krishiv_object_store_access_denied) | `42501` |
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
 | [`KRISHIV_OBSERVATION_REUSED`](krishiv.md#krishiv_observation_reused) | `42K0E` |
 | [`KRISHIV_OPERATION_LIMIT`](krishiv.md#krishiv_operation_limit) | `53400` |

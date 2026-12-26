@@ -384,17 +384,23 @@ impl DeltaReads {
         source: &ReadSource,
         name: Option<String>,
     ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
+        self.column_metadata(source, name, "CURRENT_DEFAULT").await
+    }
+
+    /// The value of the field metadata `key` of each top-level column of the table `source`
+    /// reads, by name.
+    pub(crate) async fn column_metadata(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+        key: &str,
+    ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
         let table = self.open(source, name).await?;
         Ok(table
             .schema()
             .fields()
             .iter()
-            .map(|f| {
-                (
-                    f.name().clone(),
-                    f.metadata().get("CURRENT_DEFAULT").cloned(),
-                )
-            })
+            .map(|f| (f.name().clone(), f.metadata().get(key).cloned()))
             .collect())
     }
 

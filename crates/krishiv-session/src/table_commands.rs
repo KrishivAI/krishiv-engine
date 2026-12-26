@@ -1506,7 +1506,7 @@ impl Session {
                 resolve_column(&changed, from, &env)?;
                 return Err(table_operation(&name, "RENAME COLUMN"));
             }
-            AlterTableAction::DropColumns(columns) => {
+            AlterTableAction::DropColumns(columns, _) => {
                 for c in columns {
                     resolve_column(&changed, c, &env)?;
                 }
@@ -1902,6 +1902,8 @@ pub(crate) enum V2Mode {
     CreateOrReplace,
     /// Append the rows to the existing table.
     Append,
+    /// Replace the partitions the rows fall in (Delta tables only).
+    OverwritePartitions,
 }
 
 pub(crate) fn now_ms() -> i64 {

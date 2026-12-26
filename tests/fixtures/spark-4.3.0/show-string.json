@@ -306,6 +306,126 @@
    "truncate": 20,
    "vertical": false,
    "expected": "+---+\n|  a|\n+---+\n+---+\n"
+  },
+  {
+   "name": "html_basic",
+   "sql": "SELECT id, id * 2 AS twice FROM range(3)",
+   "num_rows": 20,
+   "truncate": 20,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>id</th><th>twice</th></tr>\n<tr><td>0</td><td>0</td></tr>\n<tr><td>1</td><td>2</td></tr>\n<tr><td>2</td><td>4</td></tr>\n</table>\n"
+  },
+  {
+   "name": "html_no_rows",
+   "sql": "SELECT id FROM range(0)",
+   "num_rows": 20,
+   "truncate": 20,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>id</th></tr>\n</table>\n"
+  },
+  {
+   "name": "html_one_row_footer",
+   "sql": "SELECT id FROM range(3)",
+   "num_rows": 1,
+   "truncate": 20,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>id</th></tr>\n<tr><td>0</td></tr>\n</table>\nonly showing top 1 row\n"
+  },
+  {
+   "name": "html_two_rows_footer",
+   "sql": "SELECT id FROM range(5)",
+   "num_rows": 2,
+   "truncate": 20,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>id</th></tr>\n<tr><td>0</td></tr>\n<tr><td>1</td></tr>\n</table>\nonly showing top 2 rows\n"
+  },
+  {
+   "name": "html_num_rows_zero",
+   "sql": "SELECT id FROM range(2)",
+   "num_rows": 0,
+   "truncate": 20,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>id</th></tr>\n</table>\nonly showing top 0 rows\n"
+  },
+  {
+   "name": "html_num_rows_negative",
+   "sql": "SELECT id FROM range(2)",
+   "num_rows": -3,
+   "truncate": 20,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>id</th></tr>\n</table>\nonly showing top 0 rows\n"
+  },
+  {
+   "name": "html_nulls_and_binary",
+   "sql": "SELECT CAST(NULL AS STRING) AS s, X'0102' AS b, array(1, NULL) AS a",
+   "num_rows": 20,
+   "truncate": 20,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>s</th><th>b</th><th>a</th></tr>\n<tr><td>NULL</td><td>[01 02]</td><td>[1, NULL]</td></tr>\n</table>\n"
+  },
+  {
+   "name": "html_nested",
+   "sql": "SELECT map('k<', named_struct('a', '&')) AS m",
+   "num_rows": 20,
+   "truncate": 0,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>m</th></tr>\n<tr><td>{k&lt; -&gt; {&amp;}}</td></tr>\n</table>\n"
+  },
+  {
+   "name": "html_truncate_before_escape",
+   "sql": "SELECT '<<<<<<<<<<' AS s",
+   "num_rows": 20,
+   "truncate": 5,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>s</th></tr>\n<tr><td>&lt;&lt;...</td></tr>\n</table>\n"
+  },
+  {
+   "name": "html_truncate_negative",
+   "sql": "SELECT 'abcdefghijklmnopqrstuvwxyz0123456789' AS s",
+   "num_rows": 20,
+   "truncate": -1,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>s</th></tr>\n<tr><td>abcdefghijklmnopqrstuvwxyz0123456789</td></tr>\n</table>\n"
+  },
+  {
+   "name": "html_header",
+   "sql": "SELECT 1 AS `<a & 'b' \"c\" é>`",
+   "num_rows": 20,
+   "truncate": 2,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>&lt;a &amp; 'b' &quot;c&quot; &eacute;&gt;</th></tr>\n<tr><td>1</td></tr>\n</table>\n"
+  },
+  {
+   "name": "html_control_characters",
+   "sql": "SELECT 'a\\nb\\tc\\rd' AS s",
+   "num_rows": 20,
+   "truncate": 20,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>s</th></tr>\n<tr><td>a\\nb\\tc\\rd</td></tr>\n</table>\n"
+  },
+  {
+   "name": "html_outside_latin1",
+   "sql": "SELECT 'Δ α ≤ → € — … 中 😀 Š œ ˆ ♦ ỳ' AS s",
+   "num_rows": 20,
+   "truncate": 0,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>s</th></tr>\n<tr><td>&Delta; &alpha; &le; &rarr; &euro; &mdash; &hellip; 中 😀 &Scaron; &oelig; &circ; &diams; ỳ</td></tr>\n</table>\n"
+  },
+  {
+   "name": "html_entities",
+   "sql": "SELECT ' ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿŒœŠšŸƒˆ˜ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡ΢ΣΤΥΦΧΨΩΪΫάέήίΰαβγδεζηθικλμνξοπρςστυφχψωϊϋόύώϏϐϑϒϓϔϕϖ         ​‌‍‎‏‐‑‒–—―‖‗‘’‚‛“”„‟†‡•‣․‥…‧  ‪‫‬‭‮ ‰‱′″‴‵‶‷‸‹›※‼‽‾‿⁀⁁⁂⁃⁄⁅⁆⁇⁈⁉⁊⁋⁌⁍⁎⁏⁐⁑⁒⁓⁔⁕⁖⁗⁘⁙⁚⁛⁜⁝⁞ ⁠⁡⁢⁣⁤⁥⁦⁧⁨⁩⁪⁫⁬⁭⁮⁯⁰ⁱ⁲⁳⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎₏ₐₑₒₓₔₕₖₗₘₙₚₛₜ₝₞₟₠₡₢₣₤₥₦₧₨₩₪₫€' AS s",
+   "num_rows": 20,
+   "truncate": 0,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>s</th></tr>\n<tr><td>&nbsp;&iexcl;&cent;&pound;&curren;&yen;&brvbar;&sect;&uml;&copy;&ordf;&laquo;&not;&shy;&reg;&macr;&deg;&plusmn;&sup2;&sup3;&acute;&micro;&para;&middot;&cedil;&sup1;&ordm;&raquo;&frac14;&frac12;&frac34;&iquest;&Agrave;&Aacute;&Acirc;&Atilde;&Auml;&Aring;&AElig;&Ccedil;&Egrave;&Eacute;&Ecirc;&Euml;&Igrave;&Iacute;&Icirc;&Iuml;&ETH;&Ntilde;&Ograve;&Oacute;&Ocirc;&Otilde;&Ouml;&times;&Oslash;&Ugrave;&Uacute;&Ucirc;&Uuml;&Yacute;&THORN;&szlig;&agrave;&aacute;&acirc;&atilde;&auml;&aring;&aelig;&ccedil;&egrave;&eacute;&ecirc;&euml;&igrave;&iacute;&icirc;&iuml;&eth;&ntilde;&ograve;&oacute;&ocirc;&otilde;&ouml;&divide;&oslash;&ugrave;&uacute;&ucirc;&uuml;&yacute;&thorn;&yuml;&OElig;&oelig;&Scaron;&scaron;&Yuml;&fnof;&circ;&tilde;&Alpha;&Beta;&Gamma;&Delta;&Epsilon;&Zeta;&Eta;&Theta;&Iota;&Kappa;&Lambda;&Mu;&Nu;&Xi;&Omicron;&Pi;&Rho;΢&Sigma;&Tau;&Upsilon;&Phi;&Chi;&Psi;&Omega;ΪΫάέήίΰ&alpha;&beta;&gamma;&delta;&epsilon;&zeta;&eta;&theta;&iota;&kappa;&lambda;&mu;&nu;&xi;&omicron;&pi;&rho;&sigmaf;&sigma;&tau;&upsilon;&phi;&chi;&psi;&omega;ϊϋόύώϏϐ&thetasym;&upsih;ϓϔϕ&piv;&ensp;&emsp;     &thinsp; ​&zwnj;&zwj;&lrm;&rlm;‐‑‒&ndash;&mdash;―‖‗&lsquo;&rsquo;&sbquo;‛&ldquo;&rdquo;&bdquo;‟&dagger;&Dagger;&bull;‣․‥&hellip;‧  ‪‫‬‭‮ &permil;‱&prime;&Prime;‴‵‶‷‸&lsaquo;&rsaquo;※‼‽&oline;‿⁀⁁⁂⁃&frasl;⁅⁆⁇⁈⁉⁊⁋⁌⁍⁎⁏⁐⁑⁒⁓⁔⁕⁖⁗⁘⁙⁚⁛⁜⁝⁞ ⁠⁡⁢⁣⁤⁥⁦⁧⁨⁩⁪⁫⁬⁭⁮⁯⁰ⁱ⁲⁳⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎₏ₐₑₒₓₔₕₖₗₘₙₚₛₜ₝₞₟₠₡₢₣₤₥₦₧₨₩₪₫&euro;</td></tr>\n</table>\n"
+  },
+  {
+   "name": "html_no_columns",
+   "sql": "SELECT * FROM (SELECT 1 AS a) WHERE false",
+   "num_rows": 20,
+   "truncate": 20,
+   "html": true,
+   "expected": "<table border='1'>\n<tr><th>a</th></tr>\n</table>\n"
   }
  ]
 }

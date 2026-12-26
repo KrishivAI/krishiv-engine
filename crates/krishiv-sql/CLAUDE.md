@@ -83,7 +83,8 @@ Paths are relative to this crate.
 
 - `CREATE [OR REPLACE] [TEMPORARY] FUNCTION` / `DROP FUNCTION` (`parser/function.rs`): the parameters are `CREATE TABLE`
   column definitions, the body keeps its span, `name => value` lowers to the call's `arg_names`
-  (the analyzer uses them for SQL functions and the built-ins with a named signature, and refuses them elsewhere).
+  (the analyzer uses them for SQL functions and the built-ins with a named signature, passes them on to Python UDFs
+  from Spark 4.0, and refuses them elsewhere).
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0003, 0008, 0012, 0038

@@ -152,3 +152,8 @@ and nullability, extra columns allowed; a NULL field is an error only in a row t
 wins; a non-empty directory stays; **a path through `..` deletes the file outside the table**; `//` after the table path
 and the table path itself abort the job; the keyword `LITE` with an
 inventory is a parse error, while the `LITE` setting is ignored.
+
+Schema-evolution oracle (D4, DF-6; `gen_delta_fixtures.py /out schema-evolution`, run as the DDL oracle is): `SCHEMA-EVOLUTION.json`,
+the same case format as `DDL.json`. Column mapping, `RENAME` / `DROP COLUMN`, column positions, `CHANGE` / `REPLACE COLUMNS`,
+type widening, `mergeSchema`, `overwriteSchema`, the `autoMerge` conf, `MERGE` and `INSERT WITH SCHEMA EVOLUTION`. A `DF:<mode>:<option>:<select>`
+step is a DataFrame write of the select to the table's path.

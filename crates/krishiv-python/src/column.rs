@@ -4,7 +4,9 @@
 
 use krishiv_plan::Literal;
 use krishiv_session::Column;
-use krishiv_session::functions::{call_function, col, count_distinct, count_star, lit, lit_null};
+use krishiv_session::functions::{
+    call_distinct_function, call_function, col, count_distinct, count_star, lit, lit_null,
+};
 use krishiv_types::{DataType, DayTimeField, DecimalType};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -267,6 +269,15 @@ pub(crate) fn map_literal(pairs: Vec<(String, String)>) -> PyColumn {
 #[pyfunction(name = "call_function")]
 pub(crate) fn call(name: &str, args: Vec<PyColumn>) -> PyColumn {
     PyColumn::wrap(call_function(name, args.into_iter().map(|c| c.inner)))
+}
+
+/// `name(DISTINCT args)`.
+#[pyfunction(name = "call_distinct_function")]
+pub(crate) fn call_distinct(name: &str, args: Vec<PyColumn>) -> PyColumn {
+    PyColumn::wrap(call_distinct_function(
+        name,
+        args.into_iter().map(|c| c.inner),
+    ))
 }
 
 /// The lambda `params -> body` of a higher-order function (`transform`, `filter`, ...): the body

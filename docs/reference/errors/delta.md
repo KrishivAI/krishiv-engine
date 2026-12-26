@@ -191,6 +191,15 @@ SQLSTATE `42601`.
 Cannot create table ('<tableId>'). The associated location ('<tableLocation>') is not empty and also not a Delta table.
 ~~~
 
+## DELTA_DROP_COLUMN_ON_SINGLE_FIELD_SCHEMA
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Cannot drop column from a schema with a single column. Schema:
+<schema>
+~~~
+
 ## DELTA_DUPLICATE_COLUMNS_ON_INSERT
 
 SQLSTATE `42701`.
@@ -399,6 +408,14 @@ SQLSTATE `0AKDC`.
 Non-deterministic functions are not supported in the <operation> <expression>
 ~~~
 
+## DELTA_NON_PARTITION_COLUMN_ABSENT
+
+SQLSTATE `KD005`.
+
+~~~text
+Data written into Delta needs to contain at least one non-partitioned column.<details>
+~~~
+
 ## DELTA_NOT_A_DELTA_TABLE
 
 SQLSTATE `0AKDD`.
@@ -461,6 +478,14 @@ SQLSTATE `KD009`.
 
 ~~~text
 Illegal table name `<tableName>`.
+~~~
+
+## DELTA_PARTITION_COLUMN_NOT_FOUND
+
+SQLSTATE `42703`.
+
+~~~text
+Partition column <columnName> not found in schema [<schemaMap>]
 ~~~
 
 ## DELTA_PATH_EXISTS
@@ -546,12 +571,28 @@ SQLSTATE `42604`.
 <timeTravelKey> needs to be a valid begin value.
 ~~~
 
+## DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Changing column mapping mode from '<oldMode>' to '<newMode>' is not supported.
+~~~
+
 ## DELTA_UNSUPPORTED_DROP_COLUMN
 
 SQLSTATE `0AKDC`.
 
 ~~~text
 DROP COLUMN is not supported for your Delta table. <advice>
+~~~
+
+## DELTA_UNSUPPORTED_DROP_PARTITION_COLUMN
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Dropping partition columns (<columnList>) is not allowed.
 ~~~
 
 ## DELTA_UNSUPPORTED_EXPRESSION

@@ -141,6 +141,13 @@
     ],
     "sqlState" : "42601"
   },
+  "DELTA_DROP_COLUMN_ON_SINGLE_FIELD_SCHEMA" : {
+    "message" : [
+      "Cannot drop column from a schema with a single column. Schema:",
+      "<schema>"
+    ],
+    "sqlState" : "0AKDC"
+  },
   "DELTA_DUPLICATE_COLUMNS_ON_INSERT" : {
     "message" : [
       "Duplicate column names in INSERT clause"
@@ -305,6 +312,12 @@
     ],
     "sqlState" : "0AKDC"
   },
+  "DELTA_NON_PARTITION_COLUMN_ABSENT" : {
+    "message" : [
+      "Data written into Delta needs to contain at least one non-partitioned column.<details>"
+    ],
+    "sqlState" : "KD005"
+  },
   "DELTA_NOT_A_DELTA_TABLE" : {
     "message" : [
       "<tableName> is not a Delta table. Please drop this table first if you would like to recreate it with Delta Lake."
@@ -353,6 +366,12 @@
       "Illegal table name `<tableName>`."
     ],
     "sqlState" : "KD009"
+  },
+  "DELTA_PARTITION_COLUMN_NOT_FOUND" : {
+    "message" : [
+      "Partition column <columnName> not found in schema [<schemaMap>]"
+    ],
+    "sqlState" : "42703"
   },
   "DELTA_PATH_EXISTS" : {
     "message" : [
@@ -416,9 +435,21 @@
     ],
     "sqlState" : "42604"
   },
+  "DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE" : {
+    "message" : [
+      "Changing column mapping mode from '<oldMode>' to '<newMode>' is not supported."
+    ],
+    "sqlState" : "0AKDC"
+  },
   "DELTA_UNSUPPORTED_DROP_COLUMN" : {
     "message" : [
       "DROP COLUMN is not supported for your Delta table. <advice>"
+    ],
+    "sqlState" : "0AKDC"
+  },
+  "DELTA_UNSUPPORTED_DROP_PARTITION_COLUMN" : {
+    "message" : [
+      "Dropping partition columns (<columnList>) is not allowed."
     ],
     "sqlState" : "0AKDC"
   },

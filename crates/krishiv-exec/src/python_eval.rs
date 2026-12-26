@@ -67,6 +67,25 @@ use crate::operators::{ScalarExpr, global_ref, local_mut};
 use crate::shared::SharedSink;
 use crate::sync::{Mutex, lock};
 
+/// The runner conf entry that carries the argument names of a call with named
+/// arguments (`f(a => 1)`): [`arg_names_conf`]. Absent when every argument is
+/// positional. Read by `python/krishiv/_udf/worker.py` (`with_names`).
+pub const ARG_NAMES_CONF: &str = "krishiv.python.udf.arg_names";
+
+/// The value of [`ARG_NAMES_CONF`] for a call's argument names: a JSON array
+/// with one entry per argument, `null` for a positional one. `None` when no
+/// argument has a name.
+#[must_use]
+pub fn arg_names_conf(names: &[Option<String>]) -> Option<String> {
+    names.iter().any(Option::is_some).then(|| {
+        names
+            .iter()
+            .map(Option::as_deref)
+            .collect::<serde_json::Value>()
+            .to_string()
+    })
+}
+
 /// What a runtime prepares one call site of a Python UDF from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UdfCallSpec {
@@ -80,6 +99,9 @@ pub struct UdfCallSpec {
     pub thread_safe: bool,
     /// The Spark types of the arguments, in order.
     pub arg_types: Vec<DataType>,
+    /// The parameter names the arguments were given by (`f(a => 1)`): empty
+    /// when all are positional, else one entry per argument.
+    pub arg_names: Vec<Option<String>>,
     /// The declared Spark return type.
     pub return_type: DataType,
     /// The Arrow type a call's result must have: the return type's client

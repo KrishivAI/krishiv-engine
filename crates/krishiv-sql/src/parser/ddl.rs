@@ -408,7 +408,7 @@ impl<'s> Parser<'s> {
                 });
             }
             self.expect_kw("COLUMN")?;
-            let from = self.column_name()?;
+            let from = self.column_path()?;
             self.expect_kw("TO")?;
             let to = self.column_name()?;
             return Ok(AlterTableAction::RenameColumn {
@@ -700,12 +700,17 @@ impl<'s> Parser<'s> {
     /// `DROP [COLUMN|COLUMNS]` columns: one column or a parenthesized
     /// list.
     fn alter_drop_columns(&mut self) -> PR<AlterTableAction> {
+        let if_exists = self.eat_if_exists();
         if self.sym_at(0, Sym::LParen) {
             Ok(AlterTableAction::DropColumns(
-                self.paren_list(Self::column_name)?,
+                self.paren_list(Self::column_path)?,
+                if_exists,
             ))
         } else {
-            Ok(AlterTableAction::DropColumns(vec![self.column_name()?]))
+            Ok(AlterTableAction::DropColumns(
+                vec![self.column_path()?],
+                if_exists,
+            ))
         }
     }
 
