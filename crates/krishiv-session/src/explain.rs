@@ -280,7 +280,8 @@ pub struct Estimate {
 impl Session {
     /// The estimate of what the SQL `query` would scan, before it runs anything (ADR 0041): for a query, the
     /// query; for `INSERT ... SELECT`, the source query (the write itself is not planned, so nothing is written).
-    /// `None` for any other statement (DDL, commands, other writes): there is nothing to estimate.
+    /// For `EXECUTE IMMEDIATE` of a literal text, the statement in that text. `None` for any other statement
+    /// (DDL, commands, other writes): there is nothing to estimate.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -302,34 +303,47 @@ impl Session {
 
     async fn estimate_sql_here(&self, query: &str) -> Result<Option<Estimate>, KrishivError> {
         let env = self.query_env();
-        let query = self.substituted(query)?;
-        let resolved = self.resolve_identifier_clauses(&query, &env.parser).await?;
-        let redacted = krishiv_sql::redact_sql(&resolved);
-        let statement = krishiv_sql::parse_statement(&resolved, &env.parser).map_err(|e| {
-            crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
-        })?;
-        // `EXPLAIN ANALYZE` runs its statement: what it reads is what the
-        // statement reads.
-        let mut statement = &statement;
-        while let Statement::Explain(e) = statement
-            && e.mode == krishiv_sql::ast::ExplainMode::Analyze
-        {
-            statement = &e.statement;
-        }
-        let (source, reads) = match statement {
-            Statement::Query(q) => (q, true),
-            Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
-                (&i.clauses[0].query, false)
+        let (mut session, mut text) = (self.clone(), self.substituted(query)?.into_owned());
+        // The statement, and the two levels of `EXECUTE IMMEDIATE` text that can run.
+        for _ in 0..3 {
+            let resolved = (session.resolve_identifier_clauses(&text, &env.parser)).await?;
+            let redacted = krishiv_sql::redact_sql(&resolved);
+            let statement = krishiv_sql::parse_statement(&resolved, &env.parser).map_err(|e| {
+                crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
+            })?;
+            // `EXPLAIN ANALYZE` runs its statement: what it reads is what the
+            // statement reads.
+            let mut statement = &statement;
+            while let Statement::Explain(e) = statement
+                && e.mode == krishiv_sql::ast::ExplainMode::Analyze
+            {
+                statement = &e.statement;
             }
-            _ => return Ok(None),
-        };
-        let plan = krishiv_sql::lower(source, krishiv_plan::SourceId(0)).map_err(|e| {
-            crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
-        })?;
-        DataFrame::new(self.clone(), Arc::clone(plan.root()))
-            .estimate_inner(reads)
-            .await
-            .map(Some)
+            let (source, reads) = match statement {
+                Statement::Query(q) => (q, true),
+                Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
+                    (&i.clauses[0].query, false)
+                }
+                // Its text runs without variable substitution and without the script's variables.
+                Statement::ExecuteImmediate(e) if e.using.is_empty() => {
+                    let Some(inner) = krishiv_sql::immediate_text(e) else {
+                        return Ok(None);
+                    };
+                    text = inner.to_owned();
+                    session = self.with_locals(Vec::new());
+                    continue;
+                }
+                _ => return Ok(None),
+            };
+            let plan = krishiv_sql::lower(source, krishiv_plan::SourceId(0)).map_err(|e| {
+                crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
+            })?;
+            return DataFrame::new(session, Arc::clone(plan.root()))
+                .estimate_inner(reads)
+                .await
+                .map(Some);
+        }
+        Ok(None)
     }
 }
 
@@ -443,7 +457,7 @@ impl DataFrame {
         let parsed = self.plan.to_string();
         let analysis = match self.analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => {
+            Err(e) if lenient && !self.session.refused_user_code(&e) => {
                 return Ok(failed(
                     mode,
                     &parsed,
@@ -597,7 +611,9 @@ impl DataFrame {
         let parsed = self.plan.to_string();
         let analysis = match self.metadata_analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e, None)),
+            Err(e) if lenient && !self.session.refused_user_code(&e) => {
+                return Ok(failed(mode, &parsed, None, &e, None));
+            }
             Err(e) => return Err(e),
         };
         if let Err(e) = self.session.authorize_bodies(&analysis).await {
@@ -645,6 +661,15 @@ impl DataFrame {
         let mut text = render(mode, &parsed, &planned, &stats);
         let _ = write!(text, "\n{WITHHELD_NOTE}\n");
         Ok(text)
+    }
+}
+
+impl Session {
+    /// Whether `e` refuses a query of a built-ins-only session. `EXPLAIN` gives it as the error,
+    /// as running the query does, not as a line of the plan text.
+    fn refused_user_code(&self, e: &KrishivError) -> bool {
+        self.state.mode == crate::session::SessionMode::ReadOnlyBuiltins
+            && matches!(e.error_class(), ErrorClass::KrishivMcpStatementNotAllowed)
     }
 }
 

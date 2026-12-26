@@ -67,6 +67,7 @@ DataFrame.def cube(self, cols: list[Column]) -> GroupedData
 DataFrame.def distinct(self) -> DataFrame
 DataFrame.def except_all(self, other: DataFrame) -> DataFrame
 DataFrame.def execute(self) -> ArrowStream
+DataFrame.def execute_spark(self, time_zone: str | None=...) -> ArrowStream
 DataFrame.def explain(self, mode: str, json: bool=...) -> str
 DataFrame.def filter(self, condition: Column) -> DataFrame
 DataFrame.def filter_expr(self, condition: str) -> DataFrame
@@ -116,6 +117,7 @@ Observation.def get(self) -> ArrowStream
 Session.@staticmethod def conf_is_registered(key: str) -> bool
 Session.@staticmethod def is_dataframe_table(name: str) -> bool
 Session.def __new__(cls, config: list[tuple[str, str]] | None=...) -> Session
+Session.def bind_parameters(self, sql: str, data: object) -> str
 Session.def bind_sql(self, query: str, positional: list[Column], named: list[tuple[str, Column]]) -> str
 Session.def cache_reserved(self) -> int
 Session.def catalog_current_catalog(self) -> str
@@ -185,6 +187,18 @@ def lambda_function(params: list[str], body: Column) -> Column
 def lit(value: object) -> Column
 def map_literal(pairs: list[tuple[str, str]]) -> Column
 def typed_literal(kind: str, value: int | bytes | str, precision: int=0, scale: int=0) -> Column
+## dbapi/__init__.py
+Binary
+Date
+DateFromTicks
+Timestamp
+TimestampFromTicks
+__all__
+__all__ = ['BINARY', 'Binary', 'Connection', 'Cursor', 'DATETIME', 'DataError', 'DatabaseError', 'Date', 'DateFromTicks', 'Error', 'IntegrityError', 'InterfaceError', 'InternalError', 'NUMBER', 'NotSupportedError', 'OperationalError', 'ProgrammingError', 'ROWID', 'STRING', 'Timestamp', 'TimestampFromTicks', 'Warning', 'apilevel', 'connect', 'paramstyle', 'threadsafety']
+apilevel
+def connect(url: str | None=None, *, token: str | None=None, token_from_env: bool=False, username: str | None=None, tls_root_certs: str | None=None, conf: Mapping[str, str] | None=None, **options: Any) -> Connection
+paramstyle
+threadsafety
 ## errors.py
 DataFrameQueryContext.def __init__(self, callSite: str='', summary: str='') -> None
 DataFrameQueryContext.def callSite(self) -> str

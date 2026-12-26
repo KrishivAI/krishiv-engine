@@ -47,6 +47,54 @@ A request's `traceparent` header is recorded as `client_trace_id` and `client_sp
 it runs. Its `krishiv-operation-tags` header (comma-separated) sets their tags: each tag is a key of `tags` in
 `system.queries`, with an empty value. An empty tag is refused with `InvalidArgument`. A query runs at `DoGet` and
 takes both headers from that request, so send them on `DoGet` too.
+### The DB-API driver `krishiv.dbapi`
+
+For pandas and other code that expects a Python DB-API (PEP 249) driver:
+
+```bash
+pip install 'krishiv[dbapi]'
+```
+
+<!-- no-run: needs a running Flight SQL server -->
+```python
+import krishiv.dbapi
+
+with krishiv.dbapi.connect("krishiv://localhost:15002", token="<token>") as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT ? + 1", [41])
+        print(cur.fetchall())
+```
+
+`krishiv:///` runs the queries inside the Python process, with no server (and no ADBC). `krishivs://` uses TLS.
+The path of the URL is the schema; `catalog` is a query parameter. Each statement commits by itself. Parameters
+are `?` markers with scalar values. A token is read from `KRISHIV_TOKEN` only with `token_from_env=True`.
+
+One difference between the two forms: a server substitutes `${name}` after it has bound the parameters, so a bound
+string that holds `${name}` is changed by a server and kept by `krishiv:///`.
+
+### SQLAlchemy (`krishiv-sqlalchemy`)
+
+For SQLAlchemy, and for pandas `read_sql` and `to_sql`, the `krishiv-sqlalchemy` package adds a dialect on top of
+`krishiv.dbapi`. It is Alpha and not on PyPI yet: install it from a checkout.
+
+```bash
+pip install ./integrations/krishiv-sqlalchemy
+```
+
+<!-- no-run: needs a running Flight SQL server and the krishiv-sqlalchemy package -->
+```python
+import pandas as pd
+import sqlalchemy as sa
+
+engine = sa.create_engine("krishiv://token:<token>@localhost:15002/default")
+with engine.connect() as connection:
+    print(pd.read_sql(sa.text("SELECT :n + 1 AS answer"), connection, params={"n": 41}))
+```
+
+`krishiv:///` runs the engine in the Python process and `krishivs://` uses TLS. Each statement commits by itself, and
+tables have no primary keys, foreign keys or indexes. The
+[package README](https://github.com/KrishivAI/krishiv-engine/blob/main/integrations/krishiv-sqlalchemy/README.md)
+lists the URLs and the other limits.
 
 ## What is supported
 
