@@ -24,8 +24,8 @@ use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, Win
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
-    AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin,
-    ReadSource, ResolvedExpr, ResolvedFunction, Scan,
+    AttrId, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin, ReadSource,
+    ResolvedExpr, ResolvedFunction, Scan,
 };
 use krishiv_types::DataType;
 
@@ -36,7 +36,7 @@ use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
 use crate::proto as pb;
-use crate::write_base::{bound_columns, encode_base, encode_read};
+use crate::write_base::{bound_column, bound_columns, encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
 
 /// Encodes `plan` as `krishiv.plan.v1` bytes. Deterministic: the same plan
@@ -1143,15 +1143,6 @@ fn origin(o: Origin) -> Option<pb::Origin> {
             start: span.start,
             end: span.end,
         }),
-    })
-}
-
-pub(crate) fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
-    Ok(pb::BoundColumn {
-        id: c.id.0,
-        name: c.name.clone(),
-        data_type: Some(spark_type(&c.data_type, nested)?),
-        nullable: c.nullable,
     })
 }
 
