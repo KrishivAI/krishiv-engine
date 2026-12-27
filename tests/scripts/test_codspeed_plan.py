@@ -39,3 +39,17 @@ def test_an_empty_shard_fails_instead_of_running_every_benchmark():
     matrix, errors = planner.plan({"a": ["x"], "empty": []}, {"x"})
     assert any("without a benchmark target: empty" in e for e in errors)
     assert [m["shard"] for m in matrix] == ["a"]
+
+
+def test_required_features_that_default_turns_on_do_not_drop_a_bench():
+    package = {
+        "features": {"default": ["lower"], "lower": ["front", "dep:plan"], "front": [], "x": []},
+        "targets": [
+            {"name": "plain", "kind": ["bench"]},
+            {"name": "direct", "kind": ["bench"], "required-features": ["lower"]},
+            {"name": "indirect", "kind": ["bench"], "required-features": ["front"]},
+            {"name": "off", "kind": ["bench"], "required-features": ["lower", "x"]},
+            {"name": "lib", "kind": ["lib"]},
+        ],
+    }
+    assert planner.built_benches([package]) == {"plain", "direct", "indirect"}
