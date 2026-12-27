@@ -101,6 +101,29 @@ impl fmt::Debug for AiEvalSink {
 }
 
 impl AiEvalSink {
+    /// Adds `batch` to `driver`'s partition of the output, spilling it when
+    /// the pool has no memory for it.
+    async fn store_part(
+        &self,
+        global: &GlobalState,
+        driver: u32,
+        batch: Batch,
+        ctx: &TaskContext,
+    ) -> Result<()> {
+        let mut reservation = ctx.consumer().reservation();
+        if reservation
+            .try_grow(batch.data().get_array_memory_size())
+            .is_ok()
+        {
+            self.store
+                .add_part(global, driver, vec![batch], reservation)
+        } else {
+            self.store
+                .add_spilled_part(global, driver, vec![batch], ctx)
+                .await
+        }
+    }
+
     /// A sink over input of `schema` that appends one column per call.
     pub(crate) fn new(
         schema: &Schema,
@@ -142,12 +165,24 @@ impl AiEvalSink {
         Arc::clone(&self.schema)
     }
 
-    /// Starts the calls over `input`, whose bytes `reservation` covers.
-    fn submit(&self, l: &EvalLocal, input: Batch, reservation: Reservation) -> Result<Slice> {
+    /// Starts the calls over `input`, whose bytes `reservation` covers, or
+    /// none of them when there is no memory for the texts to send.
+    fn submit(
+        &self,
+        l: &EvalLocal,
+        input: Batch,
+        mut reservation: Reservation,
+    ) -> Result<Option<Slice>> {
+        let mut sent = Vec::with_capacity(self.calls.len());
+        for call in &self.calls {
+            match call.inputs(input.data(), l.partition, &mut reservation)? {
+                Some(found) => sent.push(found),
+                None => return Ok(None),
+            }
+        }
         let queue = Arc::new(Queue::new(self.calls.len()));
         let mut slots = Vec::with_capacity(self.calls.len());
-        for call in &self.calls {
-            let (inputs, rows) = call.inputs(input.data(), l.partition)?;
+        for (call, (inputs, rows)) in self.calls.iter().zip(sent) {
             let task = answer_all(
                 Arc::clone(&call.spec),
                 Arc::clone(&l.env),
@@ -159,12 +194,12 @@ impl AiEvalSink {
                 state: SlotState::Pending(Task(l.io.spawn(task))),
             });
         }
-        Ok(Slice {
+        Ok(Some(Slice {
             input,
             slots,
             queue,
             reservation,
-        })
+        }))
     }
 
     /// Stores `batch`, or keeps it for the next call and says what is missing.
@@ -197,8 +232,14 @@ struct Rows {
 }
 
 impl Call {
-    /// The distinct inputs to send, and the rows they answer.
-    fn inputs(&self, batch: &RecordBatch, partition: u32) -> Result<(Vec<Arc<str>>, Rows)> {
+    /// The distinct inputs to send, and the rows they answer; `None` when
+    /// `reservation` cannot grow by their copies.
+    fn inputs(
+        &self,
+        batch: &RecordBatch,
+        partition: u32,
+        reservation: &mut Reservation,
+    ) -> Result<Option<(Vec<Arc<str>>, Rows)>> {
         let mask = match &self.guard {
             Some(guard) => Some(true_rows(&guard.evaluate_in(batch, partition)?)?),
             None => None,
@@ -220,18 +261,26 @@ impl Call {
         for row in 0..batch.num_rows() {
             let sent = mask.as_ref().is_none_or(|m| m.value(row));
             let text = if sent { texts.next().flatten() } else { None };
-            entries.push(text.map(|text| {
-                if let Some(entry) = seen.get(text) {
-                    return *entry;
-                }
-                let text: Arc<str> = text.into();
-                inputs.push(Arc::clone(&text));
-                seen.insert(text, inputs.len() - 1);
-                inputs.len() - 1
-            }));
+            let entry = match text {
+                None => None,
+                Some(text) => Some(match seen.get(text) {
+                    Some(entry) => *entry,
+                    None => {
+                        let bytes = text.len() + size_of::<Arc<str>>();
+                        if reservation.try_grow(bytes).is_err() {
+                            return Ok(None);
+                        }
+                        let text: Arc<str> = text.into();
+                        inputs.push(Arc::clone(&text));
+                        seen.insert(text, inputs.len() - 1);
+                        inputs.len() - 1
+                    }
+                }),
+            };
+            entries.push(entry);
         }
         let called = mask;
-        Ok((inputs, Rows { called, entries }))
+        Ok(Some((inputs, Rows { called, entries })))
     }
 
     /// The output column: for each row the answer its entry names. A row
@@ -639,12 +688,20 @@ impl Sink for AiEvalSink {
         }
         if input.num_rows() > 0 {
             let input = crate::operators::owned_rows(input)?;
-            let bytes = input.data().get_array_memory_size();
+            // Beside its input a slice keeps, per call, one entry per row and a
+            // copy of each distinct text.
+            let held = input.data().get_array_memory_size();
+            let entries = input.num_rows() * size_of::<Option<usize>>();
+            let bytes = held.saturating_add(self.calls.len() * entries);
             let mut reservation = l.env.memory.reservation();
             if reservation.try_grow(bytes).is_err() {
                 return Ok(SinkStatus::NeedMemory { bytes });
             }
-            let slice = self.submit(l, input, reservation)?;
+            let Some(slice) = self.submit(l, input, reservation)? else {
+                // The most the copies can take.
+                let bytes = bytes.saturating_add(self.calls.len() * held);
+                return Ok(SinkStatus::NeedMemory { bytes });
+            };
             lock(&l.pending).slices.push_back(slice);
         }
         let most = l.env.limits.per_task.max(1) * SLICES_PER_REQUEST;
@@ -706,28 +763,22 @@ impl Sink for AiEvalSink {
             .await?;
             for (driver, ready, slices) in leftover {
                 ctx.query().check_cancelled()?;
-                let mut reservation = ctx.consumer().reservation();
-                let mut batches = Vec::with_capacity(slices.len() + 1);
                 if let Some(ready) = ready {
                     let batch = crate::operators::owned_rows(ready)?;
-                    let bytes = batch.data().get_array_memory_size();
-                    reservation.grow(bytes).await.map_err(KrishivError::from)?;
-                    batches.push(batch);
+                    self.store_part(&g.store, driver, batch, ctx).await?;
                 }
+                // One part per slice, so the next slice is built with the
+                // finished ones already in the store (or spilled).
                 for mut slice in slices {
                     let bytes = slice.output_bytes();
                     let grown = slice.reservation.grow(bytes).await;
                     grown.map_err(KrishivError::from)?;
                     let (batch, built) = slice.finish(&self.calls, &self.schema)?;
                     let batch = crate::operators::owned_rows(batch)?;
-                    let bytes = batch.data().get_array_memory_size();
-                    // The part has one reservation, so the batch moves to it.
+                    // The part has its own reservation, so the batch moves to it.
                     drop(built);
-                    reservation.grow(bytes).await.map_err(KrishivError::from)?;
-                    batches.push(batch);
+                    self.store_part(&g.store, driver, batch, ctx).await?;
                 }
-                self.store
-                    .add_part(&g.store, driver, batches, reservation)?;
             }
             self.store.finalize(&g.store, ctx).await
         })

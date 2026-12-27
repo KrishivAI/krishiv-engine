@@ -149,6 +149,8 @@ struct State {
     in_flight: usize,
     max_in_flight: usize,
     connections: usize,
+    /// The test's own limit on open connections, in place of [`MAX_CONNECTIONS`].
+    max_connections: Option<usize>,
     stopped: bool,
 }
 
@@ -240,7 +242,8 @@ impl FakeModelServer {
                 let Ok(stream) = stream else { continue };
                 let Some(connection) = Connection::new(&threads) else {
                     // The client may be gone already.
-                    drop(refuse(stream));
+                    let max = threads.lock().max_connections.unwrap_or(MAX_CONNECTIONS);
+                    drop(refuse(stream, max));
                     continue;
                 };
                 let script = Arc::clone(&script);
@@ -249,6 +252,12 @@ impl FakeModelServer {
             }
         });
         Ok(Self { address, shared })
+    }
+
+    /// Serves at most `max` connections at once from now on and answers each one above that with a 503, so a test can
+    /// see that its client opens no more than it should.
+    pub fn limit_connections(&self, max: usize) {
+        self.shared.lock().max_connections = Some(max);
     }
 
     /// The base address of the API, `http://127.0.0.1:<port>/v1`.
@@ -286,13 +295,13 @@ impl Drop for FakeModelServer {
     }
 }
 
-/// One open connection of at most [`MAX_CONNECTIONS`]; it stops counting when it is dropped, a panic included.
+/// One open connection of at most the server's limit; it stops counting when it is dropped, a panic included.
 struct Connection(Arc<Shared>);
 
 impl Connection {
     fn new(shared: &Arc<Shared>) -> Option<Self> {
         let mut state = shared.lock();
-        if state.connections == MAX_CONNECTIONS {
+        if state.connections >= state.max_connections.unwrap_or(MAX_CONNECTIONS) {
             return None;
         }
         state.connections += 1;
@@ -308,9 +317,9 @@ impl Drop for Connection {
 }
 
 /// Answers a connection above the limit without reading its request.
-fn refuse(mut stream: TcpStream) -> io::Result<()> {
+fn refuse(mut stream: TcpStream, max: usize) -> io::Result<()> {
     let body = error_body(&format!(
-        "the fake model server serves at most {MAX_CONNECTIONS} connections at once"
+        "the fake model server serves at most {max} connections at once"
     ));
     let head = head(503, &format!("Content-Length: {}\r\n", body.len()));
     stream.write_all(format!("{head}{body}").as_bytes())
@@ -700,6 +709,15 @@ mod tests {
         drop(last);
         assert!(Connection::new(&shared).is_some());
         assert_eq!(shared.lock().connections, MAX_CONNECTIONS - 1);
+    }
+
+    #[test]
+    fn a_lower_connection_limit_can_be_set() {
+        let shared = Arc::new(Shared::default());
+        shared.lock().max_connections = Some(1);
+        let held = Connection::new(&shared);
+        assert!(held.is_some());
+        assert!(Connection::new(&shared).is_none());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
-use krishiv_common::secret::SecretUrl;
+use krishiv_common::secret::{OptionValue, SecretUrl};
 use krishiv_types::DataType;
 
 use crate::{Expr, ExprNode, FunctionId, FunctionKind, ResolvedExpr, ResolvedFunction};
@@ -45,6 +45,15 @@ pub struct AiCall {
     pub options: BTreeMap<String, String>,
 }
 
+/// How the value of a model call's option is treated: a secret when its key or its URL says so.
+pub(crate) fn call_option_value(key: &str, value: &str) -> OptionValue {
+    // `max_tokens` reads as sensitive ("token") but is a count.
+    if key == "max_tokens" && value.trim().parse::<u64>().is_ok() {
+        return OptionValue::Plain(value.to_owned());
+    }
+    OptionValue::from_user(key, value)
+}
+
 impl fmt::Debug for AiCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let shown =
@@ -52,7 +61,7 @@ impl fmt::Debug for AiCall {
         let options: BTreeMap<String, String> = self
             .options
             .iter()
-            .map(|(k, v)| (shown(k), shown(v)))
+            .map(|(k, v)| (shown(k), call_option_value(k, v).to_string()))
             .collect();
         f.debug_struct("AiCall")
             .field("function", &self.function)

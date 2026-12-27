@@ -147,6 +147,8 @@ fn a_model_calls_urls_keep_their_credentials() {
         let mut call = crate::AiCall::new(crate::AiFunction::Complete, "m");
         call.response_format = Some(url.clone());
         call.options.insert("base".to_owned(), url);
+        // A key that says secret, with a value that is no URL.
+        call.options.insert("api_key".to_owned(), secret.to_owned());
         call.options
             .insert("max_tokens".to_owned(), "64".to_owned());
         call

@@ -518,8 +518,15 @@ mod tests {
             ("krishiv.ai.models.m.provider", "hunter2"),
             ("krishiv.ai.models.m.dimension", "hunter2"),
         ] {
-            let e = error(&[(key, value)]);
+            // A valid address first, so the model's fields are read; a case for the same key replaces it.
+            let e = error(&[
+                ("krishiv.ai.provider.local.url", "http://localhost"),
+                (key, value),
+            ]);
             assert!(!e.contains("hunter2"), "{e}");
+            if key.ends_with(".dimension") {
+                assert!(e.contains("a whole number"), "{e}");
+            }
         }
     }
 

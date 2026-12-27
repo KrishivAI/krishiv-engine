@@ -184,9 +184,9 @@ async fn a_slow_platform_does_not_outlast_the_query() {
         .await;
     let took = start.elapsed();
     assert_eq!(got.err(), Some(ExchangeError::Away));
-    // It used the time the query had, and no more than the exchange's own limit.
+    // It used the time the query had. The query's limit ends it, not the exchange's own, which is far longer.
     assert!(took >= Duration::from_millis(100), "{took:?}");
-    assert!(took < TIMEOUT, "{took:?}");
+    assert!(took < Duration::from_secs(1), "{took:?}");
 }
 
 #[tokio::test]

@@ -305,7 +305,9 @@ fn rig(setup: Setup) -> Rig {
         limits,
         session: Arc::clone(&session),
         dimension: setup.dimension,
-        deadline: setup.time.map(|t| std::time::Instant::now() + t),
+        deadline: setup
+            .time
+            .map(|t| tokio::time::Instant::now().into_std() + t),
     });
     let call = AiEvalCall {
         function: setup.function,
@@ -683,17 +685,34 @@ async fn no_retry_starts_after_the_deadline() {
     r.assert_released();
 }
 
-#[tokio::test]
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// Runs `input` on a paused clock and passes the deadline, an [`HOUR`] away,
+/// only once the provider has a request.
+async fn run_past_deadline(r: &Rig, input: Vec<Batch>) -> Result<Vec<RecordBatch>> {
+    let run = tokio::time::timeout(2 * HOUR, r.run(input));
+    let expire = async {
+        let mut turns = 0;
+        while r.provider.seen().is_empty() {
+            turns += 1;
+            assert!(turns < 100_000, "no request started");
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(HOUR + Duration::from_secs(60)).await;
+    };
+    let (out, ()) = tokio::join!(run, expire);
+    out.expect("the call outlived the deadline")
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_request_ends_at_the_deadline() {
     let r = rig(Setup {
         open: false,
-        time: Some(Duration::from_secs(1)),
+        time: Some(HOUR),
         ..Setup::default()
     });
-    let run = r.run(vec![texts(0, &["a"])]);
-    let e = tokio::time::timeout(Duration::from_secs(20), run)
+    let e = run_past_deadline(&r, vec![texts(0, &["a"])])
         .await
-        .expect("the request outlived the deadline")
         .unwrap_err();
     assert_eq!(e.error_class().name(), "KRISHIV_AI_PROVIDER_UNAVAILABLE");
     assert_eq!(r.provider.seen(), [["a"]]);
@@ -742,7 +761,7 @@ async fn an_echoed_credential_is_in_no_error() {
     assert!(!message.contains(credential), "{message}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_call_that_waits_for_its_turn_ends_at_the_deadline() {
     for is_try in [false, true] {
         let r = rig(Setup {
@@ -754,13 +773,10 @@ async fn a_call_that_waits_for_its_turn_ends_at_the_deadline() {
                 ArrowType::Utf8View
             },
             per_task: 1,
-            time: Some(Duration::from_secs(1)),
+            time: Some(HOUR),
             ..Setup::default()
         });
-        let run = r.run(vec![texts(0, &["a", "b"])]);
-        let out = tokio::time::timeout(Duration::from_secs(20), run)
-            .await
-            .expect("a waiting call outlived the deadline");
+        let out = run_past_deadline(&r, vec![texts(0, &["a", "b"])]).await;
         let class = "KRISHIV_AI_PROVIDER_UNAVAILABLE";
         if is_try {
             let out = out.unwrap();
@@ -842,6 +858,34 @@ async fn an_output_there_is_no_memory_for_waits_and_is_kept() {
     let kept = local_mut::<EvalLocal>(&mut l, NAME).unwrap();
     assert_eq!(lock(&kept.pending).slices.len(), 1);
     assert_eq!(r.provider.seen().len(), 1);
+    drop((l, g));
+    r.assert_released();
+}
+
+#[tokio::test]
+async fn texts_there_is_no_memory_to_copy_are_not_sent() {
+    let many: Vec<String> = (0..64).map(|i| format!("{i:0>16384}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let input = crate::operators::owned_rows(texts(0, &many)).unwrap();
+    let held = input.data().get_array_memory_size();
+    // The input and its entries fit; the 1 MiB of distinct copies does not.
+    let r = rig(Setup {
+        memory: held + held / 2,
+        ..Setup::default()
+    });
+    let g = r.sink.global_state(&r.ctx).unwrap();
+    let mut l = r.sink.local_state(&r.ctx, &g).unwrap();
+    let status = r.sink.sink(input, &mut l, &g).unwrap();
+    let asked = match status {
+        SinkStatus::NeedMemory { bytes } => bytes,
+        _ => 0,
+    };
+    assert!(
+        asked >= 2 * held,
+        "{asked} {held} {}",
+        r.provider.seen().len()
+    );
+    assert_eq!(r.provider.seen().len(), 0);
     drop((l, g));
     r.assert_released();
 }

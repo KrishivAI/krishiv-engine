@@ -52,7 +52,7 @@ impl Encoder<'_, '_> {
         self.len(call.options.len());
         for (key, value) in &call.options {
             self.call_text(key);
-            self.call_text(value);
+            self.option_value(&crate::ai::call_option_value(key, value));
         }
     }
 

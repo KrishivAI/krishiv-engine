@@ -451,19 +451,16 @@ mod tests {
     use std::sync::Arc;
 
     use krishiv_plan::{
-        AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, PythonEvalType,
-        ResolvedExpr, ResolvedFunction,
+        AiCall, AiFunction, AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind,
+        PythonEvalType, ResolvedExpr, ResolvedFunction,
     };
     use krishiv_types::DataType;
 
     use super::replaced;
-    use crate::planner::ai_guard::boolean_call;
+    use crate::planner::ai_guard::{boolean_call, next_steps};
 
-    /// Two expressions over one node (a model call in a query) still share it once the Python UDF
-    /// call below it is a column: a copy each would be computed twice.
-    #[test]
-    fn a_node_two_expressions_share_stays_one() {
-        let call = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+    fn udf_call() -> Arc<Expr> {
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
             ResolvedFunction {
                 id: FunctionId::PythonUdf {
                     name: "f".to_owned(),
@@ -480,7 +477,14 @@ mod tests {
                 nullable: true,
                 deterministic: true,
             },
-        ))));
+        ))))
+    }
+
+    /// Two expressions over one node (a model call in a query) still share it once the Python UDF
+    /// call below it is a column: a copy each would be computed twice.
+    #[test]
+    fn a_node_two_expressions_share_stays_one() {
+        let call = udf_call();
         let shared = boolean_call(Builtin::Not, vec![Arc::clone(&call)], true);
         let over = boolean_call(Builtin::Not, vec![Arc::clone(&shared)], true);
         let column = BoundColumn {
@@ -503,5 +507,24 @@ mod tests {
             &shared.args[0].node,
             ExprNode::Resolved(ResolvedExpr::Column(c)) if c.id == AttrId(7)
         ));
+    }
+
+    /// A model call two expressions share, over a Python UDF call, is one step once that call is a
+    /// column: two would send each row to the provider twice.
+    #[test]
+    fn a_shared_model_call_over_a_python_call_is_one_step() {
+        let call = udf_call();
+        let ai =
+            AiCall::new(AiFunction::Complete, "m").over(vec![Arc::clone(&call)], DataType::Boolean);
+        let shared = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(ai))));
+        let over = boolean_call(Builtin::Not, vec![Arc::clone(&shared)], true);
+        let column = BoundColumn {
+            id: AttrId(7),
+            name: "pythonCall0".to_owned(),
+            data_type: DataType::Boolean,
+            nullable: true,
+        };
+        let out = replaced(&[shared, over], &[(call, column)]).unwrap();
+        assert_eq!(next_steps(&out).unwrap().len(), 1);
     }
 }

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! AI function calls: how the planner takes them out of expressions, and what `EXPLAIN` shows.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+use krishiv_ai_sdk::{
+    CallContext, Capabilities, CompleteBatch, Completion, EmbedBatch, Embedding, ModelProvider,
+    ModelRef, Outcome, ProviderError, TokenBatch, TokenUsage,
+};
+use krishiv_exec::ai_eval::{AiLimits, AiRuntime, ResolvedModel};
 use krishiv_plan::{AiCall, AiFunction, Expr, ExprNode, LogicalPlan, Plan, ResolvedExpr};
 
 use super::*;
@@ -50,6 +56,20 @@ fn ai_lines(lines: &[String]) -> Vec<&String> {
     lines.iter().filter(|l| l.contains("AiEval")).collect()
 }
 
+/// The prompts that running `sql` sends to the model, in order.
+fn sent(sql: &str) -> Vec<String> {
+    let mut plan = plan_ai(sql).unwrap();
+    let provider = Arc::new(Recording::default());
+    plan.worker = plan.worker.with_ai(Arc::new(Models {
+        provider: Arc::clone(&provider),
+        permits: Arc::new(tokio::sync::Semaphore::new(4)),
+    }));
+    run(&plan).unwrap();
+    let mut sent = provider.prompts.lock().unwrap().clone();
+    sent.sort();
+    sent
+}
+
 /// The first line that holds `text`.
 fn at(lines: &[String], text: &str) -> usize {
     let found = lines.iter().position(|l| l.contains(text));
@@ -87,32 +107,30 @@ fn two_equal_calls_stay_two() {
 
 #[test]
 fn a_call_in_a_branch_carries_its_condition() {
-    let guards = [
-        "SELECT CASE WHEN b > 50 THEN upper(s) END FROM t",
-        "SELECT if(b > 50, upper(s), s) FROM t",
-        "SELECT b > 50 AND upper(s) = 'x' FROM t",
-        "SELECT b > 50 OR upper(s) = 'x' FROM t",
-        "SELECT coalesce(if(b > 50, s, NULL), upper(s)) FROM t",
-    ]
-    .map(|sql| {
-        let lines = explained(sql);
+    // `b` is 0, 10, .. 90; `x` is `b` with a NULL at 60.
+    let x = "nullif(b, 60)";
+    let above: &[u8] = &[7, 8, 9];
+    let not_true: &[u8] = &[0, 1, 2, 3, 4, 5, 6];
+    for (sql, rows) in [
+        (format!("CASE WHEN {x} > 50 THEN upper(s) END"), above),
+        (format!("if({x} > 50, upper(s), s)"), above),
+        // AND asks its right side unless the left is false, so for NULL too.
+        (format!("{x} > 50 AND upper(s) = 'x'"), &[6, 7, 8, 9]),
+        // OR asks its right side unless the left is true.
+        (format!("{x} > 50 OR upper(s) = 'x'"), not_true),
+        (
+            format!("coalesce(if({x} > 50, s, NULL), upper(s))"),
+            not_true,
+        ),
+    ] {
+        let sql = format!("SELECT {sql} FROM t");
+        let lines = explained(&sql);
         let ai = ai_lines(&lines);
         assert_eq!(ai.len(), 1, "{sql}\n{lines:#?}");
-        let (_, guard) = ai[0]
-            .split_once(" WHEN ")
-            .unwrap_or_else(|| panic!("{sql}: no guard in {}", ai[0]));
-        assert!(guard.contains("50"), "{sql}: {guard}");
-        guard.to_owned()
-    });
-    // `ai_guard`'s own tests compare each guard with Spark's evaluation row by row. Here: the right one is in the plan.
-    let [case, if_, and, or, coalesce] = guards;
-    assert_eq!(case, if_);
-    assert_ne!(or, case, "OR calls where the condition is not true");
-    assert_ne!(or, and, "OR calls where the condition is not true");
-    assert_ne!(
-        coalesce, case,
-        "coalesce calls where the first argument is NULL"
-    );
+        assert!(ai[0].contains(" WHEN "), "{sql}: {}", ai[0]);
+        let expected: Vec<String> = rows.iter().map(|row| format!("s{row}")).collect();
+        assert_eq!(sent(&sql), expected, "{sql}");
+    }
 }
 
 #[test]
@@ -204,4 +222,89 @@ fn a_subquery_in_the_arguments_is_refused() {
         "SELECT upper((SELECT max(s) FROM t)) FROM t",
         "a subquery in the arguments of an AI function",
     );
+}
+
+/// A model that answers a prompt with it in capitals, and keeps every prompt it
+/// was sent.
+#[derive(Debug, Default)]
+struct Recording {
+    prompts: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ModelProvider for Recording {
+    fn id(&self) -> &str {
+        "recording"
+    }
+
+    fn capabilities(&self, _: &ModelRef) -> Capabilities {
+        let mut capabilities = Capabilities::default();
+        capabilities.complete = true;
+        capabilities
+    }
+
+    async fn complete(
+        &self,
+        batch: CompleteBatch,
+        _: &CallContext,
+    ) -> Result<Vec<Outcome<Completion>>, ProviderError> {
+        self.prompts
+            .lock()
+            .unwrap()
+            .extend(batch.prompts.iter().cloned());
+        Ok(batch
+            .prompts
+            .iter()
+            .map(|p| Ok(Completion::new(p.to_uppercase(), TokenUsage::default())))
+            .collect())
+    }
+
+    async fn embed(
+        &self,
+        _: EmbedBatch,
+        _: &CallContext,
+    ) -> Result<Vec<Outcome<Embedding>>, ProviderError> {
+        unreachable!("the query only completes")
+    }
+
+    async fn count_tokens(
+        &self,
+        _: TokenBatch,
+        _: &CallContext,
+    ) -> Result<Vec<u32>, ProviderError> {
+        unreachable!("the query only completes")
+    }
+}
+
+#[derive(Debug)]
+struct Models {
+    provider: Arc<Recording>,
+    permits: Arc<tokio::sync::Semaphore>,
+}
+
+impl AiRuntime for Models {
+    fn resolve(&self, model: &str) -> krishiv_exec::Result<ResolvedModel> {
+        let provider = Arc::clone(&self.provider) as Arc<dyn ModelProvider>;
+        Ok(ResolvedModel::new(ModelRef::new(model, model), provider))
+    }
+
+    fn limits(&self) -> AiLimits {
+        AiLimits::default()
+    }
+
+    fn session_permits(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.permits)
+    }
+}
+
+#[test]
+fn a_row_a_branch_skips_is_neither_cast_nor_sent() {
+    // The cast fails on every `s`, so it must run only where `if` gives '1'.
+    let cast = "CAST(if(b <= 50, s, '1') AS INT)";
+    let all_rows = plan_ai(&format!("SELECT upper(s), {cast} FROM t")).unwrap();
+    assert!(run(&all_rows).is_err(), "ANSI casts are on");
+
+    let sql =
+        format!("SELECT CASE WHEN b <= 50 THEN 'low' WHEN {cast} = 1 THEN upper(s) END FROM t");
+    assert_eq!(sent(&sql), ["s6", "s7", "s8", "s9"]);
 }

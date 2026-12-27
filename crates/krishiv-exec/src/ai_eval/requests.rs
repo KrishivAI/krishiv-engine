@@ -136,10 +136,19 @@ pub(super) async fn answer_all(
     for (i, input) in inputs.into_iter().enumerate() {
         let logged = env.log.as_ref().and_then(|l| l.get(&call.key(&input)));
         match logged {
-            Some(answer) => {
-                grow(&mut held, answer.bytes()).await?;
-                rows.push(Some(Ok(answer)));
-            }
+            Some(answer) => match before(env.deadline, grow(&mut held, answer.bytes())).await {
+                Some(grown) => {
+                    grown?;
+                    rows.push(Some(Ok(answer)));
+                }
+                None => {
+                    let error = call.unavailable(0, &out_of_time());
+                    if !call.is_try {
+                        return Err(error);
+                    }
+                    rows.push(Some(Err(error)));
+                }
+            },
             None => {
                 rows.push(None);
                 open.push((i, input));
@@ -260,7 +269,20 @@ async fn request(
         let missing = bytes - part.size();
         kept.absorb(part).map_err(KrishivError::from)?;
         drop(headroom);
-        grow(&mut kept, missing).await?;
+        match before(env.deadline, grow(&mut kept, missing)).await {
+            Some(grown) => grown?,
+            None => {
+                // The answers are in the log; there is no memory to hold them here.
+                let error = call.unavailable(attempt, &out_of_time());
+                if !call.is_try {
+                    return Err(error);
+                }
+                let rows = answered.into_iter().map(|(i, _)| i);
+                let rows = rows.chain(again.into_iter().map(|(i, _)| i));
+                let failed = rows.map(|i| (i, Err(error.clone()))).collect();
+                return Ok((failed, env.memory.reservation()));
+            }
+        }
 
         let Some(error) = passing else {
             return Ok((answered, kept));
