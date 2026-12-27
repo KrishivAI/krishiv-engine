@@ -120,7 +120,7 @@ impl IoContext {
                         maybe_landed = true;
                         retry_after
                     }
-                    None => return Err(write_failed(&display, &e.to_string())),
+                    None => return Err(self.write_error(path, &display, &e)),
                 },
                 Err(_elapsed) => {
                     maybe_landed = true;

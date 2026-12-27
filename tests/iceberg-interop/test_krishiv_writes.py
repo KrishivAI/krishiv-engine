@@ -78,11 +78,6 @@ def test_partitioned_append_lands_in_the_table_s_partitions(pyiceberg_catalog, n
     assert 0 < len(planned) < len(files)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Krishiv's data files embed an Arrow schema with string_view; pyarrow cannot filter it by a string literal; "
-    "follow-up: engine row, the Iceberg writer emits plain string (ops/status/engine.md)",
-)
 def test_string_filter_reads_krishiv_written_rows(pyiceberg_catalog, ns, krishiv_writer):
     make_table(pyiceberg_catalog, ns, "pf", partitioned=True)
     rows = batch(0, 30)
@@ -142,11 +137,6 @@ def test_pyiceberg_appends_after_krishiv_and_krishiv_sees_both(pyiceberg_catalog
     assert sorted((tuple(r) for r in rows), key=lambda row: tuple((v is None, v) for v in row)) == expected(a, b, c)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a PyIceberg scan over Krishiv's files (string_view) and its own (string) cannot merge the column types; "
-    "follow-up: engine row, the Iceberg writer emits plain string (ops/status/engine.md)",
-)
 def test_pyiceberg_scan_over_files_of_both_writers(pyiceberg_catalog, ns, krishiv_writer):
     make_table(pyiceberg_catalog, ns, "both")
     a, b = batch(0, 5), batch(10, 5)
