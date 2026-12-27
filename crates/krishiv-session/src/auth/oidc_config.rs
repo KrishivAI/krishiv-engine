@@ -102,8 +102,8 @@ impl Default for OidcConfig {
     }
 }
 
-/// Whether an issuer is a name and not a location: without `:` and `/` it cannot be a URL, so no
-/// `http://` or misspelt URL passes as a name.
+/// Whether an issuer is a name and not a location: without `:` and `/` it cannot be a URL. A host
+/// whose `https://` was left out is a name too; it then matches no token whose `iss` is the URL.
 fn is_plain_name(issuer: &str) -> bool {
     !issuer.is_empty()
         && issuer
