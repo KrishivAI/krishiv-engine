@@ -51,7 +51,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 17] = [
+static PROFILE_KEYS: [&ConfigEntry; 18] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,

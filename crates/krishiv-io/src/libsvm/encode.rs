@@ -16,7 +16,7 @@ const VECTOR_UDT: &str = "org.apache.spark.ml.linalg.VectorUDT";
 
 /// Whether `data_type` is Spark ML's `VectorUDT`.
 pub(super) fn is_vector(data_type: &DataType) -> bool {
-    matches!(data_type, DataType::Udt(u) if u.class_name() == Some(VECTOR_UDT))
+    matches!(data_type, DataType::Udt(u) if u.jvm_class() == Some(VECTOR_UDT))
 }
 
 /// Spark's `verifySchema`: exactly `(double, vector)`.

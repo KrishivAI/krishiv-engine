@@ -73,7 +73,7 @@ impl InferPartition for Part {
                 let Some(file) = self.splits.pop_front() else {
                     return Ok(Run::Done);
                 };
-                let codec = Codec::of_path(file.path.as_ref(), &self.suffixes);
+                let codec = Codec::of_path(file.path.as_ref(), self.suffixes);
                 let reader = LineReader::new(
                     file.size,
                     ByteRange::whole(file.size),

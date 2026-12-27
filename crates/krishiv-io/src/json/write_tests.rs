@@ -207,8 +207,8 @@ fn layout_batch() -> RecordBatch {
     RecordBatch::try_from_iter(columns).unwrap()
 }
 
-fn layout_text(map: serde_json::Value) -> String {
-    String::from_utf8(encode(&layout_batch(), &options(&map)).unwrap()).unwrap()
+fn layout_text(map: &serde_json::Value) -> String {
+    String::from_utf8(encode(&layout_batch(), &options(map)).unwrap()).unwrap()
 }
 
 /// `pretty` writes as Jackson's default pretty printer does: objects take a line per member,
@@ -216,7 +216,7 @@ fn layout_text(map: serde_json::Value) -> String {
 #[test]
 fn pretty_writes_as_jacksons_default_printer() {
     assert_eq!(
-        layout_text(serde_json::json!({"pretty": "true"})),
+        layout_text(&serde_json::json!({"pretty": "true"})),
         "{\n  \"b\" : 1,\n  \"a\" : \"\u{e9}\",\n  \"l\" : [ 1, null, 2 ],\n  \"e\" : [ ],\n  \
          \"m\" : {\n    \"\u{ffff}\" : 1,\n    \"\u{1f600}\" : 2,\n    \"B\" : 3\n  },\n  \
          \"s\" : [ {\n    \"y\" : \"\u{fc}\u{2028}\u{7f}\"\n  } ]\n}\n"
@@ -227,7 +227,7 @@ fn pretty_writes_as_jacksons_default_printer() {
 #[test]
 fn sort_keys_orders_by_utf16_units() {
     assert_eq!(
-        layout_text(serde_json::json!({"sortKeys": "true"})),
+        layout_text(&serde_json::json!({"sortKeys": "true"})),
         "{\"a\":\"\u{e9}\",\"b\":1,\"e\":[],\"l\":[1,null,2],\
          \"m\":{\"B\":3,\"\u{1f600}\":2,\"\u{ffff}\":1},\
          \"s\":[{\"y\":\"\u{fc}\u{2028}\u{7f}\"}]}\n"
@@ -247,7 +247,7 @@ fn sort_keys_is_ignored_when_the_session_says_so() {
 #[test]
 fn write_non_ascii_as_code_points() {
     assert_eq!(
-        layout_text(serde_json::json!({"writeNonAsciiCharacterAsCodePoint": "true"})),
+        layout_text(&serde_json::json!({"writeNonAsciiCharacterAsCodePoint": "true"})),
         "{\"b\":1,\"a\":\"\\u00E9\",\"l\":[1,null,2],\"e\":[],\
          \"m\":{\"\\uFFFF\":1,\"\\uD83D\\uDE00\":2,\"B\":3},\
          \"s\":[{\"y\":\"\\u00FC\\u2028\u{7f}\"}]}\n"

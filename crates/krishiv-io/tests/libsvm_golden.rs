@@ -54,7 +54,7 @@ struct Env {
     id: StoreId,
     pool: Arc<dyn MemoryPool>,
     io: IoContext,
-    _sched: IoScheduler,
+    _sched: Arc<IoScheduler>,
 }
 
 impl Env {
@@ -113,6 +113,7 @@ impl Env {
             self.reservation(),
             ScanOptions::default(),
         )
+        .await
         .map_err(|e| e.to_string())?;
         let mut batches = Vec::new();
         while let Some(batch) = stream.next_batch().await.map_err(|e| e.to_string())? {
