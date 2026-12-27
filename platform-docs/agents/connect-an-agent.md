@@ -28,7 +28,7 @@ Plain HTTP is accepted only on a loopback address (`localhost`, `127.x.x.x`, `::
 `krishiv status --json` names the address as `mcp`.
 
 A request whose `Host` is not the install's own address, or with an `Origin` of another site, is refused before its
-token is read. An install whose configuration says `mcp_enabled = false` answers `404` here.
+token is read.
 
 Without `/c/{compute}`, a tool that needs a compute runs on the agent's default compute, then on the workspace's
 default MCP compute. If neither is set, the tool answers `KRISHIV_MCP_NO_COMPUTE`.
@@ -80,6 +80,11 @@ GET /.well-known/oauth-protected-resource/w/{workspace}/mcp
 GET /.well-known/oauth-protected-resource/w/{workspace}/mcp/c/{compute}
 ```
 
+A sign-in code works once, for 60 seconds, and the consent lasts 30 days. A refresh token is replaced at each use;
+using an old one again ends the consent.
+
+In a workspace whose setting `mcp_enabled` is off, a request with a valid token gets `404`.
+
 A client can register itself only with a loopback redirect address, and the consent page says that the client is
 not verified.
 
@@ -107,8 +112,8 @@ JSON-RPC message (batches are refused), at most 1 MiB, and answers with `applica
 
 `initialize` returns an `Mcp-Session-Id`. A session belongs to the principal who opened it; another principal's
 or an unknown session id gets `404`, and the client starts a new session. `DELETE` on the address ends a
-session. A session is forgotten after an hour without calls. How many sessions one principal may hold is a
-[limit](limits.md).
+session. A session is forgotten after an hour without calls. One principal may hold 16 sessions in a workspace on
+each replica; opening another ends the one used longest ago.
 
 ## When something is refused
 

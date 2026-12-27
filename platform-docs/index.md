@@ -37,6 +37,7 @@ in review, or the design; its note says which, and values that are only design a
 - [Operations](operations/index.md): checking, stopping and starting an install, and the pages for each task.
 - [Deployment](operations/deployment.md): the Compose form, its ports and data, and whether it fits your use.
 - [Upgrading from 0.1](operations/upgrade.md): before, the steps, the check and going back, for a one-machine install.
+- [Restore a backup](operations/backup-and-restore.md): try a backup, put it in place, compare the tables with their files, end the hold or go back.
 - [Monitoring](operations/monitoring.md): health checks, a Prometheus scrape and the first alerts to set.
 - [Troubleshooting](operations/troubleshooting.md): an install that is not ready, sign-in, computes and uploads.
 - [Kubernetes](operations/kubernetes.md): a preview of the Helm charts, and what they cannot do yet.

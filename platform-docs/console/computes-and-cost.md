@@ -28,21 +28,30 @@ version and this month's use. You can filter by name, state and kind. A compute 
 Creating one needs `CREATE COMPUTE` on the workspace, which the roles operator and admin have. You own what you create.
 A new compute is stopped until you start it.
 
+Choose **New compute** on the list. The name, the size and the idle stop come first. The other settings are in the
+section **Engine, limits and where it runs**, which is closed at first and says in its title line what is set in it. It
+opens by itself when a setting in it needs correcting. Some settings have a help button next to them. **What it costs**
+shows the price of the size, if the install has one.
+
 | Setting | Values |
 |---|---|
 | Name | 1 to 63 lower-case letters, digits and dashes, starting with a letter and not ending with a dash. `default` is taken by the compute that setup made |
 | Size | XS (4 CPU cores, 16 GiB of memory), S (8, 32), M (16, 64), L (32, 128) or XL (64, 256) |
-| Stops when idle | After 15 minutes, 30 minutes (the default) or 1 hour, or never |
-| Engine version | A channel (stable, long-term support or preview), or a version you pin, such as `0.4` or `0.4.0` |
-| Limits | Queries at once, memory for each query and time for each query. Empty means the engine's default |
+| Stop when idle for | 15 minutes, 30 minutes (the default) or 1 hour, or never |
+| Engine | A channel (stable, long-term support or preview), or a version you pin, such as `0.4` or `0.4.0` |
+| Queries at once | A whole number. Empty means the engine's default |
+| Memory per query, GiB | A number with up to 3 decimals. Empty means the engine's default |
+| Time limit per query, minutes | A number with up to 3 decimals that comes to whole seconds: 1.5 is 90 seconds. Empty means the engine's default |
 | Runs as | A local process or a Docker container, as far as the install offers them |
 
 On an install on one machine a size is a plan and not a limit: the engine keeps its queries within 80% of the size's
 memory, but nothing stops its process from using more. See [What an install starts](../reference/install.md).
 
 You can edit these later, except the name, the size and **Runs as**. A new engine version or new limits are used from
-the next restart. If someone else changed the compute while you were typing, the console keeps both changes, and asks
-you about a setting you both changed.
+the next restart.
+
+If someone else changed the compute while you were typing, **Save** tells you so. A setting that only they changed now
+shows their value. For a setting you both changed, the form keeps yours and names theirs: check it, then save again.
 
 To change the size, the console names the command `krishiv compute resize`. The command line tool does not have this
 command yet. The API does: `POST /api/v1/w/{ws}/computes/{compute}:resize`.
@@ -57,6 +66,9 @@ command yet. The API does: `POST /api/v1/w/{ws}/computes/{compute}:resize`.
 | Delete | `MANAGE` | You type the name to confirm. Running queries get up to 5 minutes to finish, and the name is free at once |
 
 A query still running after those 5 minutes is ended.
+
+> **Draft.** A running compute does not see a catalog that was made after it started. Choose **Stop**, then **Start**, to
+> use the new catalog in SQL.
 
 A compute that stopped by itself because it was idle starts again on the next query. One that a person stopped does
 not.

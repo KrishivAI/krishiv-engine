@@ -19,7 +19,7 @@ no deny rules.
 | Verb | Meaning | On data (SQL) | On resources |
 |---|---|---|---|
 | `USE` | See and enter | catalog, schema | workspace, compute, connection |
-| `READ` | Read | table, view, volume (`SELECT`, `READ FILES`) | job and pipeline definitions and runs; a secret (use it, never see the value) |
+| `READ` | Read | table, view, volume (`SELECT`, `READ FILES`); catalog, schema: everything in it that can be read, also what is added later, and the use of its secrets | job and pipeline definitions and runs; a secret (use it, never see the value) |
 | `WRITE` | Change content | table, volume (`MODIFY`, `WRITE FILES`) | job, pipeline (edit) |
 | `RUN` | Execute | function (`EXECUTE`) | job, pipeline, compute (run queries on it), app |
 | `CREATE <kind>` | Create children | catalog, schema | workspace: `CREATE CATALOG`, `CREATE COMPUTE`, `CREATE JOB`, `CREATE CONNECTION`, `CREATE APP`, `CREATE PROJECT` |
@@ -69,13 +69,17 @@ From the time you set, new requests are refused and the grant is no longer liste
 
 | What | When it stops |
 |---|---|
-| Decisions on API routes, statements and the Iceberg catalog | at `expires_at` |
+| Decisions on API routes and the Iceberg catalog | at `expires_at` |
+| A new statement on a compute that read the same table just before | up to about 30 seconds later: the compute keeps what it knows about a table for that long |
 | A compute that checked `RUN` for you just before | up to 30 seconds later |
 | Whatever reacts to a removed grant, and the `grant.expire` audit record | about a minute later |
 | A storage key that was already handed out | at its own end, at most 15 minutes later |
 | A statement that is running | when it finishes |
 | A notebook or Python session, when the grant gave the right to run it | when its sandbox is stopped, about a minute later |
 | A streaming query that is running | not by itself: stop it yourself |
+
+A grant that you remove stops in the same way: a new statement on a compute may still read the table for up to about
+30 seconds.
 
 What the grantee made in the meantime stays theirs. An edit that sends the `ETag` it read before the end can get one
 `412` after it: read the grants again.
@@ -101,12 +105,30 @@ was already handed out works to its own end, at most 15 minutes later.
 
 ## Roles
 
-A role is a named set of grants. A role has no end: it holds until someone changes or removes it.
+A role is a named set of grants. A role has no end: it holds until someone changes or removes it. A team's role in a
+workspace is the role of everyone in the team, for as long as they are in it; they do not have to be members of the
+workspace themselves. A team that is a member and has no role lets its people enter the workspace and nothing more:
+`USE` on the workspace. Wherever membership is asked for (a person that something runs as, sign-in over MCP, the owner
+of a webhook), being in a member team is enough. Only the person who takes over a deactivated person's objects has to be
+a member themselves. A role given to a person directly also counts only while that person is a member themselves. A
+deactivated team gives nothing, and an agent gets nothing through a team.
 
 | Role | Where | What it is |
 |---|---|---|
 | `viewer`, `operator`, `admin` | One workspace | Set at `/api/v1/w/{ws}/role-bindings/{principal}`. The admin of a workspace does not need to be an organization admin. An agent's role is not set there: it is a `viewer` of each workspace it is admitted to, until it is removed. |
 | `org_admin` | The organization | Set at `/api/v1/org/role-bindings/{principal}`. Manages people, teams and workspaces. It gives no right to data. An active person needs a credential that `sign_in.methods` accepts first; without one the call is `409 KRISHIV_ADMINS_WOULD_LOSE_ACCESS`. |
+
+What the roles of a workspace give:
+
+| Role | Gives |
+|---|---|
+| `viewer` | `USE` on the workspace and its catalogs, except foreign ones, and `RUN` on the computes |
+| `operator` | The same, `RUN` on jobs, and `CREATE CATALOG`, `CREATE COMPUTE` and `CREATE JOB` |
+| `admin` | `MANAGE` on the workspace, and so every verb except `RUN CODE`, and `WRITE` in a foreign catalog |
+
+> **Draft.** Making a saved query, a dashboard or an alert takes the role `admin` for now, and a grant does not change
+> that yet. A branch of the whole workspace needs `CREATE BRANCH` on the workspace, which can be granted: send
+> `"verbs": ["CREATE"]` and `"kind": "branch"`, with `object` and `grantee` as for any grant.
 
 ## Members of a workspace
 
@@ -137,7 +159,7 @@ exist. A grant on a child does not make its parent visible.
 
 ```json
 {
-  "verbs": { "compute": ["CREATE"], "dashboard": ["CREATE"], "alert": [] },
+  "verbs": { "compute": ["CREATE"], "dashboard": ["CREATE"], "alert": [], "budget": [] },
   "pages": ["home", "catalog", "sql", "computes", "queries", "usage"],
   "closed": [
     { "page": "access", "reason": "role" },
@@ -168,6 +190,7 @@ write:
 |---|---|
 | Workspace `operator` or `admin`, person or service principal | read, and write what the caller's grants allow |
 | Everybody else: `viewer`, a member without a role, an organization admin without one, an agent | read only |
+| A token with the scope `read` or `run`, whoever holds it | read only |
 
 - **A session that only reads** refuses writing, creating and dropping objects, `GRANT` and `REVOKE` with the class
   `KRISHIV_STATEMENT_READ_ONLY`. An operator gets one too on a compute whose engine takes no writes: one before 0.4.0, or

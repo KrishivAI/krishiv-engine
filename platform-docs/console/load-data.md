@@ -6,9 +6,7 @@ description: "Make a table from a file or add its rows to one, connect to Postgr
 
 ## Load a file into a table
 
-> **Draft.** The console's **Load data** page is written, but the `platformd` binary does not serve the load
-> behind it yet, and nothing yet lets you create a volume to hold the file. Until then the console does not offer the
-> page.
+> **Draft.** Nothing yet lets you create a volume to hold the file, so a load needs a volume that is already there.
 
 **Load data** takes one CSV, JSON or Parquet file from a volume and makes a table of it. You choose the file, and then
 check its rows and load it on one page. To add the rows to a table that exists, see [Appends](#appends).
@@ -27,6 +25,8 @@ There are two ways to start:
 - **The workspace role `operator` or `admin`.** Everybody else only reads, whatever their grants are.
 - **A compute that you may use, and that can write.** Its engine is 0.4.0 or later, and it was restarted after the
   platform was upgraded. A compute on the `docker` backend cannot load a table.
+- **An install that runs its computes on the platform's own machine** and keeps its tables and volumes in its own
+  storage. On other installs a load answers "not found".
 
 The [access model](../reference/identity/access.md#what-a-statement-may-do) explains roles, verbs and grants.
 
@@ -71,6 +71,7 @@ Also check these:
 
 - **Decimals are rounded.** A number with more decimal places than its column's type keeps is rounded, also in rows
   past the first 1,000.
+- **A row can be very large.** The console says when at least one of the rows read is larger than 16 MiB.
 - **Some columns are left out.** Binary columns and nested ones (structs, arrays and maps) cannot be loaded. The
   console names them.
 
@@ -111,8 +112,6 @@ The load takes the file as it was when you read it. If someone changes the file 
 
 ## Appends
 
-> **Draft.** Adding a file's rows to a table is part of **Load data**, and waits for the same two things.
-
 To add a file's rows to a table that exists, go through the same steps. Under **Where it goes**, name the table and
 choose **Add the rows to an existing table**. Then choose **Add the rows**. You need `WRITE` on the table.
 `CREATE TABLE` on its schema is not needed.
@@ -121,6 +120,120 @@ choose **Add the rows to an existing table**. Then choose **Add the rows**. You 
 - **Rows are only added.** The rows in the table stay as they are. The page cannot replace a table's rows.
 - **Loading the same file twice adds its rows twice.** The table's **History** shows each commit, so look there if you
   are not sure whether a file is in.
+
+## Load through the API
+
+A program loads a file with the same three modes: `preview` reads the first rows, `create` makes a table, and `append`
+adds the rows to a table that is there.
+
+### Before you load a file
+
+The file must be in a managed volume, see [Files in a volume](catalog.md#files-in-a-volume). The install must keep its
+tables and volumes in its own storage, and its computes must run on the platform's own machine. On other installs the
+API has no `table-loads` routes.
+
+| You need | On |
+|---|---|
+| `READ` | the volume |
+| `RUN` | the compute that reads the file |
+| `CREATE TABLE` | the schema, to create a table |
+| `WRITE` | the table, to add rows to it |
+
+A load starts the compute if it is stopped, and the compute is billed while it runs.
+
+### Preview the file
+
+A preview reads the first 1,000 rows and writes nothing. Send the file's path and version. The file's version list,
+`GET /api/v1/w/{ws}/volumes/{vol}/files/{path}/versions`, names the versions.
+
+```http
+POST /api/v1/w/{ws}/table-loads
+Idempotency-Key: people-preview-1
+Content-Type: application/json
+
+{
+  "mode": "preview",
+  "compute": "default",
+  "source": {"volume": "vol_...", "path": "in/people.csv", "version": "s1"},
+  "format": {"type": "csv"}
+}
+```
+
+Every load needs an `Idempotency-Key`. If you send the same request again with the same key, you get the first answer
+and the file is not loaded twice.
+
+The answer is `202` with an operation. Read the operation until it ends, then read the rows:
+
+```http
+GET /api/v1/w/{ws}/table-loads/{operation}/preview
+```
+
+The rows come with the columns' names and types. Only the person who asked for a preview can read it.
+
+#### File formats
+
+| `format.type` | Options |
+|---|---|
+| `csv` | `header`: the first line holds the names (`true`). `separator`: one character (`,`). `encoding`: `utf8`, `latin1` or `utf16` (`utf8`). `multi_line`: a quoted value may hold a line break (`false`) |
+| `json` | `multi_line`: `false` for one object on each line, `true` for one document (`false`) |
+| `parquet` | none |
+
+The value in brackets is used when you leave the option out.
+
+### Create a table from the file
+
+Name the table and list the columns to load. Columns are matched to the file by name. A column of the file that you do
+not list is left out.
+
+```json
+{
+  "mode": "create",
+  "compute": "default",
+  "source": {"volume": "vol_...", "path": "in/people.csv", "version": "s1"},
+  "format": {"type": "csv"},
+  "target": {"catalog": "main", "schema": "sales", "table": "people"},
+  "columns": [
+    {"name": "id", "type": "bigint"},
+    {"name": "joined", "type": "date", "misfit": "empty"}
+  ]
+}
+```
+
+- The types are `string`, `bigint`, `int`, `double`, `boolean`, `date`, `timestamp` and `decimal(precision, scale)`.
+- `misfit` says what happens to a value that does not fit the type. With `fail`, the default, the load fails and no
+  row is written. With `empty`, the value becomes null.
+- A `double` or `decimal` value loaded as `int` or `bigint` loses its fraction, without an error. Use `double` or
+  `decimal` to keep it.
+- A load takes at most 2,000 columns, from a file of at most 5 GB.
+
+The new table is a managed Apache Iceberg table. If the load fails, the table is removed. It stays when someone
+else wrote to it or renamed it in the meantime, and when the platform cannot tell whether the rows arrived. The load then
+ends with `KRISHIV_LOAD_OUTCOME_UNKNOWN`: look at the table before you load the file again.
+
+### Add rows to a table
+
+Use `"mode": "append"` with the same fields. The table must exist. All rows of the file arrive in one commit, so
+readers see all of them or none.
+
+### When a load ends
+
+The operation's `progress` names the step: `copy`, `create_table`, `append` and, at the end, `done` with the number of
+rows and the table. A load that fails names one of these classes, or the engine's own:
+
+| Class | What it means | What to do |
+|---|---|---|
+| `KRISHIV_FILE_CHANGED` | The file has a newer version than the one you named | Preview the file again and load the new version |
+| `KRISHIV_FILE_TOO_LARGE_TO_LOAD` | The file is larger than 5 GB | Split the file |
+| `KRISHIV_LOAD_SOURCE_EXTERNAL` | The volume is external | Copy the file to a managed volume |
+| `KRISHIV_LOAD_NO_SPACE` | The machine has no room for a copy of the file | Free some disk space, then load the file again with a new key |
+| `KRISHIV_LOAD_FAILED` | The compute did not finish. No row was written | Load the file again with a new key |
+| `KRISHIV_LOAD_INTERRUPTED` | The platform stopped during the load | Load the file again with a new key. If the name of the new table is taken, drop the empty table or use another name. When no table is there to drop, the name is free again after 24 hours |
+| `KRISHIV_LOAD_OUTCOME_UNKNOWN` | The platform cannot tell whether the rows arrived | Look at the table's **History** before you load the file again. A table that the load created stays, perhaps empty |
+
+A load cannot be cancelled. Writing may take up to 60 minutes and a preview up to 10; after that the load ends.
+
+Each load is in the audit log as `table.load`, with the file, its version and the table. Refused loads are there too;
+a load that the compute refuses is there as `compute.run`.
 
 ## Connections
 
@@ -139,8 +252,8 @@ who manage it also see the user and the read limits.
 ### What you need
 
 - **`CREATE CONNECTION`** on the workspace. Workspace admins can grant it.
-- **A secret with the password**, with `READ` on it and `USE` on its catalog and schema. The connection holds the
-  secret's name, `catalog.schema.secret`, and never the password.
+- **A secret with the password**, with `READ` on it and `USE` on its catalog and schema. A request names the secret,
+  `catalog.schema.secret`, and never holds the password.
 - **A database user that can only read.** Krishiv does not need more.
 
 ### Options
@@ -160,13 +273,25 @@ who manage it also see the user and the read limits.
 | `read.parallel_on_primary` | `false` | Whether a table is read in parts from the primary too, and not only from a replica |
 | `read.large_scan_hint` | `managers` | Who is told to import a table in place of reading it whole: `managers` or `everyone` |
 
+`GET /api/v1/w/{ws}/connectors/postgres/manifest` answers the same options with their limits, for a program that builds
+a form. `GET /api/v1/w/{ws}/connectors` lists the kinds of connection.
+
+### Secrets
+
+| Slot | Needed | What it is |
+|---|---|---|
+| `password` | yes | The password of `user` |
+| `replication_password` | no | The password for change data capture, kept apart from the one for reads |
+
+A change that leaves a slot out keeps its secret. `replication_password` sent as `null` is emptied.
+
 Create a connection with the API. This is the body of `POST /api/v1/w/{ws}/connections`:
 
 ```json
 {
   "name": "orders",
   "kind": "postgres",
-  "secret_ref": "main.ops.orders_password",
+  "secret_refs": { "password": "main.ops.orders_password" },
   "options": {
     "host": "db.example.com",
     "database": "orders",
@@ -186,7 +311,7 @@ grants.
 |---|---|
 | See the connection with its host, port and database, and use it | `USE` on the connection |
 | See and change every option, rename it, delete it | `MANAGE` on the connection |
-| Change `host`, `port`, `tls` or `read.replica_host` | `MANAGE`, and `READ` on the secret, because the password is then sent to the new place |
+| Change `host`, `port`, `tls` or `read.replica_host` | `MANAGE`, and `READ` on every secret that the request does not replace, because the passwords are then sent to the new place |
 | Name another secret | `MANAGE`, and `READ` on the new secret |
 
 If you do not see a connection that others use, ask its owner for `USE`.
@@ -195,7 +320,7 @@ If you do not see a connection that others use, ask its owner for `USE`.
 
 `PATCH` changes only what you send. An option sent as `null` goes back to its default.
 
-Deleting a connection is final: it does not go to **Recently deleted**, and its grants go with it. The secret stays. A
+Deleting a connection is final: it does not go to **Recently deleted**, and its grants go with it. The secrets stay. A
 connection that a catalog reads through cannot be deleted; the answer names the catalogs that you may see.
 
 When a person leaves, their connections go to the person named to take over their objects.

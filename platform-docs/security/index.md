@@ -25,10 +25,10 @@ Scripts and drivers use a token, never a password. A token is shown once and onl
 an end date at most 365 days away, and you can revoke it. Give each program its own, with the smallest scope that
 works. See [Tokens and drivers](../reference/identity/tokens.md).
 
-An MCP client works as the person who signed in to it, with that person's grants.
+A person's MCP client works as the person who signed in to it, with that person's grants.
 
-> **Draft.** An agent will be a principal of its own, with an owner and a switch that suspends it. An administrator can
-> make one now, but it cannot sign in yet. See [Agents](../agents/index.md).
+An agent is a principal of its own, with an owner and a switch that suspends it. It signs in with a credential and
+works with its own grants. See [Agents](../agents/index.md).
 
 ## Isolation
 

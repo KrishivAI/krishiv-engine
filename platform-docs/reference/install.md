@@ -12,7 +12,8 @@ description: "What a one-machine install starts, where its computes run, and wha
 | `postgres` | The platform's own database |
 | `minio` | An object store on `127.0.0.1:8473`. It holds the files of volumes; by default, tables are not in it |
 
-A fourth, `migrate`, runs once before each start and ends.
+A fourth, `migrate`, runs once before each start and ends. After `bin/krishiv-host backup init` one more, `backup-worker`, runs
+as well (see [Backups](#backups)).
 
 ## Secrets
 
@@ -121,19 +122,81 @@ password. If the passkey was stolen and not just lost, stop the install (`./kris
 
 ## Backups
 
-**The compose install makes no backups yet, and this release has no command that restores one.** Keep copies of the
-Postgres database and of the install's folders by your own means.
+A backup holds the platform's own database: accounts, organizations, permissions, saved queries, notebooks, jobs, the
+catalog. It does not hold the files of tables and volumes, nor the install's authority folder. Set backups up once, in the install
+folder:
 
-`platformd` has the parts for those who run it without the compose file: `platformd backup role-sql` prints the SQL of
-the database role, `platformd backup init` prints the worker's key (the first line) and the **kit** (the rest), and
-`platformd backup-worker` makes the backups. Only the kit opens a backup, so keep it, and keep it off the machine.
-Run `umask 077` before you write either to a file, so that only your user can read it.
+```sh
+bin/krishiv-host backup init /path/to/krishiv-backup-kit
+```
+
+It gives the database role `krishiv_platform_backup` a password, makes the keys, writes the **kit** to the file you name
+(which must not exist) and starts the container `backup-worker`, which makes the backups. From then on a backup is made
+every day at 02:00 UTC, and the newest seven are kept. An organization's admin changes that with
+`PUT /api/v1/org/system/backup-schedule`, asks for a backup now with `POST /api/v1/org/system/backups` and lists them
+with `GET /api/v1/org/system/backups`. The system health page says when backups are not set up, fail or are overdue.
+
+**A lower number of backups to keep takes effect after seven days**, so that someone who gets into the console or the
+`platformd` service cannot have your backups deleted at once: until then you can put the number back. A higher number
+counts immediately. For the same reason no backup younger than seven days is deleted, except one made before an upgrade,
+so more backups than the number are kept when they are made more often than once a day. The worker remembers the change
+in its own volume, `krishiv-backup-worker`; when that is new or lost, it deletes nothing for seven days. Only backups
+that are in the store and signed with the worker's present keys count towards the number.
+
+This does not protect against someone who takes over the `backup-worker` service itself: its keys sign a backup of any
+content, and its store credentials can delete. Nor can the install protect files in its own store from someone who
+holds that store's credentials. In the compose install the service `platformd` and the worker use the same credentials
+for `minio`, so whoever takes over `platformd` can delete the backups there. For that, use a store of your own, best on
+another machine, with credentials that only `backup-worker` has, and with object lock or without the right to delete.
+
+**Move the kit off this machine, and keep it.** Backups are encrypted, and only the kit opens them: nobody, Krishiv
+included, can open a backup whose kit is lost. Whoever holds the kit and a backup can read everything in it, and the
+kit also holds the install's authority folder. `backup init` cannot check that you moved it.
+
+| Command | What it does |
+|---|---|
+| `bin/krishiv-host backup init <kit>` | Sets backups up. Refuses when they are |
+| `bin/krishiv-host backup init --replace <kit>` | Makes new keys for the backups from now on. Keep the old kit for the older ones: the worker no longer deletes those, so delete their folders yourself when you no longer need them |
+| `bin/krishiv-host backup kit <old kit> <new kit>` | Writes a kit with the same keys and the authority folder as it is now |
+
+**The first store protects against a mistake or a bad upgrade, not against losing this machine**, since the backups are
+in the install's own object store, `minio`. To send them elsewhere, name a store in the settings file (`platformd.toml`,
+see [Computes](#computes) for how it is mounted):
+
+```toml
+[backup]
+install_is_same_machine = true      # false when the install's object store is on another machine
+
+[backup.targets.offsite]            # the name to choose; lower-case letters, digits and `-`
+url = "https://s3.eu-central-1.amazonaws.com"
+bucket = "my-krishiv-backups"       # it must exist
+region = "eu-central-1"
+credentials_file = "/run/secrets/offsite"   # {"access_key_id": "…", "secret_access_key": "…"}
+same_machine = false                # whether losing this machine loses the store as well
+```
+
+The `url` must be `https://`, unless `same_machine` is `true`.
+
+Mount the file into both the `platformd` and the `backup-worker` container and set `KRISHIV_PLATFORMD_CONFIG` in both.
+
+If you run `platformd` without the compose file, `platformd backup init` prints the worker's key (the first line) and the
+kit (the rest). Run `umask 077` before you write either to a file, so that only your user can read it.
 `KRISHIV_BACKUP_KEY_FILE` names the file with the worker's key. `KRISHIV_BACKUP_STATE_DIR` names a folder that stays
 across restarts, that the worker can write and that the `platformd` service cannot.
+Mount the credentials file into `backup-worker` alone. Backups lie under `_krishiv_backups/` in the bucket.
+
+[Restore a backup](../operations/backup-and-restore.md) says how to try a backup and how to put one back.
+
+An upgrade and a backup exclude each other: `platformd migrate` stops with a message that names a backup that runs.
+
+`backup init` also adds the database role `krishiv_platform_backup` to an install that was made before backups. When you
+run your own Postgres, a database admin runs what `platformd backup role-sql` prints, and gives the role `LOGIN` and a
+password.
 
 The role `krishiv_platform_backup` can read every organization's rows and write none. It is a member of Postgres's
 `pg_read_all_data`, which covers every database of the server and the password hashes of its roles, so do not put other
-data on the platform's Postgres server.
+data on the platform's Postgres server. Guard the file `secrets/database_backup_url` like the owner's: whoever reads it
+can read all of that. Two installs on one server share the role, and its password.
 
 ## Storage keys from AWS STS
 
@@ -195,7 +258,7 @@ KRISHIV_STORAGE_ROOT=s3://<bucket>/<prefix>/
 - The bucket must be the one `KRISHIV_OBJECT_STORE_BUCKET` names, and the `KRISHIV_OBJECT_STORE_*` settings give its
   address and keys. `platformd` does not start with another bucket, or without those settings.
 - The prefix may be left out. It is made of letters, digits, `.`, `_`, `-` and `/`, and cannot be `o` or start with
-  `o/`, where the files of volumes are.
+  `o/`, where the files of volumes are, or be `_krishiv_backups` or start with `_krishiv_backups/`, where backups are.
 - With `KRISHIV_OBJECT_STORE_KEY_MODE=sts`, each commit writes under a key cut for its one table. Commits are refused
   until the store's STS has answered; the log word is `table_keys_not_ready`, and the system health shows storage as
   failing. With `KRISHIV_OBJECT_STORE_STS_DIALECT=minio` such a key could also overwrite files of that table, because
@@ -246,6 +309,9 @@ is only in `platformd`'s log.
   are the provider's work. The 0.1 installer does not set up an external database yet: until it does, use this form
   for trials, not for data you cannot lose. Each release's notes list the known issues in the third-party images it
   names.
+
+- **Backups are off until you set them up**, and at first they go to the install's own object store, on the same
+  machine: see [Backups](#backups).
 
 - **Computes are not separated from the platform.** They run as the same operating system user as `platformd`, in the
   same container. A process of that user can read `platformd`'s keys and the files of every other compute. Run only

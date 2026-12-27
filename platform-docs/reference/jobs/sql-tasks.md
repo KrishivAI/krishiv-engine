@@ -49,6 +49,7 @@ The attempt fails with one of these classes:
 | `KRISHIV_JOB_STATEMENT_OUTCOME_UNKNOWN` | The connection broke during the statement, or the engine's error does not say whether the write was committed |
 | `KRISHIV_JOB_SESSION_LOST` | The engine restarted or ended while the statement ran |
 | `KRISHIV_JOB_TASK_TIMEOUT` | The task's timeout passed while the statement ran |
+| `KRISHIV_RESTORED` | The install was [restored from a backup](../../operations/backup-and-restore.md) that was made while the run was under way |
 
 Restarting the platform also breaks the connection, so the SQL statements it is running end this way.
 

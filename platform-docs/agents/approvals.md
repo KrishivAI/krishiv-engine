@@ -57,6 +57,9 @@ state. The same goes for one that has expired. A `diff` whose file changed since
 Read the operation and its arguments, not only the summary: the agent wrote the summary, and the platform derived the
 operation, the object and the right it needs.
 
+Decide in the console ([Approvals](../console/approvals-and-flags.md#approvals)) or through the routes below. The
+`krishiv approvals` commands *(design)*:
+
 ```sh
 krishiv approvals list
 krishiv approvals show <id>
@@ -72,5 +75,6 @@ krishiv approvals reject <id>
 | `POST /api/v1/w/{ws}/proposals/{p}:withdraw` | The agent takes its proposal back. |
 
 Each step is an audit record: `mcp_proposal.file` when the agent files it, then `proposal.accept`, `proposal.apply`,
-`proposal.reject`, `proposal.withdraw` or `proposal.expire`. The tool call that filed it is a row of
-[`system.ai.agent_activity`](../reference/system/agent-activity.md) with its `proposal_id`.
+`proposal.reject`, `proposal.withdraw` or `proposal.expire`. Where tool calls are recorded, the call that filed it is a row of
+[`system.ai.agent_activity`](../reference/system/agent-activity.md) with its `proposal_id`; the table cannot be queried
+yet.

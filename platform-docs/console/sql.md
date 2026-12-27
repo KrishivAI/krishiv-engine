@@ -43,6 +43,10 @@ A statement sent to a stopped compute starts it and waits. While it waits, the r
 | The compute failed and is restarting | The platform is starting it again. The statement waits |
 | The compute failed | It could not start or it stopped. The reason is shown below, and the statement still waits. **Cancel** ends it, and you can run it on another compute |
 
+> **Draft.** If a statement fails with `REQUIRES_SINGLE_PART_NAMESPACE` for a catalog that you can see, the catalog was
+> probably made after the compute started. [Stop and start the compute](computes-and-cost.md#start-stop-and-delete), or
+> ask someone with `MANAGE` on the compute.
+
 ## Read the result
 
 Rows show while the statement still runs, and more are read as you scroll. **Cancel** stops the statement and keeps
@@ -53,8 +57,9 @@ the rows already read.
 | Rows the console holds | The first 100,000 |
 | One page of rows | 10,000 rows or 16 MiB, whichever comes first |
 | How long a result is kept | One hour after its last page was read |
+| How many results are kept | Your 50 most recent on each compute |
 
-A single row larger than 16 MiB is shown alone. When a result has expired, run the statement again.
+A single row larger than 16 MiB is shown alone. When a result has expired, or newer statements have replaced it, run the statement again.
 
 **Results** holds the rows, **Plan** the physical plan once the query's record is written, and **Messages** the
 statement's steps with their times and figures. A failed statement shows its error and, when the engine gives one, the

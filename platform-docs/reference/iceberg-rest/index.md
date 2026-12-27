@@ -86,7 +86,8 @@ the error class `KRISHIV_WAREHOUSE_RENAMED`, and `details` gives the new warehou
   request names 1 to 20 tables of one catalog, each once and by its `identifier`; other lists are `400`. A table with
   `requirements` and no `updates` stays as it is, and the commit is refused if another commit changes it first. A
   quota is checked against what all the tables add together. When one table is the reason for a refusal,
-  `details.table` names it. The warehouse of a branch does not offer this operation.
+  `details.table` names it; a quota that only the tables together go over has no `details.table`. The warehouse of a
+  branch does not offer this operation.
 - **Registering a table** is refused in a managed catalog: `400` with the error class `KRISHIV_REGISTER_NOT_ALLOWED`.
   External tables are not offered yet, so another catalog answers `501` to a create or a register.
 - **Loading a table** takes `snapshots=refs` for only the snapshots a branch or tag points at, and answers `304` to an

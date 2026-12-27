@@ -4,6 +4,7 @@
   "kubernetes": "Kubernetes (preview)",
   "monitoring": "Monitoring",
   "troubleshooting": "Troubleshooting",
+  "backup-and-restore": "Restore a backup",
   "grafana": "Grafana",
   "records-collector": "Records collector",
   "retention-and-deletion": "Retention and deletion",

@@ -95,7 +95,8 @@ changed the same thing, it keeps yours and names it. Check the dashboard, then s
 ## Bring an earlier version back
 
 Every save keeps a version. Saves by the same person within a minute of the first one share a version. **History** lists
-the versions, and compares one with the version before it or with the current one.
+the versions, newest first. Press one to see what it changed against the version before it, or how it differs from the
+current one.
 
 **Restore this version** saves the old content as a new version, so nothing is lost and you can go back again. If
 somebody saved in the meantime, nothing is restored, and the history shows their version.
@@ -112,13 +113,17 @@ Save the query in the SQL editor first. Then choose **New alert** and set:
 
 - **Saved query**: the alert keeps a copy of the query as it is when you save. If the query changes later, the alert
   still runs its copy and tells you so. Edit and save the alert to use the new text.
-- **Trigger when**: the query returns any row, or a number passes a limit. The number is the first, lowest, highest or
-  average value of a column, or its sum. Numbers are compared to about 15 digits. For an exact comparison, write it
-  into the query and choose **The query returns any row**.
-- **When there is no data**: show No data, or count it as OK or as Triggered.
+- **Trigger when**: the first, lowest, highest or average value of a column, or its sum, passes a limit, or the query
+  returns any row. Numbers are compared to about 15 digits. For an exact comparison, write it into the query and choose
+  **The query returns any row**.
 - **Evaluate every**: 1 to 1,440 minutes.
-- **Trigger only after it has held for**: 0 to 1,440 minutes. With 0, the first evaluation that meets the condition
-  triggers the alert.
+
+**More options** has the rest:
+
+- **Name**: used in code and in the API. It follows the title until you change it, and cannot be changed after the alert
+  is made.
+- **Must hold for**: 0 to 1,440 minutes. With 0, the first evaluation that meets the condition triggers the alert.
+- **When there is no data**: show No data, or count it as OK or as Triggered.
 
 The alert runs as the person who saved it last, with that person's rights. A workspace can have 100 alerts that are
 turned on.

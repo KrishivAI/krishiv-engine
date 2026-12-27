@@ -12,8 +12,8 @@ description: "Agents in the Krishiv Platform: an agent is a principal with an ow
 An agent is a program, such as a coding assistant or an analyst bot, that works with Krishiv through the
 [platform MCP](connect-an-agent.md). Krishiv treats it as a principal of its own, with kind `agent`, next to
 people, teams and service principals ([Signing in and principals](../reference/identity/index.md)). What it
-can do comes from its own grants, and every call it makes is recorded in
-[`system.ai.agent_activity`](../reference/system/agent-activity.md).
+can do comes from its own grants. Its tool calls are recorded, where the install records them, as rows of
+[`system.ai.agent_activity`](../reference/system/agent-activity.md), which cannot be queried yet.
 
 A person who connects an assistant such as Claude Code to the platform MCP signs in as themselves; that
 assistant is not an agent principal and runs with the person's rights. An agent principal is for a program that
@@ -30,7 +30,7 @@ runs with no person signed in.
 | `state` | `active`, `suspended` or `removed`. |
 
 Only organization admins create agents. An agent is admitted to a workspace as a person is, and gets the
-`viewer` role there by default. An agent:
+`viewer` role there. An agent:
 
 - cannot sign in to the console and has no `users.<name>` schema;
 - cannot hold the admin or operator role or be a member of a team;
@@ -56,19 +56,21 @@ Deleting a credential ends the tokens it bought. Suspending or deleting the agen
 *(design)* A workspace's other surfaces have audiences of their own: `krishiv:ws:<id>` (its computes),
 `krishiv:ws:<id>:gateway` and `krishiv:ws:<id>:api`. The agent asks for each one separately.
 
-## What an agent can never be granted *(design)*
+## What an agent can never be granted
 
-These are refused when the grant is made and again when it is used, with `KRISHIV_AGENT_GRANT_NOT_ALLOWED`:
+These are refused when the grant is made, with `KRISHIV_AGENT_GRANT_NOT_ALLOWED`:
 
-- `MANAGE` on anything;
+- `MANAGE` or `WRITE` on anything;
 - `READ` of a secret's value (using a secret through a connection stays allowed);
-- the operator or admin role, or membership of a team;
-- deletes: `DROP`, `TRUNCATE`, `DELETE`, purge, early snapshot expiry.
+- a workspace role; the `viewer` role it has from being admitted is the only one.
+
+If the store ever holds one, it gives the agent nothing. A team does not take an agent as a member. Deletes (`DROP`,
+`TRUNCATE`, `DELETE`, purge, early snapshot expiry) are out of reach because they need `WRITE` or `MANAGE`.
 
 An agent's grants can have an end ([a grant with an end](../reference/identity/access.md#a-grant-with-an-end)), so
 a right for one task goes away on its own.
 
-Until the engine tells agents apart from other principals, an agent holds no `WRITE` grant at all. It changes
+An agent changes
 things by filing a [proposal](approvals.md) that a person approves or, later, by starting a job run it may run
 ([Tools](tools.md)).
 
@@ -79,8 +81,8 @@ suspend it, with a reason if they like. The platform ends its tokens at once, an
 credentials, its grants and its workspaces. Resuming it gives it back what it had, except the tokens: it signs in
 again. Until an old token would have expired, at most 15 minutes after it was issued, a compute accepts it again once
 the agent is resumed. So if its credentials or tokens may have been stolen, do not resume it: delete it, or
-transfer it, which revokes its credentials. A call a suspended agent makes is refused with `KRISHIV_AGENT_SUSPENDED`, and its open sessions end within 30
-seconds, with the statements they run.
+transfer it, which revokes its credentials. A call a suspended agent makes is refused with `401`, and its open
+sessions end within 30 seconds, with the statements they run.
 
 What an organization admin suspended, only an organization admin resumes. An admin can take over an owner's suspension
 by suspending the agent again.
@@ -119,5 +121,4 @@ Every change above is an audit record, such as `agent.create`, `agent.suspend`, 
 `agent_membership.create`.
 
 The `krishiv` CLI will have `krishiv agent create`, `list`, `show`, `credential new`, `admit`, `limits set`,
-`suspend` and `resume` *(design)*. For now the console has no Agents page; agents are listed on the service
-principals page of a workspace, filtered by kind.
+`suspend` and `resume` *(design)*. In the console, agents are under the organization's **Agents** page.

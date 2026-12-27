@@ -81,7 +81,7 @@ its rows. The job runs every hour.
 
 - A legal hold keeps the whole workspace until it is lifted. A compute or sandbox that still runs keeps it until
   that stops, and then until its hours of usage are final, which takes up to two days.
-- The removal of files is not built yet. Tables, volumes and other objects with files are kept, together with
-  their schemas and catalogs. So are the records of saved notebook outputs.
+- The removal of the files of a deleted workspace is not built yet. Tables, volumes and other objects with files
+  are kept, together with their schemas and catalogs. So are the records of saved notebook outputs.
 - Audit and usage records are kept, and so is the workspace's own entry, which only an organization admin can
   see. In the open edition audit records are kept for 90 days by default.

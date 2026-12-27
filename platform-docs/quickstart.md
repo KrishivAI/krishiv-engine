@@ -106,6 +106,7 @@ Stopping keeps your data. It ends every compute and its running queries.
 ## Next
 
 - [Architecture](concepts/architecture.md): what the parts are and where each runs.
+- [Load data](console/load-data.md): put a file into a table, in the console or over the API.
 - [Workspaces and tenancy](concepts/workspaces-and-tenancy.md): how to divide work between teams.
 - [Connect an agent](agents/connect-an-agent.md): the same data, over MCP.
 - [Security](security/index.md): read it before you open the install to other machines.

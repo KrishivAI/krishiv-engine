@@ -6,7 +6,7 @@ description: "Who can hold access in the Krishiv Platform, what a grant and a ro
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/auth-dark.svg">
-  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/auth-light.svg" alt="A person signs in and gets a session. A service principal uses a service token. An agent will use its credential. Each request goes to platformd, which finds out who calls, applies the token's limits and decides from roles, grants and ownership. The answer is allowed, 403 or 404, and actions are written to the audit log.">
+  <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/diagrams/auth-light.svg" alt="A person signs in and gets a session. A service principal uses a service token. An agent uses its credential. Each request goes to platformd, which finds out who calls, applies the token's limits and decides from roles, grants and ownership. The answer is allowed, 403 or 404, and actions are written to the audit log.">
 </picture>
 
 ## Who holds access
@@ -20,8 +20,8 @@ Access belongs to a **principal**:
 | Team | People and service principals who share access | Never by itself: its members have what it holds |
 | Agent | A program that works for a person or a team, its owner | With a credential of its own |
 
-> **Draft.** An administrator can make an agent and its credential, but an agent cannot sign in yet. An MCP client
-> works as the person who signed in to it.
+An agent signs in to the [platform MCP](../agents/connect-an-agent.md) with its credential. A person's MCP client
+works as the person who signed in to it.
 
 ## Grants
 
@@ -37,8 +37,9 @@ membership that gives it.
 
 Whoever makes an object owns it, and an owner has `MANAGE` on it.
 
-> **Draft.** The API and the console take grants on a workspace only for now. Grants on catalogs, schemas, tables and
-> computes are decided as this page says, but the routes that make them are not served yet.
+> **Draft.** For now the API takes grants on a workspace, a governed tag and a job; the console makes them on a
+> workspace only. Grants on catalogs, schemas, tables and computes are decided as this page says, but the routes that make
+> them are not served yet.
 
 ## Roles
 
@@ -51,7 +52,11 @@ A **role** is a ready-made set of rights in one workspace:
 | `admin` | `MANAGE` on the workspace, and so on everything in it |
 
 A role does not hand out data by itself: a viewer or an operator still needs `USE` on a schema and `READ` on its tables.
-A member without a role can enter the workspace and sees only what was granted to them.
+A member without a role can enter the workspace and sees only what was granted to them. A team can be the member, or
+hold the role: it then counts for everyone in the team.
+
+> **Draft.** Only an `admin` can make saved queries, dashboards and alerts for now. An operator gets `403`, and a grant
+> does not change that yet. A branch of a whole workspace needs `CREATE BRANCH` on the workspace, which can be granted.
 
 The **organization administrator** is a role of the organization. It manages people, teams and workspaces and gives no
 right to read data.
@@ -73,8 +78,8 @@ The console, the API and MCP clients all go through the same steps:
 
 Changes, sign-ins and refusals are written to the audit log, with who, what and when.
 
-> **Draft.** On computes, jobs and the workspace's own pages, only membership and a principal's own role count so far. A
-> role given to a team, or a grant on the workspace, has no effect there yet.
+> **Draft.** On computes and the workspace's own pages, only membership and roles count so far, a principal's own
+> and those of its teams. A grant on the workspace has no effect there yet.
 
 ## Find out why
 

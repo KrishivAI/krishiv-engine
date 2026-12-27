@@ -4,8 +4,9 @@ description: "Limits on agents in the Krishiv Platform: queries, memory, scans, 
 
 # Limits
 
-> **Draft.** Three limits hold in this release: the caps of one `run_query` ([Tools](tools.md)), the open MCP sessions
-> of one replica, and how many `run_query` calls one person has running at once in a workspace, which is 4.
+> **Draft.** These limits hold in this release: the caps of one `run_query` ([Tools](tools.md)), the 16 open MCP
+> sessions of one principal in a workspace on each replica, and how many `run_query` calls one person or agent has
+> running at once in a workspace, which is 4. Each replica also holds only so many sessions in all.
 > An admin can set the other numbers on this page through the API, and they are kept, but nothing holds an agent to
 > them yet. Parts marked *(design)* are not served yet.
 
@@ -28,13 +29,15 @@ for each agent on its own, not for all agents together.
 | May start and cancel job runs | `allow_trigger_run` | `false` |
 | Compute its tools use | `default_compute` | The workspace's default MCP compute |
 
-People who use the platform MCP have limits too: `person_tool_calls_per_minute` (120) and
-`person_max_calls_at_once` (4), set per workspace.
+`scan_budget_bytes` and `scan_budget_period` are set together or not at all.
+
+People who use the platform MCP have limits too: `person_tool_calls_per_minute` and `person_max_calls_at_once`, set
+per workspace. They are kept, but not applied yet.
 
 Limits on queries and memory hold on each compute, not across them. Until the engine runs agents below people,
 an agent's queries run in a group of their own at normal priority.
 
-Tool calls per minute are counted on each MCP replica, so a principal whose calls reach several replicas can make up
+*(design)* Tool calls per minute are counted on each MCP replica, so a principal whose calls reach several replicas can make up
 to that many times the limit.
 
 Every number has a largest value: 2,147,483,647 for a count, 9,007,199,254,740,991 for rows and bytes, and
@@ -46,8 +49,9 @@ An agent removed from a workspace keeps nothing: admitted again, it starts with 
 
 The tool call is refused with `KRISHIV_AGENT_LIMIT_EXCEEDED`, and nothing ran. The error names the limit and its value;
 for the fifth `run_query` at once that is `calls_at_once` and 4, and the client calls again when one of the four has
-answered. *(design)* It also says when the limit resets and who can raise it. A new session over the session limit is
-refused with `KRISHIV_MCP_RATE_LIMITED` and `details.limit = sessions`.
+answered. *(design)* It also says when the limit resets and who can raise it. A principal's seventeenth session in a workspace
+on one replica is not refused: it ends that principal's session used longest ago. A replica that holds as many sessions as it
+may answers `initialize` with `503`, and the client tries again.
 
 ## Routes
 
