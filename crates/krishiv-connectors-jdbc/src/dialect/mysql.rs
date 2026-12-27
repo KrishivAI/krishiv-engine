@@ -35,6 +35,8 @@ impl Dialect for MySql {
     }
 
     fn comment_text(&self, table: &str, comment: &str) -> Option<String> {
+        // Only the quote is doubled, as Spark's `MySQLDialect` does (`escapeSql`): MySQL reads a
+        // backslash as an escape, and the stored comment is the one Spark stores.
         Some(format!(
             "ALTER TABLE {table}\nCOMMENT = '{}'",
             comment.replace('\'', "''")

@@ -143,8 +143,12 @@ impl Target {
 /// [`UrlError`].
 pub fn resolve(url: &str, given: &Properties) -> Result<Target, UrlError> {
     let mut props = parse(url.strip_prefix(PREFIX).ok_or(UrlError::NotAccepted)?)?;
+    // The write applies a `queryTimeout` option itself; only one in the `url` is not applied.
     for (name, value) in given.iter() {
-        props.insert(normal(name), value.to_owned());
+        let name = normal(name);
+        if name != "querytimeout" {
+            props.insert(name, value.to_owned());
+        }
     }
     for (name, harmless) in REFUSED {
         if props.get(&name.to_ascii_lowercase()).is_some_and(|value| {
