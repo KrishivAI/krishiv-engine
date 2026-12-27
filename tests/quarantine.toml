@@ -7,5 +7,6 @@ name = "aggregate::tests::disk::parts_that_fit_alone_are_not_split_for_want_of_e
 package = "krishiv-exec"
 owner = "perf"
 issue = "#1500"
-added = "2026-12-23"
-deadline = "2026-12-26"
+# Renewed 12-27: the cause is being fixed in #1822 (the test still fails about 1 run in 60); #1500 stays open.
+added = "2026-12-27"
+deadline = "2026-12-30"
