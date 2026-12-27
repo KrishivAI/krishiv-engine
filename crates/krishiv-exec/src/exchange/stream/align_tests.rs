@@ -284,7 +284,7 @@ proptest! {
     }
 }
 
-/// S0 §1.2 rule 5: a barrier with no `EpochStart`, an `EpochStart` that skips epochs, one inside
+/// S0 §1.2 rule 5: a barrier with no `EpochStart`, an `EpochStart` that goes back, one inside
 /// an open epoch and one of another epoch than the started one are refused.
 #[test]
 fn epochs_out_of_order_are_internal_errors() {
@@ -300,11 +300,18 @@ fn epochs_out_of_order_are_internal_errors() {
     a.accept(0, start(0)).unwrap();
     a.accept(0, barrier(0, k)).unwrap();
     a.release();
-    let e = a.accept(0, start(7)).unwrap_err();
+    let e = a.accept(0, start(0)).unwrap_err();
     assert!(
-        internal_text(&e).contains("EpochStart 7 of input 0 where epoch 1"),
+        internal_text(&e).contains("EpochStart 0 of input 0 after epoch 0"),
         "{e}"
     );
+
+    // A gap is no error: a start skips the epoch numbers an undone run took.
+    let mut a = EpochAligner::new("test", 1).unwrap();
+    a.accept(0, start(0)).unwrap();
+    a.accept(0, barrier(0, k)).unwrap();
+    a.release();
+    a.accept(0, start(7)).unwrap();
 
     let mut a = EpochAligner::new("test", 1).unwrap();
     a.accept(0, start(0)).unwrap();

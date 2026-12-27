@@ -243,7 +243,8 @@ fn a_rebuilt_bound_belongs_to_no_entry() {
     let a = log.checkpoint(1);
     let b = log.checkpoint(2);
     log.damage_header(b);
-    log.head.as_mut().unwrap().rebuilt_epoch = Some(8);
+    // As a fence in the slot after the damaged head would carry it.
+    log.head = log.head.map(|h| h.with_rebuilt(b + 1, Some(8)));
     log.start(1);
     let view = log.view();
     assert_eq!(view.highest_epoch(), Ok(Some(EpochId(8))));

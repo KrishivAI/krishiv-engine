@@ -27,6 +27,8 @@ pub mod beneath;
 pub mod block_cache;
 pub mod cache;
 mod coalesce;
+#[cfg(unix)]
+mod confined;
 mod directories;
 pub mod distinct_samples;
 pub mod fault;
@@ -40,6 +42,8 @@ mod pace;
 pub mod pins;
 mod query_memory;
 mod read_budget;
+mod refusal;
+mod small_file;
 pub mod staging;
 pub mod stores;
 pub mod upload;
@@ -88,6 +92,8 @@ pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;
 pub use self::query_memory::{HeldUntilBound, QueryIoMemory};
 pub use self::read_budget::{OnExceeded, ReadBudget};
+use self::refusal::is_refusal;
+pub use self::small_file::SmallFile;
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -98,7 +104,8 @@ pub use self::stores::{
 };
 pub use self::upload::Upload;
 use crate::error::{
-    Result, cancelled, changed, internal, not_found, read_failed, store_failed, write_failed,
+    Result, cancelled, changed, internal, not_found, read_failed, request_error, store_failed,
+    write_failed,
 };
 use crate::format::{FileFormat, FileMetadata, MetadataNeeds, ReadAt};
 use crate::options::{FormatOptions, NoSecrets};
@@ -385,6 +392,8 @@ pub struct IoCounters {
     pub uploads_completed: AtomicU64,
     /// Multipart uploads aborted.
     pub uploads_aborted: AtomicU64,
+    /// Clean-up deletes of a write that failed (the objects stay on the store).
+    pub cleanup_deletes_failed: AtomicU64,
     /// Latency of every read attempt (ranged `GET`s and metadata requests)
     /// to a remote store (`StoreId::is_remote`), from its lane permit to its
     /// last byte ([`latency`]).
@@ -779,7 +788,7 @@ fn classify(e: &object_store::Error, file: &FileRef) -> Attempt {
             Some(retry_after) => Attempt::Retry(retry_after),
             None => Attempt::Fail(store_failed(&path, 1, &store_reason(e))),
         },
-        other => Attempt::Fail(store_failed(&path, 1, &store_reason(other))),
+        other => Attempt::Fail(request_error(&path, 1, other, &store_reason(other))),
     }
 }
 
@@ -1378,6 +1387,9 @@ impl IoContext {
                     }
                     return Ok(bytes);
                 }
+                Ok(Err(e)) if is_refusal(&e) => {
+                    return Err(self.refused(&file.path, "SELECT", &e));
+                }
                 Ok(Err(e)) => match classify(&e, file) {
                     Attempt::Fail(err) => return Err(err),
                     Attempt::Retry(ra) => (ra, store_reason(&e)),
@@ -1586,7 +1598,7 @@ impl IoContext {
                 }
                 Ok(Err(e)) => match transient(&e) {
                     Some(retry_after) => retry_after,
-                    None => return Err(write_failed(display, &e.to_string())),
+                    None => return Err(self.write_error(path, display, &e)),
                 },
                 Err(_elapsed) => None,
             };
@@ -1667,7 +1679,7 @@ impl IoContext {
                         maybe_landed = true;
                         retry_after
                     }
-                    None => return Err(write_failed(&display, &e.to_string())),
+                    None => return Err(self.write_error(path, &display, &e)),
                 },
                 Err(_elapsed) => {
                     maybe_landed = true;
@@ -1780,10 +1792,18 @@ impl IoContext {
                     {
                         Ok(None) => return Ok(out),
                         Ok(Some(Ok(m))) => out.push(m),
+                        Ok(Some(Err(e))) if is_refusal(&e) => {
+                            return Err(self.refused(prefix, "SELECT", &e));
+                        }
                         Ok(Some(Err(e))) => match transient(&e) {
                             Some(ra) => break (ra, store_reason(&e)),
                             None => {
-                                return Err(store_failed(&display, attempt + 1, &store_reason(&e)));
+                                return Err(request_error(
+                                    &display,
+                                    attempt + 1,
+                                    &e,
+                                    &store_reason(&e),
+                                ));
                             }
                         },
                         Err(_elapsed) => break (None, "the listing timed out".to_owned()),
@@ -1848,9 +1868,14 @@ impl IoContext {
             };
             let (retry_after, reason) = match outcome {
                 Ok(Ok(v)) => return Ok(v),
+                Ok(Err(e)) if is_refusal(&e) => {
+                    return Err(self.refused(path, "SELECT", &e));
+                }
                 Ok(Err(e)) => match transient(&e) {
                     Some(ra) => (ra, store_reason(&e)),
-                    None => return Err(store_failed(&display, attempt + 1, &store_reason(&e))),
+                    None => {
+                        return Err(request_error(&display, attempt + 1, &e, &store_reason(&e)));
+                    }
                 },
                 Err(_elapsed) => (None, "the request timed out".to_owned()),
             };
@@ -1896,6 +1921,9 @@ impl IoContext {
             };
             let retry_after = match r {
                 Ok(None | Some(Ok(_) | Err(object_store::Error::NotFound { .. }))) => return Ok(()),
+                Ok(Some(Err(e))) if is_refusal(&e) => {
+                    return Err(self.refused(path, "MODIFY", &e));
+                }
                 Ok(Some(Err(e))) => match transient(&e) {
                     Some(ra) => ra,
                     None => return Err(write_failed(&display, &e.to_string())),

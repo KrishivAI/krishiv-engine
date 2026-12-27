@@ -209,7 +209,11 @@ impl CheckpointWriter for FakeWriter {
                 .collect();
             manifests.push((epoch.0, tasks));
         }
-        Ok(Manifest { epoch, ..sample() })
+        Ok(Manifest {
+            epoch,
+            generation: acks.first().map_or(GEN, |a| a.generation),
+            ..sample()
+        })
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
@@ -504,7 +508,9 @@ impl CoordinatorIo for FakeIo {
 
 /// The slot of each checkpoint in `store`'s log, by its epoch.
 fn checkpoints(store: &LogStore) -> BTreeMap<EpochId, u64> {
-    let names = store.inner.list(LOG_DIR).now_or_never().unwrap().unwrap();
+    // The hints are in a folder whose name starts the same.
+    let dir = format!("{LOG_DIR}/");
+    let names = store.inner.list(&dir).now_or_never().unwrap().unwrap();
     names
         .iter()
         .map(|path| {
@@ -1654,13 +1660,18 @@ async fn an_end_between_the_marker_and_the_source_call_keeps_the_marker_and_rele
         let mut lp = new_loop(&io, &store, &cadence).with_retention(Retention::new(1, []));
         let _start = started(&mut lp, &io).await;
         // The first checkpoint epoch opens at 1 s and closes with the barrier at 2 s.
-        run_for(&mut lp, Duration::from_millis(3_500)).await;
-        let calls = told(&io);
-        let last = *calls.last().unwrap_or_else(|| panic!("no source call"));
-        if let Ok(mut ends) = io.told_ends.lock() {
-            *ends = Some((EpochId(last + 1), end));
-        }
-        let outcome = tokio::time::timeout(Duration::from_secs(10), lp.run()).await;
+        let (outcome, last) = tokio::join!(
+            tokio::time::timeout(Duration::from_millis(13_500), lp.run()),
+            async {
+                tokio::time::sleep(Duration::from_millis(3_500)).await;
+                let calls = told(&io);
+                let last = *calls.last().unwrap_or_else(|| panic!("no source call"));
+                if let Ok(mut ends) = io.told_ends.lock() {
+                    *ends = Some((EpochId(last + 1), end));
+                }
+                last
+            }
+        );
         match (end, outcome) {
             (ToldEnd::Cancel, Ok(Ok(EpochOutcome::Cancelled))) => {}
             (ToldEnd::Error, Ok(Err(e))) => assert!(e.to_string().contains("cleanup failed")),
@@ -1722,4 +1733,26 @@ async fn another_writers_record_or_cut_ends_the_attempt() {
             "{theirs}"
         );
     }
+}
+
+/// S4 §3.2: an io that does not say its source supports `AvailableNow` refuses the two calls.
+#[tokio::test]
+async fn an_io_refuses_available_now_by_default() {
+    let io = FakeIo::new(&Log::default());
+    let (source, none) = (SourceId(0), Offsets::new());
+    assert!(!io.supports_available_now(source));
+    let targets = io.prepare_available_now(source, &none).await;
+    let error = targets.unwrap_err().to_string();
+    assert!(
+        error.contains("source 0 does not support AvailableNow"),
+        "{error}"
+    );
+    let cut = io
+        .latest_offset_until(source, &none, &ReadLimit::All, &none)
+        .await;
+    let error = cut.unwrap_err().to_string();
+    assert!(
+        error.contains("source 0 does not read up to a target"),
+        "{error}"
+    );
 }

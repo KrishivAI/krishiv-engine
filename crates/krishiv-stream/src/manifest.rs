@@ -21,8 +21,9 @@ use crate::sink::{PreparedTxn, TxnPayload};
 use crate::ttl::{StateTtl, TtlClock};
 
 /// The plan feature of a checkpoint whose state was ever written with a TTL (S14). It is a
-/// feature of the checkpoint and not of a plan, so the plan codec does not know it: a build
-/// without state TTL refuses the checkpoint by this id.
+/// feature of the checkpoint and not of a plan, so the plan codec does not know it. A build
+/// without state TTL refuses the checkpoint: at the operators' unknown `ttl` field while one has
+/// a TTL, else by this id.
 pub const STATE_TTL_FEATURE: &str = "state-ttl";
 
 /// The ids of `features` this build lacks: neither `reader` has them nor the checkpoint format.
@@ -633,8 +634,24 @@ mod wire {
         list.into_iter().map(TxnJson::into_txn).collect()
     }
 
+    /// Both directions check this, so that no build writes a manifest it cannot read back.
+    fn check_ttl_feature<'a>(
+        operators: &BTreeMap<StateOperatorId, StoredOperator>,
+        mut features: impl Iterator<Item = &'a String>,
+    ) -> Parse<()> {
+        if operators.values().any(|op| op.ttl.is_some())
+            && !features.any(|f| f == STATE_TTL_FEATURE)
+        {
+            return Err(format!(
+                "an operator has a TTL without the plan feature {STATE_TTL_FEATURE}"
+            ));
+        }
+        Ok(())
+    }
+
     impl ManifestJson {
         pub(super) fn from_manifest(m: &Manifest) -> Parse<Self> {
+            check_ttl_feature(&m.operators, m.plan_features.iter())?;
             let txns = |list: &[PreparedTxn]| -> Parse<Vec<TxnJson>> {
                 list.iter().map(TxnJson::from_txn).collect()
             };
@@ -786,13 +803,7 @@ mod wire {
             if self.plan_features.iter().any(String::is_empty) {
                 return Err("a plan feature id is empty".to_owned());
             }
-            if operators.values().any(|op| op.ttl.is_some())
-                && !self.plan_features.iter().any(|f| f == STATE_TTL_FEATURE)
-            {
-                return Err(format!(
-                    "an operator has a TTL without the plan feature {STATE_TTL_FEATURE}"
-                ));
-            }
+            check_ttl_feature(&operators, self.plan_features.iter())?;
             let sinks = unique(
                 "sinks",
                 self.sinks.into_iter().map(|s| {

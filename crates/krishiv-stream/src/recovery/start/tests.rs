@@ -304,6 +304,18 @@ fn entries(sources: &[(u32, Option<&str>)]) -> Vec<SourceEntry> {
         .collect()
 }
 
+/// The message of an error and of all its causes.
+fn chain(e: &KrishivError) -> String {
+    let mut out = e.to_string();
+    let mut cause = std::error::Error::source(e);
+    while let Some(c) = cause {
+        out.push_str(": ");
+        out.push_str(&c.to_string());
+        cause = c.source();
+    }
+    out
+}
+
 async fn put_record(store: &InMemory, epoch: u64, prev: Option<u64>) {
     put_sources(store, epoch, prev, &[(0, None)]).await;
 }
@@ -525,7 +537,7 @@ async fn an_unreadable_head_is_refused_also_under_previous() {
     let (store, log) = ran(&[1, 2]).await;
     break_header(&store, 2).await;
     let e = start(&log, &config(), &Fake::default()).await.unwrap_err();
-    assert!(e.to_string().contains(&entry_path(2)), "{e}");
+    assert!(chain(&e).contains(&entry_path(2)), "{}", chain(&e));
     assert_eq!(log.slots(None).await.unwrap(), [0, 1, 2]);
     assert_eq!(log.newest_generation().await.unwrap(), Some(0));
 }
@@ -537,9 +549,9 @@ async fn an_unreadable_header_below_the_head_is_a_fall_back() {
     break_header(&store, 2).await;
     let e = start(&log, &fail(), &Fake::default()).await.unwrap_err();
     assert!(
-        e.to_string()
-            .contains("krishiv.stream.recovery.onCorruptCheckpoint"),
-        "{e}"
+        chain(&e).contains("krishiv.stream.recovery.onCorruptCheckpoint"),
+        "{}",
+        chain(&e)
     );
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!(s.restored, Some(manifest(1, 0)));

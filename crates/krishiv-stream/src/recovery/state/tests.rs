@@ -23,9 +23,12 @@ use crate::generation::GenerationRestore;
 use crate::log_entry::{EntryBody, EntryHeader, StartBody};
 use crate::manifest::tests::sample;
 use crate::plan_check::{LINEAGE_VERSION, OperatorKind, StoredOperator};
+use crate::record::tests::record;
+use crate::record::{RecordHeader, encode_record, record_path};
 use crate::recovery::{StartConfig, WriterClaim, start};
 use crate::source_ids::PlanSources;
 
+const W: WriterId = WriterId([9; 16]);
 const MIB: usize = 1 << 20;
 
 fn pool(limit: usize) -> Arc<dyn MemoryPool> {
@@ -81,10 +84,23 @@ fn config(state: &QueryState) -> StartConfig {
     }
 }
 
-/// An empty checkpoint that already has its `metadata` file.
-/// Appends the checkpoint `m` after the head of the log, as the coordinator does; a log without
+/// A checkpoint log with the root it is in.
+struct TestLog {
+    log: CheckpointLog,
+    root: CheckpointRoot,
+}
+
+impl std::ops::Deref for TestLog {
+    type Target = CheckpointLog;
+
+    fn deref(&self) -> &CheckpointLog {
+        &self.log
+    }
+}
+
+/// Appends the checkpoint `m` with its epoch record after the head of the log, as the coordinator does; a log without
 /// entries gets the `start` of `m`'s generation first.
-async fn append(log: &CheckpointLog, m: &Manifest) {
+async fn append(log: &TestLog, m: &Manifest) {
     let view = log.view().await.unwrap();
     let (slot, head) = match (view.head_slot(), view.head().unwrap()) {
         (Some(slot), Some(head)) => (slot, head.clone()),
@@ -109,21 +125,26 @@ async fn append(log: &CheckpointLog, m: &Manifest) {
             (0, start)
         }
     };
+    // The first epoch of the run whose `start` is the head.
+    let bytes = encode_record(&record(m.epoch.0), &RecordHeader::new(slot, None), W).unwrap();
+    log.root.create(&record_path(m.epoch), bytes).await.unwrap();
     let header = EntryHeader::checkpoint(&head, None, m.generation, m.epoch);
     let body = EntryBody::Checkpoint(Box::new(m.clone()));
     assert!(log.create_entry(slot + 1, &header, &body).await.unwrap());
 }
 
-async fn log() -> CheckpointLog {
+/// An empty checkpoint that already has its `metadata` file.
+async fn log() -> TestLog {
     let store = Arc::new(InMemory::new());
     store
         .put(&Path::from("q/metadata"), PutPayload::from_static(b"{}"))
         .await
         .unwrap();
-    CheckpointLog::new(
-        CheckpointRoot::new(store as _, Path::from("q")),
-        WriterId([9; 16]),
-    )
+    let root = CheckpointRoot::new(store as _, Path::from("q"));
+    TestLog {
+        log: CheckpointLog::new(root.clone(), W),
+        root,
+    }
 }
 
 /// The manifest of `epoch`, holding `snapshots` of the plan's one operator (none: a query that
@@ -284,7 +305,9 @@ async fn state_in_memory_claims_no_instance_and_no_bytes() {
     let state = QueryState::memory();
     let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
     let checks = starting(&state, plan(8), &budget, &pool);
-    let started = start(&log().await, &config(&state), &checks).await.unwrap();
+    let started = start(&log().await.log, &config(&state), &checks)
+        .await
+        .unwrap();
     let open = checks.open(&started).await.unwrap();
     assert_eq!(open.handles.values().map(Vec::len).sum::<usize>(), 8);
     assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
@@ -301,7 +324,9 @@ async fn a_stateless_query_opens_nothing_and_ignores_the_partition_count() {
     let mut plan = stateless_plan();
     plan.partitions = 100_000;
     let checks = starting(&state, plan, &budget, &pool);
-    let started = start(&log().await, &config(&state), &checks).await.unwrap();
+    let started = start(&log().await.log, &config(&state), &checks)
+        .await
+        .unwrap();
     let open = checks.open(&started).await.unwrap();
     assert!(open.handles.is_empty() && open.operators.is_empty());
 }
@@ -312,7 +337,7 @@ async fn a_partition_count_no_key_group_range_can_have_is_refused() {
     let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
     for partitions in [0, 4097] {
         let checks = starting(&state, plan(partitions), &budget, &pool);
-        let r = start(&log().await, &config(&state), &checks).await;
+        let r = start(&log().await.log, &config(&state), &checks).await;
         assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
         let message = message(r);
         assert!(message.contains(&partitions.to_string()), "{message}");
@@ -429,7 +454,7 @@ mod durable {
         let (store, state) = durable();
         let (budget, pool) = (InstanceBudget::new(3), pool(1024 * MIB));
         let checks = starting(&state, plan(4), &budget, &pool);
-        let r = start(&log().await, &config(&state), &checks).await;
+        let r = start(&log().await.log, &config(&state), &checks).await;
         assert_eq!(class(&r), Some(ErrorClass::KrishivStateInstanceLimit));
         drop(checks);
         assert_eq!(state_files(&store).await, 0);
@@ -441,7 +466,7 @@ mod durable {
         let (store, state) = durable();
         let (budget, pool) = (InstanceBudget::new(16), pool(3 * PER_INSTANCE));
         let checks = starting(&state, plan(4), &budget, &pool);
-        let r = start(&log().await, &config(&state), &checks).await;
+        let r = start(&log().await.log, &config(&state), &checks).await;
         assert_eq!(class(&r), Some(ErrorClass::UnableToAcquireMemory));
         drop(checks);
         assert_eq!(state_files(&store).await, 0);
@@ -490,7 +515,9 @@ mod durable {
         let (_, state) = durable();
         let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
         let checks = starting(&state, plan(4), &budget, &pool);
-        let mut started = start(&log().await, &config(&state), &checks).await.unwrap();
+        let mut started = start(&log().await.log, &config(&state), &checks)
+            .await
+            .unwrap();
         // The backend refuses these: they are another backend's.
         started.restored = Some(manifest(1, 0, 4, made_up(4)));
         assert!(checks.open(&started).await.is_err());

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures::future::{BoxFuture, join_all};
 use krishiv_common::error::KrishivError;
+use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::{
@@ -36,7 +37,8 @@ use krishiv_stream::recovery::{
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::task::SourceControl;
 use krishiv_stream::{
-    BarrierAck, CheckpointLog, Manifest, ReadLimit, ReadUnit, ReleasedThrough, WriterId,
+    BarrierAck, CheckpointLog, Manifest, PreparedTxn, ReadLimit, ReadUnit, ReleasedThrough,
+    WriterId,
 };
 use krishiv_types::stream::{
     EpochId, QueryId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
@@ -46,6 +48,7 @@ use object_store::path::Path;
 use crate::kill::{FINISHED, Point, Trap, say};
 use crate::query::{Kind, ROWS, apply, operator};
 use crate::sink::{FileSink, Mode, PARTITIONS, sink_id};
+use crate::skipped_entry;
 use crate::store::{Files, KillStore, ROOT};
 
 const QUERY: QueryId = QueryId(0x5eed);
@@ -76,10 +79,14 @@ fn rows_of(bytes: &[u8]) -> u64 {
     u64::from_be_bytes(bytes.try_into().unwrap())
 }
 
-/// The task's state and the epoch it last committed.
+/// The task's state, the epoch it last committed, and what its sink writer holds.
 struct Worker {
     open: OpenState,
     last: Option<EpochId>,
+    /// The output of epochs that closed without a checkpoint, as after a fall-back. The next checkpoint barrier
+    /// hands it over, one transaction per epoch: the sink's mark can drop an epoch it already has, but not a part of
+    /// a transaction that spans the mark.
+    held: Vec<PreparedTxn>,
 }
 
 struct Io {
@@ -102,7 +109,7 @@ impl Io {
         rows: Range<u64>,
     ) -> (Vec<Vec<String>>, Vec<StateSnapshot>) {
         let mut worker = self.worker.lock().await;
-        let Worker { open, last } = &mut *worker;
+        let Worker { open, last, .. } = &mut *worker;
         let mut by_partition: Vec<Vec<&mut Box<dyn StateHandle>>> =
             (0..PARTITIONS).map(|_| Vec::new()).collect();
         for handles in open.handles.values_mut() {
@@ -131,7 +138,12 @@ impl Io {
 impl CoordinatorIo for Io {
     fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
-            let SourceControl::StartEpoch { context, units, .. } = msg else {
+            let SourceControl::StartEpoch {
+                context,
+                units,
+                kind,
+            } = msg
+            else {
                 return Ok(());
             };
             let epoch = context.epoch;
@@ -148,7 +160,15 @@ impl CoordinatorIo for Io {
             let rows = rows_of(&unit.descriptor[..8])..rows_of(&unit.descriptor[8..]);
             let count = rows.end - rows.start;
             let (output, state) = self.epoch(epoch, rows).await;
-            let prepared = vec![self.sink.stage(self.generation, epoch, &output)];
+            let txn = self.sink.stage(self.generation, epoch, &output);
+            let prepared = {
+                let held = &mut self.worker.lock().await.held;
+                held.push(txn);
+                match kind {
+                    BarrierKind::Checkpoint => std::mem::take(held),
+                    BarrierKind::EpochOnly => Vec::new(),
+                }
+            };
             let ack = BarrierAck {
                 epoch,
                 generation: self.generation,
@@ -413,6 +433,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         worker: tokio::sync::Mutex::new(Worker {
             open,
             last: durable,
+            held: Vec::new(),
         }),
         acks,
         inbox: tokio::sync::Mutex::new(inbox),
@@ -457,6 +478,11 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
     let backend = state.backend().unwrap();
     let sweeper = Sweeper::new(Arc::new(Files(store)), backend, generation);
     let swept = sweeper.sweep().await;
-    assert!(matches!(swept, SweepOutcome::Swept(_)), "{swept:?}");
+    // A damaged checkpoint stops every sweep while its entry is in the log: what it names is unknown.
+    match (skipped_entry(dir), &swept) {
+        (None, SweepOutcome::Swept(_)) => {}
+        (Some(damaged), SweepOutcome::UnreadableManifest(path)) if damaged == *path => {}
+        (damaged, _) => panic!("damaged entry {damaged:?}, but the sweep gave {swept:?}"),
+    }
     say(FINISHED);
 }

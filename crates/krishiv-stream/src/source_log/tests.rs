@@ -176,10 +176,13 @@ async fn a_rollback_voids_the_unread_entries_of_the_starts_it_undid() -> TestRes
     let sizes: Vec<usize> = log.batches().iter().map(Vec::len).collect();
     assert_eq!(sizes, [1, 0, 0], "the covered entry stays");
 
-    // Another writer takes the next number: the voids wait for the entry this log creates.
+    // Another writer takes the next number. The log is read again and judged again, and the voids
+    // are in the entry it creates then.
     let theirs = entry("new", "theirs", &[]).encode(WriterId([2; 16]))?;
     root.create("sources/2/3", theirs).await?;
     assert!(!log.append(&root, entry("new", "d", &[]), WRITER).await?);
+    let mut log = SourceLog::read(&root, SOURCE).await?;
+    log.check_options("new", Some(0), Some(5))?;
     assert!(log.append(&root, entry("new", "d", &[]), WRITER).await?);
 
     // They are on disk now: no rollback has to be named again.

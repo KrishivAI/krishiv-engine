@@ -495,6 +495,7 @@ async fn unreadable_manifests_are_left_out_of_the_offsets() {
     for (slot, e) in [(1, 5), (3, 7), (4, 8)] {
         let mut m = sample();
         m.epoch = EpochId(e);
+        m.generation = 0;
         last = EntryHeader::checkpoint(&last, None, 0, m.epoch);
         let body = EntryBody::Checkpoint(Box::new(m));
         assert!(log.create_entry(slot, &last, &body).await.unwrap());

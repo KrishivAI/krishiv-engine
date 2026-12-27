@@ -133,6 +133,7 @@ impl CheckpointWriter for FakeWriter {
     ) -> Result<Manifest, KrishivError> {
         Ok(Manifest {
             epoch,
+            generation: acks.first().map_or(GEN, |a| a.generation),
             engine_version: acks_note(acks.len()),
             ..sample()
         })
@@ -1819,6 +1820,7 @@ async fn an_epoch_waits_for_the_aligned_tasks_acks() {
 }
 
 mod bound;
+mod driven;
 mod fall_back;
 mod groups;
 

@@ -23,10 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_schema::{Schema, SchemaRef};
-use krishiv_common::error::{
-    InternalError, KrishivError, KrishivUnsupportedFeature,
-    UnsupportedFeatureQueryOnlyCorruptRecordColumn,
-};
+use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::{ColumnPath, FilterId, MetadataCols};
 use krishiv_optimizer::PlanStats;
 use krishiv_plan::{
@@ -41,7 +38,7 @@ use super::properties::{Distribution, Placement, range_keys};
 use super::python_udf::has_python_udf;
 use super::runtime_filter::{Settings, Site, column_type, kept, key_source, renamed};
 pub(crate) use super::subquery::has_subquery;
-use super::subquery::{ByPlan, SubqueryValue, subqueries, with_subquery_columns};
+use super::subquery::{ByPlan, Found, SubqueryValue, subqueries, with_subquery_columns};
 use crate::error::Result;
 use crate::operator::{Operator, Source};
 use crate::operators::{FilterPushdown, Limit, Project, ProjectItem, ScanPushdowns, SortKey, TopN};
@@ -1091,7 +1088,7 @@ impl<'a> Planner<'a> {
             values: Vec::new(),
             explain: Vec::new(),
         };
-        for (kind, plan) in found {
+        for Found { kind, plan, site } in found {
             let key = (
                 kind == SubqueryValueKind::Scalar,
                 Arc::as_ptr(&plan) as usize,
@@ -1134,6 +1131,7 @@ impl<'a> Planner<'a> {
                 kind,
                 data_type: arrow.clone(),
                 plan: planned.node,
+                site,
             });
             prepared.values.push((
                 id.attr(),
@@ -1251,7 +1249,7 @@ impl<'a> Planner<'a> {
             .map(|c| c.name.as_str())
             .collect();
         if !self.cx.inspect && factory.only_reads_corrupt_record(&referenced) {
-            return Err(UnsupportedFeatureQueryOnlyCorruptRecordColumn {}.into());
+            return Err(super::scan_facts::only_corrupt_record(&*factory, &table));
         }
         // Narrowed after the check above, which keeps judging the shared scan.
         let narrowed = if row_id || hidden > 0 || !self.instance_projection {

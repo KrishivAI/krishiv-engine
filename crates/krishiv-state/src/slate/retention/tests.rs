@@ -56,6 +56,21 @@ async fn commit(h: &mut Box<dyn StateHandle>, epoch: u64, k: &str) -> StateSnaps
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// Drops the test's only open handle and waits until its instance has stopped. A drop closes the instance in the
+/// background, and a close still running may write into a directory the sweep just emptied (the next sweep removes
+/// that; a test that expects an empty root must not race with it).
+async fn stop(h: Box<dyn StateHandle>) {
+    drop(h);
+    let metrics = tokio::runtime::Handle::current().metrics();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while metrics.num_alive_tasks() > 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} tasks still run", metrics.num_alive_tasks()));
+}
+
 async fn sweep(b: &SlateDbBackend, generation: u32, retained: &[StateSnapshot]) -> SweepReport {
     let report = b
         .sweep(generation, retained)
@@ -166,7 +181,7 @@ async fn a_parent_goes_only_once_no_clone_reads_it() {
             Some(Bytes::from_static(b"b"))
         ]
     );
-    drop(h2);
+    stop(h2).await;
 
     // Generation 3 starts empty: one sweep removes the clone, then the parent it pinned.
     let mut h3 = open(&b, 3, None).await;
@@ -247,7 +262,9 @@ async fn an_unreadable_retained_snapshot_stops_the_sweep() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_next_sweep_finishes_a_killed_one() {
     let b = backend();
-    let s = commit(&mut open(&b, 1, None).await, 1, "a").await;
+    let mut h = open(&b, 1, None).await;
+    let s = commit(&mut h, 1, "a").await;
+    stop(h).await;
     let handle = SlateHandle::decode(&s.handle).unwrap_or_else(|| panic!("bad handle"));
     let marker = b.full(&Path::from(handle.path.as_str())).join(".deleting");
     b.store
