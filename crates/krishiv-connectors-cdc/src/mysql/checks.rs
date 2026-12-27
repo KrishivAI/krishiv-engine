@@ -415,7 +415,7 @@ impl ServerStatus {
                         age,
                         kept,
                     },
-                ))
+                ));
             }
         }
         warnings

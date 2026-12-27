@@ -434,10 +434,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Feed<S> {
                     return Err(OrderError::Outside.into());
                 }
                 (Event::Commit | Event::Prepare, _)
-                | (_, Some(Statement::Commit | Statement::Rollback)) => {
-                    if !mem::take(&mut open) {
-                        return Err(OrderError::Outside.into());
-                    }
+                | (_, Some(Statement::Commit | Statement::Rollback))
+                    // The guard also closes the transaction when one is open.
+                    if !mem::take(&mut open) =>
+                {
+                    return Err(OrderError::Outside.into());
                 }
                 _ => {}
             }

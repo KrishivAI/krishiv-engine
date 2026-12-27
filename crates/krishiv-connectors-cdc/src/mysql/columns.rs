@@ -332,7 +332,7 @@ fn fraction(from: &mut Cursor, decimals: u8) -> Result<i64, BadValue> {
 
 /// Days since 1970. The server also stores dates such as the 0th of a month; they are refused.
 fn days(year: u64, month: u64, day: u64) -> Result<i64, BadValue> {
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let last = match month {
         2 if leap => 29,
         2 => 28,

@@ -207,7 +207,7 @@ impl Record {
     /// [`RecordError`] when there is one already, or the store fails.
     pub async fn create(root: CheckpointRoot, server: Server) -> Result<Self, RecordError> {
         if newest(&root).await?.is_some() {
-            return Err(RecordError::Exists(root.location().to_string()));
+            return Err(RecordError::Exists(root.location()));
         }
         let body = Body {
             server,
@@ -232,11 +232,11 @@ impl Record {
     /// [`RecordError`] when there is none, or its newest file cannot be read.
     pub async fn open(root: CheckpointRoot) -> Result<Self, RecordError> {
         let Some(number) = newest(&root).await? else {
-            return Err(RecordError::NoRecord(root.location().to_string()));
+            return Err(RecordError::NoRecord(root.location()));
         };
         let name = file_name(number);
         let Some(bytes) = root.get(&name).await? else {
-            return Err(RecordError::NoRecord(root.location().to_string()));
+            return Err(RecordError::NoRecord(root.location()));
         };
         let (_, body) = checkpoint_file::decode(KIND, 1..=FORMAT_VERSION, &bytes)
             .map_err(|source| RecordError::File { name, source })?;
