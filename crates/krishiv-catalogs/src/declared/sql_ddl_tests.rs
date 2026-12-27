@@ -211,7 +211,10 @@ fn a_rename_moves_the_row_and_keeps_the_rows() {
             "TABLE_OR_VIEW_ALREADY_EXISTS",
         ),
         ("ALTER TABLE lake.db.t RENAME TO gone.t", "SCHEMA_NOT_FOUND"),
-        ("ALTER TABLE lake.db.t RENAME TO t3", "UNSUPPORTED_FEATURE"),
+        (
+            "ALTER TABLE lake.db.t RENAME TO t3",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        ),
         (
             "ALTER TABLE lake.db.gone RENAME TO db.t3",
             "TABLE_OR_VIEW_NOT_FOUND",

@@ -62,9 +62,10 @@ impl Lake {
         let location = (self.metadata)();
         let path = location.strip_prefix("file://").unwrap_or(&location);
         let metadata: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        metadata["snapshots"]
-            .as_array()
-            .unwrap()
+        // The JSON lists the snapshots in no set order.
+        let mut snapshots = metadata["snapshots"].as_array().unwrap().clone();
+        snapshots.sort_by_key(|s| s["sequence-number"].as_i64());
+        snapshots
             .iter()
             .skip(2)
             .map(|s| s["summary"]["operation"].as_str().unwrap().to_owned())
@@ -300,6 +301,7 @@ impl ScalarUdf for Slow {
         }
     }
 
+    #[expect(clippy::unwrap_in_result, reason = "a failed rival is a broken test")]
     fn invoke(
         &self,
         _: &[UdfArg<'_>],

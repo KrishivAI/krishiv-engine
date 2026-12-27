@@ -41,8 +41,8 @@ fn versions(meta: &Path) -> (Vec<String>, bool) {
         .collect();
     names.sort();
     let (v, other): (Vec<_>, Vec<_>) = names.into_iter().partition(|n| n.starts_with('v'));
-    // The connector's test table keeps its own two metadata files beside the versions.
-    (v, other.len() > 2)
+    // The connector's test table keeps its own three metadata files beside the versions.
+    (v, other.len() > 3)
 }
 
 /// Rewrites one property of the table's first version.

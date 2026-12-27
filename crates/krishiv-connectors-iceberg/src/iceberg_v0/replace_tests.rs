@@ -107,7 +107,7 @@ fn same_commit(base: &TableMetadata, made: &Replacement, recorded: &Value) {
     assert_eq!(sorted(made.requirements().unwrap()), sorted(requirements));
     let updates = recorded["updates"].as_array().unwrap().iter();
     let updates = updates.filter(|u| !is_snapshot(u)).cloned().map(|mut u| {
-        if let Some(properties) = u["updates"].as_object_mut() {
+        if let Some(properties) = u.get_mut("updates").and_then(Value::as_object_mut) {
             properties.remove("owner");
         }
         u

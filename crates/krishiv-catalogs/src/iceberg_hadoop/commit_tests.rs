@@ -92,10 +92,10 @@ fn of_many_writers_on_one_base_exactly_one_wins() {
 #[test]
 fn a_missing_hint_is_written() {
     let (_guard, root) = canonical_tempdir();
-    let meta = table(&root, &[], "t", 1, None);
+    let meta = table(&root, &["db"], "t", 1, None);
     stage(&meta, STAGED, "new");
     let done = open(&root)
-        .commit(&[], "t", "v1.metadata.json", STAGED)
+        .commit(&ns(&["db"]), "t", "v1.metadata.json", STAGED)
         .unwrap();
     assert!(matches!(done, HadoopCommit::Committed), "{done:?}");
     assert_eq!(

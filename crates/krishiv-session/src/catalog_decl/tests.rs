@@ -424,7 +424,15 @@ fn allow_config_keys_needs_a_vended_iceberg_rest_catalog() {
     ];
     let vended = [rest[0], rest[1], ("krishiv.catalog.m.storage", "vended")];
     refused(&[("krishiv.catalog.m.type", "memory")], "s3.endpoint");
-    refused(&rest, "s3.endpoint");
+    // Vended is the iceberg-rest default, so other storage is named here.
+    refused(
+        &[
+            rest[0],
+            rest[1],
+            ("krishiv.catalog.m.storage", "allowed-prefixes"),
+        ],
+        "s3.endpoint",
+    );
     refused(
         &[
             ("krishiv.catalog.m.type", "unity"),

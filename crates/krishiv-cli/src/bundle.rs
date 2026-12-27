@@ -524,6 +524,10 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
         ("catalog-sql", cfg!(feature = "catalog-sql")),
         ("catalog-unity", cfg!(feature = "catalog-unity")),
         ("catalog-hive", cfg!(feature = "catalog-hive")),
+        (
+            "catalog-hive-kerberos",
+            cfg!(feature = "catalog-hive-kerberos"),
+        ),
         ("catalog-glue", cfg!(feature = "catalog-glue")),
         (
             "python-function-catalog",
