@@ -93,11 +93,11 @@ fn smallest_divisor_from(n: u64, min: u64) -> Option<u64> {
         return None;
     }
     let root = n.isqrt();
-    (min..=root).find(|d| n % d == 0).or_else(|| {
+    (min..=root).find(|d| n.is_multiple_of(*d)).or_else(|| {
         // Divisors above the root are `n / d`, ascending as `d` descends.
         (2..=root.min(n / min))
             .rev()
-            .find(|d| n % d == 0)
+            .find(|d| n.is_multiple_of(*d))
             .map(|d| n / d)
     })
 }

@@ -259,7 +259,30 @@ fn a_delete_or_overwrite_snapshot_is_refused_unless_skipped() {
     let ok = cut(&g, &from, &ReadLimit::All);
     assert_ne!(decode(&ok), decode(&from));
     assert!(!files(&g, &from, Some(&ok)).is_empty());
-    assert_eq!(cut(&g, &ok, &ReadLimit::All), ok);
+    // The next cut walks over what is left without a file and ends on the current snapshot.
+    let end = cut(&g, &ok, &ReadLimit::All);
+    let current = g
+        .table
+        .snapshot(&crate::plan::VersionSpec::Current)
+        .unwrap();
+    assert_eq!(Some(decode(&end).snapshot_id), current.snapshot_id);
+    assert!(files(&g, &ok, Some(&end)).is_empty());
+    assert_eq!(files(&g, &from, Some(&end)), files(&g, &from, Some(&ok)));
+    assert_eq!(cut(&g, &end, &ReadLimit::All), end);
+}
+
+#[test]
+fn a_snapshot_is_planned_once_for_all_its_cuts() {
+    let f = open("basic", IcebergStreamOptions::default());
+    let id = decode(&initial(&f)).snapshot_id;
+    let table = f.source.table();
+    let list = |scan_all| {
+        f.rt.block_on(f.source.files_of(&table, id, scan_all))
+            .unwrap()
+    };
+    let first = list(true);
+    assert!(Arc::ptr_eq(&first, &list(true)));
+    assert!(!Arc::ptr_eq(&first, &list(false)));
 }
 
 #[test]
