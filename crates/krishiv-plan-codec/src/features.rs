@@ -172,13 +172,16 @@ registry! {
     (mode_regr_bit_listagg_aggs, ModeRegrBitListaggAggs, POST_MIGRATION_READER_VERSION, Semantic, "The `mode`, regression (`regr_*`), bitwise (`bit_and`, `bit_or`, `bit_xor`), `listagg`/`string_agg` and `try_sum`/`try_avg` aggregates."),
     (moment_aggregates, MomentAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The moment aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, `skewness`, `kurtosis`, `corr`, `covar_samp`, `covar_pop`)."),
     (nested_literals, NestedLiterals, POST_MIGRATION_READER_VERSION, Semantic, "An array, map or struct literal value (`Literal::{Array, KeyValueMap, Struct}`). The literal's type is a nested type, so a plan with one lists `nested_types` too."),
+    (nested_loop_split, NestedLoopSplit, POST_MIGRATION_READER_VERSION, Semantic, "A nested-loop join that returns build rows split across tasks (distributed stages): its local half publishes a build-match bitmap (`NestedLoopJoinNode.marks`) and the `UnmatchedBuild` node emits the build rows from the OR of every task's bitmap."),
     (nested_types, NestedTypes, POST_MIGRATION_READER_VERSION, Semantic, "Array, map and struct types (`DataType.KIND_NESTED`, written as Spark's JSON form of the type)."),
     (observe, Observe, POST_MIGRATION_READER_VERSION, Semantic, "The `CollectMetrics` node (`Dataset.observe`): rows pass through while the metrics of a named observation are folded; a worker without it cannot report them."),
     (options_map_literals, OptionsMapLiterals, POST_MIGRATION_READER_VERSION, Semantic, "A `MAP<STRING, STRING>` literal: the options of one call (`from_json`, `from_csv`, `from_xml`). Entries are classified as source options are: a sensitive key or a URL with credentials does not encode (ADR 0038)."),
     (partial_aggregate, PartialAggregate, POST_MIGRATION_READER_VERSION, Optimization, "Partial aggregates below a join, whose states a later aggregate merges (eager aggregation)."),
     (partitioned_writes, PartitionedWrites, POST_MIGRATION_READER_VERSION, Semantic, "A `WritePlan` laid out by partition columns (Spark's directory layout)."),
     (percentile_aggregates, PercentileAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The percentile family and `approx_count_distinct` aggregates (`percentile`, `percentile_approx`, `percentile_disc`, `approx_count_distinct` with their folded parameters)."),
+    (product_aggregate, ProductAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The DataFrame `product` aggregate (`F.product`)."),
     (python_udf, PythonUdf, POST_MIGRATION_READER_VERSION, Semantic, "Python UDF calls (`PythonUdfFunction`, by name and registration version) and the `PythonEval` node evaluating them; a worker without a UDF runtime refuses the plan."),
+    (python_udf_named_args, PythonUdfNamedArgs, POST_MIGRATION_READER_VERSION, Semantic, "A Python UDF call passing arguments by name (`f(b => 1, a => 2)`, `PythonUdfFunction.arg_names`); an older reader would pass them by position."),
     (python_udf_relations, PythonUdfRelations, POST_MIGRATION_READER_VERSION, Semantic, "The Python UDF relation kinds (design P3-T085): the `PythonMap`, `PythonGroupMap`, `PythonCoGroupMap` and `PythonAggregate` nodes, the Python UDTF generator and the eval types beyond the scalar ones (Spark's codes 201-217, 251-254, 300-302); a worker without a runtime for them refuses the plan. A `PythonEval` of the scalar iterator codes 204 and 251 runs from the reader that also has `python_udf_windows` on; an earlier reader with this feature decodes it and fails at run time with `KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH` (no such reader was released)."),
     (python_udf_windows, PythonUdfWindows, POST_MIGRATION_READER_VERSION, Semantic, "A `PythonAggregate` node in window form (design P3-T085 §3.1, Spark's `ArrowWindowPythonExec`): a window aggregate of Python UDFs (codes 203, 253), every input row with one value per call, a bounded frame's rows with their frame bounds; an older reader would run it as a grouped aggregate."),
     (python_udtf, PythonUdtf, POST_MIGRATION_READER_VERSION, Semantic, "The `PythonUdtf` node (a Python table function, eval types 300-302, design P3-T085 §3.1): one UDTF task per partition fed the call's arguments (a `TABLE` argument as one struct column per row, its `PARTITION BY` values among its fields), a `LATERAL` call's input columns carried ahead of the results, and `analyze`'s pickled result; a worker without a UDTF runtime refuses the plan."),
@@ -332,6 +335,8 @@ pub enum Construct<'a> {
     VariantScanRequest,
     /// A Python UDF's eval type (of a call or a relation node's UDF).
     PythonEvalType(krishiv_plan::PythonEvalType),
+    /// A Python UDF call passing arguments by name.
+    PythonNamedArgs,
 }
 
 /// The feature a type needs on its own. The walk reports a type inside an
@@ -650,8 +655,10 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::Sort { .. }
             | PhysNode::TopN { .. }
             | PhysNode::Aggregate { .. }
-            | PhysNode::NestedLoopJoin(_)
             | PhysNode::Union { .. } => None,
+            PhysNode::NestedLoopJoin(j) if j.marks.is_some() => Some(Feature::NestedLoopSplit),
+            PhysNode::NestedLoopJoin(_) => None,
+            PhysNode::UnmatchedBuild(_) => Some(Feature::NestedLoopSplit),
             PhysNode::Exchange(e) if !e.filters.is_empty() => Some(Feature::ExchangeFilters),
             PhysNode::Exchange(_) => None,
         },
@@ -715,6 +722,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::DistinctMapOrder => Some(Feature::DistinctMapOrder),
         Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
         Construct::VariantScanRequest => Some(Feature::VariantScanRequest),
+        Construct::PythonNamedArgs => Some(Feature::PythonUdfNamedArgs),
         // The scalar kinds came with `python_udf`; every other kind is newer.
         Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
         Construct::Generator(kind) => match kind {
@@ -826,6 +834,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | AggregateFunction::Corr
             | AggregateFunction::CovarSamp
             | AggregateFunction::CovarPop => Some(Feature::MomentAggregates),
+            AggregateFunction::Product => Some(Feature::ProductAggregate),
             AggregateFunction::AnyValue { .. }
             | AggregateFunction::MaxBy
             | AggregateFunction::MinBy => Some(Feature::AnyValueByAggregates),
@@ -976,7 +985,24 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 });
             }
         }
-        PhysNode::NestedLoopJoin(j) => f(Construct::Join(j.join_type)),
+        PhysNode::NestedLoopJoin(j) => {
+            f(Construct::Join(j.join_type));
+            if let Some(schema) = &j.probe_schema {
+                schema
+                    .fields()
+                    .iter()
+                    .for_each(|field| visit_arrow_field(field, f));
+            }
+        }
+        PhysNode::UnmatchedBuild(u) => {
+            f(Construct::Join(u.join_type));
+            for schema in [&u.probe_schema, &u.build_schema] {
+                schema
+                    .fields()
+                    .iter()
+                    .for_each(|field| visit_arrow_field(field, f));
+            }
+        }
         PhysNode::Generate { kind, .. } => f(Construct::Generator(*kind)),
         // The planner's schema is classified by field, as an exchange
         // source's is.
@@ -1351,6 +1377,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::Union { .. }
         | PhysNode::WriteFiles { .. }
         | PhysNode::Exchange(_)
+        | PhysNode::UnmatchedBuild(_)
         | PhysNode::ExchangeSource { .. }
         | PhysNode::StreamExchange(_)
         | PhysNode::StreamExchangeSource { .. }
@@ -1393,6 +1420,9 @@ fn functions_in<'a>(e: &'a Arc<Expr>, f: &mut impl FnMut(Construct<'a>)) {
         f(Construct::Function(&c.id));
         if let FunctionId::PythonUdf { eval_type, .. } = &c.id {
             f(Construct::PythonEvalType(*eval_type));
+            if !c.id.arg_names().is_empty() {
+                f(Construct::PythonNamedArgs);
+            }
         }
     }
 }

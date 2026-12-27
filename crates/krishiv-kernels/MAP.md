@@ -58,6 +58,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   A calendar interval (the `krishiv_types::calendar` struct carrier) hashes microseconds, then months, and skips days, as Spark's
   codegen path does before 4.3; `hash_interpreted`/`xxhash64_interpreted` hash the days between the two (the `hash`/`xxhash64`
   functions under the 4.3 profile, and `approx_count_distinct` on every version). Unsupported types (dictionary, 256-bit decimal, time of day, a raw month-day-nano interval) are `KRISHIV_UNSUPPORTED_FEATURE`.
+  `hash/java_decimal.rs`: `java_decimal_hash`, Spark's `Decimal.hashCode` (Scala's `BigDecimal.hashCode`), for the ties of `mode`.
   `hash/routing.rs` (P2-T175) is not a Spark function: the engine's seedless routing hash `H_kg` version 1 (XXH64 seed 0 of
   the normalized little-endian key bytes, folded over several columns from `FOLD_INIT`; carrier-independent: dictionary,
   view, offset and narrow-decimal carriers hash as their values), key groups (top 12 bits) and key-group-range

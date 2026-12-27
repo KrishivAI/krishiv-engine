@@ -19,7 +19,7 @@ use krishiv_types::DataType;
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
 use crate::SortKey;
-use crate::window::{RankLike, WindowFunctionPlan};
+use crate::window::{RankLike, WindowFunction, WindowFunctionPlan};
 
 /// The stable id of a stateful stream operator in its query (S0 §4), assigned by the incrementalization pass
 /// (`krishiv_plan::ivm` numbers operators from 1; 0 is the serving-index slot).
@@ -371,6 +371,15 @@ impl StreamTopNPlan {
             Some(time) if !self.partition_by.iter().any(|k| k.column == time.column) => {
                 Some("a stream top-N whose event time is not a partition column")
             }
+            Some(time)
+                if time.window
+                    && !self
+                        .partition_by
+                        .iter()
+                        .any(|k| k.column == time.column && matches!(k.field, None | Some(1))) =>
+            {
+                Some("a stream top-N keyed by its window without the window end")
+            }
             None | Some(_) => None,
         }
     }
@@ -416,10 +425,34 @@ impl StreamWindowPlan {
         if self.functions.is_empty() {
             return Some("a stream window without a function");
         }
+        for f in &self.functions {
+            match f.function {
+                WindowFunction::Ntile(n) if n <= 0 => {
+                    return Some("a stream window with ntile of no buckets");
+                }
+                WindowFunction::NthValue { n, .. } if n <= 0 => {
+                    return Some("a stream window with nth_value of a row before the first");
+                }
+                _ => {}
+            }
+        }
         match self.time {
             None => Some("a stream window without an event time"),
             Some(time) if !self.partition_by.iter().any(|k| k.column == time.column) => {
                 Some("a stream window whose event time is not a partition column")
+            }
+            // The window operator partitions by whole columns, so the state key must too.
+            Some(_)
+                if self.partition_by.iter().any(|k| {
+                    k.field.is_some()
+                        && ![0, 1].iter().all(|&part| {
+                            self.partition_by
+                                .iter()
+                                .any(|o| o.column == k.column && o.field.is_none_or(|f| f == part))
+                        })
+                }) =>
+            {
+                Some("a stream window partitioned by a part of a window column")
             }
             Some(_) => None,
         }

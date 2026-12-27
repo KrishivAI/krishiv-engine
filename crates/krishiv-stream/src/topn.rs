@@ -292,6 +292,18 @@ impl StreamTopN {
                 "the event time of a stream top-N is not a partition column",
             ));
         }
+        // The state prefix holds the window end, so the partition keys must include it.
+        if let Some(time) = &spec.time
+            && time.window
+            && !spec
+                .partition_by
+                .iter()
+                .any(|p| p.ordinal == time.ordinal && matches!(p.field, None | Some(1)))
+        {
+            return Err(internal(
+                "a stream top-N keyed by its window without the window end",
+            ));
+        }
         if let Some(part) = spec.partition_by.iter().find(|p| p.ordinal >= fields.len()) {
             return Err(internal(format!(
                 "a stream top-N is partitioned by column {} of {}",
