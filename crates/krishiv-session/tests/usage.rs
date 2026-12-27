@@ -5,6 +5,9 @@
 
 use std::sync::Arc;
 
+use futures::StreamExt as _;
+use futures::executor::block_on;
+use krishiv_session::events::{EngineEvent, EventSink};
 use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session};
 
 use crate::query_history::{run, session_of, strings, wait_for};
@@ -92,6 +95,44 @@ fn a_statement_run_for_a_user_names_the_service_and_the_agent() {
         );
         assert_eq!(rows, ["gateway|agent-7", "-|-"], "{table}");
     }
+}
+
+struct Ignore;
+
+impl EventSink for Ignore {
+    fn name(&self) -> &'static str {
+        "ignore"
+    }
+
+    fn deliver(&self, _: &[Arc<EngineEvent>]) {}
+}
+
+/// Samples are taken only with an event sink configured; the table then has them too.
+#[test]
+fn a_running_statement_has_a_progress_row_until_its_final_one_is_the_latest() {
+    let rt = EngineRuntime::builder()
+        .event_sink(Arc::new(Ignore))
+        .config("krishiv.events.progressInterval", "1s")
+        .build()
+        .unwrap();
+    let ana = session_of(&rt, "ana");
+    let admin = session_of(&rt, "admin");
+    let df = block_on(ana.sql("SELECT id FROM range(0, 10000000)")).unwrap();
+    let mut stream = block_on(df.execute_stream()).unwrap();
+    // One batch read, the rest held back: the statement stays running.
+    block_on(stream.next()).unwrap().unwrap();
+    let latest = "SELECT concat_ws('|', record_kind, fidelity) FROM system.usage \
+                  WHERE principal = 'ana' AND is_latest";
+    wait_for(&admin, latest, |rows| rows == ["progress|sampled"]);
+    drop(stream);
+    wait_for(&admin, latest, |rows| rows == ["final|exact"]);
+    assert_eq!(
+        strings(
+            &admin,
+            "SELECT DISTINCT record_kind FROM system.usage WHERE principal = 'ana' ORDER BY 1"
+        ),
+        ["final", "progress"]
+    );
 }
 
 #[test]

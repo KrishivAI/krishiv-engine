@@ -77,8 +77,9 @@ GROUP BY principal;
   the rows of one execution must not be added up. `is_latest` marks the one row to count for each execution and
   worker.
 - **`record_kind` is `final` or `progress`.** A `final` row has the exact figures at the end (`fidelity` is `exact`).
-  A `progress` row is a sample of a running statement (`sampled`); one is kept per hour. This version writes `final`
-  rows only.
+  A `progress` row is a sample of a running statement (`sampled`); one is kept per hour. Samples
+  are taken only where a query event sink such as `krishiv.events.file.path` is set, every
+  `krishiv.events.progressInterval`; otherwise a statement has its `final` rows only.
 - **An execution can have two `final` rows** when its outcome changed after it ended. The older one is not
   `is_latest`.
 - **A value that was not measured is NULL, never 0.** `sum` skips it.

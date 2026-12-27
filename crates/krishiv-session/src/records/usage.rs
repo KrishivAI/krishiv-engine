@@ -61,6 +61,7 @@ impl UsageRow {
             + opt(&r.workload_class)
             + opt(&r.resource_group)
             + opt(&r.statement_class)
+            + crate::system::location_bytes_heap(&r.bytes_by_location)
             + self
                 .tags
                 .iter()

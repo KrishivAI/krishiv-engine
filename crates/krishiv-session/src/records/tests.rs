@@ -65,6 +65,7 @@ fn usage(from_ms: i64, to_ms: i64) -> UsageRecord {
         planning_ns: Some(3),
         cpu_ns: None,
         bytes_scanned: None,
+        bytes_by_location: Vec::new(),
         rows_read: Some(7),
         files_read: None,
         bytes_written: None,
