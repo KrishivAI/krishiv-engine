@@ -189,7 +189,6 @@ impl<'a> Mor<'a> {
             for (i, t) in tasks.into_iter().enumerate() {
                 let mut task = w.task(
                     u64::try_from(i).unwrap(),
-                    0,
                     ConsumerHandle::register(Arc::clone(pool), "mor", None),
                 );
                 for (f, p) in &t.deletes {

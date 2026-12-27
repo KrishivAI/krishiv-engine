@@ -712,9 +712,10 @@ fn asof_joins_current_time_and_sketches_on_two_workers_equal_one_worker() {
         ),
         (
             "current_time",
-            "SELECT o_orderpriority, t, count(*) AS n \
+            // `t` is not a grouping key: the routing hash has no TIME.
+            "SELECT o_orderpriority, min(t) AS first, max(t) AS last, count(*) AS n \
              FROM (SELECT o_orderpriority, current_time() AS t FROM orders) \
-             GROUP BY o_orderpriority, t",
+             GROUP BY o_orderpriority",
         ),
         (
             "HLL",

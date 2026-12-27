@@ -295,20 +295,14 @@ impl MergeOnReadWrite {
         super::sink::check_required(&table, rows)
     }
 
-    /// The writer of attempt `attempt_id` of partition `partition_id` (the
-    /// numbers in its file names, [`TaskIds`]), its data files' and loaded
-    /// deletes' memory drawn from `mem`.
+    /// The writer of one task (`partition_id`, Java's partition id in file
+    /// names), its data files' and loaded deletes' memory drawn from `mem`.
     #[must_use]
-    pub(crate) fn task(
-        self: &Arc<Self>,
-        partition_id: u64,
-        attempt_id: u64,
-        mem: Arc<ConsumerHandle>,
-    ) -> MorTask {
+    pub(crate) fn task(self: &Arc<Self>, partition_id: u64, mem: Arc<ConsumerHandle>) -> MorTask {
         MorTask {
             write: Arc::clone(self),
             partition_id,
-            attempt_id,
+            attempt_id: super::sink::unique_u64(),
             charge: mem.reservation(),
             pending: 0,
             mem,

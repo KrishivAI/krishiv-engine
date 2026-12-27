@@ -142,25 +142,14 @@ pub(crate) struct TaskIds<'a> {
     /// The writer's partition id, unique over the drivers of every task of the
     /// write ([`TaskContext::write_partition`](krishiv_exec::TaskContext::write_partition)).
     pub(crate) partition_id: u64,
-    /// The attempt of that partition ([`attempt_id`]), 0 in one process. Java's
+    /// A number no other writer of this process gets and that is
+    /// unpredictable across processes (`unique_u64`): a retry, or the same
+    /// write run again, never writes over another writer's files. Java's
     /// `OutputFileFactory.builderFor(table, partitionId, taskId)` gets Spark's
-    /// `taskAttemptId`, a number per application; here it repeats across
-    /// partitions, which the partition id keeps apart.
+    /// `taskAttemptId`.
     pub(crate) attempt_id: u64,
     /// The write's id (Java's operation id).
     pub(crate) write_id: &'a str,
-}
-
-/// The attempt id ([`TaskIds::attempt_id`]) of the driver `ctx` runs: the
-/// stage attempt in the high half, the task attempt in the low one, so the
-/// first stage attempt's is the plain task attempt.
-pub(crate) fn attempt_id(ctx: &krishiv_exec::TaskContext) -> u64 {
-    join_attempts(ctx.stage_attempt(), ctx.attempt())
-}
-
-/// [`attempt_id`] of the two attempts.
-pub(crate) fn join_attempts(stage_attempt: u32, attempt: u32) -> u64 {
-    (u64::from(stage_attempt) << 32) | u64::from(attempt)
 }
 
 /// How one partition field's value is found in a row.

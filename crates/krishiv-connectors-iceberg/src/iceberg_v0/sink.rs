@@ -57,9 +57,9 @@
 //! - **File names** carry `<partition id>-<attempt id>-<write id>-<n>` (Java's
 //!   `OutputFileFactory`). The partition id is the driver's,
 //!   unique over the stage's tasks ([`TaskContext::write_partition`]); the
-//!   attempt id is the task's attempt ([`attempt_id`]), 0 in one process, so a
-//!   retried task never writes the failed attempt's names. A write run again
-//!   as a new query has a new write id.
+//!   attempt id is unique to the writer, not the task's attempt number: a
+//!   retried task, or a plan run again with the same write id, never writes
+//!   over (and then deletes) files another writer committed.
 //!
 //! The other commits are a copy-on-write rewrite's and an `INSERT
 //! OVERWRITE`'s ([`IcebergWriteSink::try_rewrite`], `row_level.rs`,
@@ -101,7 +101,7 @@ use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_t
 use super::storage::Registered;
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
-use super::write::{DataFileWriter, TaskIds, attempt_id};
+use super::write::{DataFileWriter, TaskIds};
 
 /// The branch an append commits to.
 const BRANCH: &str = "main";
@@ -716,7 +716,7 @@ impl Sink for IcebergWriteSink {
     ) -> krishiv_exec::Result<LocalState> {
         let ids = TaskIds {
             partition_id: ctx.write_partition(),
-            attempt_id: attempt_id(ctx),
+            attempt_id: unique_u64(),
             write_id: &self.write_id,
         };
         let sketches = self
