@@ -23,6 +23,7 @@ use crate::error::{guarded, guarded_async, to_json};
 use crate::{NativeQuery, NativeSession};
 
 /// The engine memory pool's bytes, as JavaScript numbers (the `MemoryUsage` of `js/src/backend.ts`).
+#[derive(Debug, Clone, Copy)]
 #[napi(object)]
 pub struct MemoryUsage {
     /// Held now.
