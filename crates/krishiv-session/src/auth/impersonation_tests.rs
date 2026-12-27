@@ -9,8 +9,8 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::principal::{Principal, PrincipalKind};
 
 use super::{
-    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Role, ServerAuth,
-    Surface,
+    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Revoke, Role,
+    ServerAuth, Surface,
 };
 
 fn loopback() -> SocketAddr {
@@ -621,4 +621,29 @@ async fn signed_assertion_from_a_delegated_principal_is_refused() {
             denied: 1
         }
     );
+}
+
+/// The end user's entry refuses every act-as for it, however the caller signed in, with one
+/// audit record that has the reason; other end users of the caller go on.
+#[test]
+fn a_revoked_end_user_cannot_be_acted_for() {
+    let sink = LogSink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let auth = server(&[]);
+    let act =
+        |who: &str| auth.impersonate(&portal(), Surface::Connect, loopback(), &ActAs::new(who));
+    assert!(act("alice").is_ok());
+    auth.revoke(&[Revoke::Principal("alice")], None).unwrap();
+    tracing::subscriber::with_default(subscriber, || assert!(denied(act("alice"))));
+    let logged = sink.text();
+    assert_eq!(logged.matches("krishiv::audit").count(), 1, "{logged}");
+    assert!(logged.contains("reason_code=\"revoked\""), "{logged}");
+    assert!(act("team-a").is_ok());
+    assert_eq!(auth.lift(&[Revoke::Principal("alice")]), Ok(1));
+    assert!(act("alice").is_ok());
 }

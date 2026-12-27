@@ -101,7 +101,7 @@ impl IoContext {
             };
             let retry_after = match r {
                 Ok(Ok(_)) => {
-                    self.count(|c| &c.bytes_written, payload.content_length() as u64);
+                    self.count_written(lane, payload.content_length() as u64);
                     return Ok(PutIfAbsent::Created);
                 }
                 Ok(Err(
