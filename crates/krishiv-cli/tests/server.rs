@@ -1260,6 +1260,51 @@ fn tls_serves_the_admin_listener_and_reloads_on_sighup() {
     let _ = server.child.kill();
 }
 
+/// A Secret mounted by Kubernetes: `tls.crt` and `tls.key` lead through `..data` to a dated directory, and
+/// an update swaps `..data`. The new pair is served with no signal.
+#[cfg(unix)]
+#[test]
+fn tls_follows_a_swapped_kubernetes_secret() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mount = dir.path().join("tls");
+    let version = |name: &str, fixture: &str| {
+        let to = mount.join(name);
+        std::fs::create_dir_all(&to).expect("version directory");
+        std::fs::copy(tls_fixture(&format!("{fixture}.pem")), to.join("tls.crt")).expect("cert");
+        let key = to.join("tls.key");
+        std::fs::copy(tls_fixture(&format!("{fixture}.key")), &key).expect("key");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    };
+    version("..1", "server");
+    symlink("..1", mount.join("..data")).expect("..data");
+    for file in ["tls.crt", "tls.key"] {
+        symlink(format!("..data/{file}"), mount.join(file)).expect("link");
+    }
+    let conf = [
+        format!("krishiv.server.tls.certFile={}/tls.crt", mount.display()),
+        format!("krishiv.server.tls.keyFile={}/tls.key", mount.display()),
+    ];
+    let mut server = start_with(dir.path(), &conf);
+    let first = std::fs::read(tls_fixture("server.der")).expect("der");
+    assert_eq!(tls_healthz(&server.admin).0, first);
+    version("..2", "server2");
+    symlink("..2", mount.join("..data_tmp")).expect("..data_tmp");
+    std::fs::rename(mount.join("..data_tmp"), mount.join("..data")).expect("swap");
+    let second = std::fs::read(tls_fixture("server2.der")).expect("der 2");
+    // The files are looked at every 10 s. The bound only stops a hang (nextest here ends no test); it says
+    // nothing about how soon the load should happen.
+    let start = Instant::now();
+    while tls_healthz(&server.admin).0 != second {
+        assert!(
+            start.elapsed() < Duration::from_secs(300),
+            "the swapped Secret was never loaded"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = server.child.kill();
+}
+
 #[cfg(feature = "ui")]
 #[test]
 fn the_ui_host_allowlist_follows_krishiv_ui_allowed_hosts() {

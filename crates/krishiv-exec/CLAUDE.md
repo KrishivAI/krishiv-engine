@@ -61,7 +61,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/operator.rs` Source, Operator and Sink traits
 - `src/driver.rs` the pipeline driver: yields, memory waits, spill servicing, cancellation
 - `src/runner.rs` `QueryRunner` and the scheduler
-- `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema
+- `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema; `src/files/left_out.rs` the unlisted and missing files of a commit log
 - `src/profile/hints.rs` `hints(plan, metrics, settings)`, the advisor
 - `src/profile/diagnosis.rs` `diagnose(profile, settings)`: why a finished query was slow, from its saved profile alone
 - `exchange/stream/` the stream exchange: `route.rs`, `align.rs` `EpochAligner` (the one alignment state machine), `reader.rs`, `writer.rs`

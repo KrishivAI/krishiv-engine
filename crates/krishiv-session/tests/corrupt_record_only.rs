@@ -389,6 +389,17 @@ fn a_parquet_directory_read_as_json_is_refused_whenever_its_rows_are_read() {
     ] {
         check(&g, &mut failures, label, &got);
     }
+    // The class is Spark's; the cause says the files are probably not JSON. A schema with a data column has none.
+    let e = block_on(ds().collect()).unwrap_err();
+    let cause = e.cause().expect("a cause");
+    assert_eq!(
+        cause.error_class().name(),
+        "KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD"
+    );
+    view(&s, "json", &path, "a int, _corrupt_record string", "");
+    let e = block_on(sql(&s, "SELECT _corrupt_record FROM v").unwrap().collect()).unwrap_err();
+    assert_eq!(e.error_class().name(), QUERY_ONLY);
+    assert!(e.cause().is_none(), "{e}");
     // `count()` reads no column, so it is not refused (Spark: the number of newline-separated "lines" of the one
     // binary part file, 2). Krishiv's count is whatever its line splitting gives; the difference is recorded, not
     // asserted, as the brief allows.
