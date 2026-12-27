@@ -206,7 +206,6 @@ impl LocalQuery {
                     records: BTreeMap::new(),
                     damaged_markers: BTreeSet::new(),
                     offsets: self.start.offsets,
-                    ended_splits: self.start.ended_splits,
                     committed_through: self.start.committed_through,
                     open: BTreeMap::new(),
                 }),
@@ -627,8 +626,13 @@ impl LocalIo {
     /// # Errors
     /// Bytes that are not a record of the epoch `path` names, or a record without end offsets.
     pub fn remember_record(&self, path: &str, bytes: &[u8]) -> Result<(), KrishivError> {
-        let record = decode_record(bytes)?.body;
-        let epoch = record.context.epoch;
+        let epoch = path
+            .strip_prefix("epochs/")
+            .and_then(|p| p.strip_suffix(".json"))
+            .and_then(|p| p.parse().ok())
+            .map(EpochId)
+            .ok_or_else(|| internal(format!("{path} is not the path of a record")))?;
+        let record = decode_record(epoch, bytes)?.body;
         if record_path(epoch) != path {
             return Err(internal(format!(
                 "the record at {path} is of epoch {}",
@@ -661,7 +665,6 @@ struct WriterState {
     damaged_markers: BTreeSet<String>,
     /// The newest manifest's offsets; a split an epoch does not name keeps its own.
     offsets: Offsets,
-    ended_splits: BTreeSet<SourceSplit>,
     committed_through: Option<EpochId>,
     /// Epochs with a manifest whose group is not committed.
     open: BTreeMap<EpochId, OpenEpoch>,
@@ -739,7 +742,12 @@ fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
 }
 
 impl CheckpointWriter for LocalWriter {
-    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+    fn manifest(
+        &self,
+        epoch: EpochId,
+        acks: &[&BarrierAck],
+        through: &BTreeSet<SourceSplit>,
+    ) -> Result<Vec<u8>, KrishivError> {
         for ack in acks {
             check_ack(ack)?;
         }
@@ -749,11 +757,8 @@ impl CheckpointWriter for LocalWriter {
             .remove(&epoch)
             .ok_or_else(|| internal(format!("epoch {} has no record", epoch.0)))?;
         state.offsets.extend(ends);
-        state
-            .ended_splits
-            .extend(acks.iter().flat_map(|a| a.ended_splits.iter().cloned()));
         let mut ended_splits: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
-        for split in &state.ended_splits {
+        for split in through {
             ended_splits
                 .entry(split.source)
                 .or_default()

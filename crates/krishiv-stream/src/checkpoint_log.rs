@@ -308,7 +308,7 @@ impl CheckpointLog {
             .root
             .get(&record_path(epoch))
             .await?
-            .map(|b| (epoch, decode_record(&b).map(|d| d.body))))
+            .map(|b| (epoch, decode_record(epoch, &b).map(|d| d.body))))
     }
 
     /// Reads `generations/<g>.end`: `None` when absent, the decode error when it does not read.

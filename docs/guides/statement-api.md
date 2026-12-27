@@ -41,6 +41,9 @@ Body fields (only `statement` is required): `catalog`, `schema`, `tags` (as Spar
 or `stream`) and `format` (`arrow_stream`, the default, or `json`). A statement is one SQL statement or a script.
 Each statement runs in a fresh session, so temporary views and variables live only inside one script.
 
+The statement's query has the same id in `system.queries`, written as a UUID: statement `00112233445566778899aabbccddeeff`
+is `query_id` `00112233-4455-6677-8899-aabbccddeeff`.
+
 ### Parameters
 
 Write values as markers and send them in `parameters`, never spliced into the text. An array fills `?` markers in
@@ -99,12 +102,19 @@ JSON values: `bigint` and `decimal` as strings, `NaN` and infinities as strings,
 UTC with `Z`, `timestamp_ntz` without an offset, binary as base64, maps as `[[key, value], ...]`, structs as objects.
 
 A result is kept on the server's local disk (`krishiv.statement.resultDir`) for `krishiv.statement.resultTtl` (1 hour)
-after the statement finished, and never across a restart (a stopping server cancels what still runs and removes every
-kept result; unset, the directory is `statement-results-<port>` inside `krishiv.spill.dir`); then the statement reads `closed` and its result answers
+after the statement finished, and by default not across a restart (a stopping server cancels what still runs and removes every
+local result; unset, the directory is `statement-results-<port>` inside `krishiv.spill.dir`); then the statement reads `closed` and its result answers
 `410`. All kept results together are limited to `krishiv.statement.maxStoreBytes` (50 GiB); a statement past it fails
 with `KRISHIV_STATEMENT_RESULT_TOO_LARGE`: write large results with `INSERT INTO` or an export. One statement's
 result, kept or streamed, is limited to `krishiv.statement.maxResultBytes` (10 GiB) with the same error; a streamed
 body then ends early and the statement's own record says why.
+
+To read a result after a restart, set `krishiv.statement.resultUrl` to an object-store prefix (`s3://bucket/results`,
+`gs://` or `abfss://`, with the server's own `fs.*` settings). A succeeded kept result is then also uploaded, and the
+same caller with the same role can read it by its id until `resultTtl`, while the access policy's version is unchanged
+(an external policy that reports no version of its own keeps results on local disk only). Running, failed and
+cancelled statements and idempotency keys are not kept. A failed upload fails the statement. Expired results are
+removed by the server; set a lifecycle rule on the bucket as a backstop.
 
 ### Stream instead
 
