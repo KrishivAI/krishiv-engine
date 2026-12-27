@@ -15,8 +15,8 @@ pub static RESULT_CACHE_ENABLED: ConfigEntry = ConfigEntry {
           with the same principal and access-policy version. Only queries over permanent \
           catalog tables with no non-deterministic function are cached. Entries are dropped by \
           `REFRESH TABLE`, `CLEAR CACHE` and every write the engine commits to a table they \
-          read; a change made outside the engine is not seen until the entry expires. Off by \
-          default.",
+          read; files another program changed are seen by the next run, because the tables' \
+          files are listed before an entry is served. Off by default.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
