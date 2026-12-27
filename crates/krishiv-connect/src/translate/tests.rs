@@ -80,6 +80,16 @@ fn commands_compressed_plans_and_empty_plans_are_not_relations() {
         "{}",
         e.message()
     );
+    for streaming in [
+        pb::command::CommandType::WriteStreamOperationStart(Box::default()),
+        pb::command::CommandType::StreamingQueryManagerCommand(Box::default()),
+    ] {
+        let e = command_not_supported(&pb::Command {
+            command_type: Some(streaming),
+        });
+        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+        assert!(e.message().contains("streaming queries"), "{}", e.message());
+    }
     let compressed = pb::Plan {
         op_type: Some(OpType::CompressedOperation(Box::default())),
     };
@@ -409,4 +419,24 @@ fn variables_can_leave_the_text_of_a_sql_relation_as_written() {
     // The two are different substitutions, whatever function they hold.
     assert_ne!(upper, kept);
     assert_eq!(kept, kept.clone());
+}
+
+#[test]
+fn a_3_5_client_may_send_from_json_a_json_schema() {
+    let json = r#"{"type":"struct","fields":[{"name":"a b","type":"integer","nullable":true,"metadata":{}}]}"#;
+    let call = |name: &str| {
+        func(
+            name,
+            vec![attr("s"), lit(LiteralType::String(json.to_owned()))],
+        )
+    };
+    let translated = |name: &str, spark_3_5: bool| {
+        let mut c = conf();
+        c.parser.spark_3_5_grammar = spark_3_5;
+        format!("{:?}", Translator::new(&c).expression(&call(name)).unwrap())
+    };
+    assert!(translated("from_json", true).contains("STRUCT<"));
+    // 4.x reads the JSON where it reads the DDL; 3.5 special-cases `from_json` alone.
+    assert!(!translated("from_json", false).contains("STRUCT<"));
+    assert!(!translated("from_csv", true).contains("STRUCT<"));
 }

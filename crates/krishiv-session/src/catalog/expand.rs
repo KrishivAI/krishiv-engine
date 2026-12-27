@@ -244,12 +244,28 @@ impl Expander<'_> {
         plan: Arc<LogicalPlan>,
         scope: &mut Vec<String>,
     ) -> Result<Arc<LogicalPlan>, KrishivError> {
+        // A read of the hidden copy a frame holds of a temporary view it read before the name
+        // changed: a view is inlined below, a table is read as it is.
+        let target = super::frozen_target(&plan);
+        let frozen = target.is_some();
+        let plan = target.unwrap_or(plan);
+        if frozen
+            && let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
+            && let [hidden] = name.as_slice()
+            && !matches!(
+                self.catalog.get(hidden, self.case_sensitive).as_deref(),
+                Some(TempTable::View { .. })
+            )
+        {
+            return Ok(plan);
+        }
         // Snapshot pins and cached snapshots are unreachable from user
         // input however a read spells them: a read of one behaves exactly
         // as a missing table, with or without read options. (The pins
         // snapshot views read are scans, which pass through untouched
         // below.)
-        if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
+        if !frozen
+            && let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
             && let Some(view) = match name.as_slice() {
                 [view]
                     if !scope
@@ -338,7 +354,8 @@ impl Expander<'_> {
             return Ok(bound);
         }
         // Inside a stored view a bare table name is the view's own namespace's, never a temporary view.
-        if let Some(namespace) = &self.view_namespace
+        if !frozen
+            && let Some(namespace) = &self.view_namespace
             && let PlanNode::Read(ReadSource::Table {
                 time_travel,
                 name,
@@ -816,9 +833,11 @@ impl Expander<'_> {
             .into());
         }
         // A bare `TIMESTAMP` in the text is the type it was when the view was created, never the
-        // reader's (Spark parses and resolves a view under its captured `view.sqlConfig.*`).
+        // reader's (Spark parses and resolves a view under its captured `view.sqlConfig.*`); so is
+        // the grouping of a comma list with the joins after it.
         let parser = krishiv_sql::ParserOptions {
             timestamp_ntz: view.timestamp_ntz.unwrap_or(false),
+            ansi_relation_precedence: view.relation_precedence.unwrap_or(false),
             ..stored.parser
         };
         let statement = krishiv_sql::parse_statement(&view.sql, &parser).map_err(|e| e.error)?;

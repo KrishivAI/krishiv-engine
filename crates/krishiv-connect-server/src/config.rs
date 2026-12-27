@@ -33,9 +33,11 @@
 
 use std::borrow::Cow;
 
-use krishiv_common::config::{SettableBy, lookup, resolve_alternative};
+use krishiv_common::config::{
+    SPARK_DOC_ROOT, SettableBy, is_spark_core_key, lookup, resolve_alternative,
+};
 use krishiv_common::error::{
-    CannotModifyStaticConfig, ConnectInvalidPlanInvalidOneOfFieldNotSet,
+    CannotModifyConfig, CannotModifyStaticConfig, ConnectInvalidPlanInvalidOneOfFieldNotSet,
     InvalidConfValueRequirement, KrishivError, SqlConfNotFound,
 };
 use krishiv_common::redact::{REDACTED, is_redacted_setting};
@@ -50,14 +52,22 @@ use crate::manager::SessionEntry;
 /// so Flight SQL's `SetSessionOptions` refuses the same keys as `Config` (P3-T101 §2 H4, §3.2).
 ///
 /// # Errors
-/// `CANNOT_MODIFY_STATIC_CONFIG` for a `Startup` key.
+/// `CANNOT_MODIFY_STATIC_CONFIG` for a `Startup` key, `CANNOT_MODIFY_CONFIG` if it is a core Spark key.
 pub fn check_static(key: &str) -> Result<(), KrishivError> {
     let entry = lookup(key).or_else(|| lookup(resolve_alternative(key)));
     if entry.is_some_and(|e| e.settable_by == SettableBy::Startup) {
-        return Err(CannotModifyStaticConfig {
-            key: format!("\"{key}\""),
-        }
-        .into());
+        let key_text = format!("\"{key}\"");
+        // A core Spark key (`spark.network.timeout`) is not a static SQL config: Spark answers
+        // `CANNOT_MODIFY_CONFIG` for it.
+        return Err(if is_spark_core_key(key) {
+            CannotModifyConfig {
+                key: key_text,
+                docroot: SPARK_DOC_ROOT.to_owned(),
+            }
+            .into()
+        } else {
+            CannotModifyStaticConfig { key: key_text }.into()
+        });
     }
     Ok(())
 }

@@ -56,6 +56,8 @@ mod aggregate_moments;
 mod aggregate_percentiles;
 #[path = "aggregate_pick_nested.rs"]
 mod aggregate_pick_nested;
+#[path = "aggregate_product.rs"]
+mod aggregate_product;
 #[path = "aggregate_quantile_matrix.rs"]
 mod aggregate_quantile_matrix;
 #[path = "aggregate_simple.rs"]
@@ -108,6 +110,10 @@ mod binary_math_null_left;
 mod binary_output_style;
 #[path = "bitwise_predicate_number.rs"]
 mod bitwise_predicate_number;
+#[path = "builtins_no_paths.rs"]
+mod builtins_no_paths;
+#[path = "builtins_only.rs"]
+mod builtins_only;
 #[path = "cache.rs"]
 mod cache;
 #[path = "cache_file_sources.rs"]
@@ -132,6 +138,8 @@ mod collation_edge_cases;
 mod collation_keys;
 #[path = "collect_union_forms.rs"]
 mod collect_union_forms;
+#[path = "comma_join_grouping.rs"]
+mod comma_join_grouping;
 #[path = "commit_log.rs"]
 mod commit_log;
 #[path = "compressed_text_suffixes.rs"]
@@ -250,6 +258,10 @@ mod file_bool_options;
 mod from_corrupt_badrecord;
 #[path = "from_corrupt_goldens.rs"]
 mod from_corrupt_goldens;
+#[path = "from_schema_goldens.rs"]
+mod from_schema_goldens;
+#[path = "frozen_temp_views.rs"]
+mod frozen_temp_views;
 #[path = "full_outer_join.rs"]
 mod full_outer_join;
 #[path = "function_call_forms.rs"]
@@ -518,6 +530,8 @@ mod reader_table_options;
 mod recursion;
 #[path = "regexp_extract_all.rs"]
 mod regexp_extract_all;
+#[path = "relist.rs"]
+mod relist;
 #[path = "request_tags.rs"]
 mod request_tags;
 #[path = "resource_groups_file.rs"]
@@ -792,6 +806,8 @@ mod vector_topk;
 mod views_alter;
 #[path = "views_schema_binding.rs"]
 mod views_schema_binding;
+#[path = "warehouse_restart.rs"]
+mod warehouse_restart;
 #[path = "width_bucket.rs"]
 mod width_bucket;
 #[path = "window_agg_order_by.rs"]
