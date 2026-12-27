@@ -23,7 +23,12 @@ impl Log {
 
     fn take(&mut self, event: &Event) -> Result<Step, OrderError> {
         let end = self.0.at().offset() + 100;
-        self.told(event, u32::try_from(end & 0xFFFF_FFFF).unwrap(), 0, None)
+        self.told(
+            event,
+            u32::try_from(end & 0xFFFF_FFFF).unwrap_or(u32::MAX),
+            0,
+            None,
+        )
     }
 
     fn told(
@@ -44,7 +49,7 @@ impl Log {
     }
 
     fn says(&mut self, statement: &Statement) -> Result<Step, OrderError> {
-        let end = u32::try_from(self.0.at().offset() + 100).unwrap();
+        let end = u32::try_from(self.0.at().offset() + 100).unwrap_or(u32::MAX);
         let query = Event::Query(Query {
             database: Bytes::new(),
             text: Bytes::new(),

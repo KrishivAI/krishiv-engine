@@ -47,12 +47,12 @@ impl Writer {
                 [2] => "false",
                 _ => return Err(BadJson),
             }),
-            5 => self.number(i16::from_le_bytes(array(data, 0)?)),
-            6 => self.number(u16::from_le_bytes(array(data, 0)?)),
-            7 => self.number(i32::from_le_bytes(array(data, 0)?)),
-            8 => self.number(u32::from_le_bytes(array(data, 0)?)),
-            9 => self.number(i64::from_le_bytes(array(data, 0)?)),
-            10 => self.number(u64::from_le_bytes(array(data, 0)?)),
+            5 => self.number(&i16::from_le_bytes(array(data, 0)?)),
+            6 => self.number(&u16::from_le_bytes(array(data, 0)?)),
+            7 => self.number(&i32::from_le_bytes(array(data, 0)?)),
+            8 => self.number(&u32::from_le_bytes(array(data, 0)?)),
+            9 => self.number(&i64::from_le_bytes(array(data, 0)?)),
+            10 => self.number(&u64::from_le_bytes(array(data, 0)?)),
             11 => {
                 let double = f64::from_le_bytes(array(data, 0)?);
                 if !double.is_finite() {
@@ -73,7 +73,7 @@ impl Writer {
         Ok(())
     }
 
-    fn number(&mut self, number: impl ToString) {
+    fn number(&mut self, number: &impl ToString) {
         self.out.push_str(&number.to_string());
     }
 

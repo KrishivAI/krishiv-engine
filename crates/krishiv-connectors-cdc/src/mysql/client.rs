@@ -354,10 +354,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     async fn answer(&mut self) -> Result<Vec<Row>, ClientError> {
         let mut head = self.wire.receive().await?;
-        let columns = match head.first().ok_or(SHORT)? {
-            &OK => return Ok(Vec::new()),
-            &ERROR => return Err(refusal(head.slice(1..))),
-            &LOCAL_FILE => return Err(ClientError::Protocol("a request for a local file")),
+        let columns = match *head.first().ok_or(SHORT)? {
+            OK => return Ok(Vec::new()),
+            ERROR => return Err(refusal(head.slice(1..))),
+            LOCAL_FILE => return Err(ClientError::Protocol("a request for a local file")),
             _ => length(&mut head)?,
         };
         for _ in 0..columns {
