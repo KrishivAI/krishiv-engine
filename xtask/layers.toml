@@ -5,6 +5,10 @@
 # Workspace members that are not part of the product layering.
 ignore = ["xtask"]
 
+# The HDFS client speaks Hadoop's protobuf RPC, so it brings prost (ADR 0080).
+# The [forbidden] rules do not look inside these external packages.
+opaque = ["hadoop-native", "hdfs-native"]
+
 [layers]
 krishiv-common = 0
 krishiv-alloc = 0

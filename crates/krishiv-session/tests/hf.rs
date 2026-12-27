@@ -369,8 +369,9 @@ fn a_refused_listing_missing_or_private_and_a_next_page_on_another_host_are_erro
     let (port, log) = serve();
     let s = session(port);
     for (name, needle) in [
-        ("locked", "401"),
-        ("gated", "403"),
+        // A refusal names its kind only; the status and path are logged.
+        ("locked", "KRISHIV_OBJECT_STORE_ACCESS_DENIED"),
+        ("gated", "KRISHIV_OBJECT_STORE_ACCESS_DENIED"),
         ("leaky", "another host"),
     ] {
         let path = format!("hf://datasets/acme/{name}/data/");
