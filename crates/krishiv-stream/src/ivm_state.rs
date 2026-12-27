@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use arrow_array::{Array, ArrayRef};
+use arrow_schema::ArrowError;
 use bytes::Bytes;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
 use krishiv_exec::Result;
@@ -55,8 +56,10 @@ impl Table {
     }
 
     /// Every entry whose state key starts with `norm_key`, without its key group, and its weight.
+    ///
+    /// `&mut`, because a state handle is not `Sync`: a shared borrow held over the await would not be `Send`.
     pub(crate) async fn entries(
-        &self,
+        &mut self,
         norm_key: &[u8],
         group: KeyGroup,
     ) -> Result<Vec<(Vec<u8>, i64)>> {
@@ -108,6 +111,13 @@ pub(crate) fn internal(message: impl Into<String>) -> KrishivError {
 
 pub(crate) fn corrupt(message: impl Into<String>) -> KrishivError {
     KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(message))
+}
+
+/// An Arrow kernel's failure on columns the operator built itself.
+pub(crate) fn arrow_error(e: &ArrowError) -> KrishivError {
+    internal(format!(
+        "a stream operator could not build its columns: {e}"
+    ))
 }
 
 pub(crate) fn weight_value(weight: i64) -> Bytes {

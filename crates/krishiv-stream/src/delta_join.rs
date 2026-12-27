@@ -31,7 +31,7 @@ use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
-use crate::ivm_state::{Table, concat, internal, own_group, weight_value};
+use crate::ivm_state::{Table, arrow_error, concat, internal, own_group, weight_value};
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
@@ -118,7 +118,9 @@ impl Changes {
         let take = |columns: &[ArrayRef]| -> Result<Vec<ArrayRef>> {
             columns
                 .iter()
-                .map(|c| Ok(arrow_select::take::take(c.as_ref(), &index, None)?))
+                .map(|c| {
+                    arrow_select::take::take(c.as_ref(), &index, None).map_err(|e| arrow_error(&e))
+                })
                 .collect()
         };
         Ok(Self {
@@ -355,7 +357,7 @@ impl StreamDeltaJoin {
         let mut late_dropped = 0;
         for (raw, touched) in self.touched(&changes, &task.groups)? {
             let mut arrangements = self.arrangements()?;
-            for (arrangement, table) in arrangements.iter_mut().zip(&task.tables) {
+            for (arrangement, table) in arrangements.iter_mut().zip(&mut task.tables) {
                 for key in &touched.keys {
                     for (row, weight) in table.entries(key, touched.group).await? {
                         arrangement.load_row(row, weight);
@@ -383,9 +385,10 @@ impl StreamDeltaJoin {
                 // A join that only counts returns no columns, so the row count is given.
                 let options = RecordBatchOptions::new().with_row_count(Some(weights.len()));
                 let schema = Arc::clone(&self.spec.schema);
-                joined.batches.push(RecordBatch::try_new_with_options(
-                    schema, columns, &options,
-                )?);
+                joined.batches.push(
+                    RecordBatch::try_new_with_options(schema, columns, &options)
+                        .map_err(|e| arrow_error(&e))?,
+                );
                 joined.weights.extend(weights);
             }
             for ((delta, arrangement), writes) in deltas.iter().zip(&arrangements).zip(&mut writes)
@@ -426,13 +429,16 @@ impl StreamDeltaJoin {
         if joined.batches.is_empty() {
             return Ok(None);
         }
-        let mut data = arrow_select::concat::concat_batches(&self.spec.schema, &joined.batches)?;
+        let mut data = arrow_select::concat::concat_batches(&self.spec.schema, &joined.batches)
+            .map_err(|e| arrow_error(&e))?;
         let mut weights = Int64Array::from(joined.weights);
         if let Some(residual) = &self.spec.residual {
             // A NULL condition is no match, as in a WHERE; the filter drops both.
             let mask = residual.evaluate(&data)?;
-            data = arrow_select::filter::filter_record_batch(&data, &mask)?;
-            let kept = arrow_select::filter::filter(&weights, &mask)?;
+            data = arrow_select::filter::filter_record_batch(&data, &mask)
+                .map_err(|e| arrow_error(&e))?;
+            let kept =
+                arrow_select::filter::filter(&weights, &mask).map_err(|e| arrow_error(&e))?;
             weights = Int64Array::from(kept.to_data());
         }
         if data.num_rows() == 0 {
