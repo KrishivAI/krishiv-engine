@@ -287,13 +287,23 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
 
 /// The AWS credentials every request of a transport is signed with (SigV4).
 #[cfg(feature = "iceberg-rest")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Signer {
     pub(crate) region: String,
     pub(crate) service: String,
     pub(crate) access_key_id: String,
     pub(crate) secret: SecretString,
     pub(crate) session_token: Option<SecretString>,
+}
+
+#[cfg(feature = "iceberg-rest")]
+impl std::fmt::Debug for Signer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Signer")
+            .field("region", &self.region)
+            .field("service", &self.service)
+            .finish_non_exhaustive()
+    }
 }
 
 /// No request signing without the Iceberg REST catalog.

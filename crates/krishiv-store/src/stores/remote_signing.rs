@@ -36,10 +36,13 @@ pub struct SignRequest {
 /// The signer's answer: the URI to call and the headers to add.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedRequest {
-    /// The URI to send the request to.
+    /// The URI to send the request to: the request's own, at most with added `x-amz-*` query
+    /// parameters. Any other answer refuses the request.
     pub uri: String,
     /// The signature headers. A header the request already carries keeps its own value, except
-    /// `x-amz-date`: the signature covers the date the signer answers with.
+    /// `x-amz-date`: the signature covers the date the signer answers with. Only
+    /// `authorization` and `x-amz-*` headers are added; an echoed `host` of the request and
+    /// `cache-control` are dropped, and any other header refuses the request.
     pub headers: BTreeMap<String, Vec<String>>,
 }
 
@@ -97,6 +100,38 @@ fn amz_date(now: SystemTime) -> String {
         .replace(['-', ':'], "")
 }
 
+/// The `&`-separated parameters of a URI's query.
+fn query_params(uri: &http::Uri) -> Vec<&str> {
+    let query = uri.query().unwrap_or_default().split('&');
+    query.filter(|p| !p.is_empty()).collect()
+}
+
+/// The URI the signer answered with, if it is `original` with at most `x-amz-*` query
+/// parameters added (a presigned form): the signature and the body go nowhere else, and a
+/// list or delete keeps its parameters. Errors do not quote the answer: it holds a signature.
+fn signed_uri(original: &http::Uri, signed: &str) -> std::result::Result<http::Uri, HttpError> {
+    let signed: http::Uri = signed.parse().map_err(failed)?;
+    if signed.scheme() != original.scheme()
+        || signed.authority() != original.authority()
+        || signed.path() != original.path()
+    {
+        return Err(failed("the answer is for another host or path"));
+    }
+    let mut added = query_params(&signed);
+    for param in query_params(original) {
+        let at = added.iter().position(|p| *p == param);
+        let at = at.ok_or_else(|| failed("the answer changes the query"))?;
+        added.remove(at);
+    }
+    if !added
+        .iter()
+        .all(|p| p.to_ascii_lowercase().starts_with("x-amz-"))
+    {
+        return Err(failed("the answer changes the query"));
+    }
+    Ok(signed)
+}
+
 async fn sign(
     signer: &dyn RemoteSigner,
     region: &str,
@@ -139,13 +174,27 @@ async fn sign(
         })
         .await
         .map_err(failed)?;
-    parts.uri = signed.uri.parse().map_err(failed)?;
+    parts.uri = signed_uri(&parts.uri, &signed.uri)?;
     for (name, values) in &signed.headers {
         let name: http::HeaderName = name.parse().map_err(failed)?;
+        // The host is the request's own: an answer may only repeat it.
+        if name == http::header::HOST {
+            let authority = parts.uri.authority().map_or("", |a| a.as_str());
+            if values.iter().all(|v| v == authority) {
+                continue;
+            }
+            return Err(failed("the answer names another host"));
+        }
         if name == http::header::CACHE_CONTROL
             || (name != DATE_HEADER && parts.headers.contains_key(&name))
         {
             continue;
+        }
+        // The answer may add what signs the request, nothing that changes it otherwise.
+        if name != http::header::AUTHORIZATION && !name.as_str().starts_with("x-amz-") {
+            return Err(failed(
+                "the answer has a header that does not sign the request",
+            ));
         }
         parts.headers.remove(&name);
         for value in values {
@@ -171,11 +220,11 @@ mod tests {
         async fn sign(&self, request: SignRequest) -> Result<SignedRequest> {
             let header = |value: &str| vec![value.to_owned()];
             Ok(SignedRequest {
-                uri: format!("{}&signed=1", request.uri),
+                uri: format!("{}&X-Amz-Signature=1", request.uri),
                 headers: BTreeMap::from([
                     ("authorization".to_owned(), header(&request.region)),
                     (
-                        "x-body".to_owned(),
+                        "x-amz-meta-body".to_owned(),
                         header(request.body.as_deref().unwrap_or("-")),
                     ),
                     (PAYLOAD_HEADER.to_owned(), header("replaced")),
@@ -204,13 +253,58 @@ mod tests {
             let signed = sign(&Stub, "eu-west-1", req).await.unwrap();
             assert_eq!(
                 signed.uri().to_string(),
-                format!("http://s3.test/b?{query}&signed=1")
+                format!("http://s3.test/b?{query}&X-Amz-Signature=1")
             );
             assert_eq!(signed.headers()["authorization"], "eu-west-1");
-            assert_eq!(signed.headers()["x-body"], body);
+            assert_eq!(signed.headers()["x-amz-meta-body"], body);
             assert_eq!(signed.headers()[PAYLOAD_HEADER], UNSIGNED_PAYLOAD);
             let dates: Vec<_> = signed.headers().get_all(DATE_HEADER).iter().collect();
             assert_eq!(dates, ["20150830T123600Z"]);
         }
+    }
+
+    #[derive(Debug)]
+    struct Fixed(&'static str, Option<(&'static str, &'static str)>);
+
+    #[async_trait]
+    impl RemoteSigner for Fixed {
+        async fn sign(&self, _: SignRequest) -> Result<SignedRequest> {
+            Ok(SignedRequest {
+                uri: self.0.to_owned(),
+                headers: self
+                    .1
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), vec![value.to_owned()]))
+                    .collect(),
+            })
+        }
+    }
+
+    async fn answered(signer: Fixed) -> bool {
+        let req = http::Request::builder()
+            .uri("http://s3.test/b?prefix=a")
+            .header("host", "s3.test")
+            .body(object_store::client::HttpRequestBody::empty())
+            .unwrap();
+        sign(&signer, "eu-west-1", req).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_changes_more_than_the_signature_is_refused() {
+        const SAME: &str = "http://s3.test/b?prefix=a";
+        for uri in [
+            "http://other.test/b?prefix=a",
+            "http://s3.test/c?prefix=a",
+            "https://s3.test/b?prefix=a",
+            "http://s3.test/b?prefix=z",
+            "http://s3.test/b",
+            "http://s3.test/b?prefix=a&acl",
+        ] {
+            assert!(!answered(Fixed(uri, None)).await, "{uri}");
+        }
+        for header in [("host", "other.test"), ("x-forwarded-host", "s3.test")] {
+            assert!(!answered(Fixed(SAME, Some(header))).await, "{header:?}");
+        }
+        assert!(answered(Fixed(SAME, Some(("host", "s3.test")))).await);
     }
 }
