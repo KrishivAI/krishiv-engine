@@ -18,7 +18,8 @@
 //!   `F_SETSIG`), signals to
 //!   any other process, and changing any other process's limits, priority, scheduling, CPU affinity, I/O
 //!   priority or memory placement (the kernel allows all of these between processes of one uid, and
-//!   Landlock has no hook for them);
+//!   Landlock has no hook for them), System V shared memory, semaphores and message queues, and POSIX
+//!   message queues;
 //! - `ENOSYS` for `clone3` and `openat2`, whose flags live in memory a filter cannot read, so callers fall back
 //!   to `clone` and `openat`, whose flags the `EPERM` filter checks.
 //!
@@ -195,6 +196,27 @@ const ALWAYS_DENIED: &[i64] = &[
     libc::SYS_open_by_handle_at,
     libc::SYS_tkill,
     libc::SYS_pidfd_send_signal,
+    // System V IPC and POSIX message queues: their objects are not mappings of the process, so `RLIMIT_AS` does
+    // not count them, they outlive the worker, and processes of one uid can share them. Landlock has no right
+    // for them.
+    libc::SYS_shmget,
+    libc::SYS_shmat,
+    libc::SYS_shmdt,
+    libc::SYS_shmctl,
+    libc::SYS_msgget,
+    libc::SYS_msgsnd,
+    libc::SYS_msgrcv,
+    libc::SYS_msgctl,
+    libc::SYS_semget,
+    libc::SYS_semop,
+    libc::SYS_semtimedop,
+    libc::SYS_semctl,
+    libc::SYS_mq_open,
+    libc::SYS_mq_unlink,
+    libc::SYS_mq_timedsend,
+    libc::SYS_mq_timedreceive,
+    libc::SYS_mq_notify,
+    libc::SYS_mq_getsetattr,
     // Path truncation: Landlock restricts it only from ABI 3 (Linux 6.2). `ftruncate` of a file the worker
     // opened for writing (only in its private directory) still works.
     libc::SYS_truncate,
@@ -506,6 +528,11 @@ mod tests {
             libc::SYS_truncate,
             libc::SYS_ioctl,
             libc::SYS_fcntl,
+            libc::SYS_shmget,
+            libc::SYS_shmat,
+            libc::SYS_msgget,
+            libc::SYS_semget,
+            libc::SYS_mq_open,
         ] {
             assert!(rules.contains_key(&call), "{call}");
         }
