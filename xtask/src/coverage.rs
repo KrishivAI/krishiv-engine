@@ -709,6 +709,18 @@ fn lcov_report(mut cmd: Command) -> Result<bool, String> {
     }
 }
 
+/// Writes empty reports, so the diff gate sees no added executable lines. For a
+/// run where no binary holds instrumented code, for example a new crate whose
+/// code and tests are all behind a feature.
+fn write_empty_reports(dir: &Path) -> Result<(), String> {
+    println!("::warning::coverage: no instrumented code in the selected packages");
+    std::fs::write(dir.join("lcov.info"), "")
+        .and_then(|()| std::fs::write(dir.join("summary.json"), EMPTY_SUMMARY))
+        .map_err(|e| format!("failed to write empty coverage reports: {e}"))?;
+    println!("coverage: wrote {}", dir.display());
+    Ok(())
+}
+
 /// Parsed `xtask coverage` flags.
 #[derive(Debug, PartialEq, Eq)]
 struct CoverageFlags {
@@ -935,27 +947,21 @@ fn coverage_steps(root: &Path, flags: CoverageFlags) -> Result<(), String> {
         c
     };
     if !lcov_report(report(&["--lcov", "--output-path"], &dir.join("lcov.info")))? {
-        // No binary holds instrumented code, for example a new crate whose code and
-        // tests are all behind a feature. There is nothing to measure: write empty
-        // reports so the gate sees no added executable lines.
-        println!("::warning::coverage: no instrumented code in the selected packages");
-        std::fs::write(dir.join("lcov.info"), "")
-            .and_then(|()| std::fs::write(dir.join("summary.json"), EMPTY_SUMMARY))
-            .map_err(|e| format!("failed to write empty coverage reports: {e}"))?;
-    } else {
+        write_empty_reports(&dir)?;
+        return run_summary(root, &[]);
+    }
+    run(
+        report(
+            &["--json", "--summary-only", "--output-path"],
+            &dir.join("summary.json"),
+        ),
+        "cargo llvm-cov report --json",
+    )?;
+    if html {
         run(
-            report(
-                &["--json", "--summary-only", "--output-path"],
-                &dir.join("summary.json"),
-            ),
-            "cargo llvm-cov report --json",
+            report(&["--html", "--output-dir"], &dir.join("html")),
+            "cargo llvm-cov report --html",
         )?;
-        if html {
-            run(
-                report(&["--html", "--output-dir"], &dir.join("html")),
-                "cargo llvm-cov report --html",
-            )?;
-        }
     }
     println!("coverage: wrote {}", dir.display());
     run_summary(root, &[])
@@ -1495,6 +1501,33 @@ mod tests {
         assert!(
             render_diff(&DiffCov::default()).contains("0 of 0 added executable lines covered (-)")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lcov_report_tolerates_only_missing_coverage_data() {
+        let sh = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        assert_eq!(lcov_report(sh("exit 0")), Ok(true));
+        let empty = "echo 'failed to load coverage: no coverage data found' >&2; exit 1";
+        assert_eq!(lcov_report(sh(empty)), Ok(false));
+        let other = lcov_report(sh("echo 'disk full' >&2; exit 1"));
+        assert_eq!(other, Err("cargo llvm-cov report --lcov failed".to_owned()));
+        let missing = lcov_report(Command::new("/nonexistent/cargo"));
+        assert!(missing.is_err_and(|e| e.starts_with("failed to run")));
+    }
+
+    #[test]
+    fn empty_reports_hold_no_lines_and_summarize_to_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        write_empty_reports(dir.path()).unwrap();
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(parse_lcov(&read("lcov.info")).is_empty());
+        assert!(summarize(&read("summary.json")).unwrap().is_empty());
+        assert!(write_empty_reports(&dir.path().join("absent")).is_err());
     }
 
     #[test]
