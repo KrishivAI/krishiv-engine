@@ -4,17 +4,20 @@
 //! top-N (`stream_topn_v1`), a lookup join (`lookup_join_v1`, 0.4 S18 part B) and a stream window
 //! (`stream_window_v1`). Kept out of `encode.rs`, which is near the file-size cap.
 
-use crate::decode_stream::{batch_only_setting, lookup_join_problem};
-use crate::encode::{Encoder, flagged_schema_bytes, indexes, rank_like, sort_key, spark_type};
+use crate::decode_stream::{batch_only_setting, lookup_join_problem, match_join_problem};
+use crate::encode::{
+    Encoder, flagged_schema_bytes, indexes, join_type, rank_like, sort_key, spark_type,
+};
 use crate::encode_window::window_function;
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 use krishiv_exec::physical::{
-    LookupJoinType, LookupOutputMode, OperatorId, StreamAggregatePlan, StreamDedupKey,
-    StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinRange,
-    StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamSymmetricJoinPlan,
-    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
+    DeltaJoinInput, LookupJoinType, LookupOutputMode, OperatorId, StreamAggregatePlan,
+    StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan,
+    StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
+    StreamJoinRange, StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan,
+    StreamMatchJoinPlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamWindowOutput, StreamWindowPlan,
 };
 
 fn stream_time(time: StreamDedupTime) -> pb::StreamDedupTime {
@@ -89,8 +92,34 @@ impl Encoder {
                 "a delta join whose key lists differ in length".to_owned(),
             ));
         }
-        let inputs = j
-            .inputs
+        Ok(pb::StreamDeltaJoinNode {
+            operator_id: operator_id(j.operator_id)?,
+            inputs: self.arranged_inputs(&j.inputs)?,
+            null_safe: j.null_safe.clone(),
+            residual: self.residual(j.residual.as_ref())?,
+        })
+    }
+
+    /// An outer, semi, anti or existence join of two change streams. What [`match_join_problem`] names is refused, on
+    /// both sides.
+    pub(crate) fn stream_match_join(
+        &mut self,
+        j: &StreamMatchJoinPlan,
+    ) -> Result<pb::StreamMatchJoinNode> {
+        if let Some(problem) = match_join_problem(j) {
+            return Err(CodecError::Unsupported(problem.to_owned()));
+        }
+        Ok(pb::StreamMatchJoinNode {
+            operator_id: operator_id(j.operator_id)?,
+            inputs: self.arranged_inputs(&j.inputs)?,
+            join_type: join_type(j.join_type) as i32,
+            null_safe: j.null_safe.clone(),
+            residual: self.residual(j.residual.as_ref())?,
+        })
+    }
+
+    fn arranged_inputs(&self, inputs: &[DeltaJoinInput]) -> Result<Vec<pb::DeltaJoinInput>> {
+        inputs
             .iter()
             .map(|i| {
                 Ok(pb::DeltaJoinInput {
@@ -99,13 +128,7 @@ impl Encoder {
                     projection: indexes(&i.projection),
                 })
             })
-            .collect::<Result<_>>()?;
-        Ok(pb::StreamDeltaJoinNode {
-            operator_id: operator_id(j.operator_id)?,
-            inputs,
-            null_safe: j.null_safe.clone(),
-            residual: self.residual(j.residual.as_ref())?,
-        })
+            .collect()
     }
 
     /// An incremental or recompute-per-group aggregate: its operator id and the batch aggregate over its input. A

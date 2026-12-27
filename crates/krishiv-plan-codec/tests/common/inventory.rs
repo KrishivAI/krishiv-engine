@@ -24,8 +24,9 @@ use krishiv_exec::physical::{
     StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
-    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamSymmetricJoinPlan,
-    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
+    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
+    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
+    StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1224,6 +1225,24 @@ pub(crate) fn stream_window_append() -> StreamWindowPlan {
     window
 }
 
+/// A match-count join of two change feeds on a two-column key, one key null-safe, with a residual.
+pub(crate) fn match_join(join_type: JoinType) -> StreamMatchJoinPlan {
+    let StreamDeltaJoinPlan {
+        operator_id,
+        mut inputs,
+        null_safe,
+        residual,
+    } = delta_join();
+    inputs.truncate(2);
+    StreamMatchJoinPlan {
+        operator_id,
+        inputs,
+        join_type,
+        null_safe,
+        residual,
+    }
+}
+
 /// A three-input delta join (two change feeds and a table) on a two-column key, one key null-safe, with a residual.
 pub(crate) fn delta_join() -> StreamDeltaJoinPlan {
     let feed = |from| {
@@ -1821,6 +1840,10 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             })),
         ),
         ("ivm_delta_join", PhysNode::StreamDeltaJoin(delta_join())),
+        (
+            "ivm_match_join",
+            PhysNode::StreamMatchJoin(match_join(JoinType::FullOuter)),
+        ),
         ("stream_dedup_window", PhysNode::StreamDedup(stream_dedup())),
         (
             "stream_dedup_within",

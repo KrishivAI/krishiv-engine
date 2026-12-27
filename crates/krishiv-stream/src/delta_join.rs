@@ -21,7 +21,7 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::ivm::arrangement::{Arrangement, JoinKey, delta_join, joined_columns};
-use krishiv_exec::ivm::weighted::LateRetraction;
+use krishiv_exec::ivm::weighted::{LateRetraction, PreparedDelta};
 use krishiv_exec::{LocalState, OperatorOutput, Predicate, Result};
 use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
@@ -74,26 +74,29 @@ pub struct StreamDeltaJoinSpec {
 /// The incremental inner join (see the module).
 #[derive(Debug)]
 pub struct StreamDeltaJoin {
-    spec: StreamDeltaJoinSpec,
+    pub(crate) spec: StreamDeltaJoinSpec,
     /// The key columns' types, the same in every input.
     keys: Vec<JoinKey>,
     /// Each input's stored columns.
-    fields: Vec<Fields>,
+    pub(crate) fields: Vec<Fields>,
 }
 
 /// One task's state.
-struct Task {
-    groups: Range<u32>,
+pub(crate) struct Task {
+    pub(crate) groups: Range<u32>,
     memory: Reservation,
     /// The epoch under way.
-    epoch: Option<EpochId>,
-    /// One arrangement's rows per input.
-    tables: Vec<Table>,
+    pub(crate) epoch: Option<EpochId>,
+    /// One arrangement's rows per input; a match join adds its counts behind them.
+    pub(crate) tables: Vec<Table>,
     /// The epoch's batches, per input.
     pending: Vec<Vec<Batch>>,
     pending_bytes: usize,
-    late_dropped: u64,
+    pub(crate) late_dropped: u64,
 }
+
+/// New weights by state key, for one table.
+pub(crate) type Writes = Vec<(Bytes, i64)>;
 
 impl Task {
     /// Gives back the memory that neither held batches nor held writes use.
@@ -102,13 +105,65 @@ impl Task {
         let held = self.pending_bytes + writes;
         self.memory.shrink(self.memory.size().saturating_sub(held));
     }
+
+    /// Whether the epoch has changes that no output shows yet.
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.iter().any(|p| !p.is_empty())
+    }
+
+    /// Writes an evaluated epoch, `writes` in table order, and lets go of its batches.
+    pub(crate) fn apply(&mut self, writes: Vec<Writes>, late_dropped: u64) -> Result<()> {
+        let bytes = writes
+            .iter()
+            .flatten()
+            .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(*weight)))
+            .sum();
+        self.memory.try_grow(bytes)?;
+        for (table, writes) in self.tables.iter_mut().zip(writes) {
+            for (key, weight) in writes {
+                table.set_weight(key, weight);
+            }
+        }
+        self.late_dropped += late_dropped;
+        for pending in &mut self.pending {
+            pending.clear();
+        }
+        self.pending_bytes = 0;
+        self.settle_memory();
+        Ok(())
+    }
+
+    /// Commits every table, in order.
+    pub(crate) async fn commit(&mut self, epoch: EpochId) -> Result<Vec<StateSnapshot>> {
+        let mut snapshots = Vec::with_capacity(self.tables.len());
+        for table in &mut self.tables {
+            snapshots.push(table.commit(epoch).await?);
+        }
+        self.settle_memory();
+        Ok(snapshots)
+    }
+}
+
+/// The state entries `delta` changes, with the weights `weight` gives them.
+pub(crate) fn writes(
+    delta: &PreparedDelta,
+    group: KeyGroup,
+    weight: impl Fn(&[u8]) -> i64,
+) -> Writes {
+    delta
+        .rows()
+        .map(|(key, row, _)| {
+            let state_key = [key, row].concat();
+            (encode_key(group, &state_key), weight(&state_key))
+        })
+        .collect()
 }
 
 /// One input's changes of an epoch, one row a change.
-struct Changes {
-    keys: Vec<ArrayRef>,
-    rows: Vec<ArrayRef>,
-    weights: Vec<i64>,
+pub(crate) struct Changes {
+    pub(crate) keys: Vec<ArrayRef>,
+    pub(crate) rows: Vec<ArrayRef>,
+    pub(crate) weights: Vec<i64>,
 }
 
 impl Changes {
@@ -135,8 +190,8 @@ impl Changes {
 }
 
 /// What an epoch changed in one key group.
-struct Touched {
-    group: KeyGroup,
+pub(crate) struct Touched {
+    pub(crate) group: KeyGroup,
     /// The join keys, encoded.
     keys: BTreeSet<Vec<u8>>,
     /// Each input's rows, by their place in its [`Changes`].
@@ -145,9 +200,9 @@ struct Touched {
 
 /// The change of the join in one epoch, before the residual condition.
 #[derive(Default)]
-struct Joined {
-    batches: Vec<RecordBatch>,
-    weights: Vec<i64>,
+pub(crate) struct Joined {
+    pub(crate) batches: Vec<RecordBatch>,
+    pub(crate) weights: Vec<i64>,
 }
 
 impl StreamDeltaJoin {
@@ -224,13 +279,13 @@ impl StreamDeltaJoin {
     }
 
     /// Every input's arrangement, empty.
-    fn arrangements(&self) -> Result<Vec<Arrangement>> {
+    pub(crate) fn arrangements(&self) -> Result<Vec<Arrangement>> {
         (0..self.spec.inputs.len())
             .map(|input| Arrangement::new(self.spec.operator.0, input, 0, &self.keys))
             .collect()
     }
 
-    async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
+    pub(crate) async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
         let mut tables = Vec::with_capacity(self.spec.inputs.len());
         for arrangement in self.arrangements()? {
             let namespace = StateNamespace {
@@ -254,7 +309,12 @@ impl StreamDeltaJoin {
     }
 
     /// Holds `batch` until the barrier.
-    fn hold(&self, input: u32, batch: &Batch, task: &mut Task) -> Result<OperatorOutput> {
+    pub(crate) fn hold(
+        &self,
+        input: u32,
+        batch: &Batch,
+        task: &mut Task,
+    ) -> Result<OperatorOutput> {
         if task.epoch.is_none() {
             return Err(internal(
                 "a batch reached a stream delta join before its epoch started",
@@ -343,89 +403,111 @@ impl StreamDeltaJoin {
         Ok(touched)
     }
 
-    /// The join's change for the held batches, which it adds to the state; `None` when no row changed.
-    async fn evaluate(&self, task: &mut Task) -> Result<Option<Batch>> {
+    /// The held changes of every input, and the key groups they touch.
+    pub(crate) fn epoch_changes(
+        &self,
+        task: &Task,
+    ) -> Result<(Vec<Changes>, BTreeMap<u16, Touched>)> {
         let changes = task
             .pending
             .iter()
             .enumerate()
             .map(|(input, pending)| self.changes(input, pending))
             .collect::<Result<Vec<_>>>()?;
-        let order: Vec<usize> = (0..changes.len()).collect();
+        let touched = self.touched(&changes, &task.groups)?;
+        Ok((changes, touched))
+    }
+
+    /// Every input's arrangement with the stored rows of the touched keys.
+    pub(crate) async fn load(
+        &self,
+        tables: &mut [Table],
+        touched: &Touched,
+    ) -> Result<Vec<Arrangement>> {
+        let mut arrangements = self.arrangements()?;
+        for (arrangement, table) in arrangements.iter_mut().zip(tables) {
+            for key in &touched.keys {
+                for (row, weight) in table.entries(key, touched.group).await? {
+                    arrangement.load_row(row, weight);
+                }
+            }
+        }
+        Ok(arrangements)
+    }
+
+    /// Every input's changes in one key group, as columns and prepared for its arrangement.
+    pub(crate) fn deltas(
+        &self,
+        changes: &[Changes],
+        touched: &Touched,
+        arrangements: &[Arrangement],
+    ) -> Result<(Vec<Changes>, Vec<PreparedDelta>)> {
+        let mut parts = Vec::with_capacity(changes.len());
+        let mut deltas = Vec::with_capacity(changes.len());
+        for ((change, rows), arrangement) in changes.iter().zip(&touched.rows).zip(arrangements) {
+            let part = change.take(rows)?;
+            deltas.push(arrangement.prepare(
+                &part.keys,
+                &part.rows,
+                &part.weights,
+                self.spec.late,
+            )?);
+            parts.push(part);
+        }
+        Ok((parts, deltas))
+    }
+
+    /// Adds the inner join's change in key group `raw` to `joined`, and `deltas` to the arrangements.
+    pub(crate) fn join(
+        &self,
+        arrangements: &mut [Arrangement],
+        deltas: &[PreparedDelta],
+        raw: u16,
+        joined: &mut Joined,
+    ) -> Result<()> {
+        let order: Vec<usize> = (0..deltas.len()).collect();
+        let rows = delta_join(
+            &mut arrangements.iter_mut().collect::<Vec<_>>(),
+            &deltas.iter().collect::<Vec<_>>(),
+            &order,
+        )?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let inputs: Vec<&Arrangement> = arrangements.iter().collect();
+        let (columns, weights) = joined_columns(&rows, &inputs, &self.fields, raw)?;
+        joined
+            .batches
+            .push(counted_batch(&self.spec.schema, columns, weights.len())?);
+        joined.weights.extend(weights);
+        Ok(())
+    }
+
+    /// The join's change for the held batches, which it adds to the state; `None` when no row changed.
+    async fn evaluate(&self, task: &mut Task) -> Result<Option<Batch>> {
+        let (changes, groups) = self.epoch_changes(task)?;
         let mut joined = Joined::default();
-        let mut writes: Vec<Vec<(Bytes, i64)>> = vec![Vec::new(); changes.len()];
+        let mut written: Vec<Writes> = vec![Vec::new(); changes.len()];
         let mut late_dropped = 0;
-        for (raw, touched) in self.touched(&changes, &task.groups)? {
-            let mut arrangements = self.arrangements()?;
-            for (arrangement, table) in arrangements.iter_mut().zip(&mut task.tables) {
-                for key in &touched.keys {
-                    for (row, weight) in table.entries(key, touched.group).await? {
-                        arrangement.load_row(row, weight);
-                    }
-                }
-            }
-            let mut deltas = Vec::with_capacity(changes.len());
-            for ((change, rows), arrangement) in
-                changes.iter().zip(&touched.rows).zip(&arrangements)
+        for (raw, touched) in groups {
+            let mut arrangements = self.load(&mut task.tables, &touched).await?;
+            let (_, deltas) = self.deltas(&changes, &touched, &arrangements)?;
+            self.join(&mut arrangements, &deltas, raw, &mut joined)?;
+            for ((delta, arrangement), written) in
+                deltas.iter().zip(&arrangements).zip(&mut written)
             {
-                let part = change.take(rows)?;
-                let delta =
-                    arrangement.prepare(&part.keys, &part.rows, &part.weights, self.spec.late)?;
                 late_dropped += delta.late_retractions_dropped();
-                deltas.push(delta);
-            }
-            let rows = delta_join(
-                &mut arrangements.iter_mut().collect::<Vec<_>>(),
-                &deltas.iter().collect::<Vec<_>>(),
-                &order,
-            )?;
-            if !rows.is_empty() {
-                let inputs: Vec<&Arrangement> = arrangements.iter().collect();
-                let (columns, weights) = joined_columns(&rows, &inputs, &self.fields, raw)?;
-                // A join that only counts returns no columns, so the row count is given.
-                let options = RecordBatchOptions::new().with_row_count(Some(weights.len()));
-                let schema = Arc::clone(&self.spec.schema);
-                joined.batches.push(
-                    RecordBatch::try_new_with_options(schema, columns, &options)
-                        .map_err(|e| arrow_error(&e))?,
-                );
-                joined.weights.extend(weights);
-            }
-            for ((delta, arrangement), writes) in deltas.iter().zip(&arrangements).zip(&mut writes)
-            {
-                for (key, row, _) in delta.rows() {
-                    let state_key = [key, row].concat();
-                    writes.push((
-                        encode_key(touched.group, &state_key),
-                        arrangement.weight(&state_key),
-                    ));
-                }
+                written.extend(writes(delta, touched.group, |key| arrangement.weight(key)));
             }
         }
         // The output may fail on its residual condition, so the state is written after it.
         let output = self.output(joined)?;
-        let bytes = writes
-            .iter()
-            .flatten()
-            .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(*weight)))
-            .sum();
-        task.memory.try_grow(bytes)?;
-        for (table, writes) in task.tables.iter_mut().zip(writes) {
-            for (key, weight) in writes {
-                table.set_weight(key, weight);
-            }
-        }
-        task.late_dropped += late_dropped;
-        for pending in &mut task.pending {
-            pending.clear();
-        }
-        task.pending_bytes = 0;
-        task.settle_memory();
+        task.apply(written, late_dropped)?;
         Ok(output)
     }
 
     /// The rows of `joined` that pass the residual condition.
-    fn output(&self, joined: Joined) -> Result<Option<Batch>> {
+    pub(crate) fn output(&self, joined: Joined) -> Result<Option<Batch>> {
         if joined.batches.is_empty() {
             return Ok(None);
         }
@@ -454,7 +536,7 @@ impl StreamDeltaJoin {
                 frame.epoch.0, task.epoch
             )));
         }
-        if task.pending.iter().any(|p| !p.is_empty())
+        if task.has_pending()
             && let Some(output) = self.evaluate(task).await?
         {
             return Ok(EmitStep::Batch(output));
@@ -462,16 +544,22 @@ impl StreamDeltaJoin {
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));
         }
-        let mut snapshots = Vec::with_capacity(task.tables.len());
-        for table in &mut task.tables {
-            snapshots.push(table.commit(frame.epoch).await?);
-        }
-        task.settle_memory();
-        Ok(EmitStep::Done(Some(snapshots)))
+        Ok(EmitStep::Done(Some(task.commit(frame.epoch).await?)))
     }
 }
 
-fn task_of(local: &mut LocalState) -> Result<&mut Task> {
+/// A batch of `rows` rows. A join that only counts returns no columns, so the number is given.
+pub(crate) fn counted_batch(
+    schema: &SchemaRef,
+    columns: Vec<ArrayRef>,
+    rows: usize,
+) -> Result<RecordBatch> {
+    let options = RecordBatchOptions::new().with_row_count(Some(rows));
+    RecordBatch::try_new_with_options(Arc::clone(schema), columns, &options)
+        .map_err(|e| arrow_error(&e))
+}
+
+pub(crate) fn task_of(local: &mut LocalState) -> Result<&mut Task> {
     local
         .downcast_mut::<Task>()
         .ok_or_else(|| internal("a stream delta join was given another operator's state"))

@@ -743,6 +743,7 @@ impl Decoder {
             Kind::HashJoin(j) => PhysNode::HashJoin(self.hash_join(j)?),
             Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
+            Kind::StreamMatchJoin(j) => self.stream_match_join(j)?,
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
             Kind::StreamLimit(l) => self.stream_limit(l)?,
@@ -1504,7 +1505,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
     })
 }
 
-fn join_type(t: i32) -> Result<JoinType> {
+pub(crate) fn join_type(t: i32) -> Result<JoinType> {
     enum_map!(pb::JoinType, t, "join type", {
         Inner => JoinType::Inner,
         LeftOuter => JoinType::LeftOuter,

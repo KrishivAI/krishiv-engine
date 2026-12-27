@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use krishiv_kernels::hash::routing;
-use krishiv_plan::ivm::is_linear;
 use krishiv_plan::ivm::reason::{
     NonIncrementalOp, OperatorAnnotation, RecomputeCause, RefreshReason, RefreshReasons, Retention,
 };
+use krishiv_plan::ivm::{counts_matches, is_linear};
 use krishiv_plan::{
     AttrId, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, JoinCondition, JoinKind,
     LogicalPlan, Plan, PlanNode, ResolvedExpr, ResolvedFunction, SetOperation, SubqueryKind,
@@ -629,22 +629,19 @@ fn is_sorted(mut plan: &LogicalPlan) -> bool {
     }
 }
 
-/// The reason a join does not refresh incrementally, or `None` for an inner or cross join: with an equality it is
-/// a delta join on that key, without one each change meets the whole other side.
+/// The reason a join does not refresh incrementally, or `None`: an inner or cross join with an equality is a delta
+/// join on that key and without one each change meets the whole other side; an outer, semi, anti or existence join
+/// counts each row's matches. A `Single` join raises on a second match, which no count does.
 fn join_op(kind: JoinKind, left: &LogicalPlan, right: &LogicalPlan) -> Option<NonIncrementalOp> {
     let other = |name: &str| Some(NonIncrementalOp::Other(name.to_owned()));
     match kind {
-        JoinKind::Inner | JoinKind::Cross => {
+        kind if matches!(kind, JoinKind::Inner | JoinKind::Cross) || counts_matches(kind) => {
             if attrs(left).is_none() || attrs(right).is_none() {
                 return other("unresolved_join");
             }
             None
         }
-        JoinKind::LeftOuter | JoinKind::RightOuter | JoinKind::FullOuter | JoinKind::Single => {
-            Some(NonIncrementalOp::OuterJoin)
-        }
-        JoinKind::LeftSemi | JoinKind::Existence(_) => Some(NonIncrementalOp::SemiJoin),
-        JoinKind::LeftAnti => Some(NonIncrementalOp::AntiJoin),
+        JoinKind::Single => Some(NonIncrementalOp::OuterJoin),
         JoinKind::LateralInner | JoinKind::LateralLeft => other("lateral_join"),
         _ => other("unknown_join"),
     }

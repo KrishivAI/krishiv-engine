@@ -3124,6 +3124,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                 k,
                 pb::node::Kind::StreamDeltaScan(_)
                     | pb::node::Kind::StreamDeltaJoin(_)
+                    | pb::node::Kind::StreamMatchJoin(_)
                     | pb::node::Kind::StreamSymmetricJoin(_)
                     | pb::node::Kind::StreamDedup(_)
                     | pb::node::Kind::StreamLimit(_)
@@ -3200,6 +3201,38 @@ fn malformed_stream_nodes_are_refused() {
             }
         }),
         "a delta join whose key lists differ in length",
+    );
+    corrupt(
+        corrupted("ivm_match_join", |k| {
+            if let Kind::StreamMatchJoin(j) = k {
+                j.operator_id = 0;
+            }
+        }),
+        "a stream operator with id 0",
+    );
+    corrupt(
+        corrupted("ivm_match_join", |k| {
+            if let Kind::StreamMatchJoin(j) = k {
+                j.inputs.truncate(1);
+            }
+        }),
+        "a match join of other than two inputs",
+    );
+    corrupt(
+        corrupted("ivm_match_join", |k| {
+            if let Kind::StreamMatchJoin(j) = k {
+                j.inputs[1].keys.pop();
+            }
+        }),
+        "a match join whose key lists differ in length",
+    );
+    corrupt(
+        corrupted("ivm_match_join", |k| {
+            if let Kind::StreamMatchJoin(j) = k {
+                j.join_type = pb::JoinType::Inner as i32;
+            }
+        }),
+        "a match join of a type that keeps no match count",
     );
     corrupt(
         corrupted("ivm_delta_scan", |k| {
@@ -3336,6 +3369,47 @@ fn malformed_stream_nodes_are_refused_at_encode() {
     zero.operator_id = krishiv_exec::physical::OperatorId(0);
     refused(zero, "a stream operator with id 0 (the serving-index slot)");
     encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
+}
+
+/// A match join of every join type that keeps match counts survives the codec under `ivm_match_join_v1`; the encoder
+/// refuses what the decoder calls corrupt.
+#[test]
+fn match_joins_survive_the_codec_or_are_refused() {
+    use krishiv_exec::join::JoinType;
+    assert_eq!(Feature::IvmMatchJoinV1.kind(), FeatureKind::Semantic);
+    for t in [
+        JoinType::LeftOuter,
+        JoinType::RightOuter,
+        JoinType::FullOuter,
+        JoinType::LeftSemi,
+        JoinType::LeftAnti,
+        JoinType::Existence,
+    ] {
+        let plan = plan_of(PhysNode::StreamMatchJoin(inventory::match_join(t)));
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(encode(&decode(&bytes).unwrap()).unwrap(), bytes, "{t:?}");
+    }
+    let refused = |j: krishiv_exec::physical::StreamMatchJoinPlan, expected: &str| {
+        let e = encode(&plan_of(PhysNode::StreamMatchJoin(j))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+    for t in [
+        JoinType::Inner,
+        JoinType::NullAwareAnti,
+        JoinType::RightSemi,
+        JoinType::RightAnti,
+    ] {
+        refused(
+            inventory::match_join(t),
+            "a match join of a type that keeps no match count",
+        );
+    }
+    let mut one = inventory::match_join(JoinType::LeftOuter);
+    one.inputs.truncate(1);
+    refused(one, "a match join of other than two inputs");
+    let mut short = inventory::match_join(JoinType::LeftOuter);
+    short.inputs[1].keys.pop();
+    refused(short, "a match join whose key lists differ in length");
 }
 
 /// Every join type a stream join has survives the codec.

@@ -153,8 +153,13 @@ impl Arrangement {
         Ok(delta)
     }
 
+    /// The operator the state belongs to.
+    pub(super) fn operator_id(&self) -> u32 {
+        self.set.operator_id()
+    }
+
     /// `KRISHIV_IVM_WEIGHT_OVERFLOW` for this arrangement.
-    fn weight_overflow(&self) -> KrishivError {
+    pub(super) fn weight_overflow(&self) -> KrishivError {
         self.set.weight_overflow()
     }
 

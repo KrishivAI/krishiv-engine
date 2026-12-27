@@ -7,6 +7,7 @@
 //! internal error ([`instantiate`](super::instantiate)); stream lowering in krishiv-stream builds the operators.
 //! The rows between those nodes are weighted changes (design §2); the plan holds no weight column of its own.
 //!
+//! [`StreamMatchJoinPlan`] is the outer, semi, anti or existence join of two change streams, under `ivm_match_join_v1`.
 //! [`StreamSymmetricJoinPlan`] is the join of two append-only streams (S13), under the `stream_join_v1` feature.
 //! [`StreamDedupPlan`] is the deduplication of one (P4-T032), under the `stream_dedup_v1` feature.
 //! [`StreamLimitPlan`] is the `LIMIT` of one (P4-T034), under `stream_limit_v1`, and [`StreamTopNPlan`] the top rows of
@@ -23,6 +24,7 @@ use krishiv_types::DataType;
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
 use crate::SortKey;
+use crate::join::JoinType;
 use crate::window::{RankLike, WindowFunctionPlan};
 
 /// The stable id of a stateful stream operator in its query (S0 §4), assigned by the incrementalization pass
@@ -67,6 +69,43 @@ pub struct StreamDeltaJoinPlan {
     pub null_safe: Vec<bool>,
     /// Conjuncts over the joined output applied before emit, if any.
     pub residual: Option<Residual>,
+}
+
+/// A two-way equi-join that keeps the unmatched rows of a side, or only one side's rows: outer, semi, anti and
+/// existence joins (design §2 "Outer, semi and anti joins"). Inputs are arranged as in [`StreamDeltaJoinPlan`]; with a
+/// residual, each preserved input also keeps its rows' match counts in state `mc_<input>`. The output is both
+/// projections for an outer join, else the left one, plus the flag of an existence join.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamMatchJoinPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The left and the right input: exactly two.
+    pub inputs: Vec<DeltaJoinInput>,
+    /// A type [`Self::preserves`] accepts.
+    pub join_type: JoinType,
+    /// Per key position, whether it compares with `<=>`. No key at all is a join on the residual alone.
+    pub null_safe: Vec<bool>,
+    /// Conjuncts of the join condition over both projections, left first; they decide what a match is.
+    pub residual: Option<Residual>,
+}
+
+impl StreamMatchJoinPlan {
+    /// The inputs whose rows the output depends on through their match count, or `None` for a type this node does
+    /// not run: an inner join is a [`StreamDeltaJoinPlan`], and the lowering builds every semi join on the left.
+    #[must_use]
+    pub const fn preserves(join_type: JoinType) -> Option<&'static [usize]> {
+        match join_type {
+            JoinType::LeftOuter | JoinType::LeftSemi | JoinType::LeftAnti | JoinType::Existence => {
+                Some(&[0])
+            }
+            JoinType::RightOuter => Some(&[1]),
+            JoinType::FullOuter => Some(&[0, 1]),
+            JoinType::Inner
+            | JoinType::NullAwareAnti
+            | JoinType::RightSemi
+            | JoinType::RightAnti => None,
+        }
+    }
 }
 
 /// An aggregate maintained per touched group: invertible accumulators for
@@ -495,6 +534,7 @@ plan_data!(tuple OperatorId(id));
 plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
 plan_data!(struct StreamDeltaJoinPlan { operator_id, inputs, null_safe, residual });
+plan_data!(struct StreamMatchJoinPlan { operator_id, inputs, join_type, null_safe, residual });
 plan_data!(struct StreamAggregatePlan { input, operator_id, aggregate });
 plan_data!(struct StreamDistinctPlan { input, operator_id, keys, args });
 plan_data!(

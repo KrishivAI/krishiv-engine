@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_plan::ivm::reason::{NonIncrementalOp, RecomputeCause, RefreshReason, Retention};
-use krishiv_plan::ivm::{IvmOp, IvmPlan, is_linear};
+use krishiv_plan::ivm::{IvmOp, IvmPlan, counts_matches, is_linear};
 use krishiv_plan::{Builtin, Expr, JoinCondition, JoinKind, LogicalPlan, Plan, PlanNode};
 
 use super::classify::{
@@ -163,6 +163,8 @@ enum Exit<'a> {
     Loop,
     /// An [`IvmOp::DeltaJoin`] over the flattened inner-join tree: each leaf with its join keys.
     Join(Vec<Leaf<'a>>),
+    /// An [`IvmOp::DeltaMatchJoin`] over its left and right inputs, each with its join keys (none without an equality).
+    Match([Leaf<'a>; 2]),
 }
 
 /// An input of a flattened inner-join tree with its equi-join keys.
@@ -218,6 +220,20 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                         leaves.iter().map(|(leaf, _)| *leaf).collect();
                     stack.push(Frame::Exit(p, Exit::Join(leaves)));
                     stack.extend(inputs.into_iter().rev().map(Frame::Enter));
+                }
+                PlanNode::Join {
+                    left,
+                    right,
+                    kind,
+                    condition,
+                } if counts_matches(*kind) => {
+                    let Some(pairs) = equi_pairs(left, right, &join_conjuncts(condition)) else {
+                        return other("unresolved_join");
+                    };
+                    let (l, r) = pairs.into_iter().unzip();
+                    stack.push(Frame::Exit(p, Exit::Match([(left, l), (right, r)])));
+                    stack.push(Frame::Enter(right));
+                    stack.push(Frame::Enter(left));
                 }
                 PlanNode::Aggregate {
                     input,
@@ -333,18 +349,12 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                     }
                     Exit::Join(leaves) => {
                         let inputs = take(&mut done, leaves.len())?;
-                        let arranged = leaves
-                            .into_iter()
-                            .zip(inputs)
-                            .map(|((leaf, keys), input)| {
-                                IvmPlan::try_new(
-                                    IvmOp::Arrange { keys },
-                                    Arc::clone(leaf),
-                                    vec![input],
-                                )
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        IvmPlan::try_new(IvmOp::DeltaJoin, Arc::clone(p), arranged)?
+                        IvmPlan::try_new(IvmOp::DeltaJoin, Arc::clone(p), arrange(leaves, inputs)?)?
+                    }
+                    Exit::Match(sides) => {
+                        let inputs = take(&mut done, 2)?;
+                        let arranged = arrange(sides, inputs)?;
+                        IvmPlan::try_new(IvmOp::DeltaMatchJoin, Arc::clone(p), arranged)?
                     }
                 };
                 done.push(node);
@@ -475,11 +485,28 @@ fn inner_join(p: &LogicalPlan) -> Option<InnerJoin<'_>> {
     else {
         return None;
     };
-    let on = match condition {
+    Some((left, right, join_conjuncts(condition)))
+}
+
+fn join_conjuncts(condition: &JoinCondition) -> Vec<Arc<Expr>> {
+    match condition {
         JoinCondition::On(on) => expr::conjuncts(on),
         _ => Vec::new(),
-    };
-    Some((left, right, on))
+    }
+}
+
+/// The rewritten inputs of a join, each arranged by its keys.
+fn arrange<'a>(
+    leaves: impl IntoIterator<Item = Leaf<'a>>,
+    inputs: Vec<IvmPlan>,
+) -> Result<Vec<IvmPlan>, KrishivError> {
+    leaves
+        .into_iter()
+        .zip(inputs)
+        .map(|((leaf, keys), input)| {
+            IvmPlan::try_new(IvmOp::Arrange { keys }, Arc::clone(leaf), vec![input])
+        })
+        .collect()
 }
 
 /// The equality conjuncts of `conds` joining `left` to `right`, each as (left side, right side). `None` when an

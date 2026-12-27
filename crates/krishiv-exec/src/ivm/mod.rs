@@ -10,6 +10,7 @@
 //! [`arrangement`], the per (input, key) join arrangement of `DeltaJoinOp` and the n-way delta-join terms;
 //! [`recompute`], the `groups` / `out` state of `RecomputeGroupsOp` (float and order-dependent aggregates);
 //! [`partitions`], the same recompute for operators with several rows per key (window partitions);
+//! [`match_count`], which rows of a join input have a match (outer, semi and anti joins);
 //! [`ordered`], the states kept in sort order: top-N ([`ordered::TopN`]), as-of joins ([`ordered::AsOf`])
 //! and joins with no equality ([`ordered::ThetaJoin`]);
 //! [`fixpoint`], the levels of a recursive CTE and the joins inside its recursive term; and
@@ -19,6 +20,7 @@ pub mod agg_state;
 pub mod arrangement;
 pub mod distinct;
 pub mod fixpoint;
+pub mod match_count;
 pub mod ordered;
 pub mod partitions;
 pub mod recompute;

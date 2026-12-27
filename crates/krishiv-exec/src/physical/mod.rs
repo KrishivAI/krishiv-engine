@@ -82,7 +82,7 @@ pub(crate) use instantiate::{
 };
 pub use instantiate::{
     ExchangeInput, SpillScopes, StreamJoinPredicates, TaskSpec, WorkerContext, delta_join_residual,
-    exchange_schemas, instantiate, instantiate_task, planned_exchange_schemas,
+    exchange_schemas, instantiate, instantiate_task, match_join_residual, planned_exchange_schemas,
     stream_join_predicates,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
@@ -95,8 +95,9 @@ pub use stream::{
     StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
-    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamSymmetricJoinPlan,
-    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
+    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
+    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
+    StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -820,6 +821,8 @@ pub enum PhysNode {
     StreamDeltaScan(Box<StreamDeltaScanPlan>),
     /// The n-way delta join on one key tuple (`ivm_v1`).
     StreamDeltaJoin(StreamDeltaJoinPlan),
+    /// An outer, semi, anti or existence join of two change streams (`ivm_match_join_v1`).
+    StreamMatchJoin(StreamMatchJoinPlan),
     /// An incremental aggregate of invertible accumulators (`ivm_v1`).
     StreamIncAggregate(StreamAggregatePlan),
     /// Weight counts per distinct row (`ivm_v1`).

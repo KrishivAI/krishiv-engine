@@ -140,6 +140,7 @@ plan_data!(enum PhysNode {
     StreamExchange(exchange),
     StreamDeltaScan(plan),
     StreamDeltaJoin(plan),
+    StreamMatchJoin(plan),
     StreamSymmetricJoin(plan),
     StreamDedup(plan),
     StreamLimit(plan),
