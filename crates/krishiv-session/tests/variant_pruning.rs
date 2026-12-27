@@ -171,28 +171,34 @@ fn pruned_scans_give_the_rows_and_errors_of_unpruned_ones() {
 fn a_predicate_on_a_shredded_field_prunes_row_groups() {
     let s = session();
     block_on(s.sql("SET spark.sql.variant.inferShreddingSchema = false")).unwrap();
-    block_on(s.sql("SET spark.sql.variant.forceShreddingSchemaForTest = a bigint")).unwrap();
     let root = tempfile::tempdir().unwrap();
-    // Three files of integers; the fourth holds residual strings.
-    let dir = root.path().join("t");
-    write_files(
-        &s,
-        &dir,
-        &[(0, 0, 2), (100, 0, 2), (200, 0, 2), (300, 1, 2)],
-        true,
-    );
-    let plan = run(
-        &s,
-        &format!(
-            "EXPLAIN ANALYZE SELECT id FROM parquet.`{}` \
-             WHERE try_variant_get(v, '$.a', 'bigint') > 150",
-            dir.display()
-        ),
-    )
-    .unwrap()
-    .into_iter()
-    .flatten()
-    .collect::<String>();
-    // Only the file above 150 and the residual file are decoded.
-    assert!(plan.contains("Filter p0: in 16 rows"), "{plan}");
+    // A leaf narrower than the requested type prunes like a leaf of that type.
+    for leaf in ["bigint", "int"] {
+        block_on(s.sql(&format!(
+            "SET spark.sql.variant.forceShreddingSchemaForTest = a {leaf}"
+        )))
+        .unwrap();
+        // Three files of integers; the fourth holds residual strings.
+        let dir = root.path().join(leaf);
+        write_files(
+            &s,
+            &dir,
+            &[(0, 0, 2), (100, 0, 2), (200, 0, 2), (300, 1, 2)],
+            true,
+        );
+        let plan = run(
+            &s,
+            &format!(
+                "EXPLAIN ANALYZE SELECT id FROM parquet.`{}` \
+                 WHERE try_variant_get(v, '$.a', 'bigint') > 150",
+                dir.display()
+            ),
+        )
+        .unwrap()
+        .into_iter()
+        .flatten()
+        .collect::<String>();
+        // Only the file above 150 and the residual file are decoded.
+        assert!(plan.contains("Filter p0: in 16 rows"), "{leaf}: {plan}");
+    }
 }

@@ -110,10 +110,19 @@ pub(super) fn excludes(
             let Some(dt) = arrow_field(meta.reader.schema().fields(), typed) else {
                 continue;
             };
+            // The bounds take the requested integer type: the literals of the
+            // predicate have it, and statistics of another width do not compare.
+            let requested = match field.data_type {
+                SparkType::Byte => Some(DataType::Int8),
+                SparkType::Short => Some(DataType::Int16),
+                SparkType::Integer => Some(DataType::Int32),
+                SparkType::Long => Some(DataType::Int64),
+                _ => None,
+            };
             columns.push(column_statistics(
                 ColumnPath(path),
                 &descriptor,
-                dt,
+                requested.as_ref().unwrap_or(dt),
                 footer.row_group(row_group).column(leaf).statistics(),
                 meta.legacy_writer,
             ));
