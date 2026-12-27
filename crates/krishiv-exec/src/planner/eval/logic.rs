@@ -448,6 +448,15 @@ impl PhysExpr for RightThenLeft {
     }
 
     fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
+        // A constant is computed over one row and answers with that one value, as `is_constant` promises.
+        let constant = self.is_constant() && batch.num_rows() > 0;
+        let one_row;
+        let batch = if constant {
+            one_row = batch.slice(0, 1);
+            &one_row
+        } else {
+            batch
+        };
         let rows = batch.num_rows();
         let rv = self.right.eval(batch, partition)?;
         let lv = match left_is_reached(&rv, rows, self.ansi) {
@@ -466,7 +475,11 @@ impl PhysExpr for RightThenLeft {
             &RecordBatchOptions::new().with_row_count(Some(rows)),
         )
         .map_err(|e| internal(&e.to_string()))?;
-        self.op.eval(&pair, partition)
+        let out = self.op.eval(&pair, partition)?;
+        if constant {
+            return Ok(Value::Scalar(out.into_array(rows)?));
+        }
+        Ok(out)
     }
 }
 

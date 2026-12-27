@@ -162,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     link = root / "measurements"
     link.mkdir()
     for f in sorted(root.glob("part-*.parquet")):
-        (link / f.name).symlink_to(f)
+        # Resolved: a relative data folder would otherwise give dangling links.
+        (link / f.name).symlink_to(f.resolve())
     q = Query("trc", SQL, "trc")
     out = {"suite": "trc", "rows": a.rows, "date": dt.datetime.now().astimezone().isoformat(), "engines": {}}
     ref: list[tuple] | None = None

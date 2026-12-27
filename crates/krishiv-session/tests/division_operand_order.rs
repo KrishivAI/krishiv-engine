@@ -334,6 +334,8 @@ fn operators_over_constants_stay_constant() {
     for expr in [
         "(1 / 1) / 1",
         "(1 / 1) % 1",
+        // A function takes the nested constant: it computes one row and needs one value back.
+        "abs((1.0D / 1.0D) / 1.0D)",
         "(1 + 1) + (1 / 1)",
         "TRY_CAST('2' AS INTERVAL DAY) / (1 / 1)",
         "(INTERVAL '1' DAY + INTERVAL '1' DAY) / 2",
