@@ -139,6 +139,8 @@ impl Widening {
             | (_, T::Float, T::Double) => Some(data.clone()),
             (_, T::Byte | T::Short | T::Integer, T::Decimal(d)) => decimal(10, 0, d),
             (_, T::Long, T::Decimal(d)) => decimal(20, 0, d),
+            (_, T::Decimal(c), T::Byte | T::Short | T::Integer) => decimal(10, 0, c),
+            (_, T::Decimal(c), T::Long) => decimal(20, 0, c),
             (_, T::Decimal(c), T::Decimal(d)) => {
                 decimal(c.precision().saturating_sub(c.scale()), c.scale(), d)
             }

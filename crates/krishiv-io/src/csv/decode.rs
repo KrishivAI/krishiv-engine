@@ -437,8 +437,12 @@ impl CsvDecoder {
             self.first.check(&self.o, tokens, &self.data_names)?;
         }
         // Values after the last column are rescued, if anything is.
-        let mut bad = !self.pruned
-            && (tokens.len() < self.width || (tokens.len() > self.width && self.rescue.is_none()));
+        // With rescued data a short record is malformed whatever the columns
+        // read, as its text must not depend on them.
+        let short =
+            tokens.len() < self.width && (!self.pruned || (self.rescue.is_some() && !self.bare));
+        let long = !self.pruned && tokens.len() > self.width && self.rescue.is_none();
+        let mut bad = short || long;
         let count_bad = bad;
         let conv = Converter {
             o: &self.o,

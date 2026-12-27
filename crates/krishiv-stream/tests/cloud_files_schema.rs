@@ -186,6 +186,8 @@ fn the_documented_type_changes_widen_and_no_others() -> TestResult {
         ("FLOAT", "DOUBLE", "DOUBLE"),
         ("DECIMAL(5,2)", "DECIMAL(7,2)", "DECIMAL(7,2)"),
         ("DECIMAL(5,2)", "DECIMAL(5,3)", "DECIMAL(6,3)"),
+        ("DECIMAL(5,2)", "INT", "DECIMAL(12,2)"),
+        ("DECIMAL(5,2)", "BIGINT", "DECIMAL(22,2)"),
     ] {
         for format in ["json", "csv", "xml", "avro", "parquet"] {
             let expected = Some(schema(&format!("c: {to}"))?);

@@ -49,6 +49,7 @@ pub struct SourceLogEntry {
     /// Whether the content fingerprint was on when the files were selected.
     pub fingerprint: bool,
     /// The files selected with `files` that are copies of loaded ones: seen but never read.
+    #[serde(default)]
     pub skipped: Vec<SkippedCopy>,
     /// A hash of the options that decide which files belong to the source.
     pub options_hash: String,
@@ -56,6 +57,7 @@ pub struct SourceLogEntry {
     pub voids: Vec<u64>,
     /// When the files were selected, in microseconds since the epoch: the arrival time of their rows. Never before
     /// that of an earlier entry. `None` in an entry of an older build.
+    #[serde(default)]
     pub arrival_us: Option<i64>,
 }
 

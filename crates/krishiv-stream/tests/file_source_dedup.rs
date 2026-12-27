@@ -216,7 +216,7 @@ fn both_options_are_needed_and_checked() -> TestResult {
     // Names of options do not depend on case.
     let upper = [
         ("KRISHIV.FILESOURCE.DEDUPKEYS", "a, b"),
-        ("krishiv.filesource.dedupwindow", "10 m"),
+        ("krishiv.filesource.dedupwindow", "10m"),
     ];
     assert!(parse(&upper)?.source.dedup.is_some());
     for (pairs, reason) in [

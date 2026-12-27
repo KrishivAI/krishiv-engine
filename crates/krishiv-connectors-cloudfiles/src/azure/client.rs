@@ -119,9 +119,39 @@ fn refusal(answer: &Answer) -> QueueError {
                 .take(100)
                 .collect()
         });
+    // The message of an authentication failure quotes what was signed and the signature.
+    let secret = matches!(
+        code.as_deref(),
+        Some("AuthenticationFailed" | "InvalidAuthenticationInfo")
+    );
+    let message = body.child("Message").filter(|_| !secret).map(shortened);
     QueueError::Service {
         status: answer.status,
         code,
-        message: body.child("Message").map(shortened),
+        message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_authentication_failure_carries_no_message() {
+        let message = |code: &str| {
+            let answer = Answer {
+                status: 403,
+                headers: Default::default(),
+                body: format!("<Error><Code>{code}</Code><Message>sig=abc</Message></Error>")
+                    .into_bytes(),
+            };
+            match refusal(&answer) {
+                QueueError::Service { message, .. } => message,
+                _ => None,
+            }
+        };
+        assert_eq!(message("AuthenticationFailed"), None);
+        assert_eq!(message("InvalidAuthenticationInfo"), None);
+        assert!(message("QueueNotFound").is_some());
     }
 }

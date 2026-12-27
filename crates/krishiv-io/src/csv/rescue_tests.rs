@@ -138,6 +138,10 @@ fn the_rescued_data_does_not_depend_on_the_columns_read() {
     req.projection = vec![ColumnPath::new("b")];
     let drop = on(&json!({"header": "true", "mode": "DROPMALFORMED"}));
     assert_eq!(got(data, &drop, &req), rows(&[&["-"], &["2"]]));
+    // A short record is malformed whichever columns are read.
+    let drop = on(&json!({"mode": "DROPMALFORMED"}));
+    req.projection = vec![ColumnPath::new(COL)];
+    assert_eq!(got("x\n1,2\n", &drop, &req), rows(&[&["-"]]));
 }
 
 #[test]

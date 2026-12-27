@@ -74,6 +74,11 @@ pub(crate) struct RescuedObject {
 }
 
 impl RescuedObject {
+    /// Drops the member of this name: a later value of it went into its column.
+    pub(crate) fn remove(&mut self, name: &str) {
+        self.members.retain(|(n, _)| n != name);
+    }
+
     /// Adds the member `name` with the JSON text `value`. Of a repeated name
     /// the last value stays.
     pub(crate) fn add(&mut self, name: &str, value: String) {

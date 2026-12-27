@@ -189,6 +189,19 @@ fn each_element_of_a_top_level_array_has_its_own_rescued_data() {
 #[test]
 fn a_repeated_field_gives_its_last_value() {
     assert_eq!(only(r#"{"c":1,"c":2}"#, "a bigint"), some(r#"{"c":2}"#));
+    // The column and the rescued data agree on which value was last.
+    assert_eq!(
+        rescued(r#"{"a":1,"a":"x"}"#, "a bigint"),
+        [[None, some(r#"{"a":"x"}"#)]]
+    );
+    assert_eq!(
+        rescued(r#"{"a":"x","a":1}"#, "a bigint"),
+        [[some("1"), None]]
+    );
+    assert_eq!(
+        only(r#"{"s":{"f":"x","f":1}}"#, "s struct<f: bigint>"),
+        None
+    );
 }
 
 #[test]

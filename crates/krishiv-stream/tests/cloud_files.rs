@@ -232,6 +232,11 @@ fn values_that_ask_for_what_is_done_already_are_accepted() -> TestResult {
         parse(&[(name, value)])?;
     }
     parse_at("in/*.json", &[("cloudFiles.useStrictGlobber", "true")])?;
+    let notified = [
+        ("cloudFiles.useStrictGlobber", "true"),
+        ("cloudFiles.useNotifications", "true"),
+    ];
+    assert!(parse_at("s3://bucket/in/*.json", &notified).is_err());
     Ok(())
 }
 

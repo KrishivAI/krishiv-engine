@@ -1730,7 +1730,10 @@ impl JsonDecoder {
                     vals[at] = v;
                     lost.push(n);
                 }
-                Err(Fail::Whole(_)) if self.rescue.is_some() => lost.push(n),
+                Err(Fail::Whole(_)) if self.rescue.is_some() => {
+                    vals[at] = NVal::Null;
+                    lost.push(n);
+                }
                 Err(Fail::Partial(v, cause)) => {
                     vals[at] = v;
                     first(&mut bad, cause);

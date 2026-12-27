@@ -280,7 +280,8 @@ fn a_record_that_does_not_parse_is_malformed_and_not_rescued() {
     let permissive = got(data, &req);
     assert_eq!(
         permissive,
-        rows(&[&["2", "-", "-"], &["-", "<r><id>1</b></r></R>", "-"]])
+        // Spark's corrupt record is the text it parsed from: the whole file.
+        rows(&[&["2", "-", "-"], &["-", data, "-"]])
     );
     let drop = on(&[("mode", "DROPMALFORMED")]);
     assert_eq!(

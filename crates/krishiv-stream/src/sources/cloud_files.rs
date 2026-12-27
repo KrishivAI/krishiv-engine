@@ -199,6 +199,16 @@ impl CloudFilesOptions {
             parsed.source.clean_source = CleanSource::Policy(policy);
         }
         parsed.notifications = notifications(of)?;
+        // With the strict globber the store matches the pattern, so a notified key has nothing to
+        // be matched against.
+        let wildcards = FileSourceOptions::glob_of(path).is_ok_and(|glob| glob.is_some());
+        if strict_globber && wildcards && parsed.notifications.is_some() {
+            return Err(invalid(
+                "cloudFiles.useStrictGlobber",
+                "true",
+                "file notifications cannot follow a wildcard path with the strict globber",
+            ));
+        }
         Ok(parsed)
     }
 

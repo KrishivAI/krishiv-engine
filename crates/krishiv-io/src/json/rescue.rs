@@ -63,8 +63,10 @@ impl Rescue {
                 Some(Some(shape)) => value(conv, shape, v, ok, raw)?,
                 None => whole(conv, v),
             };
-            if let Some(text) = text {
-                out.add(name, text);
+            match text {
+                Some(text) => out.add(name, text),
+                // The last of a repeated member counts.
+                None => out.remove(name),
             }
         }
         Ok(out.finish_record(self.settings.path()))
@@ -89,8 +91,9 @@ fn value(
                     Some((_, shape)) => value(conv, shape, v, ok, raw)?,
                     None => whole(conv, v),
                 };
-                if let Some(text) = text {
-                    out.add(name, text);
+                match text {
+                    Some(text) => out.add(name, text),
+                    None => out.remove(name),
                 }
             }
             return Ok(out.finish());
