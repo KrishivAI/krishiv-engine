@@ -55,6 +55,7 @@ pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
 use self::global_views::{is_global_pin, is_shared_name};
 mod key_facts;
 mod lake_formats;
+pub(crate) use self::lake_formats::file_metadata;
 #[cfg(feature = "lance")]
 mod lance_meta;
 mod ndv_sampling;
@@ -1221,17 +1222,6 @@ impl QueryCatalog {
                 .filter_map(|c| Some((c.name.clone(), c.comment.clone()?)))
                 .collect(),
         })
-    }
-}
-
-/// The hidden metadata columns of a table read through `provider`
-/// (Spark: file sources; row positions only from Parquet).
-pub(crate) fn file_metadata(provider: &str) -> FileMetadata {
-    match provider.to_ascii_lowercase().as_str() {
-        "parquet" => FileMetadata::WithRowIndex,
-        "orc" | "csv" | "json" | "text" | "avro" | "xml" | "binaryfile" => FileMetadata::Basic,
-        "lance" => FileMetadata::Lance,
-        _ => FileMetadata::None,
     }
 }
 

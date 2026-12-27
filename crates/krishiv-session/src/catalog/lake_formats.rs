@@ -8,6 +8,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_exec::physical::PhysicalPlan;
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::ReadSource;
+use krishiv_plan::analyzer::FileMetadata;
 
 use super::{QueryCatalog, unsupported};
 
@@ -49,5 +50,16 @@ impl QueryCatalog {
             return Err(unsupported("a Paimon scan in a distributed stage"));
         }
         Ok(())
+    }
+}
+
+/// The hidden metadata columns of a table read through `provider`
+/// (Spark: file sources; row positions only from Parquet).
+pub(crate) fn file_metadata(provider: &str) -> FileMetadata {
+    match provider.to_ascii_lowercase().as_str() {
+        "parquet" => FileMetadata::WithRowIndex,
+        "orc" | "csv" | "json" | "text" | "avro" | "xml" | "binaryfile" => FileMetadata::Basic,
+        "lance" => FileMetadata::Lance,
+        _ => FileMetadata::None,
     }
 }
