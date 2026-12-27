@@ -61,7 +61,8 @@ the admin port.
 These settings belong to the single-node server. The Spark Connect listener has its own settings; see the [configuration reference](../reference/config/index.md).
 
 Without authentication settings the server binds loopback only, and the admin port (`/metrics`, the web UI) prints a
-random token at start. To serve another address, configure at least one method with `--conf` (these settings are
+random token at start. Loopback does not separate the users of one host: without authentication, any local user can
+connect and act with the file rights of the user the server runs as. To serve another address, configure at least one method with `--conf` (these settings are
 read by the server itself and never become session configuration):
 
 - **Tokens:** `krishiv.auth.tokens.<name>.secret` (an `env:` or `file:` reference; a file readable by group or others
@@ -88,6 +89,10 @@ you removed keeps the connection it has; to end its access at once, restart the 
 
 With client certificates on, the server resumes no TLS session, so every new connection makes a full handshake, and it
 does not tell clients which CAs it accepts: a client with several certificates must be told which one to use.
+
+The server does not check client certificates for revocation (no CRL or OCSP). A certificate and its key work until
+the certificate expires, so issue short-lived certificates. To cut one off sooner, remove its name from the
+`krishiv.auth.roles.*` lists and restart the server, or replace the client CA as above and restart.
 
 Every refused request is counted on `/metrics`: `krishiv_auth_failed_total` (unauthenticated or throttled, by port and
 method) and `krishiv_auth_denied_total` (permission denied, by port and privilege). The `krishiv::auth` and
