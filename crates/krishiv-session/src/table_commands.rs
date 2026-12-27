@@ -658,7 +658,7 @@ impl Session {
             .check_reference_options(analysis.analyzed.plan.root())?;
         if let Some(temp) = crate::catalog::reads_temporary(
             &self.state.catalog,
-            plan.root(),
+            &self.with_searched_tables(plan.root(), &env.parser),
             env.analysis.conf.case_sensitive,
             self.session_qualifier(),
         ) {
@@ -1237,7 +1237,7 @@ impl Session {
                     .check_reference_options(analysis.analyzed.plan.root())?;
                 if let Some(temp) = crate::catalog::reads_temporary(
                     &self.state.catalog,
-                    plan.root(),
+                    &self.with_searched_tables(plan.root(), &env.parser),
                     env.analysis.conf.case_sensitive,
                     self.session_qualifier(),
                 ) {
