@@ -428,7 +428,7 @@ mod tests {
 
         assert!(parse(&["--only", "sqll"]).unwrap_err().contains("sqll"));
         assert!(parse(&["--skip"]).is_err());
-        assert!(parse(&["--chekc"]).is_err());
+        assert!(parse(&["--bogus"]).is_err());
         let none = run(Path::new("."), &["--only", "sql", "--skip", "sql"]);
         assert!(none.is_err());
     }
