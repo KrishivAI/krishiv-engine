@@ -366,15 +366,15 @@ pub struct ClaimRules<'a> {
 }
 
 /// Who a valid token names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Identity {
     /// The principal claim's value.
     pub principal: String,
     /// The role claim's values.
     pub groups: Vec<String>,
-    /// The `jti` claim, for the audit record (never enforced: bearer tokens are bearer; the
-    /// lifetime cap is the replay control, P3-T061 §2).
+    /// The `jti` claim, for the audit record and the revocation list. A repeated `jti` is not
+    /// refused: bearer tokens are bearer, and the lifetime cap is the replay control (P3-T061 §2).
     pub token_id: Option<String>,
     /// The RFC 8693 `act` claim, when present: who acts for the principal. Read only for
     /// signed act-as assertions (P3-T061 I3).
@@ -383,6 +383,9 @@ pub struct Identity {
     pub claims: ExchangeClaims,
     /// `exp`, whole seconds since the Unix epoch.
     pub exp: u64,
+    /// `iat`, when the token has one: a revocation of the principal refuses the tokens issued
+    /// up to it.
+    pub iat: Option<f64>,
 }
 
 /// An RFC 8693 §4.1 `act` claim.
@@ -436,7 +439,8 @@ pub fn check_claims(
     }
     // The lifetime cap (P3-T061 §2, Q4): from `iat` when the token has one (and `iat` may not
     // be in the future), else from now, so leaving `iat` out cannot stretch a token's life.
-    match date("iat")? {
+    let iat = date("iat")?;
+    match iat {
         Some(iat) if iat > now + skew => return Err(JoseError::Invalid("issued in the future")),
         Some(iat) if exp - iat > max_lifetime => return Err(JoseError::Invalid("lifetime")),
         None if exp - now > max_lifetime + skew => return Err(JoseError::Invalid("lifetime")),
@@ -470,7 +474,7 @@ pub fn check_claims(
             .ok_or(JoseError::Invalid("role claim"))?,
         Some(_) => return Err(JoseError::Invalid("role claim")),
     };
-    // `jti` is recorded, never enforced (§2): one that is not a usable name is dropped, not
+    // `jti` is recorded, and a repeat is not refused (§2): one that is not a usable name is dropped, not
     // refused, so it cannot reach the audit record and does not break an issuer.
     let token_id = match claims.0.get("jti") {
         Some(Value::String(j)) if is_name(j) => Some(j.clone()),
@@ -526,6 +530,7 @@ pub fn check_claims(
         act,
         claims: exchange,
         exp,
+        iat,
     })
 }
 

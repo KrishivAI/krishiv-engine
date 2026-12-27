@@ -4,7 +4,7 @@
 
 pub(crate) use krishiv_jose::{
     Alg, ClaimRules, Identity, JoseError, Jwk, MAX_DOCUMENT_BYTES, check_claims,
-    discovered_jwks_uri, is_format_char, looks_like_jws, parse_jwks, parse_jws,
+    discovered_jwks_uri, is_format_char, is_name, looks_like_jws, parse_jwks, parse_jws,
 };
 #[cfg(feature = "oidc")]
-pub(crate) use krishiv_jose::{Jws, KeyMaterial, b64url_decode, is_name, verify_signature};
+pub(crate) use krishiv_jose::{Jws, KeyMaterial, b64url_decode, verify_signature};

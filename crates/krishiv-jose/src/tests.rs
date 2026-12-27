@@ -387,8 +387,23 @@ fn missing_exp_rejected() {
     assert!(matches!(check(&v), Err(JoseError::Invalid("no exp"))));
 }
 
-/// The `jti` is carried for the audit record; one that is not a usable name is dropped (the
-/// token is still valid: `jti` is never enforced).
+/// `iat` is carried for the revocation list, and is `None` when the token has none.
+#[test]
+fn iat_is_carried() {
+    let mut v = good();
+    if let Value::Object(m) = &mut v {
+        m.remove("iat");
+    }
+    assert_eq!(check(&v).expect("valid").iat, None);
+    if let Value::Object(m) = &mut v {
+        m.insert("iat".into(), json!(NOW));
+    }
+    let now = f64::from(u32::try_from(NOW).expect("fits"));
+    assert_eq!(check(&v).expect("valid").iat, Some(now));
+}
+
+/// The `jti` is carried for the audit record and the revocation list; one that is not a usable
+/// name is dropped (the token is still valid).
 #[test]
 fn jti_is_carried() {
     let mut v = good();
