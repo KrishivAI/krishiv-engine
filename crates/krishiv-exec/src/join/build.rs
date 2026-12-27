@@ -1028,7 +1028,16 @@ impl BuildSink {
         let floor = file_floor(ctx, g.hashing.fanout0());
         let mut taken = {
             let mut c = lock(&g.collect);
-            let chosen = choose(&c.parts, g.spilled.load(Ordering::Acquire), target, floor);
+            let spilled = g.spilled.load(Ordering::Acquire);
+            // A target of 0 only writes what spilled partitions still hold:
+            // `choose` would also take a kept partition.
+            let chosen: Vec<usize> = if target == 0 {
+                (0..c.parts.len())
+                    .filter(|&p| spilled & (1 << p) != 0 && !c.parts[p].chunks.is_empty())
+                    .collect()
+            } else {
+                choose(&c.parts, spilled, target, floor)
+            };
             for &p in &chosen {
                 g.spilled.fetch_or(1 << p, Ordering::AcqRel);
             }
