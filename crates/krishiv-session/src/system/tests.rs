@@ -485,3 +485,37 @@ fn names_are_matched_without_case() {
     assert!(!is_system_table(&["system".to_owned(), "x".to_owned()]));
     assert!(!is_system_table(&["system".to_owned()]));
 }
+
+#[test]
+fn a_write_dropped_before_its_commit_is_cancelled_and_one_in_its_commit_is_not() {
+    let log = QueryLog::default();
+    let finished = || {
+        let id = log.begin(Some("INSERT"), Some("write"));
+        log.finish(
+            &id,
+            &Finished {
+                state: "finished",
+                wall_ns: 5,
+                peak_memory_bytes: 7,
+                error_class: None,
+                operators: Vec::new(),
+                totals: None,
+                hints: None,
+                wrote: None,
+            },
+        );
+        id
+    };
+    let state = |id: &str| {
+        let rows = log.snapshot(false);
+        rows.iter().find(|r| r.id == id).map(|r| r.state)
+    };
+    let before = finished();
+    drop(PendingFiles::new(&log, &before));
+    assert_eq!(state(&before), Some("cancelled"));
+    let during = finished();
+    let mut pending = PendingFiles::new(&log, &during);
+    pending.disarm();
+    drop(pending);
+    assert_eq!(state(&during), Some("finished"));
+}

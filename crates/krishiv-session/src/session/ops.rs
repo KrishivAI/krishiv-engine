@@ -705,7 +705,7 @@ impl Session {
             // leaves no write `pending`. Declared before the rows, so their own
             // cancellation is recorded first.
             let id = admitted.as_ref().map(|a| a.log_id().to_owned());
-            let pending = id
+            let mut pending = id
                 .as_deref()
                 .map(|id| crate::system::PendingFiles::new(&self.state.queries, id));
             let (rows, _, row_id) = self
@@ -734,6 +734,9 @@ impl Session {
                     }
                     return Err(denied);
                 }
+                if let Some(pending) = pending.as_mut() {
+                    pending.disarm();
+                }
                 write
                     .commit(&io, format.as_ref(), schema, &parsed, files.clone())
                     .await
@@ -743,15 +746,12 @@ impl Session {
                 Ok(committed) => {
                     let queries = &self.state.queries;
                     queries.settle_files(&row_id, &wrote, COMMITTED);
-                    if let Some(pending) = pending {
-                        pending.settled();
-                    }
                     committed
                 }
                 Err(error) => {
                     self.state.queries.fail(&row_id, &error);
-                    if let Some(pending) = pending {
-                        pending.settled();
+                    if let Some(pending) = pending.as_mut() {
+                        pending.disarm();
                     }
                     return Err(error);
                 }

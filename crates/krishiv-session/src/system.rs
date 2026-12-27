@@ -1282,11 +1282,8 @@ impl QueryLog {
         });
     }
 
-    /// Settles row `id` when the caller dropped the write before its commit ended: the row says
+    /// Settles row `id` when the caller dropped the write before its commit started: the row says
     /// `cancelled`, and no file write stays `pending`.
-    ///
-    /// Limit: a drop during the commit does not learn whether the commit landed, so a commit
-    /// that did land is still recorded as `cancelled`, with no file outcome.
     pub(crate) fn abandon_files(&self, id: &str) {
         self.history.update(&self.session_id, id, |row| {
             if row.state == "finished" {
@@ -1352,7 +1349,7 @@ impl QueryLog {
     }
 }
 
-/// Calls [`QueryLog::abandon_files`] on drop, unless the write was settled first.
+/// Calls [`QueryLog::abandon_files`] on drop, unless it was disarmed first.
 pub(crate) struct PendingFiles<'a> {
     queries: &'a QueryLog,
     id: Option<&'a str>,
@@ -1366,8 +1363,9 @@ impl<'a> PendingFiles<'a> {
         }
     }
 
-    /// The write's outcome is recorded: nothing is left to do on drop.
-    pub(crate) fn settled(mut self) {
+    /// Nothing is left to do on drop: the write's outcome is recorded, or its commit starts. A
+    /// write dropped during its commit may or may not have landed, so it stays `pending`.
+    pub(crate) fn disarm(&mut self) {
         self.id = None;
     }
 }
