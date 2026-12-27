@@ -5,12 +5,14 @@
 //!
 //! The crate trusts the lengths an encrypted module states: a short module
 //! makes it slice out of bounds and a long one makes it allocate up to 4 GiB.
-//! [`walk_chunk`] and [`FooterCrypto::parse`] check them against the bytes
+//! [`walk_sealed_chunk`] and [`FooterCrypto::parse`] check them against the bytes
 //! that are there.
 
+use parquet::basic::Compression;
 use zeroize::Zeroizing;
 
 use super::cipher;
+use crate::parquet::thrift_guard;
 
 /// The nonce in front of a module's ciphertext.
 pub(super) const NONCE: usize = 12;
@@ -23,12 +25,57 @@ const MAX_DEPTH: usize = 16;
 /// The module type of a footer, the last byte of its additional data.
 const FOOTER_MODULE: u8 = 0;
 
-/// Checks that `chunk`, the bytes of one encrypted column chunk, is a whole
-/// number of modules, each long enough to hold its nonce and tag.
-pub(crate) fn walk_chunk(mut chunk: &[u8]) -> Result<(), &'static str> {
-    while !chunk.is_empty() {
-        let (_, rest) = module(chunk)?;
-        chunk = rest;
+/// What the page headers of one encrypted column chunk are opened with.
+pub(crate) struct SealedChunk<'a> {
+    pub(crate) key: &'a [u8],
+    pub(crate) file_aad: &'a [u8],
+    pub(crate) row_group: i16,
+    pub(crate) column: i16,
+    pub(crate) has_dictionary: bool,
+    pub(crate) codec: Compression,
+}
+
+/// The module types of the two page headers, in a module's additional data.
+const DATA_PAGE_HEADER: u8 = 4;
+const DICTIONARY_PAGE_HEADER: u8 = 5;
+
+/// Decrypts every page header of `bytes`, one encrypted column chunk, and checks
+/// it as a clear header is checked, before arrow-rs decodes it without limits.
+/// Pages are a header module followed by a data module.
+pub(crate) fn walk_sealed_chunk(
+    mut bytes: &[u8],
+    chunk: &SealedChunk<'_>,
+) -> Result<(), &'static str> {
+    let mut dictionary = chunk.has_dictionary;
+    let mut page: i16 = 0;
+    while !bytes.is_empty() {
+        let (header, rest) = module(bytes)?;
+        let (data, rest) = module(rest)?;
+        let kind = if dictionary {
+            DICTIONARY_PAGE_HEADER
+        } else {
+            DATA_PAGE_HEADER
+        };
+        let mut aad = chunk.file_aad.to_vec();
+        aad.push(kind);
+        aad.extend_from_slice(&chunk.row_group.to_le_bytes());
+        aad.extend_from_slice(&chunk.column.to_le_bytes());
+        if !dictionary {
+            aad.extend_from_slice(&page.to_le_bytes());
+            page = page
+                .checked_add(1)
+                .ok_or("a column chunk has too many pages")?;
+        }
+        let header = cipher::open(chunk.key, header, &aad)
+            .ok_or("a page header does not decrypt: wrong key or changed file")?;
+        thrift_guard::check_sealed_page_header(
+            &header,
+            LENGTH + data.len(),
+            LENGTH + NONCE + TAG,
+            chunk.codec,
+        )?;
+        dictionary = false;
+        bytes = rest;
     }
     Ok(())
 }
@@ -83,6 +130,11 @@ impl FooterCrypto {
         })
     }
 
+    /// The additional data every module of the file starts with.
+    pub(crate) fn file_aad(&self) -> &[u8] {
+        self.aad.strip_suffix(&[FOOTER_MODULE]).unwrap_or(&self.aad)
+    }
+
     /// The decrypted footer, or `None` when `key` is not its key or the footer
     /// was changed.
     pub(crate) fn decrypt(&self, footer: &[u8], key: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
@@ -91,22 +143,37 @@ impl FooterCrypto {
     }
 }
 
+/// What a plain footer states about encryption.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PlainFooter {
+    /// The additional data every module of the file starts with.
+    pub(crate) file_aad: Vec<u8>,
+    /// The key material of the footer key; empty when the file states none.
+    pub(crate) key_metadata: Vec<u8>,
+}
+
 /// Checks that a plain footer (`FileMetaData`) names an encryption algorithm
 /// that is implemented, so that no key is asked for in vain.
-pub(crate) fn check_plain_footer(footer: &[u8]) -> Result<(), FooterRefusal> {
+pub(crate) fn check_plain_footer(footer: &[u8]) -> Result<PlainFooter, FooterRefusal> {
     /// `FileMetaData.encryption_algorithm`.
     const ENCRYPTION_ALGORITHM: u64 = 8;
+    /// `FileMetaData.footer_signing_key_metadata`.
+    const SIGNING_KEY_METADATA: u64 = 9;
     let mut r = Compact { rest: footer };
     let mut id = 0;
+    let (mut file_aad, mut key_metadata) = (None, Vec::new());
     while let Some(kind) = r.field(&mut id)? {
-        if (id, kind) == (ENCRYPTION_ALGORITHM, STRUCT) {
-            return r.algorithm().map(drop);
+        match (id, kind) {
+            (ENCRYPTION_ALGORITHM, STRUCT) => file_aad = Some(r.algorithm()?),
+            (SIGNING_KEY_METADATA, BINARY) => key_metadata = r.binary()?.to_vec(),
+            _ => r.skip(kind, 0)?,
         }
-        r.skip(kind, 0)?;
     }
-    Err(FooterRefusal::Malformed(
-        "it has encrypted columns and names no algorithm",
-    ))
+    let file_aad = file_aad.ok_or("it has encrypted columns and names no algorithm")?;
+    Ok(PlainFooter {
+        file_aad,
+        key_metadata,
+    })
 }
 
 /// Why the crypto metadata of a footer was not accepted.
@@ -343,7 +410,7 @@ mod tests {
     #[test]
     fn a_plain_footer_must_name_an_implemented_algorithm() {
         let gcm = plain_footer(&[0x1c, 0x28, 1, b'u', 0, 0]);
-        assert_eq!(check_plain_footer(&gcm), Ok(()));
+        assert_eq!(check_plain_footer(&gcm).map(drop), Ok(()));
         for cut in 0..gcm.len() - 1 {
             assert!(check_plain_footer(&gcm[..cut]).is_err(), "{cut}");
         }
@@ -367,20 +434,50 @@ mod tests {
         assert!(FooterCrypto::parse(&[0xff; 64]).is_err());
     }
 
+    const KEY: [u8; 16] = [1; 16];
+
+    /// A data page of four bytes behind its sealed header, as page `page` of
+    /// row group 0, column 0, whose header states `compressed` bytes.
+    fn page(page: u8, compressed: u8) -> Vec<u8> {
+        let aad = [b'f', DATA_PAGE_HEADER, 0, 0, 0, 0, page, 0];
+        // type, uncompressed size and compressed size, as zigzag varints
+        let header = [0x15, 0, 0x15, 8, 0x15, compressed * 2, 0];
+        [sealed(&KEY, &aad, &header), sealed(&KEY, b"", &[0; 4])].concat()
+    }
+
+    fn walk(bytes: &[u8]) -> Result<(), &'static str> {
+        walk_sealed_chunk(
+            bytes,
+            &SealedChunk {
+                key: &KEY,
+                file_aad: b"f",
+                row_group: 0,
+                column: 0,
+                has_dictionary: false,
+                codec: Compression::UNCOMPRESSED,
+            },
+        )
+    }
+
     #[test]
-    fn a_chunk_is_a_whole_number_of_modules() {
-        let one = sealed(&[1; 16], b"", b"header");
-        let two = [one.clone(), sealed(&[1; 16], b"", b"")].concat();
-        assert_eq!(walk_chunk(&two), Ok(()));
-        assert_eq!(walk_chunk(&[]), Ok(()));
+    fn a_sealed_chunk_is_a_whole_number_of_pages() {
+        let one = page(0, 36);
+        let two = [one.clone(), page(1, 36)].concat();
+        assert_eq!(walk(&two), Ok(()));
+        assert_eq!(walk(&[]), Ok(()));
         for end in (1..two.len()).filter(|&e| e != one.len()) {
-            assert!(walk_chunk(&two[..end]).is_err(), "{end}");
+            assert!(walk(&two[..end]).is_err(), "{end}");
         }
-        let mut short = 27u32.to_le_bytes().to_vec();
-        short.extend([0; 27]);
-        assert!(walk_chunk(&short).is_err());
-        let mut long = u32::MAX.to_le_bytes().to_vec();
-        long.extend([0; 64]);
-        assert!(walk_chunk(&long).is_err());
+        for length in [27, u32::MAX] {
+            let mut hostile = length.to_le_bytes().to_vec();
+            hostile.extend([0; 64]);
+            assert!(walk(&hostile).is_err(), "{length}");
+        }
+    }
+
+    #[test]
+    fn a_hostile_or_misplaced_sealed_page_header_is_refused() {
+        assert!(walk(&page(0, 37)).is_err(), "the size is not the body's");
+        assert!(walk(&page(1, 36)).is_err(), "another page's header");
     }
 }

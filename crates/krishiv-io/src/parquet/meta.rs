@@ -24,7 +24,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::encryption::reader::{self, FooterBytes, Hidden};
+use super::encryption::reader::{self, FooterBytes, Hidden, PageKeys};
 use super::thrift_guard;
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef, TimeUnit};
 use parquet::DecodeResult;
@@ -115,6 +115,8 @@ pub struct ParquetMetadata {
     whole_file: Option<bytes::Bytes>,
     /// Leaf columns whose key this reader did not get, with the reason: raised when one is read.
     pub(crate) hidden: Hidden,
+    /// The keys to check the page headers of encrypted column chunks with.
+    pub(super) pages: PageKeys,
     /// Some part of the file is encrypted.
     pub(crate) encrypted: bool,
 }
@@ -274,16 +276,18 @@ pub(crate) async fn read(
         footer,
         parts,
     };
-    let finish = |meta, hidden, encrypted| {
-        let described = describe_with(&Arc::new(meta), file.size, options, hidden, encrypted)?;
+    let finish = |meta, hidden, pages: PageKeys, encrypted| {
+        let mut described = describe_with(&Arc::new(meta), file.size, options, hidden, encrypted)?;
+        described.heap = described.heap.saturating_add(pages.heap());
+        described.pages = pages;
         Ok(match whole {
             Some(bytes) => described.with_whole_file(bytes),
             None => described,
         })
     };
     if sealed {
-        let (meta, hidden) = reader::open(io, &bytes, None, o).await?;
-        return finish(meta, hidden, true);
+        let (meta, hidden, pages) = reader::open(io, &bytes, None, o).await?;
+        return finish(meta, hidden, pages, true);
     }
     for (range, part) in &bytes.parts {
         decoder
@@ -315,16 +319,16 @@ pub(crate) async fn read(
         }
     };
     if !reader::has_encrypted_columns(&meta) {
-        return finish(meta, Hidden::new(), false);
+        return finish(meta, Hidden::new(), PageKeys::default(), false);
     }
     // The footer is plain, so without a key service the plain columns still read.
-    let (meta, hidden) = if io.parquet_keys().is_some() {
+    let (meta, hidden, pages) = if io.parquet_keys().is_some() {
         reader::open(io, &bytes, Some(&meta), o).await?
     } else {
         let hidden = reader::all_hidden(&meta);
-        (meta, hidden)
+        (meta, hidden, PageKeys::default())
     };
-    finish(meta, hidden, true)
+    finish(meta, hidden, pages, true)
 }
 
 /// Checks `meta` (of a `size`-byte file) and describes it for the framework.
@@ -485,6 +489,7 @@ fn describe_checked(
         heap,
         whole_file: None,
         hidden,
+        pages: PageKeys::default(),
         encrypted,
     })
 }

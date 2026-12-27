@@ -43,6 +43,55 @@ pub(in crate::parquet) struct FooterBytes {
 /// Leaf columns that cannot be read, each with the reason.
 pub(in crate::parquet) type Hidden = BTreeMap<usize, KrishivError>;
 
+/// The keys of the encrypted column chunks of one file, by row group and leaf,
+/// to check their page headers with.
+#[derive(Default)]
+pub(in crate::parquet) struct PageKeys {
+    pub(in crate::parquet) file_aad: Vec<u8>,
+    pub(in crate::parquet) columns: BTreeMap<(usize, usize), Key>,
+}
+
+impl std::fmt::Debug for PageKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageKeys").finish_non_exhaustive()
+    }
+}
+
+impl PageKeys {
+    /// Heap bytes held, for the metadata cache's bound.
+    pub(in crate::parquet) fn heap(&self) -> usize {
+        let column = std::mem::size_of::<((usize, usize), Key)>();
+        self.file_aad.len() + self.columns.len() * column
+    }
+}
+
+fn page_keys(
+    meta: &ParquetMetaData,
+    keys: &FileKeys,
+    file_aad: Vec<u8>,
+    footer_key: &[u8],
+) -> PageKeys {
+    let columns = keys.with(|s| {
+        let mut columns = BTreeMap::new();
+        for (i, rg) in meta.row_groups().iter().enumerate() {
+            for (leaf, c) in rg.columns().iter().enumerate() {
+                let metadata = match c.crypto_metadata() {
+                    Some(ColumnCryptoMetaData::ENCRYPTION_WITH_FOOTER_KEY) => Some(footer_key),
+                    Some(ColumnCryptoMetaData::ENCRYPTION_WITH_COLUMN_KEY(k)) => {
+                        k.key_metadata.as_deref()
+                    }
+                    None => None,
+                };
+                if let Some(Ok(key)) = metadata.and_then(|m| s.known.get(m)) {
+                    columns.insert((i, leaf), Arc::clone(key));
+                }
+            }
+        }
+        columns
+    });
+    PageKeys { file_aad, columns }
+}
+
 /// An error of an encrypted file that is not a missing key.
 pub(in crate::parquet) fn failed(reason: &str) -> FormatError {
     FormatError::Other(failure(reason))
@@ -235,7 +284,7 @@ pub(in crate::parquet) async fn open(
     bytes: &FooterBytes,
     plain: Option<&ParquetMetaData>,
     o: &FormatOptions,
-) -> FormatResult<(ParquetMetaData, Hidden)> {
+) -> FormatResult<(ParquetMetaData, Hidden, PageKeys)> {
     let keys = io
         .parquet_keys()
         .ok_or_else(|| FormatError::Other(no_service()))?;
@@ -244,11 +293,17 @@ pub(in crate::parquet) async fn open(
         FooterRefusal::Malformed(why) => failed(&format!("the footer is malformed: {why}")),
         FooterRefusal::Unsupported(what) => unsupported(what),
     };
-    let crypto = if plain.is_some() {
-        modules::check_plain_footer(&bytes.footer).map_err(refused)?;
-        None
+    let (crypto, clear) = if plain.is_some() {
+        let clear = modules::check_plain_footer(&bytes.footer).map_err(refused)?;
+        (None, Some(clear))
     } else {
-        Some(FooterCrypto::parse(&bytes.footer).map_err(refused)?)
+        let crypto = FooterCrypto::parse(&bytes.footer).map_err(refused)?;
+        (Some(crypto), None)
+    };
+    let (file_aad, footer_key) = match (&crypto, clear) {
+        (Some(c), _) => (c.file_aad().to_vec(), c.key_metadata.clone()),
+        (None, Some(c)) => (c.file_aad, c.key_metadata),
+        (None, None) => return Err(failed("the footer names no algorithm")),
     };
     let access = Access {
         principal: io.principal(),
@@ -287,7 +342,8 @@ pub(in crate::parquet) async fn open(
         if missing.is_empty() {
             let meta = decoded.map_err(|e| refused.map_or(e, FormatError::Other))?;
             let hidden = hidden_columns(&meta, &file);
-            return Ok((meta, hidden));
+            let pages = page_keys(&meta, &file, file_aad, &footer_key);
+            return Ok((meta, hidden, pages));
         }
         file.resolve(missing, &mut asked, keys, &access).await?;
     }

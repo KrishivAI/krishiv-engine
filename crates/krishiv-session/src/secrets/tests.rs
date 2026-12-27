@@ -749,3 +749,21 @@ fn no_surface_shows_the_value() {
     assert!(!log.is_empty());
     canary.assert_absent("log", &log);
 }
+
+#[test]
+fn an_env_scope_variable_is_not_substituted() {
+    let runtime = crate::EngineRuntime::builder()
+        .config("krishiv.secrets.path.provider", "env")
+        .config("krishiv.secrets.path.prefix", "PATH")
+        .build()
+        .unwrap();
+    let session = crate::Session::builder().runtime(runtime).build().unwrap();
+    // The session has no grant on the scope; `PATH` is set in every test environment.
+    for text in ["${env:PATH}", "${system:PATH}"] {
+        assert_eq!(session.substitute_variables(text).unwrap(), text);
+    }
+    assert_ne!(
+        session.substitute_variables("${env:HOME}").unwrap(),
+        "${env:HOME}"
+    );
+}

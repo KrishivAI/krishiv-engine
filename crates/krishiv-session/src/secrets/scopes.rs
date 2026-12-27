@@ -93,6 +93,18 @@ impl SecretScopes {
         self.scopes.is_empty()
     }
 
+    /// Whether an `env` scope holds the variable `name`, which only `secret()` may then read:
+    /// its `USAGE` grant would otherwise be bypassed by `${env:..}` in a library session. The
+    /// case is ignored, as Windows does for variable names.
+    pub(crate) fn holds_variable(&self, name: &str) -> bool {
+        self.scopes.values().any(|s| match &s.decl.provider {
+            ProviderDecl::Env { prefix } => name
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix)),
+            _ => false,
+        })
+    }
+
     pub(crate) fn refresh(&self) -> SecretRefresh {
         self.refresh
     }

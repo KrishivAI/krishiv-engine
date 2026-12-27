@@ -84,6 +84,9 @@ A server with secret scopes does not start without authentication.
 The engine asks again each time it reads the value, so taking `USAGE` away also stops a running query, at its next
 refresh.
 
+In every session, `${env:..}` and `${system:..}` of a variable under an `env` scope's prefix stay as written: only
+`secret()`, which asks for `USAGE`, reads it.
+
 ## Rotation
 
 A running query keeps a value for `krishiv.secrets.refreshInterval` (5 minutes; 10 seconds to 1 hour) and then reads it
