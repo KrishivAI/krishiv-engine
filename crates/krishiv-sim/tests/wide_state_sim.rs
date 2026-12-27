@@ -378,7 +378,7 @@ async fn open(
     };
     let spill = lock(o).spill.clone();
     WideKeyState::with_spill(
-        be.open(&ns, 0..1, from.map_or(&[], std::slice::from_ref))
+        be.open(&ns, 1, 0..1, from.map_or(&[], std::slice::from_ref))
             .await
             .unwrap(),
         limits(),

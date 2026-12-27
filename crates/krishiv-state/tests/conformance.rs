@@ -57,7 +57,7 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
 }
 
 async fn open(be: &dyn StateBackend, groups: Range<u32>, from: Option<&StateSnapshot>) -> Handle {
-    be.open(&ns(), groups, from.map_or(&[], std::slice::from_ref))
+    be.open(&ns(), 1, groups, from.map_or(&[], std::slice::from_ref))
         .await
         .unwrap_or_else(|e| panic!("open: {e}"))
 }
@@ -223,7 +223,7 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
         let mut bad = s.clone();
         bad.checksum ^= 1;
         assert!(
-            be.open(&ns(), 0..16, std::slice::from_ref(&bad))
+            be.open(&ns(), 1, 0..16, std::slice::from_ref(&bad))
                 .await
                 .is_err(),
             "{name}"
@@ -231,13 +231,13 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
         let mut wider = s.clone();
         wider.groups = 0..32;
         assert!(
-            be.open(&ns(), 0..32, std::slice::from_ref(&wider))
+            be.open(&ns(), 1, 0..32, std::slice::from_ref(&wider))
                 .await
                 .is_err(),
             "{name}"
         );
         assert!(
-            be.open(&ns(), 0..32, std::slice::from_ref(&s))
+            be.open(&ns(), 1, 0..32, std::slice::from_ref(&s))
                 .await
                 .is_err(),
             "{name}"
@@ -275,7 +275,7 @@ type Model = BTreeMap<Bytes, Bytes>;
 
 /// Opens `groups` from several snapshots.
 async fn open_many(be: &dyn StateBackend, groups: Range<u32>, from: &[StateSnapshot]) -> Handle {
-    be.open(&ns(), groups.clone(), from)
+    be.open(&ns(), 1, groups.clone(), from)
         .await
         .unwrap_or_else(|e| panic!("open {groups:?}: {e}"))
 }
@@ -410,7 +410,7 @@ async fn snapshots_that_do_not_fit_together_are_refused() {
             (0..32, pick(&[(0, 16), (8, 32)]), "two snapshots own"),
             (0..64, pick(&[(0, 16), (16, 64)]), "different epochs"),
         ] {
-            let Err(e) = be.open(&ns(), groups.clone(), &from).await else {
+            let Err(e) = be.open(&ns(), 1, groups.clone(), &from).await else {
                 panic!("{name}: {groups:?} opened, want: {why}");
             };
             // The reason may be the error itself or a cause of it.

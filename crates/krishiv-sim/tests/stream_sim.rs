@@ -434,7 +434,7 @@ async fn state_of_a_nested_key_restores_where_the_exchange_sends_it() {
     };
     let backend = MemoryBackend::new();
     let rows = with_nested(&batch(0..300));
-    let mut state = backend.open(&ns, 0..KEY_GROUPS, &[]).await.unwrap();
+    let mut state = backend.open(&ns, 1, 0..KEY_GROUPS, &[]).await.unwrap();
     for (key, k) in state_keys(rows.data().column(1)).into_iter().zip(0_i64..) {
         state.put(key, Bytes::copy_from_slice(&k.to_be_bytes()));
     }
@@ -451,6 +451,7 @@ async fn state_of_a_nested_key_restores_where_the_exchange_sends_it() {
             let state = backend
                 .open(
                     &ns,
+                    1,
                     key_group_range(task, n),
                     std::slice::from_ref(&checkpoint),
                 )
