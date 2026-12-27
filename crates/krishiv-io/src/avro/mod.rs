@@ -12,6 +12,7 @@
 
 pub mod datum;
 mod decode;
+mod depth;
 mod encode;
 mod intervals;
 mod options;
@@ -95,6 +96,8 @@ pub(crate) struct AvroMetadata {
     pub size: u64,
     /// The file's (writer) schema.
     pub writer: AvroSchema,
+    /// The check `writer`'s records need before decoding.
+    depth: Option<depth::DepthLimit>,
     /// The schema records resolve against (`avroSchema`, else the writer).
     pub reader: AvroSchema,
     /// The Arrow schema of the reader.
@@ -346,6 +349,7 @@ async fn read_meta(io: &IoContext, file: &FileRef, o: &AvroOptions) -> FormatRes
     }
     Ok(AvroMetadata {
         size: file.size,
+        depth: depth::DepthLimit::of(&writer),
         writer,
         reader,
         arrow,

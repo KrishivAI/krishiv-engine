@@ -33,3 +33,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `recordNamespace` | string | `` | — | The record namespace of a written schema built from the data (without `avroSchema`). |
 
 <!-- docs-io:options:end -->
+
+## Recursive schemas
+
+A file written with a recursive schema reads only when `avroSchema` gives a reader schema that is not recursive. Its records may nest up to 128 records, arrays and maps deep; a deeper record is a corrupt record.

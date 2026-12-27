@@ -1207,3 +1207,74 @@ fn dump_written_files_for_spark() {
         std::fs::write(format!("{dir}/{codec}.avro"), bytes).unwrap();
     }
 }
+
+const LIST_WRITER: &str = r#"{"type": "record", "name": "n", "fields": [
+    {"name": "a", "type": "long"},
+    {"name": "next", "type": ["null", "n"]}
+]}"#;
+const LIST_READER: &str =
+    r#"{"type": "record", "name": "n", "fields": [{"name": "a", "type": "long"}]}"#;
+
+/// One record of `LIST_WRITER`, `levels` records deep, in Avro's binary form.
+fn list_datum(levels: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 1..levels {
+        out.extend(zigzag(1));
+        out.extend(zigzag(1));
+    }
+    out.extend(zigzag(1));
+    out.extend(zigzag(0));
+    out
+}
+
+/// With `avroSchema`, data written with a recursive schema reads up to the
+/// nesting limit; a deeper record is a corrupt record.
+#[test]
+fn avro_recursive_writer_schema_reads_up_to_the_nesting_limit() {
+    let decoder =
+        super::super::datum::DatumDecoder::new(LIST_WRITER, Some(LIST_READER), false).unwrap();
+    for levels in [1, 3, 128] {
+        let datum = list_datum(levels);
+        let out = decoder.decode(&[Some(datum.as_slice())]).unwrap();
+        assert_eq!(out.len(), 1, "{levels}");
+    }
+    for levels in [129, 1_000_000] {
+        let datum = list_datum(levels);
+        let e = decoder.decode(&[Some(datum.as_slice())]).unwrap_err();
+        assert!(
+            format!("{e:?}").contains("nested deeper"),
+            "{levels}: {e:?}"
+        );
+    }
+}
+
+/// The same limit holds for the records of a file.
+#[test]
+fn avro_file_scan_refuses_records_nested_past_the_limit() {
+    use apache_avro::types::Value as V;
+    let value = |levels: usize| {
+        let mut v = V::Union(0, Box::new(V::Null));
+        for _ in 0..levels {
+            v = V::Union(
+                1,
+                Box::new(V::Record(vec![
+                    ("a".to_owned(), V::Long(1)),
+                    ("next".to_owned(), v),
+                ])),
+            );
+        }
+        let V::Union(_, record) = v else {
+            unreachable!("levels is at least 1")
+        };
+        *record
+    };
+    let env = Env::new();
+    let o = env.options(&[("avroSchema", LIST_READER)]);
+    let shallow = env.put("shallow.avro", apache_write(LIST_WRITER, &[value(3)]));
+    let req = ScanRequest::all(env.infer(&shallow, &o));
+    let batches = env.scan(&shallow, &req, &o).unwrap();
+    assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+    let deep = env.put("deep.avro", apache_write(LIST_WRITER, &[value(200)]));
+    let req = ScanRequest::all(env.infer(&deep, &o));
+    scan_err(&env, &deep, &req, &o);
+}

@@ -16,6 +16,7 @@ use arrow_array::{Array, ArrayRef};
 use arrow_schema::{DataType, Field, Fields};
 
 use super::decode::{append, append_null, corrupt, finish_node, node_of, resolve};
+use super::depth::{DepthLimit, too_deep};
 use super::encode::put_cell;
 use super::schema::{UnionShape, field_of, schema_json_of_column, union_shape};
 use crate::error::{FormatError, FormatResult, unsupported};
@@ -24,6 +25,8 @@ use crate::error::{FormatError, FormatResult, unsupported};
 #[derive(Debug, Clone)]
 pub struct DatumDecoder {
     writer: AvroSchema,
+    /// The check `writer`'s records need before decoding.
+    depth: Option<DepthLimit>,
     reader: AvroSchema,
     field: Field,
     permissive: bool,
@@ -108,6 +111,7 @@ impl DatumDecoder {
             field = field.with_data_type(dt);
         }
         Ok(Self {
+            depth: DepthLimit::of(&writer),
             writer,
             reader,
             field,
@@ -164,6 +168,9 @@ impl DatumDecoder {
         bytes: &[u8],
         node: &mut super::decode::Node,
     ) -> FormatResult<()> {
+        if self.depth.as_ref().is_some_and(|d| d.exceeded_by(bytes)) {
+            return Err(corrupt(too_deep()));
+        }
         let mut reader = ShortReads {
             inner: std::io::Cursor::new(bytes),
             short: false,

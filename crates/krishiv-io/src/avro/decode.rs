@@ -46,6 +46,7 @@ use bytes::Bytes;
 
 use super::AvroMetadata;
 use super::block_codec;
+use super::depth::too_deep;
 use super::options::{AvroOptions, Mode, Rebase};
 use super::schema::{UnionShape, field_default, null_branch_index, schema_kind, union_shape};
 use crate::error::{FormatError, FormatResult, internal, unsupported};
@@ -1475,7 +1476,16 @@ impl AvroDecoder {
             return Ok(false);
         }
         let file_row = open.file_row;
-        let mut cursor = std::io::Cursor::new(&open.bytes[open.pos..]);
+        let rest = &open.bytes[open.pos..];
+        if self
+            .meta
+            .depth
+            .as_ref()
+            .is_some_and(|d| d.exceeded_by(rest))
+        {
+            return self.corrupt_record(too_deep(), file_row);
+        }
+        let mut cursor = std::io::Cursor::new(rest);
         // `apache-avro`'s `GenericDatumReader::read_value` can panic on
         // malformed datum bytes (out-of-range indexes, unchecked slices)
         // instead of returning `Err`; catching the unwind turns such input
