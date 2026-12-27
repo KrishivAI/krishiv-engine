@@ -5,6 +5,7 @@
     reason = "test-only fixture read; never runs on a compute worker"
 )]
 
+use crate::planner::{MemoryBasis, MemoryEstimate};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -726,6 +727,7 @@ fn schema_matches_the_writer() {
         }],
     }];
     profile.planning_ns = Some(1_500);
+    profile.memory_estimate = Some(MemoryEstimate::new((2, 1), MemoryBasis::Default, true));
     let doc = profile.to_json_value();
     let keys = |v: &Value| -> Vec<String> {
         let mut k: Vec<String> = v

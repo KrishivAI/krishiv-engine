@@ -199,7 +199,9 @@ fn a_row_group_without_a_passing_row_reads_only_its_key() {
     let f = file(&env, "none.parquet", &t, true, props());
     // Within the range of the keys, but NULL in the file (a multiple of 7).
     let req = request(&env, &f, &t, &[14, 49, 77]);
-    let (_, _, off) = scan(&env, &f, &req, &env.options(&[]));
+    // The baseline reads both columns: the row filter alone also reads only the key.
+    let off = env.options(&[("lateMaterialization", "off")]);
+    let (_, _, off) = scan(&env, &f, &req, &off);
     let (returned, m) = same(&env, &f, &req);
     assert_eq!(returned, 0);
     assert_eq!(m.units_pruned, 3);
