@@ -581,21 +581,26 @@ fn ci_policy_wiring() {
             "{name} must run in the merge queue"
         );
     }
-    // The image and npm builds run on every queue entry, and `test`, a required check, waits for both.
+    // Shorter queue runs (owner 2026-12-27): the image and npm builds do not decide a merge, so they run on
+    // every push to main instead, and `test` no longer waits for them.
     assert!(
-        job(&ci, "test")
-            .contains("    needs: [changes, test-shard, test-extra, docker, js-packages]\n"),
-        "test waits for docker and js-packages"
+        job(&ci, "test").contains("    needs: [changes, test-shard, test-extra]\n"),
+        "test waits for the shards only"
     );
+    let pushed = read(".github/workflows/main-push.yml");
     for name in ["docker", "js-packages"] {
         assert!(
-            job(&ci, name).contains("    if: github.event_name == 'merge_group'\n"),
-            "{name} runs in the merge queue"
+            !ci.contains(&format!("\n  {name}:\n")),
+            "{name} does not run in ci.yml"
+        );
+        assert!(
+            pushed.contains(&format!("\n  {name}:\n")),
+            "{name} runs on a push to main"
         );
     }
     // GitHub refuses to start a run whose called workflow asks for more than the caller job grants.
     assert!(
-        job(&ci, "js-packages").contains("      id-token: write\n"),
+        job(&pushed, "js-packages").contains("      id-token: write\n"),
         "js-packages grants what the npm release job asks for"
     );
     let wheels_if = job(&ci, "wheels")
@@ -662,12 +667,18 @@ fn ci_policy_wiring() {
         ) && read(".github/scripts/budgets-measurement.sh").contains("event=${EVENT:-pull_request}"),
         "the budgets gate passes a queue entry whose base cannot find a merge_group measurement"
     );
-    for name in ["budgets-measure", "budgets", "gates-ready"] {
-        assert!(
+    // Nothing is measured or judged in the merge queue; `gates-ready` still runs there.
+    for (name, queued) in [
+        ("budgets-measure", false),
+        ("budgets", false),
+        ("gates-ready", true),
+    ] {
+        assert_eq!(
             job(&ci, name)
                 .lines()
                 .any(|l| l.starts_with("    if: ") && l.contains("merge_group")),
-            "{name} runs in the merge queue"
+            queued,
+            "{name} in the merge queue"
         );
     }
     let coverage_job = read(".github/workflows/coverage.yml");
@@ -767,9 +778,9 @@ fn ci_policy_wiring() {
     }
     assert!(
         ci.contains(
-            "if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.rust == 'true'"
+            "if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'"
         ),
-        "budgets-measure is for pull requests and the merge queue (CI split, tier C)"
+        "budgets-measure is for pull requests (CI split, tier C)"
     );
     // Main measurement: every commit, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
@@ -2090,5 +2101,18 @@ fn only_the_agreed_jobs_run_on_celesto() {
         on_celesto.push(name);
     }
     on_celesto.sort_unstable();
-    assert_eq!(on_celesto, ["fmt", "layering", "machete", "text-lint"]);
+    assert_eq!(
+        on_celesto,
+        [
+            "deny",
+            "fmt",
+            "gates-ready",
+            "hack",
+            "layering",
+            "machete",
+            "test",
+            "text-lint",
+            "wheels-ok"
+        ]
+    );
 }
