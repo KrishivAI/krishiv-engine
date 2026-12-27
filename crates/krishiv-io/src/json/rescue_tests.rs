@@ -198,10 +198,12 @@ fn a_repeated_field_gives_its_last_value() {
         rescued(r#"{"a":"x","a":1}"#, "a bigint"),
         [[some("1"), None]]
     );
-    assert_eq!(
-        only(r#"{"s":{"f":"x","f":1}}"#, "s struct<f: bigint>"),
-        None
-    );
+    // `rows_of` prints no struct, so only the rescued data is read.
+    let mut req = ScanRequest::all(ddl(&format!("s struct<f: bigint>, {COL} string")));
+    req.projection = vec![ColumnPath::new(COL)];
+    let o = options(&json!({})).with_rescued_data(Some(RescuedData::new(COL)));
+    let data = br#"{"s":{"f":"x","f":1}}"#;
+    assert_eq!(rows_of(&read(data, &o, &req).expect("read")), [[None]]);
 }
 
 #[test]
