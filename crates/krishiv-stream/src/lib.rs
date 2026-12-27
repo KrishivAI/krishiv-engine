@@ -28,6 +28,7 @@ pub mod manifest;
 pub mod marker;
 pub mod operator;
 pub mod plan_check;
+pub mod recompute;
 pub mod record;
 pub mod recovery;
 pub mod sink;

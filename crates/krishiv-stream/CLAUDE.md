@@ -62,9 +62,13 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   are held (charged, not spilled) and joined at the barrier against the stored rows of the keys they touch, one namespace and
   one snapshot per input; writes wait in the join's overlay for a checkpoint. `delta_join/lower.rs`: `delta_join_spec`, the
   plan node to a `StreamDeltaJoinSpec`. `delta_join/tests.rs`: against a full join, restores, a full pool.
+- `recompute.rs` (0.4 M1): `StreamRecomputeGroups`, `GROUP BY` over a change stream with aggregates that cannot be inverted
+  (`min`, `max`, a float `sum`): the groups an epoch touches are evaluated again from their stored rows at the barrier, a chunk
+  of rows at a time; two namespaces and two snapshots, the rows and the last output. `recompute/lower.rs`: `recompute_spec`,
+  the plan node to a `StreamRecomputeSpec`. `recompute/tests.rs`: against a full `GROUP BY`, restores, a full pool.
 - `distinct.rs` (0.4 M1): `StreamDistinct`, `SELECT DISTINCT` and `UNION` over a change stream: `+1` for a row's first copy,
   `-1` when its last one is retracted.
-- `ivm_state.rs`: what these two share: `Table` (a namespace and its overlay, entries whose value is a weight), and the
+- `ivm_state.rs`: what these three share: `Table` (a namespace and its overlay, entries whose value is a weight), and the
   changes of an epoch as one set of columns (`concat`).
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
