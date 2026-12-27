@@ -134,7 +134,9 @@ pub(crate) fn unit(
         let fewer = matches!((end.count, start.count), (Some(e), Some(s)) if e < s);
         if end.id < start.id || fewer {
             start = Position::restarted();
-        } else if end.id == start.id {
+        }
+        // Also after a restart: a key that is gone, or empty, has nothing to read.
+        if end.id == start.id {
             return Ok(None);
         }
     }
