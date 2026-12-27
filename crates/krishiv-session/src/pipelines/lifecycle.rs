@@ -189,7 +189,7 @@ pub(super) async fn resolve(session: &Session, key: &PipelineKey) -> Result<Targ
     };
     let found = session.state.runtime.catalog_store.pipelines(|catalog| {
         let id = match (key, &storage) {
-            (PipelineKey::Name(name), _) => catalog.id_of_name(name).map(str::to_owned),
+            (PipelineKey::Name(name), _) => catalog.id_of_name_or_alias(name).map(str::to_owned),
             (PipelineKey::Id(id), _) => Some(id.clone()),
             (PipelineKey::Storage(_), uri) => uri
                 .as_ref()
@@ -350,6 +350,7 @@ fn status_of(catalog: &PipelineCatalog, id: &str) -> Option<PipelineStatus> {
     let runs = catalog.runs_of(id);
     let name = catalog
         .name_of(id)
+        .or_else(|| catalog.alias_of(id))
         .map(str::to_owned)
         .or_else(|| row.storage.as_deref().map(last_segment))
         .unwrap_or_else(|| id.to_owned());

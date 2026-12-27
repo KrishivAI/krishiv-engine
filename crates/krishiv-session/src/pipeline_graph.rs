@@ -398,6 +398,7 @@ impl PipelineGraphBuilder {
             views: self.views.clone(),
             sinks: self.sinks.clone(),
             flows: self.flows.clone(),
+            sql_conf: self.sql_conf.clone(),
         })
     }
 
@@ -464,4 +465,6 @@ pub struct RegisteredGraph {
     pub sinks: Vec<GraphSink>,
     /// The flows, in definition order.
     pub flows: Vec<GraphFlow>,
+    /// The graph's own SQL configuration, which the deployment analyses it under.
+    pub sql_conf: BTreeMap<String, String>,
 }

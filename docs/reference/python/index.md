@@ -9,6 +9,7 @@ description: "Every public module of the krishiv Python package: classes, functi
 | Module | Summary |
 |---|---|
 | [`krishiv`](krishiv.md) | Krishiv: a Rust-native, Spark-compatible batch and streaming engine. |
+| [`krishiv.dbapi`](krishiv.dbapi.md) | A PEP 249 (DB-API 2.0) driver for Krishiv, embedded (`krishiv:///`) or against a server |
 | [`krishiv.errors`](krishiv.errors.md) | Exceptions, shaped like `pyspark.errors` (Spark 4.2); no dependency on `pyspark`. |
 | [`krishiv.ml`](krishiv.ml.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
 | [`krishiv.pandas`](krishiv.pandas.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |

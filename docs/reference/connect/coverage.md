@@ -46,7 +46,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 32 | co_group_map | partial | input_sorting_expressions, other_sorting_expressions, unequal key counts, Scala/Java functions (56K00), additional_includes | CoGroupMap (cogroup applyInPandas 206, applyInArrow 210) over the PythonUdfRef the server's UdfHost names (Usage on System(udf), as for inline UDFs); nondeterministic UDF refused at analysis; runs on the session's Python workers | P3-T014 | 6 |
 | 33 | with_watermark | out of scope |  | P4 |  | 0 |
 | 34 | apply_in_pandas_with_state | out of scope |  | P4 |  | 0 |
-| 35 | html_string | missing |  | as show_string, HTML form (served by the server as a ROOT, not translated) | P3-T012 | 4 |
+| 35 | html_string | missing |  | the translator refuses it; the server answers a ROOT html_string itself, as show_string (an HTML table with the escaping of Dataset.htmlString) | P3-T012 | 4 |
 | 36 | cached_local_relation | done |  | Read(ReadSource::Local) through the same host request as local_relation; the host reads the session's own cache/<hash> artifact (CANNOT_FIND_CACHED_LOCAL_RELATION without one) and builds it as an inline local_relation | P3-T012 | 7 |
 | 37 | cached_remote_relation | done |  | a read of the reserved table `__krishiv_cached_remote.<id>`; the server resolves the id in its session (DATAFRAME_NOT_FOUND when absent) and splices the frame's plan in (`Session::from_plan_over`); a lazy checkpoint's rows are taken by the first analysis that reads it, AnalyzePlan included (Spark runs no job on analysis: a recorded difference); tests/cache.rs | P3-T083 | 7 |
 | 38 | common_inline_user_defined_table_function | partial | TABLE arguments (SubqueryExpression TABLE_ARG, df.asTable()), eval types other than 300/301/302 | TableFunction over the session's encoded name of an unregistered UDTF (the host's inline_python_udtf: krishiv_session::python_udtf_call_name, the definition in the name, no entry in the session's UDTF library), analyzed and planned as SQL's FROM f(..); the resolved call shows the client's function_name in lower case; named arguments as Alias, a plain alias unwrapped to a positional argument (Spark's builder); Usage on System(udf) before it runs, and before AnalyzePlan when it has no return type (analyze runs Python) | P3-T014 | 6 |
@@ -78,7 +78,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Expression.expr_type
 
-22 arms: 6 done, 8 partial, 7 missing, 1 out of scope.
+22 arms: 8 done, 8 partial, 5 missing, 1 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -93,8 +93,8 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 9 | sort_order | missing |  | SortOrder, only inside Sort and Window | P3-T012 | 2 |
 | 10 | lambda_function | partial | a parameter with a qualified name; a body that reads a column named like a parameter (an attribute, `x.field` or `expr()` without a plan id) is refused with KRISHIV_UNSUPPORTED_FEATURE, since the analyzer would bind it to the parameter; a DataFrame column (df['x']) with a plan id still reads the column | Lambda (the analyzer binds it as the argument of a higher-order function) | P3-T012 | 2 |
 | 11 | window | done |  | ExprNode::Window | P3-T012 | 0 |
-| 12 | unresolved_extract_value | missing |  | Field | P3-T012 | 2 |
-| 13 | update_fields | missing |  | UpdateFields | P3-T012 | 2 |
+| 12 | unresolved_extract_value | done |  | ExprNode::Function `__subscript`, as SQL's `base[extraction]` | P3-T012 | 0 |
+| 13 | update_fields | done |  | UpdateFields, a multi-part field name nested | P3-T012 | 0 |
 | 14 | unresolved_named_lambda_variable | done |  | Column read by the lambda's binding (CONNECT_INVALID_PLAN.UNRESOLVED_NAMED_LAMBDA_VARIABLE_REQUIRES_NAME_PART without a name) | P3-T012 | 2 |
 | 15 | common_inline_user_defined_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250 (scalar), 204/251 (scalar iterator) and 202/217/252/254 (grouped aggregate), additional_includes | Function over the session's encoded name of an unregistered Python UDF (PythonUdf), its payload registered with the session's UDF workers; Usage on System(udf) before any worker starts | P3-T014 | 6 |
 | 16 | call_function | done |  | Function (as #3, by name) | P3-T012 | 1 |
@@ -116,12 +116,12 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 3 | create_dataframe_view | done |  | DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`) | P3-T012 | 4 |
 | 4 | write_operation_v2 | partial | with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session) | krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check | P3-T012 | 11 |
 | 5 | sql_command | partial | a command (not a query) over DataFrame arguments | spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL or WithRelations relation of a query; the server binds parameters and runs commands (execute.rs) | P3-T012 | 1 |
-| 6 | write_stream_operation_start | out of scope |  | P4 |  | 0 |
-| 7 | streaming_query_command | out of scope |  | P4 |  | 0 |
+| 6 | write_stream_operation_start | out of scope | streaming queries (KRISHIV_UNSUPPORTED_FEATURE) | P4 |  | 0 |
+| 7 | streaming_query_command | out of scope | streaming queries (KRISHIV_UNSUPPORTED_FEATURE) | P4 |  | 0 |
 | 8 | get_resources_command | missing |  | an empty resource map (single node, no executors) | P3-T012 | 4 |
-| 9 | streaming_query_manager_command | out of scope |  | P4 |  | 0 |
+| 9 | streaming_query_manager_command | out of scope | streaming queries (KRISHIV_UNSUPPORTED_FEATURE) | P4 |  | 0 |
 | 10 | register_table_function | partial | eval types other than 300/301/302 (Spark passes any to its worker) | Session::register_python_udtf (the eval type as sent; no return type = analyze) plus the payload on the session's UDF workers (translate_command; run by the server) | P3-T014 | 6 |
-| 11 | streaming_query_listener_bus_command | out of scope |  | P4 |  | 0 |
+| 11 | streaming_query_listener_bus_command | out of scope | streaming queries (KRISHIV_UNSUPPORTED_FEATURE) | P4 |  | 0 |
 | 12 | register_data_source | missing |  | T040 | P3-T040 | 6 |
 | 13 | create_resource_profile_command | missing |  | refusal: Krishiv has no stage-level resource profiles (an unsupported row; no IR) | P3-T012 | 4 |
 | 14 | checkpoint_command | done |  | `DataFrame::checkpoint` / `local_checkpoint` (translate_command reads the flags; the server runs it and answers `checkpoint_command_result` with the id it holds the frame under; the operator floor of ADR 0046 §3b applies; the query carries no operation id or tags: an interrupt by operation id ends the command, one by tag does not reach it); tests/cache.rs, tests/auth.rs | P3-T083 | 7 |

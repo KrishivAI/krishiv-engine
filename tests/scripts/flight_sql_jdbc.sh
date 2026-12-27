@@ -29,23 +29,26 @@ cache="${XDG_CACHE_HOME:-$HOME/.cache}/krishiv/flight-sql-jdbc"
 jar="$cache/flight-sql-jdbc-driver-$VERSION.jar"
 if [ ! -f "$jar" ]; then
   mkdir -p "$cache"
+  # Tests run in parallel and each calls this script: a shared `.part` name let one move the other's download away.
+  part=$(mktemp "$jar.part.XXXXXX")
   fetched=no
   for url in $URLS; do
-    if curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$jar.part" "$url"; then
+    if curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$part" "$url"; then
       fetched=yes
       break
     fi
   done
   if [ "$fetched" != yes ]; then
+    rm -f "$part"
     echo "flight_sql_jdbc.sh: cannot download $PATH_IN_REPO from any of: $URLS" >&2
     exit 1
   fi
-  if ! echo "$JAR_SHA256  $jar.part" | sha256sum -c --quiet -; then
-    rm -f "$jar.part"
+  if ! echo "$JAR_SHA256  $part" | sha256sum -c --quiet -; then
+    rm -f "$part"
     echo "flight_sql_jdbc.sh: the download of $PATH_IN_REPO does not match its pinned SHA-256" >&2
     exit 1
   fi
-  mv "$jar.part" "$jar"
+  mv "$part" "$jar"
 fi
 if ! echo "$JAR_SHA256  $jar" | sha256sum -c --quiet -; then
   echo "flight_sql_jdbc.sh: $jar does not match its pinned SHA-256" >&2

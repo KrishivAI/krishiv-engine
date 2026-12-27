@@ -4,7 +4,10 @@ use super::*;
 
 /// Keys that hold a credential word without having to do with credentials, each with its reason. A false match
 /// is listed here; the words below are never narrowed.
-const NOT_A_CREDENTIAL: &[(&str, &str)] = &[];
+const NOT_A_CREDENTIAL: &[(&str, &str)] = &[(
+    "krishiv.mcp.limits.perToken",
+    "a call rate limit per token; it holds no token and says nothing about one",
+)];
 
 fn holds_credential_word(key: &str) -> bool {
     let key = key.to_ascii_lowercase();

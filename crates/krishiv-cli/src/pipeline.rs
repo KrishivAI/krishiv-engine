@@ -157,7 +157,7 @@ fn start(args: &RunArgs) -> Result<i32, String> {
     let start = PipelineStart::new(&graph, spec.storage.clone(), selection, args.dry_run)
         .map_err(|e| e.to_string())?
         .by_hand()
-        .named(Some(spec.name.clone()))
+        .named(Some(spec.name))
         .forced(args.force);
 
     if !args.dry_run {

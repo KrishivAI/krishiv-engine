@@ -29,6 +29,7 @@ import contextlib
 import functools
 import importlib.util
 import inspect
+import sys
 import threading
 import traceback
 from abc import ABC, abstractmethod
@@ -510,7 +511,7 @@ def _install_mutation_guards() -> None:
     from krishiv.sql.udf import UDFRegistration
 
     guarded: tuple[tuple[type, str, str, str], ...] = (
-        (RuntimeConfig, "RuntimeConf", "set", "SET_RUNTIME_CONF"),
+        (RuntimeConfig, "RuntimeConf", "_before_set", "SET_RUNTIME_CONF"),
         (Catalog, "Catalog", "setCurrentCatalog", "SET_CURRENT_CATALOG"),
         (Catalog, "Catalog", "setCurrentDatabase", "SET_CURRENT_DATABASE"),
         (Catalog, "Catalog", "dropTempView", "DROP_TEMP_VIEW"),
@@ -527,7 +528,9 @@ def _install_mutation_guards() -> None:
         if _guards_installed:
             return
         for cls, shown, method, sub_class in guarded:
-            setattr(cls, method, _guarded(getattr(cls, method), f"'{shown}.{method}'", sub_class))
+            setattr(
+                cls, method, _guarded(getattr(cls, method), f"'{shown}.{method.removeprefix('_before_')}'", sub_class)
+            )
         _guards_installed = True
 
 
@@ -563,12 +566,23 @@ def _registering(registry: _Registry) -> Generator[None, None, None]:
 
 
 def _execute(path: Path, session: SparkSession) -> None:
-    spec = importlib.util.spec_from_file_location(path.stem, path)
+    # The prefix keeps a file named like a library from replacing it in `sys.modules`.
+    name = f"__krishiv_pipeline__{path.stem}"
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise _unsupported_extension(path)
     module = importlib.util.module_from_spec(spec)
     module.__dict__["spark"] = session
-    spec.loader.exec_module(module)
+    # `dataclass` and others look the defining module up in `sys.modules`.
+    previous = sys.modules.get(name)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
 
 
 def _unsupported_extension(path: Path) -> PySparkException:
