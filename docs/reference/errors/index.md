@@ -1831,6 +1831,7 @@ Krishiv raises.
 | [`KRISHIV_JOIN_PARTITION_TOO_LARGE`](krishiv.md#krishiv_join_partition_too_large) | `53200` |
 | [`KRISHIV_JSON_NUMBER_NOT_DECIMAL`](krishiv.md#krishiv_json_number_not_decimal) | `22018` |
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |
+| [`KRISHIV_KINESIS_CLIENT_ERROR`](krishiv.md#krishiv_kinesis_client_error) | `08000` |
 | [`KRISHIV_LISTENER_IO_ERROR`](krishiv.md#krishiv_listener_io_error) | `58030` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_lookup_join_unsupportedjoin_type) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
@@ -1901,6 +1902,7 @@ Krishiv raises.
 | [`KRISHIV_STATISTICS_REQUIREMENT`](krishiv.md#krishiv_statistics_requirement) | `22023` |
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
+| [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
 | [`KRISHIV_SUBSTITUTION_LIMIT`](krishiv.md#krishiv_substitution_limit) | `54000` |
