@@ -15,7 +15,7 @@
 //!   and their order are those of the partitions.
 //! - **Footers are pipelined**: when a driver opens a split it starts
 //!   reading the footer of the next split's file on the I/O runtime
-//!   ([`IoContext::prefetch_metadata`]), so it is cached by the time that
+//!   ([`IoContext::prefetch_metadata`]), so it is cached, or held by the driver, by the time that
 //!   file is opened.
 //! - **Pushdown** ([`ScanPushdown`]) becomes the immutable table-level
 //!   [`ScanRequest`]: nested projection, the typed predicates of the pushed
@@ -1388,6 +1388,7 @@ impl FileScanSource {
         request: &ScanRequest,
         partition_filters: &[(usize, ScanFilter)],
         piece: MorselSplit,
+        ahead: Option<MetadataFuture>,
     ) -> Result<()> {
         let MorselSplit { file, range, split } = piece;
         // Stage 0: a filter that drops every row skips the piece unopened.
@@ -1414,13 +1415,13 @@ impl FileScanSource {
                 .units_pruned += 1;
             return Ok(());
         }
-        if let Some((f, _)) = &local.ahead
-            && *f == file
-            && let Some((_, fut)) = local.ahead.take()
-        {
+        // Held until the open below has it: a footer the cache has no room for is found only while
+        // someone holds it, and would be read a second time.
+        let _footer = match ahead {
             // The read's own error (if any) is reported by the open below.
-            drop(fut.await);
-        }
+            Some(fut) => fut.await.ok(),
+            None => None,
+        };
         let row_file = self.row_id.then(|| Buffer::from(RowFile::encode(&f)));
         let row_filter_start = local
             .row_filter
@@ -1521,8 +1522,11 @@ impl FileScanSource {
                 && let Some(piece) = g.morsels[m].get(next).copied()
             {
                 local.morsel = Some((m, next + 1));
+                // Taken first: reading ahead of the next file replaces it.
+                let ahead = local.ahead.take_if(|(f, _)| *f == piece.file);
+                let ahead = ahead.map(|(_, fut)| fut);
                 self.read_ahead(local, &g.partition_filters, &g.morsels[m], next);
-                self.open(local, &g.request, &g.partition_filters, piece)
+                self.open(local, &g.request, &g.partition_filters, piece, ahead)
                     .await?;
                 continue;
             }
