@@ -157,6 +157,21 @@ fn a_marked_table_has_the_datasets_columns_and_rows() {
 
 #[cfg(feature = "lance")]
 #[test]
+fn a_marked_table_exposes_lances_hidden_columns() {
+    let s = session(&refs());
+    let sql = "SELECT id, _rowid, _fragid FROM lake.db.t";
+    let batches = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    assert_eq!(
+        batches
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        1
+    );
+}
+
+#[cfg(feature = "lance")]
+#[test]
 fn a_marked_table_without_a_dataset_is_the_catalogs_failure() {
     let dir = tempfile::tempdir().unwrap();
     let e = error(&session(dir.path()), "SELECT * FROM lake.db.t");

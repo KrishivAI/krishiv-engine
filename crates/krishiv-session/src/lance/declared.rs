@@ -62,6 +62,7 @@ pub(crate) async fn load(
         .columns(&source)
         .await
         .map_err(|e| missing_table(e, &meta.ident))?;
+    meta.file_metadata = krishiv_plan::analyzer::FileMetadata::Lance;
     let table = open::LanceDeclared {
         relation: meta.ident.to_string(),
         source,

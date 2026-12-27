@@ -199,6 +199,26 @@ async fn a_stream_starts_where_the_option_says() {
 }
 
 #[tokio::test]
+async fn a_stream_starts_after_a_cleaned_up_version() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), rows(0..1)).await;
+    write(dir.path(), rows(1..2)).await;
+    // Remove version 1 as cleaning up old versions does: the older manifest sorts last.
+    let mut manifests: Vec<_> = std::fs::read_dir(dir.path().join("_versions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "manifest"))
+        .collect();
+    manifests.sort();
+    assert_eq!(manifests.len(), 2);
+    std::fs::remove_file(manifests.pop().unwrap()).unwrap();
+
+    let stream = source(dir.path(), from(LanceStreamStart::Version(2))).await;
+    let mut at = start(&stream).await;
+    assert_eq!(trigger(&stream, &mut at, &ALL).await.unwrap(), [1]);
+}
+
+#[tokio::test]
 async fn a_version_that_deletes_fails_the_stream_unless_it_is_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let table = write(dir.path(), rows(0..3)).await;

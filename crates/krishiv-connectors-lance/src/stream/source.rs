@@ -380,6 +380,20 @@ impl Inner {
         Ok(u64::try_from(table.manifest().timestamp_nanos).unwrap_or(0))
     }
 
+    /// [`Self::written`], or 0 (unknown) when cleaning up old versions removed `version`: a
+    /// version that is gone says nothing about the table.
+    async fn written_if_kept(&self, version: u64) -> Result<u64> {
+        let error = match self.written(version).await {
+            Ok(written) => return Ok(written),
+            Err(error) => error,
+        };
+        let table = open(&self.location, &LanceRef::Latest).await?;
+        match table.versions().await {
+            Ok(all) if all.iter().all(|v| v.version != version) => Ok(0),
+            _ => Err(error),
+        }
+    }
+
     async fn latest(&self, from: Offset, limit: &ReadLimit) -> Result<Offset> {
         let table = open(&self.location, &LanceRef::Latest).await?;
         let latest = table.version_id();
@@ -395,18 +409,9 @@ impl Inner {
             return Err(replaced(format!("its newest version is {latest}")));
         }
         if from.table != 0 && read > 0 {
-            match self.written(read).await {
-                Ok(written) if written != from.table => {
-                    return Err(replaced("another table wrote that version".to_owned()));
-                }
-                Ok(_) => {}
-                // A version that cleaning up old ones removed says nothing about the table.
-                Err(error) => {
-                    let versions = table.versions().await;
-                    if versions.map_or(true, |all| all.iter().any(|v| v.version == read)) {
-                        return Err(error);
-                    }
-                }
+            let written = self.written_if_kept(read).await?;
+            if written != 0 && written != from.table {
+                return Err(replaced("another table wrote that version".to_owned()));
             }
         }
         let mut budget = Budget::new(limit);
@@ -596,7 +601,7 @@ impl LanceStreamSource {
         let start = match start.read() {
             0 => start,
             read => Offset {
-                table: inner.written(read).await?,
+                table: inner.written_if_kept(read).await?,
                 ..start
             },
         };
