@@ -13,6 +13,7 @@ use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::Result as ExecResult;
 use krishiv_stream::sources::file::{
     FileDecoder, FileEntry, FileSource, FileSourceOptions, FileStore,
@@ -77,6 +78,14 @@ fn golden_message(id: &str) -> TestResult<String> {
         .to_owned())
 }
 
+/// A read of a file that is gone, which fails as in a real store.
+fn missing(path: &str) -> KrishivError {
+    InternalError {
+        message: format!("no file {path}"),
+    }
+    .into()
+}
+
 #[derive(Debug, Default)]
 struct MemStore {
     /// path -> (size, modified ms, value).
@@ -120,7 +129,11 @@ impl FileStore for MemStore {
             .lock()
             .ok()
             .and_then(|f| f.get(path).map(|v| v.2));
-        ready(Ok(value.unwrap_or(-1).to_string().into_bytes())).boxed()
+        ready(match value {
+            Some(v) => Ok(v.to_string().into_bytes()),
+            None => Err(missing(path)),
+        })
+        .boxed()
     }
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<()>> {
         if let Ok(mut f) = self.files.lock() {
@@ -563,5 +576,88 @@ fn the_file_source_names_itself_and_refuses_what_is_not_its_own() -> TestResult 
     // The continuous profile is not served; a commit of the offsets only trims the log.
     assert!(source.combine_positions(split.clone(), &[]).is_err());
     now(source.committed(&Offsets::from([(split, end)])))?;
+    Ok(())
+}
+
+/// S4 §3.2 (GOLD-S `4.availableNow_file_maxFiles1`: three files, `maxFilesPerTrigger=1`, three
+/// batches): `AvailableNow` reads the files listed at the run's start, by the read limit; a file
+/// added after the start is not read in the run. A cut before the listing is refused.
+#[test]
+fn available_now_reads_the_files_listed_at_the_start_by_the_limit() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    for i in 0..3 {
+        store.put(&format!("in/f{i}.json"), 100, 1000 + i, i);
+    }
+    let source = source(&store, &[])?;
+    assert!(source.supports_available_now());
+    let split = SplitId::new("0");
+    let mut offsets = Offsets::from([(
+        split.clone(),
+        now(source.initial_offset(split.clone(), true))?,
+    )]);
+    assert!(now(source.latest_offset_until(&offsets, &ReadLimit::All, &offsets)).is_err());
+    let targets = now(source.prepare_available_now(&offsets))?;
+    store.put("in/late.json", 100, 2000, 99);
+    let mut batches = Vec::new();
+    loop {
+        let end = now(source.latest_offset_until(&offsets, &ReadLimit::MaxFiles(1), &targets))?;
+        if end == offsets {
+            break;
+        }
+        let units = now(source.read_units(
+            split.clone(),
+            offsets[&split].clone(),
+            Some(end[&split].clone()),
+        ))?;
+        batches.push(units.len());
+        now(source.committed(&end))?;
+        offsets = end;
+        assert!(batches.len() <= 3, "{batches:?}");
+    }
+    assert_eq!(batches, [1, 1, 1]);
+    // The late file is still there for the next run.
+    let next = now(source.latest_offset(&offsets, &ReadLimit::All))?;
+    assert_ne!(next, offsets);
+    Ok(())
+}
+
+/// The cuts of an `AvailableNow` run come from the files listed at its start, as Spark's
+/// `allFilesForTriggerAvailableNow`: a file deleted meanwhile is still cut and its read fails, so
+/// it is not dropped without a word.
+#[test]
+fn available_now_still_cuts_a_listed_file_that_vanished() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    for i in 0..3 {
+        store.put(&format!("in/f{i}.json"), 100, 1000 + i, i);
+    }
+    let source = source(&store, &[])?;
+    let split = SplitId::new("0");
+    let mut offsets = Offsets::from([(
+        split.clone(),
+        now(source.initial_offset(split.clone(), true))?,
+    )]);
+    let targets = now(source.prepare_available_now(&offsets))?;
+    now(store.delete("in/f1.json"))?;
+    let mut batches = Vec::new();
+    let mut failed = Vec::new();
+    while batches.len() <= 3 {
+        let end = now(source.latest_offset_until(&offsets, &ReadLimit::MaxFiles(1), &targets))?;
+        if end == offsets {
+            break;
+        }
+        let units = now(source.read_units(
+            split.clone(),
+            offsets[&split].clone(),
+            Some(end[&split].clone()),
+        ))?;
+        batches.push(units.len());
+        for unit in units {
+            let mut reader = now(source.reader(unit))?;
+            failed.push(now(reader.next()).is_err());
+        }
+        offsets = end;
+    }
+    assert_eq!(batches, [1, 1, 1]);
+    assert_eq!(failed, [false, true, false]);
     Ok(())
 }

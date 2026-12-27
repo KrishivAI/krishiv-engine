@@ -4245,6 +4245,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-sql-wasm"
+version = "0.3.0"
+dependencies = [
+ "krishiv-sql",
+ "serde_json",
+]
+
+[[package]]
 name = "krishiv-state"
 version = "0.3.0"
 dependencies = [
@@ -4295,6 +4303,7 @@ dependencies = [
  "krishiv-state",
  "krishiv-types",
  "object_store",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
