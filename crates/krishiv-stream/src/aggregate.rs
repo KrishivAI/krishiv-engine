@@ -41,6 +41,7 @@ use crate::context::StreamTaskContext;
 use crate::join::overlay::{Overlay, Span};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
+pub mod incremental;
 pub mod lower;
 
 /// The read epoch of an operator's own lookups: everything committed.

@@ -1,0 +1,703 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The incremental aggregate over barriers, checkpoints, restores and a full pool, and against a full `GROUP BY` of the
+//! rows that are left.
+
+use arrow_array::{Decimal128Array, Float64Array, StringArray};
+use arrow_cast::display::array_value_to_string;
+use arrow_schema::{DataType as ArrowType, Field, Schema};
+use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, MomentRules};
+use krishiv_exec::physical::{AggregatePlan, OperatorId, PhysNode, RangeNode, StreamAggregatePlan};
+use krishiv_exec::testing::{limited_task_context, standalone_task_context};
+use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_state::MemoryBackend;
+use krishiv_types::parse_data_type;
+use krishiv_types::stream::{EpochContext, TaskId, WatermarkView};
+use proptest::prelude::*;
+
+use super::lower::inc_aggregate_spec;
+use super::*;
+use crate::aggregate::lower::StreamAggregateEval;
+
+/// A change: its key, its value and its weight.
+type Change = (Option<&'static str>, Option<i64>, i64);
+/// The weight a sink holds for each output row.
+type Sink = BTreeMap<Vec<Option<String>>, i64>;
+
+/// `v / 2` as a decimal.
+const DEC: ArrowType = ArrowType::Decimal128(10, 1);
+
+/// `k`, `v`, `v / 2` as a double, `v > 10` and `v / 2` as a decimal.
+fn schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("k", ArrowType::Utf8, true),
+        Field::new("v", ArrowType::Int64, true),
+        Field::new("half", ArrowType::Float64, true),
+        Field::new("big", ArrowType::Boolean, true),
+        Field::new("dec", DEC, true),
+    ]))
+}
+
+fn half(value: i64) -> f64 {
+    #[expect(clippy::cast_precision_loss, reason = "the tests' values are exact")]
+    let value = value as f64;
+    value / 2.0
+}
+
+fn batch(changes: &[Change]) -> Batch {
+    let keys: StringArray = changes.iter().map(|c| c.0).collect();
+    let values: Int64Array = changes.iter().map(|c| c.1).collect();
+    let halves: Float64Array = changes.iter().map(|c| c.1.map(half)).collect();
+    let big: BooleanArray = changes.iter().map(|c| c.1.map(|v| v > 10)).collect();
+    let decimals: Decimal128Array = changes
+        .iter()
+        .map(|c| c.1.map(|v| i128::from(v) * 5))
+        .collect();
+    let decimals = decimals
+        .with_precision_and_scale(10, 1)
+        .expect("a decimal(10,1)");
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(keys),
+        Arc::new(values),
+        Arc::new(halves),
+        Arc::new(big),
+        Arc::new(decimals),
+    ];
+    let data = RecordBatch::try_new(schema(), columns).expect("a batch");
+    let weights = Int64Array::from_iter_values(changes.iter().map(|c| c.2));
+    Batch::with_weights(data, Weights::Column(weights)).expect("a delta")
+}
+
+fn sum() -> AggregateExpr {
+    AggregateExpr::new(AggregateFunction::Sum, 1, ArrowType::Int64, "sum")
+}
+
+fn count() -> AggregateExpr {
+    AggregateExpr::new(AggregateFunction::Count, 1, ArrowType::Int64, "count")
+}
+
+/// `sum(v), avg(dec), count(v), count(*), count(v) FILTER (WHERE big)`.
+fn every_aggregate() -> Vec<AggregateExpr> {
+    let mut filtered = count();
+    filtered.mask = Some(3);
+    vec![
+        sum(),
+        AggregateExpr::new(AggregateFunction::Avg, 4, DEC, "avg"),
+        count(),
+        AggregateExpr::count_star("c"),
+        filtered,
+    ]
+}
+
+/// `aggregates`, by `k` or over all rows.
+fn spec(
+    backend: &Arc<MemoryBackend>,
+    keyed: bool,
+    aggregates: Vec<AggregateExpr>,
+) -> StreamIncAggregateSpec {
+    StreamIncAggregateSpec {
+        operator: StateOperatorId(6),
+        aggregate: AggregateSpec {
+            input: schema(),
+            group_by: if keyed { vec![0] } else { Vec::new() },
+            aggregates,
+            output: AggregateOutput::Final,
+            ansi: false,
+            spill: None,
+            require_unit_weights: false,
+            moments: MomentRules::default(),
+            unsorted_map_keys_from: usize::MAX,
+            udafs: None,
+        },
+        key_types: if keyed {
+            vec![DataType::String]
+        } else {
+            Vec::new()
+        },
+        late: LateRetraction::Error,
+        backend: Arc::clone(backend) as Arc<dyn StateBackend>,
+        restore: Vec::new(),
+    }
+}
+
+fn context(memory: Option<usize>) -> StreamTaskContext {
+    let exec = match memory {
+        Some(limit) => limited_task_context(limit),
+        None => standalone_task_context(),
+    };
+    StreamTaskContext {
+        query: QueryId(1),
+        task: TaskId {
+            fragment: 0,
+            partition: 0,
+        },
+        generation: 0,
+        conf: Arc::default(),
+        key_groups: 0..KEY_GROUPS,
+        exec: exec.expect("a task context"),
+    }
+}
+
+fn epoch_start(epoch: u64) -> EmitTrigger {
+    EmitTrigger::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(epoch),
+        batch_timestamp_us: 0,
+        watermark: WatermarkView {
+            for_late_events_us: i64::MIN,
+            for_eviction_us: i64::MIN,
+        },
+    }))
+}
+
+fn barrier(epoch: u64, kind: BarrierKind) -> EmitTrigger {
+    EmitTrigger::Barrier(BarrierFrame {
+        epoch: EpochId(epoch),
+        kind,
+    })
+}
+
+/// One task of the operator, driven epoch by epoch.
+struct Run {
+    op: StreamIncAggregate,
+    local: LocalState,
+    epoch: u64,
+    sink: Sink,
+}
+
+impl Run {
+    async fn new(spec: StreamIncAggregateSpec) -> Self {
+        let op = StreamIncAggregate::new(spec).expect("an operator");
+        let local = op.local_state(&context(None)).await.expect("a task");
+        Self {
+            op,
+            local,
+            epoch: 0,
+            sink: Sink::new(),
+        }
+    }
+
+    /// The same query, started again from `restore`.
+    async fn restart(self, spec: StreamIncAggregateSpec, restore: Vec<StateSnapshot>) -> Self {
+        Self {
+            epoch: self.epoch,
+            sink: self.sink,
+            ..Self::new(StreamIncAggregateSpec { restore, ..spec }).await
+        }
+    }
+
+    /// Runs one epoch and adds its output to the sink. Returns the number of rows it emitted and any snapshots.
+    async fn epoch(
+        &mut self,
+        batches: &[&[Change]],
+        kind: BarrierKind,
+    ) -> Result<(usize, Vec<StateSnapshot>)> {
+        self.epoch += 1;
+        self.op
+            .emit(&epoch_start(self.epoch), &mut self.local)
+            .await?;
+        for changes in batches {
+            let step = self.op.process(0, &batch(changes), &mut self.local)?;
+            assert!(
+                matches!(step, OperatorOutput::NeedMoreInput(None)),
+                "{step:?}"
+            );
+        }
+        let barrier = barrier(self.epoch, kind);
+        let mut emitted = 0;
+        loop {
+            match self.op.emit(&barrier, &mut self.local).await? {
+                EmitStep::Batch(output) => {
+                    let width = output.data().num_columns();
+                    let (columns, weights) = concat(&[output], width)?;
+                    emitted += weights.len();
+                    for (row, weight) in weights.into_iter().enumerate() {
+                        let value = |column: &ArrayRef| {
+                            let text = || array_value_to_string(column, row).expect("a value");
+                            column.is_valid(row).then(text)
+                        };
+                        *self
+                            .sink
+                            .entry(columns.iter().map(value).collect())
+                            .or_default() += weight;
+                    }
+                }
+                EmitStep::Done(snapshots) => {
+                    self.sink.retain(|_, weight| *weight != 0);
+                    return Ok((emitted, snapshots.unwrap_or_default()));
+                }
+                other => return Err(internal(format!("unexpected step {other:?}"))),
+            }
+        }
+    }
+
+    /// An epoch without a checkpoint that must pass; returns the number of rows it emitted.
+    async fn step(&mut self, batches: &[&[Change]]) -> usize {
+        let (emitted, snapshots) = self
+            .epoch(batches, BarrierKind::EpochOnly)
+            .await
+            .expect("an epoch");
+        assert!(snapshots.is_empty(), "no checkpoint, no snapshot");
+        emitted
+    }
+
+    async fn checkpoint(&mut self, batches: &[&[Change]]) -> Vec<StateSnapshot> {
+        let (_, snapshots) = self
+            .epoch(batches, BarrierKind::Checkpoint)
+            .await
+            .expect("a checkpoint");
+        let tables = if self.op.encoder.collated() { 2 } else { 1 };
+        assert_eq!(snapshots.len(), tables, "the groups, and a collated key's");
+        snapshots
+    }
+
+    fn held(&mut self) -> usize {
+        task_of(&mut self.local).expect("the task").memory.size()
+    }
+}
+
+/// A sink that holds each of `rows` once.
+fn sink(rows: &[&[Option<&str>]]) -> Sink {
+    rows.iter()
+        .map(|row| (row.iter().map(|v| v.map(str::to_owned)).collect(), 1))
+        .collect()
+}
+
+const A: Option<&str> = Some("a");
+const B: Option<&str> = Some("b");
+
+#[tokio::test]
+async fn a_retracted_row_is_subtracted() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, every_aggregate())).await;
+    let emitted = run
+        .step(&[
+            &[(A, Some(1), 1), (A, Some(20), 1), (A, None, 1)],
+            &[(A, Some(5), 1), (B, Some(4), 1)],
+        ])
+        .await;
+    assert_eq!(emitted, 2, "one new row a group");
+    let b = [
+        B,
+        Some("4"),
+        Some("2.00000"),
+        Some("1"),
+        Some("1"),
+        Some("0"),
+    ];
+    let a = [
+        A,
+        Some("26"),
+        Some("4.33333"),
+        Some("3"),
+        Some("4"),
+        Some("1"),
+    ];
+    assert_eq!(run.sink, sink(&[&a, &b]));
+    let emitted = run.step(&[&[(A, Some(1), -1)], &[(A, Some(20), -1)]]).await;
+    assert_eq!(
+        emitted, 2,
+        "the old row and the new one of `a`, none of `b`"
+    );
+    let a = [
+        A,
+        Some("5"),
+        Some("2.50000"),
+        Some("1"),
+        Some("2"),
+        Some("0"),
+    ];
+    assert_eq!(run.sink, sink(&[&a, &b]));
+}
+
+#[tokio::test]
+async fn an_unchanged_row_is_not_emitted() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, vec![sum(), count()])).await;
+    run.step(&[&[(A, Some(1), 1)]]).await;
+    assert_eq!(run.step(&[&[(A, Some(9), 1), (A, Some(9), -1)]]).await, 0);
+    assert_eq!(run.step(&[&[(A, None, 1)]]).await, 0);
+    // The row that changed nothing was counted all the same: it keeps the group.
+    assert_eq!(run.step(&[&[(A, Some(1), -1)]]).await, 2);
+    assert_eq!(run.sink, sink(&[&[A, None, Some("0")]]));
+    assert_eq!(run.step(&[&[(A, None, -1)]]).await, 1);
+    assert_eq!(run.sink, Sink::new());
+}
+
+#[tokio::test]
+async fn an_emptied_group_is_retracted_and_may_come_back() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, vec![sum()])).await;
+    run.step(&[&[(A, Some(1), 2), (None, Some(3), 1)]]).await;
+    assert_eq!(
+        run.sink,
+        sink(&[&[A, Some("2")], &[None, Some("3")]]),
+        "a NULL key is a group"
+    );
+    assert_eq!(run.step(&[&[(A, Some(1), -2)]]).await, 1);
+    assert_eq!(run.sink, sink(&[&[None, Some("3")]]));
+    run.checkpoint(&[&[(None, Some(3), -1)]]).await;
+    assert_eq!(run.sink, Sink::new());
+    run.step(&[&[(A, None, 1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, None]]));
+}
+
+#[tokio::test]
+async fn a_global_aggregate_always_has_one_row() {
+    let backend = Arc::new(MemoryBackend::default());
+    let all = || spec(&backend, false, every_aggregate());
+    let empty = sink(&[&[None, None, Some("0"), Some("0"), Some("0")]]);
+    let mut run = Run::new(all()).await;
+    assert_eq!(run.step(&[]).await, 1);
+    assert_eq!(run.sink, empty, "before any input");
+    assert_eq!(run.step(&[]).await, 0, "once");
+    run.step(&[&[(A, Some(12), 1), (B, Some(2), 1)]]).await;
+    assert_eq!(
+        run.sink,
+        sink(&[&[Some("14"), Some("3.50000"), Some("2"), Some("2"), Some("1")]])
+    );
+    let snapshots = run
+        .checkpoint(&[&[(A, Some(12), -1), (B, Some(2), -1)]])
+        .await;
+    assert_eq!(run.sink, empty, "after the last row left");
+    let mut run = run.restart(all(), snapshots).await;
+    assert_eq!(run.step(&[]).await, 0, "a restored task has sent its row");
+    assert_eq!(run.sink, empty);
+}
+
+/// A `sum` whose rows pass the `bigint` range one way while the total is in it: an order of the rows would fail in
+/// Spark's ANSI mode, so the group is counted.
+#[tokio::test]
+async fn a_sum_that_an_order_of_the_rows_would_overflow_is_counted() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut ansi = spec(&backend, true, vec![sum()]);
+    ansi.aggregate.ansi = true;
+    let mut run = Run::new(ansi).await;
+    let guarded = |run: &mut Run| run.op.range_guard_groups(&mut run.local).expect("the task");
+    run.step(&[&[(A, Some(i64::MAX), 1)]]).await;
+    assert_eq!(guarded(&mut run), 0);
+    run.step(&[&[(A, Some(1), 1), (A, Some(-1), 1)]]).await;
+    assert_eq!(guarded(&mut run), 1);
+    let max = i64::MAX.to_string();
+    assert_eq!(run.sink, sink(&[&[A, Some(max.as_str())]]));
+    run.epoch(&[&[(A, Some(-1), -1)]], BarrierKind::EpochOnly)
+        .await
+        .expect_err("the total is beyond a bigint");
+}
+
+/// Without ANSI the sum wraps, and is right again once the rows that took it out of range are gone.
+#[tokio::test]
+async fn a_wrapped_sum_comes_back_into_range() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, vec![sum()])).await;
+    run.step(&[&[(A, Some(i64::MAX), 1), (A, Some(1), 1)]])
+        .await;
+    let min = i64::MIN.to_string();
+    assert_eq!(run.sink, sink(&[&[A, Some(min.as_str())]]));
+    run.step(&[&[(A, Some(i64::MAX), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("1")]]));
+}
+
+#[tokio::test]
+async fn an_aggregate_without_arguments_counts_rows() {
+    let backend = Arc::new(MemoryBackend::default());
+    for keyed in [false, true] {
+        let count = vec![AggregateExpr::count_star("c")];
+        let mut run = Run::new(spec(&backend, keyed, count)).await;
+        run.step(&[&[(A, Some(1), 2), (A, None, 1)]]).await;
+        run.step(&[&[(A, Some(1), -1)]]).await;
+        let row: &[Option<&str>] = if keyed { &[A, Some("2")] } else { &[Some("2")] };
+        assert_eq!(run.sink, sink(&[row]));
+    }
+}
+
+#[tokio::test]
+async fn equal_keys_that_are_not_identical_are_one_group() {
+    let backend = Arc::new(MemoryBackend::default());
+    let collated = || StreamIncAggregateSpec {
+        key_types: vec![parse_data_type("string collate utf8_lcase").expect("a type")],
+        ..spec(&backend, true, vec![sum()])
+    };
+    let mut run = Run::new(collated()).await;
+    let upper = Some("A");
+    run.step(&[&[(A, Some(1), 1)]]).await;
+    let snapshots = run.checkpoint(&[&[(upper, Some(2), 1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("3")]]), "the key sent is kept");
+    let mut run = run.restart(collated(), snapshots).await;
+    run.step(&[&[(A, Some(1), -1)]]).await;
+    assert_eq!(
+        run.sink,
+        sink(&[&[upper, Some("2")]]),
+        "until no row has it"
+    );
+}
+
+#[tokio::test]
+async fn a_retraction_may_come_before_its_insertion_in_one_epoch() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, vec![sum()])).await;
+    let emitted = run
+        .step(&[&[(A, Some(1), -1)], &[(A, Some(1), 1), (B, Some(2), 1)]])
+        .await;
+    assert_eq!(emitted, 1);
+    assert_eq!(run.sink, sink(&[&[B, Some("2")]]));
+}
+
+/// The totals cannot tell which row was never there, so no policy can drop it.
+#[tokio::test]
+async fn a_late_retraction_is_an_error_under_every_policy() {
+    for late in [LateRetraction::Error, LateRetraction::WarnDrop] {
+        let backend = Arc::new(MemoryBackend::default());
+        let mut run = Run::new(StreamIncAggregateSpec {
+            late,
+            ..spec(&backend, true, vec![sum()])
+        })
+        .await;
+        let error = run
+            .epoch(&[&[(A, Some(1), -1)]], BarrierKind::EpochOnly)
+            .await
+            .expect_err("nothing to retract");
+        assert!(
+            error.to_string().contains("KRISHIV_IVM_LATE_RETRACTION"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_restored_task_goes_on_from_the_committed_totals() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, vec![sum()])).await;
+    // The first epoch has no checkpoint of its own: the next one commits its writes.
+    run.step(&[&[(A, Some(1), 1), (A, Some(3), 1)]]).await;
+    let snapshots = run.checkpoint(&[&[(B, Some(1), 1)]]).await;
+
+    let mut run = run
+        .restart(spec(&backend, true, vec![sum()]), snapshots)
+        .await;
+    assert_eq!(run.step(&[&[(A, Some(3), -1)]]).await, 2);
+    assert_eq!(run.sink, sink(&[&[A, Some("1")], &[B, Some("1")]]));
+}
+
+#[tokio::test]
+async fn a_full_pool_asks_for_memory() {
+    let backend = Arc::new(MemoryBackend::default());
+    let op = StreamIncAggregate::new(spec(&backend, true, vec![sum()])).expect("an operator");
+    let mut local = op.local_state(&context(Some(1))).await.expect("a task");
+    op.emit(&epoch_start(1), &mut local)
+        .await
+        .expect("an epoch");
+    let step = op
+        .process(0, &batch(&[(A, Some(1), 1)]), &mut local)
+        .expect("a step");
+    assert!(
+        matches!(step, OperatorOutput::NeedMemory { .. }),
+        "{step:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_memory_of_an_epoch_is_given_back_at_the_checkpoint() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, every_aggregate())).await;
+    run.step(&[&[(A, Some(1), 1)]]).await;
+    assert!(run.held() > 0, "the writes wait for the checkpoint");
+    run.checkpoint(&[]).await;
+    assert_eq!(run.held(), 0);
+}
+
+#[tokio::test]
+async fn a_step_that_does_not_fit_the_operator_is_refused() {
+    let backend = Arc::new(MemoryBackend::default());
+    let op = StreamIncAggregate::new(spec(&backend, true, vec![sum()])).expect("an operator");
+    let mut local = op.local_state(&context(None)).await.expect("a task");
+    let row = batch(&[(A, Some(1), 1)]);
+    op.process(0, &row, &mut local)
+        .expect_err("no epoch has started");
+    op.emit(&epoch_start(1), &mut local)
+        .await
+        .expect("an epoch");
+    let narrow = row.data().project(&[0]).expect("a column");
+    op.process(0, &Batch::new(narrow), &mut local)
+        .expect_err("columns are missing");
+    op.emit(&barrier(2, BarrierKind::EpochOnly), &mut local)
+        .await
+        .expect_err("a barrier of another epoch");
+}
+
+#[test]
+fn a_spec_that_does_not_fit_together_is_refused() {
+    let backend = Arc::new(MemoryBackend::default());
+    let refused = |change: &dyn Fn(&mut StreamIncAggregateSpec), why: &str| {
+        let mut changed = spec(&backend, true, vec![sum()]);
+        change(&mut changed);
+        StreamIncAggregate::new(changed).expect_err(why);
+    };
+    StreamIncAggregate::new(spec(&backend, true, vec![sum()])).expect("unchanged, it is taken");
+    refused(&|s| s.key_types.clear(), "a grouping column without a type");
+    refused(
+        &|s| s.key_types = vec![parse_data_type("variant").expect("a type")],
+        "a type that is never a key",
+    );
+    refused(
+        &|s| s.aggregate.aggregates[0].args = vec![5],
+        "an argument that is not there",
+    );
+    refused(
+        &|s| s.aggregate.aggregates[0].mask = Some(5),
+        "a filter that is not there",
+    );
+    let half = |function| AggregateExpr::new(function, 2, ArrowType::Float64, "half");
+    for function in [
+        AggregateFunction::Min,
+        AggregateFunction::Max,
+        AggregateFunction::Sum,
+    ] {
+        refused(
+            &|s| s.aggregate.aggregates = vec![half(function.clone())],
+            "an aggregate that cannot take a row out",
+        );
+    }
+}
+
+fn plan(group_by: Vec<usize>, distinct: bool, output: AggregateOutput) -> StreamAggregatePlan {
+    StreamAggregatePlan {
+        input: Box::new(PhysNode::Range(RangeNode {
+            start: 0,
+            end: 1,
+            step: 1,
+            num_slices: None,
+            output: krishiv_plan::AttrId(0),
+        })),
+        operator_id: OperatorId(7),
+        aggregate: AggregatePlan {
+            group_by,
+            aggregates: vec![sum()],
+            distinct: vec![distinct],
+            output,
+            unsorted_map_keys_from: None,
+            unique_keys: false,
+            sorted_key: None,
+        },
+    }
+}
+
+fn lower(plan: &StreamAggregatePlan) -> Result<StreamIncAggregateSpec> {
+    let eval = StreamAggregateEval {
+        ansi: true,
+        ..StreamAggregateEval::default()
+    };
+    inc_aggregate_spec(
+        plan,
+        schema(),
+        LateRetraction::WarnDrop,
+        eval,
+        Arc::new(MemoryBackend::default()),
+        Vec::new(),
+    )
+}
+
+#[test]
+fn a_plan_node_becomes_the_spec_of_its_operator() {
+    let spec = lower(&plan(vec![1, 0], false, AggregateOutput::Final)).expect("a spec");
+    assert_eq!(spec.operator, StateOperatorId(7));
+    assert_eq!(spec.key_types, [DataType::Long, DataType::String]);
+    assert_eq!(spec.aggregate.group_by, [1, 0]);
+    assert_eq!(spec.late, LateRetraction::WarnDrop);
+    assert!(spec.aggregate.ansi && spec.restore.is_empty());
+    StreamIncAggregate::new(spec).expect("an operator");
+}
+
+#[test]
+fn a_plan_the_planner_must_not_make_is_refused() {
+    assert!(lower(&plan(vec![0], true, AggregateOutput::Final)).is_err());
+    assert!(lower(&plan(vec![0], false, AggregateOutput::Partial)).is_err());
+    assert!(lower(&plan(vec![5], false, AggregateOutput::Final)).is_err());
+}
+
+const KEYS: [Option<&str>; 3] = [None, A, B];
+const VALUES: [Option<i64>; 4] = [None, Some(3), Some(8), Some(15)];
+
+/// The copies of each row, by key and value.
+type Copies = [[i64; VALUES.len()]; KEYS.len()];
+
+/// `every_aggregate` over the rows of `copies`, the way the operator must have kept it.
+fn full_group_by(copies: &Copies, keyed: bool) -> Sink {
+    let mut groups: BTreeMap<Option<&str>, Vec<Option<i64>>> = BTreeMap::new();
+    if !keyed {
+        groups.insert(None, Vec::new());
+    }
+    for (key, values) in KEYS.iter().zip(copies) {
+        for (value, &count) in VALUES.iter().zip(values) {
+            for _ in 0..count {
+                let key = if keyed { *key } else { None };
+                groups.entry(key).or_default().push(*value);
+            }
+        }
+    }
+    let row = |(key, rows): (Option<&str>, Vec<Option<i64>>)| {
+        let values: Vec<i64> = rows.iter().copied().flatten().collect();
+        let sum = values.iter().sum::<i64>();
+        let present = i64::try_from(values.len()).expect("a count");
+        // The average of `v / 2` at scale 5, rounded half up; no value is negative.
+        let average = || (sum * 100_000 + present) / (2 * present);
+        let mut row = Vec::new();
+        if keyed {
+            row.push(key.map(str::to_owned));
+        }
+        row.extend([
+            (present > 0).then(|| sum.to_string()),
+            (present > 0).then(|| format!("{}.{:05}", average() / 100_000, average() % 100_000)),
+            Some(present.to_string()),
+            Some(rows.len().to_string()),
+            Some(values.iter().filter(|&&v| v > 10).count().to_string()),
+        ]);
+        (row, 1)
+    };
+    groups.into_iter().map(row).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// Whatever the epochs, barrier kinds and restarts, the sink holds the aggregate of the rows that are left.
+    #[test]
+    fn the_sink_holds_the_full_group_by(
+        keyed in any::<bool>(),
+        epochs in prop::collection::vec(
+            (
+                prop::collection::vec((0..KEYS.len(), 0..VALUES.len(), any::<bool>()), 0..12),
+                0..3_u8,
+            ),
+            1..6,
+        )
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        runtime.block_on(async {
+            let backend = Arc::new(MemoryBackend::default());
+            let spec = spec(&backend, keyed, every_aggregate());
+            let mut run = Run::new(spec.clone()).await;
+            let mut copies: Copies = Copies::default();
+            for (changes, kind) in epochs {
+                // A row is retracted only when it is there.
+                let changes: Vec<Change> = changes
+                    .into_iter()
+                    .map(|(key, value, insert)| {
+                        let count = &mut copies[key][value];
+                        let weight = if insert || *count == 0 { 1 } else { -1 };
+                        *count += weight;
+                        (KEYS[key], VALUES[value], weight)
+                    })
+                    .collect();
+                let batches: Vec<&[Change]> = changes.chunks(5).collect();
+                if kind == 0 {
+                    run.step(&batches).await;
+                } else {
+                    let snapshots = run.checkpoint(&batches).await;
+                    if kind == 2 {
+                        run = run.restart(spec.clone(), snapshots).await;
+                    }
+                }
+                assert_eq!(run.sink, full_group_by(&copies, keyed));
+            }
+        });
+    }
+}
