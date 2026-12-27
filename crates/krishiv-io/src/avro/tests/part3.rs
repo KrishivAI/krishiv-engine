@@ -1215,6 +1215,19 @@ const LIST_WRITER: &str = r#"{"type": "record", "name": "n", "fields": [
 const LIST_READER: &str =
     r#"{"type": "record", "name": "n", "fields": [{"name": "a", "type": "long"}]}"#;
 
+/// Runs `test` with a 32 MiB stack. A debug build of the recursive Avro
+/// decoder takes tens of KiB per nesting level, more than a test thread has at
+/// the depth limit; an optimised build takes a few KiB.
+fn on_deep_stack(test: fn()) {
+    let thread = std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(test)
+        .unwrap();
+    if let Err(panic) = thread.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// One record of `LIST_WRITER`, `levels` records deep, in Avro's binary form.
 fn list_datum(levels: usize) -> Vec<u8> {
     let mut out = Vec::new();
@@ -1231,6 +1244,10 @@ fn list_datum(levels: usize) -> Vec<u8> {
 /// nesting limit; a deeper record is a corrupt record.
 #[test]
 fn avro_recursive_writer_schema_reads_up_to_the_nesting_limit() {
+    on_deep_stack(avro_recursive_writer_schema_reads_up_to_the_nesting_limit_body);
+}
+
+fn avro_recursive_writer_schema_reads_up_to_the_nesting_limit_body() {
     let decoder =
         super::super::datum::DatumDecoder::new(LIST_WRITER, Some(LIST_READER), false).unwrap();
     for levels in [1, 3, 128] {
@@ -1251,6 +1268,10 @@ fn avro_recursive_writer_schema_reads_up_to_the_nesting_limit() {
 /// The same limit holds for the records of a file.
 #[test]
 fn avro_file_scan_refuses_records_nested_past_the_limit() {
+    on_deep_stack(avro_file_scan_refuses_records_nested_past_the_limit_body);
+}
+
+fn avro_file_scan_refuses_records_nested_past_the_limit_body() {
     use apache_avro::types::Value as V;
     let value = |levels: usize| {
         let mut v = V::Union(0, Box::new(V::Null));
