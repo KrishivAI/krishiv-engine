@@ -844,12 +844,12 @@ impl DataFrameWriterV2 {
 
     /// Replaces the partitions of the table that the rows reach, by column
     /// name, whatever `spark.sql.sources.partitionOverwriteMode` says; a
-    /// table without partitions is replaced whole. Only a declared catalog's
-    /// table that tells its partitioning (Iceberg) takes it.
+    /// table without partitions is replaced whole. A Delta table and a
+    /// declared catalog's table that tells its partitioning (Iceberg) take it.
     ///
     /// # Errors
-    /// `TABLE_OR_VIEW_NOT_FOUND`; the store-assignment errors of `INSERT`;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for any other table.
+    /// `TABLE_OR_VIEW_NOT_FOUND` for a missing table; `_LEGACY_ERROR_TEMP_1012`
+    /// for any other table of the session's catalog; else the errors of an insert.
     pub async fn overwrite_partitions(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::OverwritePartitions)
             .await

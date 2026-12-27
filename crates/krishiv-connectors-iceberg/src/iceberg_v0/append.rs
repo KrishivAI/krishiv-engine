@@ -108,6 +108,12 @@ pub(crate) fn tag_target(name: &str) -> KrishivError {
     .into()
 }
 
+/// Whether a snapshot `base` still holds was committed to `branch` with the idempotency key `key`
+/// (E34).
+pub(crate) fn records_idempotency_key(base: &TableMetadata, key: &str, branch: &str) -> bool {
+    base.snapshots().any(|s| carries_key(s, key, branch))
+}
+
 /// The summary key of the query that wrote a snapshot.
 pub(crate) const QUERY_ID_PROP: &str = "krishiv.query-id";
 

@@ -369,9 +369,7 @@ impl MergeOnReadWrite {
         // E34: the statement committed before (a retry opens the table anew): nothing is committed
         // and this attempt's files are orphans, deleted here (not left to `Written`'s best-effort drop).
         if let Some(key) = &self.idempotency_key
-            && base
-                .snapshots()
-                .any(|s| super::append::carries_key(s, key, &t.branch))
+            && super::append::records_idempotency_key(base, key, &t.branch)
         {
             written.delete().await;
             return Ok(base.clone());

@@ -16,6 +16,7 @@ use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect_server::{ConnectServer, ConnectServerConfig, SessionLimits, SessionManager};
 use krishiv_session::Session;
 use krishiv_session::auth::{Authenticated, Method};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tonic::Code;
@@ -458,6 +459,22 @@ async fn shutdown_then_dropping_the_runtime_leaves_no_spill_directory() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silent_socket_loses_its_slot_after_the_handshake_deadline() {
+    stalled_socket_loses_its_slot(b"").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_socket_that_sends_one_byte_and_stalls_loses_its_slot() {
+    stalled_socket_loses_its_slot(b"P").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_socket_that_stalls_one_byte_short_of_the_preface_loses_its_slot() {
+    stalled_socket_loses_its_slot(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r").await;
+}
+
+/// A socket that sends `sent` and then nothing takes the only slot; a real
+/// client is served once the handshake deadline closes it.
+async fn stalled_socket_loses_its_slot(sent: &[u8]) {
     let manager = Arc::new(SessionManager::from_base(
         Session::new().expect("session"),
         SessionLimits::default(),
@@ -476,11 +493,12 @@ async fn a_silent_socket_loses_its_slot_after_the_handshake_deadline() {
     let done = tokio::spawn(server.serve(listener, async {
         let _ = stopped.await;
     }));
-    // Takes the only slot and sends nothing. `started` is taken first: the
-    // server's deadline starts at accept, which is after it, so the lower
-    // bound below holds however late this task runs.
+    // Takes the only slot. `started` is taken first: the server's deadline
+    // starts at accept, which is after it, so the lower bound below holds
+    // however late this task runs.
     let started = tokio::time::Instant::now();
-    let silent = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let mut stalled = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    stalled.write_all(sent).await.expect("send");
     let channel = Channel::from_shared(format!("http://{addr}"))
         .expect("uri")
         .connect()
@@ -498,7 +516,7 @@ async fn a_silent_socket_loses_its_slot_after_the_handshake_deadline() {
         started.elapsed() >= Duration::from_millis(250),
         "the second connection waited for the slot"
     );
-    drop(silent);
+    drop(stalled);
     stop.send(()).expect("stop");
     done.await.expect("join").expect("serve");
 }

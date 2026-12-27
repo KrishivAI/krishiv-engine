@@ -92,7 +92,7 @@ use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
-use krishiv_exec::planner::WriteRequest;
+use krishiv_exec::planner::{RowLevelWrite, WriteRequest};
 use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
@@ -307,6 +307,24 @@ impl IcebergWriteSink {
         .map(|s| s.with_idempotency_key(request.idempotency_key()))
     }
 
+    /// The append sink of an insert-only `MERGE` (`row_level.rs`).
+    ///
+    /// # Errors
+    /// As [`Self::try_new`].
+    pub(crate) fn try_new_append(
+        target: Arc<WriteTarget>,
+        request: &RowLevelWrite,
+    ) -> Result<Self, KrishivError> {
+        Self::build(
+            target,
+            &request.input_schema,
+            &request.table_name,
+            request.write_id.clone(),
+            None,
+        )
+        .map(|s| s.with_idempotency_key(request.idempotency_key()))
+    }
+
     /// This sink's files rolling over at `bytes` (a `rewrite_data_files` group's size ceiling).
     #[must_use]
     pub(crate) fn with_target_file_bytes(mut self, bytes: u64) -> Self {
@@ -486,9 +504,7 @@ impl IcebergWriteSink {
         // E34: the statement committed before (a retry opens the table anew, so its base has the
         // earlier snapshot): this attempt's files are orphans and nothing is committed.
         if let Some(key) = &self.idempotency_key
-            && t.base
-                .snapshots()
-                .any(|s| super::append::carries_key(s, key, &t.branch))
+            && super::append::records_idempotency_key(&t.base, key, &t.branch)
         {
             written.delete().await;
             return Ok(());
