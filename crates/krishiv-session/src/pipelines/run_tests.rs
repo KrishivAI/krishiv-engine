@@ -828,8 +828,11 @@ async fn owner_transfer_admin_only() {
     deploy(&f.session, request.clone()).await;
     let key = request.key;
     let text = "ALTER PIPELINE daily OWNER TO heir";
+    // A stranger is not told the pipeline exists; its owner is told what it lacks.
     let plain = f.as_user("plain", &[("cluster", Privilege::Manage)]);
-    fails_with(plain.sql(text).await, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    fails_with(plain.sql(text).await, "KRISHIV_PIPELINE_NOT_FOUND");
+    let owner = f.as_user("owner", &[("cluster", Privilege::Manage)]);
+    fails_with(owner.sql(text).await, "KRISHIV_INSUFFICIENT_PERMISSIONS");
     assert!(
         !f.session
             .pipelines()

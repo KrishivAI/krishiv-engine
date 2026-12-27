@@ -7,6 +7,8 @@ use arrow_array::RecordBatch;
 use krishiv_plan::analyzer::Privilege;
 
 use crate::Session;
+#[cfg(feature = "delta")]
+use crate::mv::store::MvDefinition;
 use crate::pipelines::deploy::tests::{Fixture, deploy, mv};
 use crate::pipelines::{RunRequest, RunTrigger};
 
@@ -97,14 +99,24 @@ async fn a_deploy_and_a_run_are_listed_for_the_owner_and_cluster_manage_only() {
 #[tokio::test]
 async fn a_materialized_view_and_its_refreshes_are_listed_for_the_owner_and_cluster_manage_only() {
     let f = Fixture::new().await;
-    let request = f.request("p", vec![mv("base", "SELECT k, v FROM src")]);
-    let key = request.key.clone();
-    deploy(&f.session, request).await;
-    let _ = f
-        .session
-        .pipelines()
-        .run(RunRequest::new(key, RunTrigger::Manual), &mut |_| {})
+    // A pipeline run cannot create the view yet, so the test creates it itself.
+    let source = format!("delta.`{}`", f.dir.path().join("source").display());
+    f.sql(&format!("CREATE TABLE {source} (a INT) USING delta"))
         .await;
+    f.sql(&format!("INSERT INTO {source} VALUES (1)")).await;
+    let (current_catalog, current_namespace) = f.session.state.catalog.position_parts();
+    let definition = MvDefinition {
+        query: format!("SELECT a FROM {source}"),
+        current_catalog,
+        current_namespace,
+        primary_key: Vec::new(),
+        every: None,
+        incremental: "auto".to_owned(),
+    };
+    f.session
+        .create_materialized_view(&["m".to_owned()], definition, &f.dir.path().join("mv"))
+        .await
+        .unwrap();
 
     let view = "SELECT * FROM system.materialized_views \
                 WHERE refresh_mode = 'full' AND size(sources) = 1";

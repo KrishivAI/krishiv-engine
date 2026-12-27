@@ -21,5 +21,8 @@
   {"rpc": "LiftRevocation", "method": "POST", "path": "/revocations:lift", "privilege": "authenticated"},
   {"rpc": "ListRevocations", "method": "GET", "path": "/revocations", "privilege": "authenticated"},
   {"rpc": "GetLoad", "method": "GET", "path": "/load", "privilege": "authenticated"},
-  {"rpc": "ListStreams", "method": "GET", "path": "/streams", "privilege": "authenticated"}
+  {"rpc": "ListStreams", "method": "GET", "path": "/streams", "privilege": "authenticated"},
+  {"rpc": "PausePipeline", "method": "POST", "path": "/pipelines/{pipeline}:pause", "privilege": "authenticated"},
+  {"rpc": "ResumePipeline", "method": "POST", "path": "/pipelines/{pipeline}:resume", "privilege": "authenticated"},
+  {"rpc": "RefreshPipeline", "method": "POST", "path": "/pipelines/{pipeline}:refresh", "privilege": "authenticated"}
 ]

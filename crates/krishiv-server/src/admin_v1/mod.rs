@@ -24,6 +24,7 @@ mod session_admin;
 mod session_admin_config;
 #[cfg(feature = "session")]
 mod session_admin_load;
+#[cfg(feature = "session")]
 mod session_admin_pipelines;
 #[cfg(feature = "session")]
 mod session_admin_revocations;

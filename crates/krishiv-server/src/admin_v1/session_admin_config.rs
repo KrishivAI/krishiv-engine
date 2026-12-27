@@ -25,6 +25,10 @@ pub(super) fn admin_error(e: &KrishivError) -> AdminError {
     let name = class.name();
     let kind = match name {
         "KRISHIV_PIPELINE_NOT_FOUND" => ErrorKind::NotFound,
+        // A read-only server, or a caller the pipeline's owner rules refuse.
+        "KRISHIV_MCP_STATEMENT_NOT_ALLOWED" | "KRISHIV_INSUFFICIENT_PERMISSIONS" => {
+            ErrorKind::PermissionDenied
+        }
         "KRISHIV_PIPELINE_PAUSED"
         | "KRISHIV_PIPELINE_AWAITING_OWNER"
         | "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER" => ErrorKind::FailedPrecondition,
