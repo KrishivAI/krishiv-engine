@@ -104,6 +104,10 @@ pub(super) fn parse_line(text: &str) -> FormatResult<Option<Point>> {
     }))
 }
 
+/// The size dense batches are cut to: a dense row holds `numFeatures` doubles,
+/// however short its line.
+const DENSE_BATCH_BYTES: usize = 32 << 20;
+
 /// `numFeatures` of the `features` column's metadata, when positive.
 fn table_num_features(table: &arrow_schema::Schema) -> Option<i32> {
     let field = table.field_with_name("features").ok()?;
@@ -180,26 +184,52 @@ impl LibSvmDecoder {
         }
     }
 
-    /// The `features` column as Spark's `VectorUDT` struct.
+    /// The most rows of one batch.
+    fn batch_rows(&self) -> usize {
+        if !self.dense {
+            return BATCH_ROWS;
+        }
+        let row = usize::try_from(self.num_features)
+            .unwrap_or(0)
+            .saturating_mul(size_of::<f64>());
+        (DENSE_BATCH_BYTES / row.max(1)).clamp(1, BATCH_ROWS)
+    }
+
+    /// The estimated size of a dense batch being built; 0 for sparse rows,
+    /// which are no larger than their lines' numbers.
+    fn dense_batch_bytes(&self) -> usize {
+        if !self.dense || self.done {
+            return 0;
+        }
+        usize::try_from(self.num_features)
+            .unwrap_or(0)
+            .saturating_mul(size_of::<f64>())
+            .saturating_mul(self.batch_rows())
+    }
+
+    /// The `features` column as Spark's `VectorUDT` struct, or the fields of it
+    /// that a nested projection asks for.
     fn features(&self, points: &[Point], target: &ArrowType) -> FormatResult<ArrayRef> {
         let ArrowType::Struct(fields) = target else {
             return Err(internal("libsvm features is not a struct".to_owned()).into());
         };
-        let [type_field, size_field, indices_field, values_field] = &fields[..] else {
-            return Err(internal("libsvm features is not a vector".to_owned()).into());
-        };
-        let (ArrowType::List(index_item), ArrowType::List(value_item)) =
-            (indices_field.data_type(), values_field.data_type())
-        else {
-            return Err(internal("libsvm vector arrays are not lists".to_owned()).into());
-        };
         let mut kinds = Int8Builder::new();
         let mut sizes = Int32Builder::new();
-        let mut indices = ListBuilder::new(Int32Builder::new()).with_field(Arc::clone(index_item));
-        let mut values = ListBuilder::new(Float64Builder::new()).with_field(Arc::clone(value_item));
+        let mut indices = ListBuilder::new(Int32Builder::new());
+        let mut values = ListBuilder::new(Float64Builder::new());
+        for field in fields {
+            if let ArrowType::List(item) = field.data_type() {
+                match field.name().as_str() {
+                    "indices" => indices = indices.with_field(Arc::clone(item)),
+                    "values" => values = values.with_field(Arc::clone(item)),
+                    _ => {}
+                }
+            }
+        }
+        let width = usize::try_from(self.num_features).unwrap_or(0);
         for p in points {
             if self.dense {
-                let mut all = vec![0.0; usize::try_from(self.num_features).unwrap_or(0)];
+                let mut all = vec![0.0; width];
                 for (i, v) in p.indices.iter().zip(&p.values) {
                     if let Some(slot) = usize::try_from(*i).ok().and_then(|i| all.get_mut(i)) {
                         *slot = *v;
@@ -219,14 +249,21 @@ impl LibSvmDecoder {
                 values.append(true);
             }
         }
-        let children: Vec<ArrayRef> = vec![
-            Arc::new(kinds.finish()),
-            Arc::new(sizes.finish()),
-            Arc::new(indices.finish()),
-            Arc::new(values.finish()),
+        let all: [(&str, ArrayRef); 4] = [
+            ("type", Arc::new(kinds.finish())),
+            ("size", Arc::new(sizes.finish())),
+            ("indices", Arc::new(indices.finish())),
+            ("values", Arc::new(values.finish())),
         ];
-        debug_assert_eq!(type_field.data_type(), children[0].data_type());
-        debug_assert_eq!(size_field.data_type(), children[1].data_type());
+        let children = fields
+            .iter()
+            .map(|field| {
+                all.iter()
+                    .find(|(name, _)| field.name() == name)
+                    .map(|(_, array)| Arc::clone(array))
+                    .ok_or_else(|| internal("libsvm features is not a vector".to_owned()).into())
+            })
+            .collect::<FormatResult<Vec<_>>>()?;
         let array = StructArray::try_new(fields.clone(), children, None::<NullBuffer>)
             .map_err(|e| FormatError::Corrupt(e.to_string()))?;
         debug_assert_eq!(array.len(), points.len());
@@ -282,7 +319,8 @@ impl Decoder for LibSvmDecoder {
         let first = self.row_no;
         let mut points = Vec::new();
         let mut need = None;
-        while points.len() < BATCH_ROWS {
+        let rows = self.batch_rows();
+        while points.len() < rows {
             let parsed = match self.source.next_line() {
                 Ok(ReadChunk::Line(line, offset)) => parse_line(&line_text(&line, offset)),
                 Ok(ReadChunk::NeedData(r)) => {
@@ -342,6 +380,14 @@ impl Decoder for LibSvmDecoder {
 
     fn buffered_bytes(&self) -> usize {
         self.source.buffered_bytes() + self.prefix.as_ref().map_or(0, LineReader::buffered_bytes)
+    }
+
+    fn working_bytes(&self) -> usize {
+        self.dense_batch_bytes()
+    }
+
+    fn next_decode_bytes(&self) -> usize {
+        self.dense_batch_bytes()
     }
 
     fn metrics(&self) -> ScanUnitMetrics {

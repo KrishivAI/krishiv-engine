@@ -60,7 +60,8 @@ struct Part {
     splits: VecDeque<FileRef>,
     reading: Option<(FileRef, LineReader)>,
     suffixes: CompressionSuffixes,
-    /// The largest 1-based index of the last entry of any line; `None` without a point.
+    /// The largest 1-based index of the last entry of any line (1 for a line
+    /// with a label only, as Spark's `max(last 0-based index or 0) + 1`); `None` without a point.
     max: Option<i64>,
 }
 
@@ -95,7 +96,7 @@ impl InferPartition for Part {
                         continue;
                     };
                     // A point without features has size 0.
-                    let last = point.indices.last().map_or(0, |i| i64::from(*i) + 1);
+                    let last = point.indices.last().map_or(1, |i| i64::from(*i) + 1);
                     self.max = Some(self.max.map_or(last, |m| m.max(last)));
                 }
             }

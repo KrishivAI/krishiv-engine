@@ -2,14 +2,16 @@
 //! Replays the Spark 4.2.0 libsvm goldens (`tests/fixtures/spark-4.2.0/libsvm.json`)
 //! through the public scan and write API.
 
-#![expect(clippy::unwrap_used, reason = "test code")]
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use arrow_array::builder::{Float64Builder, Int8Builder, Int32Builder, ListBuilder};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int8Type, Int32Type};
-use arrow_array::{Array, RecordBatch};
+use arrow_array::{Array, ArrayRef, Float64Array, RecordBatch, StructArray};
+use arrow_schema::{DataType as ArrowType, Schema};
 use krishiv_common::config::Config;
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{
@@ -17,6 +19,8 @@ use krishiv_io::{
     LibSvmFormat, ScanOptions, ScanRequest, ScanStream, StoreId, WriteOptions,
 };
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
+use krishiv_types::DataType;
+use krishiv_types::arrow::SPARK_METADATA_KEY;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
@@ -209,31 +213,96 @@ async fn reads_match_spark() {
         }
         let (schema, batches) = result.unwrap_or_else(|e| panic!("{name}: {e}"));
         let features = &case["schema"]["fields"][1]["metadata"];
-        assert_eq!(
-            schema.field(1).metadata().get("numFeatures"),
-            Some(&features["numFeatures"].to_string()),
-            "{name}"
-        );
+        let metadata: Value =
+            serde_json::from_str(&schema.field(1).metadata()[SPARK_METADATA_KEY]).unwrap();
+        assert_eq!(metadata["numFeatures"], features["numFeatures"], "{name}");
         assert_rows(&batches, &case["rows"], name);
     }
 }
 
-/// The write goldens hold the text Spark wrote: reading it and writing it again
-/// gives the same lines. Cases Spark refuses for their input schema are not
-/// replayed here.
-#[tokio::test]
-async fn writes_round_trip_spark_output() {
-    for case in golden()["writes"].as_array().unwrap() {
-        let Some(lines) = case.get("lines") else {
-            continue;
-        };
-        let name = case["name"].as_str().unwrap();
-        let env = Env::new();
-        let file = env.file(lines).await;
-        let o = options(&Value::Null).unwrap();
-        let (schema, batches) = env.read(file, &o).await.unwrap();
+/// The input schema of a write case.
+fn input_schema(case: &Value) -> Schema {
+    let json = case["input_schema"].to_string();
+    let field = DataType::from_json(&json)
+        .unwrap()
+        .to_arrow_field("input", true);
+    let ArrowType::Struct(fields) = field.data_type() else {
+        panic!("input schema is not a struct");
+    };
+    Schema::new(fields.clone())
+}
+
+/// A feature vector of the generator script (`tests/scripts/gen_libsvm.py`).
+enum Vector {
+    Sparse(i32, &'static [i32], &'static [f64]),
+    Dense(&'static [f64]),
+}
+
+const VECTORS: [(f64, Vector); 4] = [
+    (1.0, Vector::Sparse(4, &[0, 2], &[1.5, 0.0])),
+    (-0.0, Vector::Dense(&[0.0, 2.0, -0.0])),
+    (1e10, Vector::Dense(&[1e-7, 1e7, f64::NAN, f64::INFINITY])),
+    (f64::NAN, Vector::Sparse(3, &[], &[])),
+];
+
+/// The rows Spark was given, under the column names and types of `schema`.
+fn input_batch(schema: &Arc<Schema>, null_labels: bool) -> RecordBatch {
+    let labels: Float64Array = VECTORS
+        .iter()
+        .map(|(label, _)| (!null_labels).then_some(*label))
+        .collect();
+    let ArrowType::Struct(fields) = schema.field(1).data_type() else {
+        panic!("features is not a struct");
+    };
+    let item = |i: usize| match fields[i].data_type() {
+        ArrowType::List(item) => Arc::clone(item),
+        other => panic!("{other} is not a list"),
+    };
+    let mut kinds = Int8Builder::new();
+    let mut sizes = Int32Builder::new();
+    let mut indices = ListBuilder::new(Int32Builder::new()).with_field(item(2));
+    let mut values = ListBuilder::new(Float64Builder::new()).with_field(item(3));
+    for (_, vector) in &VECTORS {
+        match vector {
+            Vector::Sparse(size, at, data) => {
+                kinds.append_value(0);
+                sizes.append_value(*size);
+                indices.values().append_slice(at);
+                indices.append(true);
+                values.values().append_slice(data);
+            }
+            Vector::Dense(data) => {
+                kinds.append_value(1);
+                sizes.append_null();
+                indices.append_null();
+                values.values().append_slice(data);
+            }
+        }
+        values.append(true);
+    }
+    let children: Vec<ArrayRef> = vec![
+        Arc::new(kinds.finish()),
+        Arc::new(sizes.finish()),
+        Arc::new(indices.finish()),
+        Arc::new(values.finish()),
+    ];
+    let features = StructArray::try_new(fields.clone(), children, None).unwrap();
+    RecordBatch::try_new(
+        Arc::clone(schema),
+        vec![Arc::new(labels), Arc::new(features)],
+    )
+    .unwrap()
+}
+
+impl Env {
+    /// Writes `batch` (or nothing) and returns the text written.
+    async fn write(
+        &self,
+        schema: &Arc<Schema>,
+        batch: Option<&RecordBatch>,
+    ) -> Result<String, String> {
         let out = WriteOptions {
-            store: env.id.clone(),
+            store: self.id.clone(),
             dir: Path::from("out"),
             task: 0,
             job_uuid: "job".to_owned(),
@@ -245,24 +314,52 @@ async fn writes_round_trip_spark_output() {
             zone_name: None,
         };
         let mut writer = FileWriter::new(
-            &env.io,
+            &self.io,
             Arc::new(LibSvmFormat),
-            &schema,
-            o,
+            schema,
+            options(&Value::Null)?,
             out,
-            env.reservation(),
+            self.reservation(),
         )
-        .unwrap();
-        for batch in &batches {
-            writer.write(batch).await.unwrap();
-        }
+        .map_err(|e| e.to_string())?;
+        let empty = RecordBatch::new_empty(Arc::clone(schema));
+        writer
+            .write(batch.unwrap_or(&empty))
+            .await
+            .map_err(|e| e.to_string())?;
         let mut text = Vec::new();
-        for written in writer.finish().await.unwrap() {
-            let bytes = env.store.get(&written.path).await.unwrap();
+        for written in writer.finish().await.map_err(|e| e.to_string())? {
+            let bytes = self.store.get(&written.path).await.unwrap();
             text.extend_from_slice(&bytes.bytes().await.unwrap());
         }
-        let text = String::from_utf8(text).unwrap();
-        let want: Vec<&str> = lines
+        Ok(String::from_utf8(text).unwrap())
+    }
+}
+
+/// Each write case writes the lines Spark wrote for the same input, or refuses
+/// its schema with Spark's message.
+#[tokio::test]
+async fn writes_match_spark() {
+    for case in golden()["writes"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let env = Env::new();
+        let schema = Arc::new(input_schema(case));
+        if let Some(error) = case.get("error") {
+            let want = error["message"].as_str().unwrap().trim_end();
+            let want = want
+                .split_once("Exception) ")
+                .map_or(want, |(_, message)| message);
+            let got = env
+                .write(&schema, None)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{name}: no error"));
+            assert!(got.contains(want), "{name}: {got:?} lacks {want:?}");
+            continue;
+        }
+        let batch = input_batch(&schema, name == "null-label");
+        let text = env.write(&schema, Some(&batch)).await.unwrap();
+        let want: Vec<&str> = case["lines"]
             .as_array()
             .unwrap()
             .iter()

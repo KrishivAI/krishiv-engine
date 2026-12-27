@@ -38,7 +38,16 @@ pub(super) fn illegal_schema(schema: &SchemaRef, types: &[DataType]) -> FormatEr
         .fields()
         .iter()
         .zip(types)
-        .map(|(f, t)| format!("StructField({},{t:?},{})", f.name(), f.is_nullable()))
+        .map(|(f, t)| {
+            // Java's `toString` of the UDT object: the class name and its hash,
+            // which is the hash of the class name, so it never changes.
+            let t = if is_vector(t) {
+                format!("{VECTOR_UDT}@3bfc3ba7")
+            } else {
+                t.scala_string()
+            };
+            format!("StructField({},{t},{})", f.name(), f.is_nullable())
+        })
         .collect();
     internal(format!(
         "Illegal schema for libsvm data, schema=StructType({})",
@@ -121,10 +130,13 @@ impl Encoder for LibSvmEncoder {
             .filter(|f| f.num_columns() == 4)
             .ok_or_else(|| FormatError::from(internal("libsvm features column is not a vector")))?;
         for row in 0..batch.num_rows() {
-            if labels.is_null(row) {
-                return Err(internal("libsvm cannot write a null label").into());
-            }
-            self.row(labels.value(row), features, row)?;
+            // Spark reads a null double as 0.0 and writes it so.
+            let label = if labels.is_null(row) {
+                0.0
+            } else {
+                labels.value(row)
+            };
+            self.row(label, features, row)?;
         }
         Ok(())
     }
