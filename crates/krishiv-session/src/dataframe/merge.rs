@@ -318,7 +318,7 @@ impl SourceName {
                 PlanNode::Project { input, exprs } => {
                     let passed = exprs
                         .iter()
-                        .filter_map(|e| passed_through(e))
+                        .filter_map(|e| passed_through(e, input))
                         .filter(|name| has(kept.as_deref(), name))
                         .map(str::to_owned)
                         .collect();
@@ -405,11 +405,46 @@ fn is_bare_star(expr: &Expr) -> bool {
 }
 
 /// The input column a projection item outputs under the same name.
-fn passed_through(expr: &Expr) -> Option<&str> {
+fn passed_through<'a>(expr: &'a Expr, input: &LogicalPlan) -> Option<&'a str> {
     match &expr.node {
-        ExprNode::Column(reference) => reference.name.last().map(String::as_str),
-        ExprNode::Alias { expr, name } => passed_through(expr).filter(|column| column == name),
+        ExprNode::Column(reference) => match reference.name.split_last() {
+            Some((column, qualifier)) if qualifier.is_empty() || qualifies(input, qualifier) => {
+                Some(column)
+            }
+            _ => None,
+        },
+        ExprNode::Alias { expr, name } => {
+            passed_through(expr, input).filter(|column| column == name)
+        }
         _ => None,
+    }
+}
+
+/// Whether `qualifier` names a relation of `plan`, and is not a struct column a field is read from.
+fn qualifies(plan: &LogicalPlan, qualifier: &[String]) -> bool {
+    match &plan.node {
+        PlanNode::SubqueryAlias { alias, .. } => {
+            matches!(qualifier, [one] if one.eq_ignore_ascii_case(alias))
+        }
+        PlanNode::Read(ReadSource::Table { name, .. }) => qualifier
+            .iter()
+            .rev()
+            .zip(name.iter().rev())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b)),
+        PlanNode::Join { left, right, .. } | PlanNode::AsOfJoin { left, right, .. } => {
+            qualifies(left, qualifier) || qualifies(right, qualifier)
+        }
+        PlanNode::Filter { input, .. }
+        | PlanNode::Sort { input, .. }
+        | PlanNode::Limit { input, .. }
+        | PlanNode::Offset { input, .. }
+        | PlanNode::Tail { input, .. }
+        | PlanNode::Hint { input, .. }
+        | PlanNode::Repartition { input, .. }
+        | PlanNode::Sample { input, .. }
+        | PlanNode::Distinct { input }
+        | PlanNode::Project { input, .. } => qualifies(input, qualifier),
+        _ => false,
     }
 }
 
