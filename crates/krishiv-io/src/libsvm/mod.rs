@@ -95,8 +95,7 @@ impl FileFormat for LibSvmFormat {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
         Box::pin(std::future::ready(
-            decode::LibSvmDecoder::new(&m, &units, req, o)
-                .map(|d| Box::new(d) as Box<dyn Decoder>),
+            decode::LibSvmDecoder::new(&m, &units, req, o).map(|d| Box::new(d) as Box<dyn Decoder>),
         ))
     }
 

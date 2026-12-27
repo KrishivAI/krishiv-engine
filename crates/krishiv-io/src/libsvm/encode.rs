@@ -3,9 +3,10 @@
 
 use arrow_array::{Array, Float64Array, Int8Array, ListArray, RecordBatch, StructArray};
 use arrow_array::{Int32Array, cast::AsArray};
+use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use krishiv_kernels::text::java_double_string;
-use krishiv_types::{DataType, Schema};
+use krishiv_types::DataType;
 
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Encoder, WrittenFile};
@@ -19,37 +20,31 @@ pub(super) fn is_vector(data_type: &DataType) -> bool {
 }
 
 /// Spark's `verifySchema`: exactly `(double, vector)`.
-pub(super) fn check_schema(schema: &Schema) -> FormatResult<()> {
-    let ok = matches!(
-        schema.fields(),
-        [label, features]
-            if label.data_type() == &DataType::Double && is_vector(features.data_type())
-    );
-    if ok {
-        Ok(())
-    } else {
-        Err(illegal_schema(schema))
+pub(super) fn check_schema(schema: &SchemaRef) -> FormatResult<()> {
+    let types = schema
+        .fields()
+        .iter()
+        .map(|f| DataType::from_arrow_field(f))
+        .collect::<Result<Vec<_>, _>>()?;
+    match types.as_slice() {
+        [DataType::Double, features] if is_vector(features) => Ok(()),
+        _ => Err(illegal_schema(schema, &types)),
     }
 }
 
 /// Spark raises this as a plain `java.io.IOException`.
-pub(super) fn illegal_schema(schema: &Schema) -> FormatError {
+pub(super) fn illegal_schema(schema: &SchemaRef, types: &[DataType]) -> FormatError {
     let fields: Vec<String> = schema
         .fields()
         .iter()
-        .map(|f| {
-            format!(
-                "StructField({},{:?},{})",
-                f.name(),
-                f.data_type(),
-                f.is_nullable()
-            )
-        })
+        .zip(types)
+        .map(|(f, t)| format!("StructField({},{t:?},{})", f.name(), f.is_nullable()))
         .collect();
     internal(format!(
         "Illegal schema for libsvm data, schema=StructType({})",
         fields.join(",")
     ))
+    .into()
 }
 
 pub(super) struct LibSvmEncoder {
@@ -58,15 +53,16 @@ pub(super) struct LibSvmEncoder {
 }
 
 impl LibSvmEncoder {
-    pub(super) fn new() -> Self {
-        Self {
+    pub(super) fn new(schema: &SchemaRef) -> FormatResult<Self> {
+        check_schema(schema)?;
+        Ok(Self {
             out: Vec::new(),
             taken: 0,
-        }
+        })
     }
 
     fn row(&mut self, label: f64, features: &StructArray, row: usize) -> FormatResult<()> {
-        let bad = || internal("libsvm features column is not a vector");
+        let bad = || FormatError::from(internal("libsvm features column is not a vector"));
         let kind = features
             .column(0)
             .as_any()
@@ -83,7 +79,7 @@ impl LibSvmEncoder {
             .downcast_ref::<ListArray>()
             .ok_or_else(bad)?;
         if features.is_null(row) || values.is_null(row) {
-            return Err(internal("libsvm cannot write a null feature vector"));
+            return Err(internal("libsvm cannot write a null feature vector").into());
         }
         let values = values.value(row);
         let values: &Float64Array = values.as_primitive_opt().ok_or_else(bad)?;
@@ -117,16 +113,16 @@ impl Encoder for LibSvmEncoder {
             .columns()
             .first()
             .and_then(|c| c.as_any().downcast_ref::<Float64Array>())
-            .ok_or_else(|| internal("libsvm label column is not a double"))?;
+            .ok_or_else(|| FormatError::from(internal("libsvm label column is not a double")))?;
         let features = batch
             .columns()
             .get(1)
             .and_then(|c| c.as_any().downcast_ref::<StructArray>())
             .filter(|f| f.num_columns() == 4)
-            .ok_or_else(|| internal("libsvm features column is not a vector"))?;
+            .ok_or_else(|| FormatError::from(internal("libsvm features column is not a vector")))?;
         for row in 0..batch.num_rows() {
             if labels.is_null(row) {
-                return Err(internal("libsvm cannot write a null label"));
+                return Err(internal("libsvm cannot write a null label").into());
             }
             self.row(labels.value(row), features, row)?;
         }
