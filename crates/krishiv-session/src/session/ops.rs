@@ -934,6 +934,13 @@ impl Session {
         )
     }
 
+    /// `path` in the form two spellings of one location share: [`Session::qualify_path`]'s, or the
+    /// text without its credentials when no store here can place it (no table has such a location).
+    pub(crate) fn comparable_path(&self, path: &str) -> String {
+        self.qualify_path(path)
+            .unwrap_or_else(|_| krishiv_common::redact::redact(path).into_owned())
+    }
+
     /// Registers `batches` (of `schema`) as the temporary table `name`,
     /// replacing any table or view of that name.
     ///

@@ -302,6 +302,10 @@ pub(crate) struct CatalogTable {
     pub(crate) column_stats: BTreeMap<String, ColumnStats>,
     /// The table's `DEFAULT COLLATION` (`None`: UTF8_BINARY, none declared).
     pub(crate) collation: Option<krishiv_types::Collation>,
+    /// The `path` option the DataFrame writer was given when it created the table, as
+    /// `Session::comparable_path` writes it. It does not place the table and is not one of its `options`, so no
+    /// command shows it: only `saveAsTable` in append mode reads it, to accept the same call made again.
+    pub(crate) created_with_path: Option<String>,
     /// Which entry of its name this is: set by the store when the table is created (a table dropped and created
     /// again, or replaced by `CREATE OR REPLACE`, gets a new one) and kept by [`CatalogStore::replace_table`]. A
     /// command that read the table and publishes later checks it, so a result never lands on a new table of the
@@ -1111,6 +1115,7 @@ mod tests {
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
