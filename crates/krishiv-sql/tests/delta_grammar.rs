@@ -106,10 +106,21 @@ fn is_delta(s: &str) -> bool {
     s.starts_with("VACUUM") || s.starts_with("HISTORY") || s.starts_with("DETAIL")
 }
 
+/// Delta on and Delta off give the same statement or the same error, field for field.
+fn assert_same(sql: &str) {
+    let with_delta = parse_statement(sql, &delta_on());
+    let spark_only = parse_statement(sql, &ParserOptions::default());
+    assert_eq!(
+        format!("{with_delta:?}"),
+        format!("{spark_only:?}"),
+        "{sql}"
+    );
+}
+
 fn assert_fall(sqls: &[&str]) {
     for sql in sqls {
+        assert_same(sql);
         let got = on(sql);
-        assert_eq!(got, off(sql), "{sql}");
         assert!(!is_delta(&got), "{sql}: {got}");
     }
 }
@@ -270,8 +281,8 @@ fn v2_modifiers_one_each() {
 fn v3_lite_with_inventory_in_any_order_is_refused() {
     for p in perms(&["LITE", "USING INVENTORY i", "RETAIN 1 HOURS", "DRY RUN"]) {
         let sql = format!("VACUUM t {}", p.join(" "));
-        // Class only; the message waits on the Spark run (V3 [run]).
-        assert!(on(&sql).starts_with("err "), "{sql}: {}", on(&sql));
+        // The message waits on the Spark run (V3 [run]).
+        assert_eq!(on(&sql), "err _LEGACY_ERROR_TEMP_0035 at 9", "{sql}");
     }
 }
 
@@ -299,7 +310,7 @@ fn v5_v6_duplicates_are_delta_errors() {
         "VACUUM t DRY RUN DRY RUN",
         "VACUUM t USING INVENTORY a USING INVENTORY b",
     ] {
-        assert!(on(sql).starts_with("err "), "{sql}: {}", on(sql));
+        assert_eq!(on(sql), "err DUPLICATE_CLAUSES at 9", "{sql}");
     }
 }
 
@@ -469,7 +480,7 @@ fn other_statements_are_unchanged() {
         "DESCRIBE t",
         "DESC EXTENDED t",
     ] {
-        assert_eq!(on(sql), off(sql), "{sql}");
+        assert_same(sql);
         assert!(!is_delta(&on(sql)), "{sql}");
     }
 }

@@ -68,7 +68,25 @@ impl Drop for CheckpointSlot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.0);
+        #[cfg(test)]
+        CHECKPOINT_DONE.notify_all();
     }
+}
+
+#[cfg(test)]
+static CHECKPOINT_DONE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Blocks until no checkpoint holds a root containing `part`; false after 30 s.
+#[cfg(test)]
+pub(super) fn wait_for_checkpoint(part: &str) -> bool {
+    let slots = CHECKPOINTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let budget = std::time::Duration::from_secs(30);
+    let (_slots, waited) = CHECKPOINT_DONE
+        .wait_timeout_while(slots, budget, |slots| {
+            slots.iter().any(|root| root.contains(part))
+        })
+        .unwrap_or_else(PoisonError::into_inner);
+    !waited.timed_out()
 }
 
 /// Cancels its token when dropped: a detached task's (the checkpoint's) end, its time budget, or
@@ -107,19 +125,19 @@ pub(super) fn spawn_checkpoint(engine: &DeltaEngine, version: u64, name: String)
 }
 
 /// Writes the checksum of the commit at `version` and waits for it, within
-/// [`CHECKSUM_BUDGET`]; `read` is the snapshot the commit was made on. The statement's
+/// [`CHECKSUM_BUDGET`]; `read` is the snapshot the commit was made on, none for a create. The statement's
 /// cancellation does not reach it: the commit has landed.
 pub(crate) async fn write_checksum(
     engine: &DeltaEngine,
-    read: &SnapshotRef,
+    read: Option<&SnapshotRef>,
     version: u64,
     name: &str,
 ) {
     let token = Arc::new(CancellationToken::new());
     let detached = engine.detached(Arc::clone(&token));
     let _cancel = CancelOnDrop(token);
-    let (read, table) = (Arc::clone(read), name.to_owned());
-    let run = detached.delta_blocking(move |e| checksum_now(e, Some(&read), version, &table));
+    let (read, table) = (read.map(Arc::clone), name.to_owned());
+    let run = detached.delta_blocking(move |e| checksum_now(e, read.as_ref(), version, &table));
     match tokio::time::timeout(CHECKSUM_BUDGET, run).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
@@ -138,7 +156,7 @@ pub(crate) async fn write_checksum(
 /// is logged, never raised. The kernel writes none where it cannot keep the file counts: after
 /// an `ALTER TABLE`, a `VACUUM` or another operation it does not know, until a checkpoint covers
 /// that commit.
-pub(super) fn checksum_now(e: &DeltaEngine, read: Option<&SnapshotRef>, version: u64, name: &str) {
+fn checksum_now(e: &DeltaEngine, read: Option<&SnapshotRef>, version: u64, name: &str) {
     let cancel = e.kernel_cancellation();
     let snapshot = match read {
         Some(s) => Snapshot::builder_from(Arc::clone(s))

@@ -87,6 +87,18 @@ pub fn hadoop_path(url: &url::Url) -> String {
     url.as_str().trim_end_matches('/').to_owned()
 }
 
+/// The prefix an inventory names the files of the table at `url` with: the decoded form of
+/// [`hadoop_path`] for every scheme, as delta-spark's `Path.toString` is. A local root is decoded
+/// there already and is not decoded twice.
+pub(crate) fn inventory_base(url: &url::Url) -> String {
+    let base = hadoop_path(url);
+    if url.scheme() == "file" && url.host_str().is_none_or(str::is_empty) {
+        base
+    } else {
+        percent_decoded(&base)
+    }
+}
+
 /// `text` with its `%XX` escapes decoded; a `%` not followed by two hex digits stays as written.
 fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();

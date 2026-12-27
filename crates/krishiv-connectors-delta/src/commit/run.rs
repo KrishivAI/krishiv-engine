@@ -171,7 +171,7 @@ pub async fn commit(
                 version,
                 since_checkpoint,
             } => {
-                write_checksum(engine, &snapshot, version, &prepared.staged.table).await;
+                write_checksum(engine, Some(&snapshot), version, &prepared.staged.table).await;
                 return Ok(Committed {
                     version,
                     attempts,
@@ -189,7 +189,7 @@ pub async fn commit(
                     .await??;
                 let last = match round {
                     Round::Landed(v) => {
-                        write_checksum(engine, &snapshot, v, &prepared.staged.table).await;
+                        write_checksum(engine, Some(&snapshot), v, &prepared.staged.table).await;
                         return Ok(landed(v, attempts));
                     }
                     Round::Keyed(v) => return Ok(deduplicated(v)),
@@ -232,7 +232,7 @@ pub async fn commit(
                     .await??;
                 return match found {
                     Search::Found(v) => {
-                        write_checksum(engine, &snapshot, v, &prepared.staged.table).await;
+                        write_checksum(engine, Some(&snapshot), v, &prepared.staged.table).await;
                         Ok(landed(v, attempts))
                     }
                     Search::Absent => Err(error),

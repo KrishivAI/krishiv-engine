@@ -537,7 +537,8 @@ mod subscriptions {
     use krishiv_common::error::{ErrorClass, KrishivError};
 
     use super::super::{Position, Since, Subscription};
-    use crate::table::oracle_tests::Env;
+    use super::{golden_in, rows, sorted};
+    use crate::table::oracle_tests::{Env, fixtures};
 
     const FOREVER: Duration = Duration::from_secs(u32::MAX as u64);
 
@@ -567,17 +568,29 @@ mod subscriptions {
 
         let from = |v: u64| Since::Position(format!("ks1:{v}:{id}").parse().unwrap());
         let mut all = at(from(0)).unwrap();
+        // The oracle: delta-spark's `table_changes` over every version of this table.
+        let golden = golden_in(&fixtures());
+        let all_changes = &golden["queries"]["all"];
+        let fields = all_changes["fields"].as_array().unwrap();
+        let version_field = fields.iter().position(|f| f == "_commit_version").unwrap();
+        let expected = sorted(&all_changes["rows"]);
         let mut seen = Vec::new();
         while let Some(mut commit) = env.block_on(all.next()).unwrap() {
-            let mut rows = 0;
+            let mut batches = Vec::new();
             while let Some(batch) = env.block_on(commit.next_batch()).unwrap() {
-                rows += batch.num_rows();
+                batches.push(batch);
             }
-            assert!(rows > 0);
+            let version = commit.position().version();
+            let of_version: Vec<_> = expected
+                .iter()
+                .filter(|r| r[version_field].as_u64() == Some(version))
+                .cloned()
+                .collect();
+            assert_eq!(rows(&batches, fields), of_version, "version {version}");
             seen.push(commit.position().clone());
         }
-        assert!(seen.len() >= 2, "{seen:?}");
-        assert!(seen.windows(2).all(|w| w[0].version() < w[1].version()));
+        let versions: Vec<u64> = seen.iter().map(Position::version).collect();
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
         let mut resumed = at(Since::Position(seen[0].clone())).unwrap();
         // A commit dropped before its end is not acknowledged.
         let unread = env.block_on(resumed.next()).unwrap().unwrap();
