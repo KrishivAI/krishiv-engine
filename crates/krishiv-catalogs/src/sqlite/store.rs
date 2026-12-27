@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 /// The on-disk format of the database (`PRAGMA user_version`). A catalog reads its own version and refuses a newer one
 /// (ADR 0026: N reads N-1). Version 2 added `python_functions`; a version 1 file is upgraded when opened.
-pub(super) const FORMAT_VERSION: i64 = 2;
+pub const FORMAT_VERSION: i64 = 2;
 
 /// Why a step failed: the database, or a rule of the catalog (already a Spark error).
 #[derive(Debug)]

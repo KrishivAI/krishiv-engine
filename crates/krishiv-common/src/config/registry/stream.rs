@@ -304,3 +304,28 @@ pub static STREAM_CANCEL_GRACE_PERIOD: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
 };
+
+/// How long the state of an unbounded stateful operator is kept (S14).
+pub static STREAM_STATE_TTL: ConfigEntry = per_query(
+    "krishiv.stream.stateTtl",
+    ValueType::Duration,
+    None,
+    "How long a streaming query keeps a key of a stateful operator that no watermark bounds \
+     (deduplication without a watermark column, aggregation without a window) after the key was \
+     last written. A key that expires is forgotten: a later row with it counts as new, so results \
+     can differ from the same query run as a batch. Unset, such state is kept for ever, as in \
+     Spark. The clock is `krishiv.stream.stateTtl.clock`. No operator applies it yet.",
+    None,
+);
+
+/// The clock a state time-to-live is measured on (S14).
+pub static STREAM_STATE_TTL_CLOCK: ConfigEntry = per_query(
+    "krishiv.stream.stateTtl.clock",
+    ValueType::Enum(&["event", "processing"]),
+    Some(ConfigValue::String(Cow::Borrowed("event"))),
+    "The clock `krishiv.stream.stateTtl` is measured on: `event` is the query's watermark, so a \
+     replay expires the same keys, and the query must have one; `processing` is the start time \
+     recorded for each epoch. A checkpoint keeps its clock: a query cannot restart from it with \
+     the other one. It has no effect until an operator applies `krishiv.stream.stateTtl`.",
+    None,
+);

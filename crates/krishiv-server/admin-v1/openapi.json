@@ -1,6 +1,18 @@
 {
   "components": {
     "schemas": {
+      "CacheLoad": {
+        "properties": {
+          "cache": {
+            "type": "string"
+          },
+          "hits": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CancelQueriesByTagRequest": {
         "properties": {
           "requestId": {
@@ -50,6 +62,32 @@
             "type": "string"
           },
           "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ClassLoad": {
+        "properties": {
+          "cpuSeconds": {
+            "type": "number"
+          },
+          "memoryReservedBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "queueWait": {
+            "$ref": "#/components/schemas/LoadHistogram"
+          },
+          "queued": {
+            "format": "int64",
+            "type": "string"
+          },
+          "running": {
+            "format": "int64",
+            "type": "string"
+          },
+          "workloadClass": {
             "type": "string"
           }
         },
@@ -222,6 +260,51 @@
         },
         "type": "object"
       },
+      "GetLoadRequest": {
+        "properties": {},
+        "type": "object"
+      },
+      "GetLoadResponse": {
+        "properties": {
+          "caches": {
+            "items": {
+              "$ref": "#/components/schemas/CacheLoad"
+            },
+            "type": "array"
+          },
+          "classes": {
+            "items": {
+              "$ref": "#/components/schemas/ClassLoad"
+            },
+            "type": "array"
+          },
+          "held": {
+            "format": "int64",
+            "type": "string"
+          },
+          "idleSince": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "liveStreams": {
+            "format": "int64",
+            "type": "string"
+          },
+          "queued": {
+            "format": "int64",
+            "type": "string"
+          },
+          "spillBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "spillFiles": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "GetReadinessRequest": {
         "properties": {},
         "type": "object"
@@ -301,6 +384,34 @@
         },
         "type": "object"
       },
+      "LiftRevocationRequest": {
+        "properties": {
+          "principals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "tokenIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "LiftRevocationResponse": {
+        "properties": {
+          "liftedCount": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "ListQueriesRequest": {
         "properties": {
           "pageSize": {
@@ -366,6 +477,31 @@
         },
         "type": "object"
       },
+      "ListRevocationsRequest": {
+        "properties": {
+          "pageSize": {
+            "type": "integer"
+          },
+          "pageToken": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListRevocationsResponse": {
+        "properties": {
+          "nextPageToken": {
+            "type": "string"
+          },
+          "revocations": {
+            "items": {
+              "$ref": "#/components/schemas/Revocation"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ListSessionsRequest": {
         "properties": {
           "pageSize": {
@@ -385,6 +521,62 @@
           "sessions": {
             "items": {
               "$ref": "#/components/schemas/Session"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ListStreamsRequest": {
+        "properties": {
+          "liveOnly": {
+            "type": "boolean"
+          },
+          "pageSize": {
+            "type": "integer"
+          },
+          "pageToken": {
+            "type": "string"
+          },
+          "streamId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ListStreamsResponse": {
+        "properties": {
+          "nextPageToken": {
+            "type": "string"
+          },
+          "streams": {
+            "items": {
+              "$ref": "#/components/schemas/Stream"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "LoadHistogram": {
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "string"
+          },
+          "cumulativeCounts": {
+            "items": {
+              "format": "int64",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sum": {
+            "type": "number"
+          },
+          "upperBounds": {
+            "items": {
+              "type": "number"
             },
             "type": "array"
           }
@@ -590,6 +782,68 @@
         },
         "type": "object"
       },
+      "Revocation": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RevokeCredentialsRequest": {
+        "properties": {
+          "endLiveWork": {
+            "type": "boolean"
+          },
+          "principals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "tokenIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RevokeCredentialsResponse": {
+        "properties": {
+          "queriesCancelled": {
+            "format": "int64",
+            "type": "string"
+          },
+          "revokedCount": {
+            "type": "integer"
+          },
+          "sessionsEnded": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Session": {
         "properties": {
           "clientType": {
@@ -673,6 +927,82 @@
         },
         "type": "object"
       },
+      "Stream": {
+        "properties": {
+          "backpressureRatio": {
+            "type": "number"
+          },
+          "checkpointAlignmentMs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "checkpointDurationMs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "checkpointSizeBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "deliveryGuarantee": {
+            "type": "string"
+          },
+          "epochLatencyMs": {
+            "format": "int64",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "inputRowsPerSec": {
+            "type": "number"
+          },
+          "lastCheckpoint": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastProgress": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lateRowsDropped": {
+            "format": "int64",
+            "type": "string"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "sourceLag": {
+            "format": "int64",
+            "type": "string"
+          },
+          "started": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stateSizeBytes": {
+            "format": "int64",
+            "type": "string"
+          },
+          "streamId": {
+            "type": "string"
+          },
+          "watermarkLagMs": {
+            "format": "int64",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ValidateResourceGroupConfigRequest": {
         "properties": {
           "document": {
@@ -699,7 +1029,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "4"
+    "version": "5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -904,6 +1234,34 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DrainResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/load": {
+      "get": {
+        "operationId": "GetLoad",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetLoadResponse"
                 }
               }
             },
@@ -1306,6 +1664,126 @@
         "x-privilege": "authenticated"
       }
     },
+    "/api/admin/v1/revocations": {
+      "get": {
+        "operationId": "ListRevocations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListRevocationsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      },
+      "post": {
+        "operationId": "RevokeCredentials",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeCredentialsRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeCredentialsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/revocations:lift": {
+      "post": {
+        "operationId": "LiftRevocation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiftRevocationRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiftRevocationResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
     "/api/admin/v1/sessions": {
       "get": {
         "operationId": "ListSessions",
@@ -1381,6 +1859,68 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/KillSessionResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/streams": {
+      "get": {
+        "operationId": "ListStreams",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "liveOnly",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "streamId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListStreamsResponse"
                 }
               }
             },
