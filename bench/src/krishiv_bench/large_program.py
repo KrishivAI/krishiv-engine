@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +31,8 @@ MIN_DEPTH, MAX_DEPTH = 10, 50
 MAX_JOINED_TABLES = 7
 # A log-log slope above this is reported as faster than linear; the margin absorbs timer and allocator noise.
 SUPERLINEAR_SLOPE = 1.15
+# EXPLAIN reports a statement that does not plan as text in its result, not as an error (as Spark does).
+PLANNING_ERROR = "Error occurred during query planning"
 
 
 @dataclass(frozen=True)
@@ -132,11 +135,16 @@ def measure_step(spark, program: Program) -> dict:
     """Time the three phases of ``program`` on a fresh session."""
 
     def timed(statements: list[str]) -> dict:
-        t0 = time.perf_counter()
+        seconds = 0.0
         for statement in statements:
-            spark.sql(statement).collect()
+            t0 = time.perf_counter()
+            rows = spark.sql(statement).collect()
+            seconds += time.perf_counter() - t0
+            text = "\n".join(str(value) for row in rows for value in row)
+            if PLANNING_ERROR in text:
+                raise RuntimeError(f"{statement!r} did not plan:\n{text[:2000]}")
         # The peak is cumulative: it includes the phases before this one.
-        return {"seconds": time.perf_counter() - t0, "statements": len(statements), "peak_rss": peak_rss_bytes()}
+        return {"seconds": seconds, "statements": len(statements), "peak_rss": peak_rss_bytes()}
 
     ends = program.chain_ends()
     return {
@@ -203,7 +211,11 @@ def main(argv=None) -> None:
 
         print(json.dumps(measure_step(SparkSession.builder.getOrCreate(), generate(a.views, a.seed))))
     else:
-        steps = [_run_step(int(n), a.seed, a.timeout) for n in a.steps.split(",")]
+        from .abba import bench_lock
+
+        # The lock reports its wait on standard output, which here carries only the JSON.
+        with redirect_stdout(sys.stderr), bench_lock():
+            steps = [_run_step(int(n), a.seed, a.timeout) for n in a.steps.split(",")]
         text = json.dumps({"seed": a.seed, "steps": steps, "growth": growth(steps)}, indent=2)
         if a.out:
             a.out.write_text(text + "\n")

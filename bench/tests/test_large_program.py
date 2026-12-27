@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
+import fcntl
+import json
+
 import pytest
 
 from krishiv_bench import large_program as lp
@@ -75,6 +78,42 @@ def test_measure_step_runs_every_phase():
     assert counts == {"create_tables": 10, "create_views": 100, "explain": len(program.chain_ends())}
     assert len(session.statements) == sum(counts.values())
     assert session.collected == session.statements
+
+
+def test_measure_step_rejects_an_explain_that_did_not_plan():
+    class Failing(_Session):
+        def collect(self):
+            super().collect()
+            if self.statements[-1].startswith("EXPLAIN"):
+                return [("Error occurred during query planning: \n[TABLE_OR_VIEW_NOT_FOUND] v000009",)]
+            return []
+
+    with pytest.raises(RuntimeError, match=r"did not plan(?s:.*)TABLE_OR_VIEW_NOT_FOUND"):
+        lp.measure_step(Failing(), lp.generate(10))
+
+
+def test_measure_holds_the_bench_lock_for_every_step_and_prints_only_json(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    lock_path = tmp_path / ".bench.lock"
+    locked: list[bool] = []
+
+    def lock_is_held() -> bool:
+        with lock_path.open("w") as other:
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+
+    def run_step(views, seed, timeout):
+        locked.append(lock_is_held())
+        return {"views": views, "phases": {"explain": {"seconds": views * 0.01}}}
+
+    monkeypatch.setattr(lp, "_run_step", run_step)
+    lp.main(["measure", "--steps", "10,100"])
+    assert locked == [True, True]
+    assert not lock_is_held()
+    assert [s["views"] for s in json.loads(capsys.readouterr().out)["steps"]] == [10, 100]
 
 
 def test_growth_names_the_phases_that_are_faster_than_linear():

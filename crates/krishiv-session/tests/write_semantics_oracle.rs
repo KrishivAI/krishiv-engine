@@ -190,6 +190,8 @@ fn every_write_golden_has_a_reader() {
         "fixtures/spark-4.3.0/write-semantics/replace_where.json",
         "fixtures/spark-4.3.0/write-semantics/save_as_table_modes.json",
         "fixtures/spark-4.3.0/write-semantics/time_travel_writes.json",
+        // Read by `krishiv-catalogs/src/declared/dml_tests.rs`.
+        "spark-golden/iceberg-oracle/merge.json",
         "spark-golden/iceberg-oracle/summaries.json",
         // Read by `insert_overwrite_directory.rs`.
         "spark-golden/write-semantics/insert_overwrite_directory.json",
