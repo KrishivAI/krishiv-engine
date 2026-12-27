@@ -252,6 +252,9 @@ struct FakeIo {
     initial: Mutex<SourceOffset>,
     /// `initial_offset` calls.
     initial_asked: AtomicUsize,
+    /// Every `source_committed` call.
+    told: Mutex<Vec<(EpochId, Offsets)>>,
+    destructive: AtomicBool,
     writer: FakeWriter,
     hook: Option<NoHook>,
 }
@@ -274,6 +277,8 @@ impl FakeIo {
             split_ends: Mutex::new(BTreeMap::new()),
             initial: Mutex::new(off(0)),
             initial_asked: AtomicUsize::new(0),
+            told: Mutex::new(Vec::new()),
+            destructive: AtomicBool::new(false),
             writer: FakeWriter {
                 log: Arc::clone(log),
                 commit_takes: Duration::ZERO,
@@ -434,6 +439,25 @@ impl CoordinatorIo for FakeIo {
         Ok(units.last().map_or_else(|| off(0), |(_, o)| o.clone()))
     }
 
+    fn source_committed<'a>(
+        &'a self,
+        _source: SourceId,
+        epoch: EpochId,
+        offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            note(&self.log, format!("told {}", epoch.0));
+            if let Ok(mut told) = self.told.lock() {
+                told.push((epoch, offsets.clone()));
+            }
+            Ok(())
+        })
+    }
+
+    fn committed_is_destructive(&self, _source: SourceId) -> bool {
+        self.destructive.load(Ordering::SeqCst)
+    }
+
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
         self.hook.as_ref().map(|h| h as &dyn BatchSinkHook)
     }
@@ -460,6 +484,8 @@ fn config() -> LoopConfig {
         close_timeout: Duration::from_secs(10),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
+        destructive_hold_back: false,
+        released: crate::ReleasedThrough::default(),
     }
 }
 
@@ -1093,6 +1119,7 @@ async fn read_back(store: &LogStore) -> (Resume, Offsets) {
         durable,
         ended_splits: BTreeSet::new(),
         cuts,
+        ..Resume::default()
     };
     (resume, restored)
 }
@@ -1494,4 +1521,110 @@ async fn a_stop_without_an_open_group_commits_nothing_more() {
     let (manifests, commits) = manifests_and_commits(&log);
     assert!(manifests > 1);
     assert_eq!(manifests, commits, "one commit per checkpoint");
+}
+
+/// The manifest epochs a source was told of.
+fn told(io: &FakeIo) -> Vec<u64> {
+    io.told
+        .lock()
+        .map(|t| t.iter().map(|(e, _)| e.0).collect())
+        .unwrap_or_default()
+}
+
+/// S0 §6.1: a source is told a checkpoint's own cut, after that checkpoint's marker.
+#[tokio::test(start_paused = true)]
+async fn a_source_is_told_a_checkpoints_cut_after_its_marker() {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(3), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(9_500)).await;
+    let epochs = told(&io);
+    assert!(epochs.len() >= 2, "{epochs:?}");
+    let log = lines(&log);
+    for epoch in &epochs {
+        let marker = index_of(&log, &format!("put {}", marker_path(EpochId(*epoch))));
+        assert!(marker < index_of(&log, &format!("told {epoch}")), "{log:?}");
+    }
+    let (resume, _) = read_back(&store).await;
+    for (epoch, at) in io.told.lock().map(|t| t.clone()).unwrap_or_default() {
+        let cut = resume.cuts.iter().find(|c| c.epoch == epoch);
+        assert_eq!(cut.map(|c| &c.positions), Some(&at), "epoch {}", epoch.0);
+    }
+}
+
+/// S0 §5.4 step 3a (iv): a destructive source hears of a checkpoint once the next is committed.
+#[tokio::test(start_paused = true)]
+async fn a_destructive_source_is_told_the_checkpoint_before() {
+    let mut runs = Vec::new();
+    for destructive in [false, true] {
+        let log = Log::default();
+        let io = FakeIo::new(&log);
+        io.destructive.store(destructive, Ordering::SeqCst);
+        let store = LogStore::new(Arc::clone(&log));
+        let cadence = cadence(Duration::from_secs(3), 1, 1);
+        let cfg = LoopConfig {
+            destructive_hold_back: true,
+            ..config()
+        };
+        let watermark = WatermarkTracker::continuous([]);
+        let mut lp = ContinuousLoop::new(&io, &store, cfg, &cadence, watermark, EpochId::FIRST);
+        let _start = started(&mut lp, &io).await;
+        run_for(&mut lp, Duration::from_millis(9_500)).await;
+        runs.push(told(&io));
+    }
+    let (own, held) = (&runs[0], &runs[1]);
+    assert!(own.len() >= 2, "{own:?}");
+    assert_eq!(held.as_slice(), &own[..own.len() - 1]);
+}
+
+/// A restart repeats the newest committed checkpoint's call, before any later one.
+#[tokio::test(start_paused = true)]
+async fn a_restart_tells_the_last_committed_checkpoint_again() {
+    let log = Log::default();
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(3), 1, 1);
+    let first = FakeIo::new(&log);
+    {
+        let mut lp = new_loop(&first, &store, &cadence);
+        let _start = started(&mut lp, &first).await;
+        run_for(&mut lp, Duration::from_millis(6_500)).await;
+    }
+    let (mut resume, restored) = read_back(&store).await;
+    let last = resume.durable.unwrap_or_else(|| panic!("no manifest"));
+    assert!(store.inner.get(&marker_path(last)).is_some());
+    resume.committed = Some(last);
+    resume.manifests = BTreeMap::from([(last, restored.clone())]);
+    let again = FakeIo::new(&log);
+    let mut lp = new_loop(&again, &store, &cadence)
+        .resume(resume)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let start = lp.start(&restored, 9_000).await.ok().flatten();
+    assert!(start.is_some(), "the resumed start failed");
+    let calls = again.told.lock().map(|t| t.clone()).unwrap_or_default();
+    assert_eq!(calls, [(last, restored)]);
+}
+
+/// S4 §3.2: an io that does not say its source supports `AvailableNow` refuses the two calls.
+#[tokio::test]
+async fn an_io_refuses_available_now_by_default() {
+    let io = FakeIo::new(&Log::default());
+    let (source, none) = (SourceId(0), Offsets::new());
+    assert!(!io.supports_available_now(source));
+    let targets = io.prepare_available_now(source, &none).await;
+    let error = targets.unwrap_err().to_string();
+    assert!(
+        error.contains("source 0 does not support AvailableNow"),
+        "{error}"
+    );
+    let cut = io
+        .latest_offset_until(source, &none, &ReadLimit::All, &none)
+        .await;
+    let error = cut.unwrap_err().to_string();
+    assert!(
+        error.contains("source 0 does not read up to a target"),
+        "{error}"
+    );
 }
