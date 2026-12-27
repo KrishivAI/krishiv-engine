@@ -1254,6 +1254,30 @@ pub use program::ConfirmedProgram;
 pub use program::ProgramRoles;
 ```
 
+#### Re-export `Revoke`
+
+```rust
+pub use revocations::Revoke;
+```
+
+#### Re-export `RevokeError`
+
+```rust
+pub use revocations::RevokeError;
+```
+
+#### Re-export `RevokedEntry`
+
+```rust
+pub use revocations::RevokedEntry;
+```
+
+#### Re-export `RevokedKind`
+
+```rust
+pub use revocations::RevokedKind;
+```
+
 #### Re-export `RolePolicy`
 
 ```rust
@@ -12821,8 +12845,9 @@ pub fn escape_text(s: &str) -> String { /* ... */ }
 #### Function `render_error`
 
 Renders an engine error as one JSON object: the error class, SQLSTATE,
-single-line message, and the SQL span as `position` plus `query_id`
-when known. Never echoes secrets: pass the redacted SQL text.
+single-line message, the messages of its causes as `caused_by` (nearest
+first, absent without one, in the form a client may see), and the SQL span as `position` plus
+`query_id` when known. Never echoes secrets: pass the redacted SQL text.
 
 ```rust
 pub fn render_error(error: &krishiv_common::error::KrishivError, source: Option<&ErrorSource<'_>>, query_id: Option<&str>) -> String { /* ... */ }
@@ -13113,6 +13138,12 @@ pub use system::capabilities;
 
 ```rust
 pub use system::register_build_features;
+```
+
+### Re-export `register_format`
+
+```rust
+pub use system::register_format;
 ```
 
 ### Re-export `register_surface`
@@ -13638,4 +13669,10 @@ pub use udfs::SessionFunctions;
 
 ```rust
 pub use window::WindowSpec;
+```
+
+### Re-export `WorkGuard`
+
+```rust
+pub use work_clock::WorkGuard;
 ```
