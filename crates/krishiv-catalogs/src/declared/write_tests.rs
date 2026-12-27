@@ -48,7 +48,11 @@ pub(super) struct Lake {
     script: VecDeque<Fault>,
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
+    pub(super) rival: Option<Version>,
 }
+
+/// A version of the table: its metadata and the metadata file's location.
+pub(super) type Version = (serde_json::Value, String);
 
 impl Lake {
     /// The table moves to `other`'s state just before the next commit is checked.
@@ -59,6 +63,18 @@ impl Lake {
     /// Whether a commit has arrived since [`Lake::overtake`].
     pub(super) fn overtaken(&self) -> bool {
         self.overtaking.is_none()
+    }
+
+    pub(super) fn version(&self) -> Version {
+        (self.metadata.clone(), self.location.clone())
+    }
+
+    /// Serves `before` again until the next commit arrives, and puts the current version back
+    /// just before that commit is applied: whatever moved the table from `before` to here commits
+    /// between the next statement's read and its commit.
+    pub(super) fn race_from(&mut self, before: Version) {
+        self.rival = Some(self.version());
+        (self.metadata, self.location) = before;
     }
 
     fn load_body(&self) -> String {
@@ -74,6 +90,9 @@ impl Lake {
         if let Some((metadata, location)) = self.overtaking.take() {
             self.metadata = metadata;
             self.location = location;
+        }
+        if let Some(rival) = self.rival.take() {
+            (self.metadata, self.location) = rival;
         }
         let fault = self.script.pop_front().unwrap_or(Fault::Answer);
         self.version += 1;
@@ -104,6 +123,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         version: 100,
         script: script.iter().copied().collect(),
         overtaking: None,
+        rival: None,
     })
 }
 
@@ -118,6 +138,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         version: lake.version + 1000,
         script: VecDeque::new(),
         overtaking: None,
+        rival: None,
     })
 }
 

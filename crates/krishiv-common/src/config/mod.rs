@@ -62,6 +62,9 @@ pub use spark_defaults::{
 };
 pub use spark_empty_text::{EmptyRefusal, spark_empty_text};
 
+/// Spark's `DOCROOT`, the documentation address in error messages.
+pub const SPARK_DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
+
 /// Spark's `TIME` gate, `spark.sql.timeType.enabled` (default off): the
 /// analyzer and the CSV / JSON sources read it under this one name.
 pub const TIME_TYPE_ENABLED: &str = "spark.sql.timeType.enabled";
@@ -357,6 +360,16 @@ const DURATION_UNITS_US: &[(&str, u64)] = &[
     ("h", 3_600_000_000),
     ("d", 86_400_000_000),
 ];
+
+/// Parses a byte count as Spark's `byteFromString` does for a [`ValueType::Size`] conf that has no
+/// registry entry: digits and an optional unit (`1g`, `512mb`), bytes without one.
+#[must_use]
+pub fn parse_byte_size(raw: &str) -> Option<u64> {
+    match ValueType::Size.parse(raw.trim()) {
+        Ok(ConfigValue::Size(n)) => Some(n),
+        _ => None,
+    }
+}
 
 /// Parses `<digits><unit>?` (unit ASCII case-insensitive), checking overflow.
 fn parse_with_unit(s: &str, units: &[(&str, u64)], default_unit: &str) -> Option<u64> {

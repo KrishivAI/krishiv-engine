@@ -107,7 +107,7 @@ impl Table {
             .iter()
             .flat_map(|b| {
                 assert_eq!(b.schema().field(0).name(), "statistics_file");
-                let paths = b.column(0).as_string::<i32>();
+                let paths = b.column(0).as_string_view();
                 paths
                     .iter()
                     .map(|p| p.unwrap().to_owned())
@@ -123,12 +123,12 @@ impl Table {
             .as_array()?
             .iter()
             .find(|f| f["snapshot-id"] == snapshot)?;
-        let blobs = file["blob-metadata"].as_array().unwrap().iter().map(|b| {
+        let blobs = file["blob-metadata"].as_array()?.iter().map(|b| {
             assert_eq!(b["type"], "apache-datasketches-theta-v1");
             let ndv = b["properties"]["ndv"].as_str().unwrap().to_owned();
             (b["fields"][0].as_i64().unwrap(), ndv)
         });
-        let path = file["statistics-path"].as_str().unwrap().to_owned();
+        let path = file["statistics-path"].as_str()?.to_owned();
         Some((path, blobs.collect()))
     }
 }
@@ -143,7 +143,7 @@ fn the_returned_file_is_committed_with_the_distinct_counts() {
     let snapshot = t.snapshot();
     let paths = t.call("").unwrap();
     let (path, counts) = t.statistics(snapshot).unwrap();
-    assert_eq!(paths, [path.clone()]);
+    assert_eq!(paths, std::slice::from_ref(&path));
     assert!(path.contains(&format!("/metadata/{snapshot}-")), "{path}");
     assert!(path.ends_with(".stats"), "{path}");
     assert!(std::path::Path::new(path.trim_start_matches("file://")).exists());

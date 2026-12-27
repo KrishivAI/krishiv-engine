@@ -39,9 +39,14 @@ Source = "https://github.com/KrishivAI/krishiv-engine"
 # `toPandas` needs the `pandas` extra (pandas and numpy; not bundled in the wheel).
 pyarrow = []
 pandas = ["pandas>=2.2", "numpy>=1.26", "pyarrow>=18"]
+# `krishiv.dbapi` (PEP 249). Its embedded mode needs only the package; a server connection needs the
+# Arrow Flight SQL driver.
+dbapi = ["adbc-driver-flightsql>=1.13"]
 
 [dependency-groups]
 dev = [
+    # The server side of the `krishiv.dbapi` tests.
+    "adbc-driver-flightsql>=1.13",
     # Arrow PyCapsule consumers/producers the bridge tests run against.
     "duckdb>=1.1",
     "polars>=1.0",

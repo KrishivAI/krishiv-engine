@@ -13,7 +13,7 @@ use super::{SessionCatalog, TempTable, is_hidden_name};
 
 /// The start (in lower case) of the hidden names of script results: a kind of [`HIDDEN_PREFIX`] name
 /// that no view pins and that lives as long as a frame reads it.
-const SCRIPT_RESULT_PREFIX: &str = "__krishiv_snapshot_r";
+pub(super) const SCRIPT_RESULT_PREFIX: &str = "__krishiv_snapshot_r";
 
 impl SessionCatalog {
     /// Adds the hidden in-memory table `table` and returns its name, which no SQL text spells. It
@@ -53,7 +53,11 @@ impl SessionCatalog {
             "{SCRIPT_RESULT_PREFIX}{}",
             self.hidden.fetch_add(1, Ordering::AcqRel)
         );
-        let entry = Arc::new(TempTable::Provider { columns, table });
+        let entry = Arc::new(TempTable::Provider {
+            columns,
+            table,
+            user_code: false,
+        });
         let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
         tables.insert(name.to_lowercase(), (name.clone(), Arc::clone(&entry)));
         let dropped = Self::collect_garbage(&mut tables);
@@ -72,6 +76,11 @@ impl SessionCatalog {
         drop(tables);
         drop(dropped);
     }
+}
+
+/// Whether `key` is a script result or a frame's hidden copy that nothing but the catalog holds.
+pub(super) fn is_unheld(key: &str, table: &Arc<TempTable>) -> bool {
+    key.starts_with(SCRIPT_RESULT_PREFIX) && Arc::strong_count(table) == 1
 }
 
 /// Takes out the hidden entries nothing needs: those no live view pins (`live`) and, of the script
