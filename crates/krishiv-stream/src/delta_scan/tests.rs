@@ -105,7 +105,7 @@ pub(crate) fn plan(from: Option<i64>, to: Option<i64>) -> StreamDeltaScanPlan {
             projection: Vec::new(),
             filter: None,
             runtime_filters: Vec::new(),
-            row_stage: krishiv_exec::operators::RowStageSettings::default(),
+            row_stage: krishiv_exec::RowStageSettings::default(),
             row_id: false,
         },
         from: from.map(TableVersion),

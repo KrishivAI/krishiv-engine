@@ -16,8 +16,8 @@ use krishiv_exec::TokioClock;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
 use krishiv_exec::physical::{
-    AggregatePlan, DeltaJoinInput, RangeNode, Residual, StreamAggregatePlan, StreamDistinctPlan,
-    StreamMatchJoinPlan,
+    AggregatePlan, DeltaJoinInput, RangeNode, Residual, StreamAggregatePlan, StreamDeltaJoinPlan,
+    StreamDistinctPlan, StreamMatchJoinPlan,
 };
 use krishiv_exec::planner::MemoryTables;
 use krishiv_exec::testing::standalone_task_context;
