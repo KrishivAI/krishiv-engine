@@ -64,7 +64,7 @@ fn a_logged_overwrite_sweeps_unlogged_files_of_a_killed_write_and_the_old_marker
         .unwrap();
     let stale = &old.log.as_ref().unwrap().stale;
     assert!(
-        stale.iter().any(|p| p.as_ref().contains("job-2")),
+        stale.iter().any(|p| p.path.as_ref().contains("job-2")),
         "{stale:?}"
     );
     drop(young);
