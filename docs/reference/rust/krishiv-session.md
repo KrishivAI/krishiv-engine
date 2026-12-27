@@ -1191,7 +1191,7 @@ pub use impersonation::is_name;
 #### Re-export `Alg`
 
 ```rust
-pub use jose::Alg;
+pub use krishiv_jose::Alg;
 ```
 
 #### Re-export `ClientCertificates`

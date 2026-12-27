@@ -21,7 +21,7 @@
 //! - a client certificate is not asked: its role comes from this compute's own configuration, and
 //!   it is how the platform itself reaches the compute.
 //!
-//! A "no" is kept for [`DENIAL_KEPT`], so a console page that polls without `RUN` does not send
+//! A "no" is kept for five seconds, so a console page that polls without `RUN` does not send
 //! the platform a request each time. This guard keeps it, not the check: opening a session after a
 //! grant is never held back by it.
 
