@@ -309,13 +309,6 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
             if form.temporary_only {
                 return Ok(None);
             }
-            if version.is_some() {
-                return Err(unsupported(&format!(
-                    "time travel on the {} catalog `{}`",
-                    M::SOURCE,
-                    self.name
-                )));
-            }
             let database = folded(database, form.case_sensitive);
             let name = folded(&id.name, form.case_sensitive);
             let relation = self.relation(&database, &name);
@@ -344,6 +337,15 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
                     committer.clone(),
                 )
                 .await?;
+            // A plan analysed again asks for the version it pinned: only the version the table
+            // is at now can be read, since there is no time travel here.
+            if version.is_some() && meta.version != version {
+                return Err(unsupported(&format!(
+                    "time travel on the {} catalog `{}`",
+                    M::SOURCE,
+                    self.name
+                )));
+            }
             Ok(Some(LoadedDeclared::new(
                 meta,
                 Some(Arc::new(MetastoreScan::<M> {
@@ -441,7 +443,7 @@ impl<M> std::fmt::Debug for MetastoreScan<M> {
 /// Runs `work` on a blocking thread of the query's I/O runtime (the connectors' futures are not
 /// provably `Send`, so they are driven there with `block_on` on the handle `work` is given), else
 /// on the current runtime's, else here.
-async fn on_io<T: Send + 'static>(
+pub(super) async fn on_io<T: Send + 'static>(
     inputs: &ScanInputs,
     work: impl FnOnce(Option<tokio::runtime::Handle>) -> Result<T, KrishivError> + Send + 'static,
 ) -> Result<T, KrishivError> {
@@ -463,7 +465,7 @@ async fn on_io<T: Send + 'static>(
 }
 
 /// `open` driven to its end on `handle`, or on a runtime of its own.
-fn block_on<T>(
+pub(super) fn block_on<T>(
     handle: Option<tokio::runtime::Handle>,
     open: impl std::future::Future<Output = Result<T, KrishivError>>,
 ) -> Result<T, KrishivError> {

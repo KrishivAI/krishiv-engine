@@ -44,7 +44,7 @@ use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::identity::{checked, decode_identity};
 use crate::proto as pb;
 use crate::secrets::{SecretSlots, TaskSecrets};
-use crate::source::{decode_options, decode_read_source};
+use crate::source::{decode_read_source, decode_stored_options};
 use crate::write_base::{decode_base, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
 use krishiv_exec::aggregate::KllType;
@@ -800,11 +800,7 @@ impl Decoder<'_> {
             },
             Kind::WriteFiles(w) => PhysNode::WriteFiles {
                 input: self.boxed(w.input)?,
-                write: w
-                    .write
-                    .as_ref()
-                    .map(|w| write_plan(w, &self.secrets))
-                    .transpose()?,
+                write: w.write.as_ref().map(write_plan).transpose()?,
             },
             Kind::Exchange(e) => PhysNode::Exchange(self.exchange(e)?),
             Kind::StreamExchange(e) => PhysNode::StreamExchange(StreamExchangePlan {
@@ -1631,7 +1627,7 @@ pub(crate) fn bound_column(c: &pb::BoundColumn) -> Result<BoundColumn> {
     })
 }
 
-fn write_plan(m: &pb::WritePlan, secrets: &SecretSlots<'_>) -> Result<WritePlan> {
+fn write_plan(m: &pb::WritePlan) -> Result<WritePlan> {
     if m.format.is_empty() {
         return Err(corrupt("a write plan without a format"));
     }
@@ -1643,7 +1639,7 @@ fn write_plan(m: &pb::WritePlan, secrets: &SecretSlots<'_>) -> Result<WritePlan>
     }
     Ok(WritePlan {
         format: m.format.clone(),
-        options: decode_options(&m.options, secrets)?,
+        options: decode_stored_options(&m.options)?,
         store: m.store.clone(),
         dir: m.dir.clone(),
         job_uuid: m.job_uuid.clone(),

@@ -30,7 +30,13 @@ impl QueryCatalog {
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         for scan in scans {
-            let source @ ReadSource::Connector { name, options, .. } = &scan.source else {
+            let source @ ReadSource::Connector {
+                name,
+                options,
+                version,
+                ..
+            } = &scan.source
+            else {
                 continue;
             };
             if self.connector_table(source).is_some() {
@@ -46,6 +52,21 @@ impl QueryCatalog {
                 .into());
             }
             let connector = registry.get(name)?;
+            // A fresh read takes its version from this registry; a stored plan keeps the one it
+            // was analyzed with, whose options another major version may read differently.
+            let registered = registry.version(name)?.major;
+            if let Some(planned) = version.map(|v| v.major)
+                && planned != registered
+            {
+                return Err(krishiv_common::error::KrishivConnectorUnavailable {
+                    connector: name.clone(),
+                    reason: format!(
+                        "the plan was made with major version {planned} of it, and major version \
+                         {registered} is registered."
+                    ),
+                }
+                .into());
+            }
             let opts = sdk_options(name, options)?;
             let schema = Arc::new(arrow_schema::Schema::new(
                 scan.output

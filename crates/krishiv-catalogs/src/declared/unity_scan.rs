@@ -14,7 +14,7 @@
 //! and CSV tables are refused by name.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::{
@@ -30,10 +30,13 @@ use krishiv_exec::{CancellationToken, ScanPushdown};
 use krishiv_io::FormatRegistry;
 use krishiv_optimizer::TableStats;
 use krishiv_plan::analyzer::{BoxFuture, TableColumn};
+use krishiv_plan::{TableIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_registry::{DeclaredTable, ScanInputs};
 use krishiv_types::DataType;
 use url::Url;
 
+use super::file_scan::delta_identity;
+use super::metastore::{block_on, on_io};
 use super::vended::VendedRead;
 use crate::unity::{UnityFormat, UnityTable};
 
@@ -52,6 +55,8 @@ pub(super) struct UnityScan {
     /// The vended locators of the providers opened, kept while the query holds the table: each owns the query's
     /// store registry, whose stores are unregistered when it drops.
     pub(super) held: Mutex<Vec<Arc<dyn PathLocator>>>,
+    /// The Delta log the load read for the table's version and identity; a read scans this one.
+    pub(super) loaded: OnceLock<Arc<DeltaTable>>,
 }
 
 impl UnityScan {
@@ -63,8 +68,43 @@ impl UnityScan {
         .into()
     }
 
+    /// The version and identity of a Delta table, from its log read with the query's inputs
+    /// (design `0.4-scan-version.md` §4). `None` for another format, and for a log this load cannot
+    /// read: `DESCRIBE` needs none of it, and a scan opens the table again and reports why.
+    pub(super) async fn load_version(
+        self: &Arc<Self>,
+        inputs: ScanInputs,
+    ) -> Result<Option<(TableVersion, Arc<TableIdentity>)>, KrishivError> {
+        if self.table.format != UnityFormat::Delta {
+            return Ok(None);
+        }
+        let scan = Arc::clone(self);
+        let opened = on_io(&inputs.clone(), move |h| {
+            block_on(h, async move {
+                let inputs = scan.placed(inputs, scan.vended.as_ref()).await?;
+                scan.delta(inputs).await
+            })
+        })
+        .await;
+        let Ok(table) = opened else {
+            return Ok(None);
+        };
+        let Ok(version) = i64::try_from(table.version()) else {
+            return Ok(None);
+        };
+        let storage = if self.vended.is_some() && !self.table.location.starts_with("file:") {
+            TableStorage::Vended
+        } else {
+            TableStorage::Node
+        };
+        let identity = delta_identity(&table, storage);
+        // Set once: a load makes its own scan.
+        let _ = self.loaded.set(table);
+        Ok(Some((TableVersion(version), identity)))
+    }
+
     /// The Delta table at the location, at its latest version.
-    async fn delta(&self, inputs: ScanInputs) -> Result<Arc<dyn TableProvider>, KrishivError> {
+    async fn delta(&self, inputs: ScanInputs) -> Result<Arc<DeltaTable>, KrishivError> {
         let at = inputs.paths.locate(&self.table.location)?;
         // The messages name the table only: a catalog's location stays out of the user's error.
         let bad_root = || self.refused("reading the Delta table at its storage location");
@@ -156,12 +196,13 @@ impl UnityScan {
 
 impl UnityScan {
     /// The table's provider with `vended`'s access (or the query's own paths), as its format opens it.
-    async fn opened(
+    /// `inputs` with `vended`'s paths in place of the query's own, when there is a credential.
+    async fn placed(
         &self,
         mut inputs: ScanInputs,
         vended: Option<&VendedRead>,
-    ) -> Result<Arc<dyn TableProvider>, KrishivError> {
-        // `storage = vended`: the first answer is asked for here, never at load or `DESCRIBE` (design §4.2); only
+    ) -> Result<ScanInputs, KrishivError> {
+        // `storage = vended`: the first answer is asked for here, at the first open of the log (design §4.2): only
         // its credentials and only under its prefix, refused before any storage request otherwise. UC's `file:`
         // answer has no credential: the session's own (embedded) paths read it.
         if let Some(v) = vended
@@ -175,8 +216,17 @@ impl UnityScan {
                 .push(Arc::clone(&paths));
             inputs.paths = paths;
         }
+        Ok(inputs)
+    }
+
+    async fn opened(
+        &self,
+        inputs: ScanInputs,
+        vended: Option<&VendedRead>,
+    ) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        let inputs = self.placed(inputs, vended).await?;
         match self.table.format {
-            UnityFormat::Delta => self.delta(inputs).await,
+            UnityFormat::Delta => Ok(self.delta(inputs).await? as Arc<dyn TableProvider>),
             UnityFormat::Parquet => self.parquet(inputs).await,
             UnityFormat::Csv => Err(self.refused("reading a CSV table of Unity Catalog")),
         }
@@ -210,7 +260,10 @@ impl DeclaredTable for UnityScan {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
-            let provider = self.opened(inputs, self.vended.as_ref()).await?;
+            let provider = match self.loaded.get() {
+                Some(table) => Arc::clone(table) as Arc<dyn TableProvider>,
+                None => self.opened(inputs, self.vended.as_ref()).await?,
+            };
             Ok(Arc::new(ReadOnly(provider)) as Arc<dyn TableProvider>)
         })
     }

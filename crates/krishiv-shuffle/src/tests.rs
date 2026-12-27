@@ -8,7 +8,7 @@ use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::exchange::{Exchange, ExchangeFrame, MapOutputId};
 use krishiv_exec::physical::ExchangeId;
-use krishiv_memory::{SpillConfig, SpillManager};
+use krishiv_memory::{MemoryConfig, MemoryPool, SpillConfig, SpillManager, TreePool};
 
 use crate::LocalShuffle;
 use crate::frame::{self, FrameError, FrameHeader, FrameKind, HEADER_BYTES};
@@ -325,4 +325,35 @@ fn committed_bytes_sum_the_first_committed_attempts() {
     drop(w);
     // Another stage attempt of the exchange is kept apart.
     assert_eq!(shuffle.committed_bytes(id, 1, 0), None);
+}
+
+#[test]
+fn frames_in_memory_are_charged_until_the_shuffle_drops() {
+    let root = TreePool::new(&MemoryConfig {
+        limit: Some(64 * 1024),
+        ..MemoryConfig::default()
+    });
+    let query = root.child("q", None);
+    let shuffle = LocalShuffle::in_memory_charged(Arc::clone(&query));
+    write_and_commit(&shuffle, 0, 0, 0);
+    let held = query.reserved();
+    let stored: u64 = (0..2)
+        .filter_map(|r| shuffle.committed_bytes(ExchangeId(7), 0, r))
+        .sum();
+    assert_eq!(u64::try_from(held).unwrap(), stored);
+    // A losing attempt returns its bytes.
+    write_and_commit(&shuffle, 0, 1, 0);
+    assert_eq!(query.reserved(), held);
+    // A write the pool cannot hold fails; dropping its writer returns all.
+    let mut w = shuffle.writer(output(1, 0), 2, schema()).unwrap();
+    let refused = w.write(0, &batch(0, 100_000)).unwrap_err();
+    assert_eq!(
+        refused.error_class(),
+        ErrorClass::UnableToAcquireMemory,
+        "{refused}"
+    );
+    drop(w);
+    assert_eq!(query.reserved(), held);
+    drop(shuffle);
+    assert_eq!(query.reserved(), 0);
 }

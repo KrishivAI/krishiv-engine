@@ -190,16 +190,13 @@ pub(crate) fn decode_read_source(
         Kind::Table(t) => ReadSource::Table {
             time_travel: None,
             name: t.name.clone(),
-            options: decode_options(&t.options, secrets)?,
+            options: decode_stored_options(&t.options)?,
         },
         Kind::Files(f) => {
             let files = ReadSource::files(
                 f.format.clone(),
-                f.paths
-                    .iter()
-                    .map(|p| decode_option("path", p, secrets))
-                    .collect::<Result<_>>()?,
-                decode_options(&f.options, secrets)?,
+                f.paths.iter().map(decode_stored).collect::<Result<_>>()?,
+                decode_stored_options(&f.options)?,
             );
             match f.schema.as_ref().map(decode_type).transpose()? {
                 None => files,
@@ -247,6 +244,17 @@ fn connector(c: &pb::ConnectorSource, secrets: &SecretSlots<'_>) -> Result<ReadS
     }
 }
 
+/// Options the plan itself holds: a source that writes no slots reads none.
+pub(crate) fn decode_stored_options(
+    options: &BTreeMap<String, pb::OptionValue>,
+) -> Result<BTreeMap<String, OptionValue>> {
+    options
+        .iter()
+        .map(|(k, v)| Ok((k.clone(), decode_stored(v)?)))
+        .collect()
+}
+
+/// A connector's options: plain, referenced, or a task secret's slot.
 pub(crate) fn decode_options(
     options: &BTreeMap<String, pb::OptionValue>,
     secrets: &SecretSlots<'_>,
@@ -273,7 +281,7 @@ pub(crate) fn decode_stored(m: &pb::OptionValue) -> Result<OptionValue> {
             key: r.key.clone(),
         }),
         pb::option_value::Kind::TaskSecret(_) => {
-            return Err(corrupt("a task secret outside a source's options"));
+            return Err(corrupt("a task secret outside a connector's options"));
         }
     })
 }

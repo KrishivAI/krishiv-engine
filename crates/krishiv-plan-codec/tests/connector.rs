@@ -234,17 +234,22 @@ fn the_bytes_do_not_depend_on_the_secrets() {
 /// of a value.
 #[test]
 fn slots_are_numbered_through_the_plan() {
-    let source = connector_source(secret_options("same"));
-    let PhysNode::TableWrite { table, request, .. } = connector_write(source.clone()) else {
+    let target = connector_source(secret_options("target"));
+    let PhysNode::TableWrite { table, request, .. } = connector_write(target) else {
         panic!("not a table write");
     };
+    let source = connector_source(secret_options("source"));
     let plan = plan_of(PhysNode::TableWrite {
         input: Box::new(PhysNode::Scan(connector_scan(source))),
         table,
         request,
     });
     let (bytes, secrets) = encode_with_secrets(&plan).unwrap();
-    assert_eq!(secrets.len(), 4);
+    let secret = |mark: &str| {
+        let options = secret_options(mark);
+        [options["password"].clone(), options["url"].clone()]
+    };
+    assert!(values(&secrets) == [secret("source"), secret("target")].concat());
     assert!(read(&parsed(&bytes), &secrets).unwrap() == plan);
 }
 
@@ -293,6 +298,30 @@ fn a_file_read_takes_no_slot() {
             "the option `password` is an inline secret (use a secret reference)".to_owned()
         )
     );
+}
+
+/// A slot anywhere but a connector's options is damage: nothing else writes one.
+#[test]
+fn a_file_read_with_a_slot_is_corrupt() {
+    let bytes = encode(&plan_of(PhysNode::Scan(file_scan()))).unwrap();
+    let text = "a task secret outside a connector's options";
+    for in_path in [true, false] {
+        let mut m = parsed(&bytes);
+        let files = m.nodes.iter_mut().find_map(|n| match &mut n.kind {
+            Some(pb::node::Kind::Scan(s)) => match s.source.as_mut()?.kind.as_mut()? {
+                pb::read_source::Kind::Files(f) => Some(f),
+                _ => None,
+            },
+            _ => None,
+        });
+        let files = files.unwrap();
+        if in_path {
+            files.paths[0] = slot(0);
+        } else {
+            files.options.insert("password".to_owned(), slot(0));
+        }
+        corrupt(&m, &none(), text);
+    }
 }
 
 #[test]

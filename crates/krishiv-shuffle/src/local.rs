@@ -15,9 +15,11 @@
 //!   reader expects; a reduce partition must end in an `End` frame. Damage
 //!   is `KRISHIV_SPILL_FILE_CORRUPT`, never wrong rows.
 //!
-//! In memory, committed frames are not charged to any pool: that mode is for
-//! tests and the simulation, whose stages are small. Files are not counted
-//! against the spill cap.
+//! In memory, [`LocalShuffle::in_memory_charged`] charges every frame to a
+//! memory pool until its map output is dropped, and a write that the pool
+//! refuses fails with the pool's memory error. [`LocalShuffle::in_memory`]
+//! charges nothing: it is for tests and the simulation, whose stages are
+//! small. Files are not counted against the spill cap.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -36,7 +38,7 @@ use krishiv_exec::exchange::{
     Exchange, ExchangeFrame, ExchangeReader, ExchangeWriter, MapOutputId,
 };
 use krishiv_exec::physical::ExchangeId;
-use krishiv_memory::SpillScope;
+use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation, SpillScope};
 
 use crate::frame::{self, FrameHeader, FrameKind, HEADER_BYTES};
 
@@ -51,6 +53,8 @@ pub struct LocalShuffle {
 #[derive(Debug)]
 struct Inner {
     scope: Option<SpillScope>,
+    /// What frames kept in memory are charged to.
+    consumer: Option<Arc<ConsumerHandle>>,
     next_file: AtomicU64,
     /// Committed map outputs, by exchange and stage attempt, then map
     /// partition: the first commit of each.
@@ -76,6 +80,9 @@ struct MapOutput {
     frames: Vec<Vec<Location>>,
     /// The file the frames on disk are in.
     file: Option<OutputFile>,
+    /// The pool bytes of the frames in memory, returned when the output
+    /// drops.
+    memory: Option<Reservation>,
 }
 
 #[derive(Debug)]
@@ -97,19 +104,29 @@ impl LocalShuffle {
     /// A shuffle keeping its frames in memory.
     #[must_use]
     pub fn in_memory() -> Self {
-        Self::with(None)
+        Self::with(None, None)
+    }
+
+    /// A shuffle keeping its frames in memory and charging them to `pool`.
+    #[must_use]
+    pub fn in_memory_charged(pool: Arc<dyn MemoryPool>) -> Self {
+        Self::with(
+            None,
+            Some(ConsumerHandle::register(pool, "local shuffle", None)),
+        )
     }
 
     /// A shuffle writing its frames to files in `scope`'s directory.
     #[must_use]
     pub fn on_disk(scope: SpillScope) -> Self {
-        Self::with(Some(scope))
+        Self::with(Some(scope), None)
     }
 
-    fn with(scope: Option<SpillScope>) -> Self {
+    fn with(scope: Option<SpillScope>, consumer: Option<Arc<ConsumerHandle>>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 scope,
+                consumer,
                 next_file: AtomicU64::new(0),
                 committed: Mutex::default(),
             }),
@@ -196,6 +213,11 @@ impl Exchange for LocalShuffle {
                 id: output,
                 frames: (0..partitions).map(|_| Vec::new()).collect(),
                 file,
+                memory: self
+                    .inner
+                    .consumer
+                    .as_ref()
+                    .map(ConsumerHandle::reservation),
             },
             offset: 0,
         }))
@@ -268,9 +290,15 @@ impl LocalWriter {
             reduce,
         };
         match &mut self.output.file {
-            None => frames.push(Location::Memory(
-                frame::encode(&header, body).map_err(|e| internal(e.to_string()))?,
-            )),
+            None => {
+                if let Some(memory) = &mut self.output.memory {
+                    // Asked before the frame is built.
+                    memory.try_grow(HEADER_BYTES + body.len())?;
+                }
+                frames.push(Location::Memory(
+                    frame::encode(&header, body).map_err(|e| internal(e.to_string()))?,
+                ));
+            }
             Some(f) => {
                 let head =
                     frame::header_bytes(&header, body).map_err(|e| internal(e.to_string()))?;

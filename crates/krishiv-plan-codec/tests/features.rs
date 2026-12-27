@@ -5,6 +5,8 @@
 
 #[path = "common/inventory.rs"]
 mod inventory;
+#[path = "common/secrets.rs"]
+mod secrets;
 
 use krishiv_exec::physical::PhysNode;
 use krishiv_plan_codec::features::{Construct, feature_of};
@@ -239,9 +241,11 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["legacy_statistical_aggregate", "moment_aggregates"]
     );
     // Every registered feature occurs in some inventory case.
+    let mut all = cases();
+    all.extend(secrets::secret_cases());
     for f in Feature::ALL {
         assert!(
-            cases().iter().any(|(_, p)| plan_features(p).contains(f)),
+            all.iter().any(|(_, p)| plan_features(p).contains(f)),
             "{f}: no inventory case uses it"
         );
     }

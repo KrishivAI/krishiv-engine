@@ -406,14 +406,18 @@ impl StageRunner {
         query: Arc<QueryContext>,
     ) -> Result<BoxStream<'static, Result<Batch>>> {
         // One scope for the query: its shuffle and every task spill there. A spill directory
-        // that cannot be made (RS-29) leaves the shuffle in memory and the query running; an
+        // that cannot be made (RS-29) leaves the shuffle in memory, charged to the query's
+        // pool, and the query running; an
         // operator that then needs to spill fails with its memory error.
         let (worker, shuffle) = match worker.spill_scope_if_available() {
             Some(scope) => (
                 worker.with_spill(scope.clone()),
                 LocalShuffle::on_disk(scope),
             ),
-            None => (worker, LocalShuffle::in_memory()),
+            None => (
+                worker,
+                LocalShuffle::in_memory_charged(Arc::clone(query.pool())),
+            ),
         };
         // The plan's own schemas; a plan written without them is
         // instantiated, unrun, to learn them.

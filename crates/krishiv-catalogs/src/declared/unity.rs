@@ -22,6 +22,7 @@ use krishiv_session::catalog_decl::{
 };
 use krishiv_session::catalog_registry::{
     CallerCatalog, CallerWrite, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared,
+    ScanInputs,
 };
 use krishiv_store::{PolicyConnector, Redirects};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -343,6 +344,17 @@ impl CallerCatalog for UnityDeclared {
         version: Option<TableVersion>,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
+        self.load_declared_with(caller, id, version, form, None)
+    }
+
+    fn load_declared_with<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        version: Option<TableVersion>,
+        form: NameForm,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
             // No temporary relation lives here.
             if form.temporary_only {
@@ -381,7 +393,10 @@ impl CallerCatalog for UnityDeclared {
                         namespace: vec![schema],
                         name: table,
                     };
-                    return self.iceberg.load_declared(caller, &id, version, form).await;
+                    return self
+                        .iceberg
+                        .load_declared_with(caller, &id, version, form, inputs)
+                        .await;
                 }
                 Some(UnityRouted::Table(table)) => *table,
             };
@@ -391,7 +406,7 @@ impl CallerCatalog for UnityDeclared {
                     self.name
                 )));
             }
-            Ok(Some({
+            let (mut meta, scan) = {
                 let meta = table.meta.clone();
                 let vended = self.vended_access(caller, &schema, &relation, &table, VendedOp::Read);
                 // READ_WRITE is asked for only when the table is opened as a write target (§4.2, §5).
@@ -400,18 +415,26 @@ impl CallerCatalog for UnityDeclared {
                 } else {
                     None
                 };
-                LoadedDeclared::new(
-                    meta,
-                    Some(Arc::new(UnityScan {
-                        relation,
-                        table,
-                        vended,
-                        vended_write,
-                        writes: self.writes,
-                        held: std::sync::Mutex::default(),
-                    })),
-                )
-            }))
+                let scan = Arc::new(UnityScan {
+                    relation,
+                    table,
+                    vended,
+                    vended_write,
+                    writes: self.writes,
+                    held: std::sync::Mutex::default(),
+                    loaded: std::sync::OnceLock::new(),
+                });
+                (meta, scan)
+            };
+            // Only a load inside a query has inputs: `DESCRIBE` and listings read no log and ask for no
+            // credential.
+            if let Some(inputs) = inputs
+                && let Some((version, identity)) = scan.load_version(inputs).await?
+            {
+                meta.version = Some(version);
+                meta.identity = Some(identity);
+            }
+            Ok(Some(LoadedDeclared::new(meta, Some(scan))))
         })
     }
 

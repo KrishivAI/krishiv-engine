@@ -37,7 +37,8 @@ Paths are relative to this crate.
 - Shuffle files carry a format version; damage is `KRISHIV_SPILL_FILE_CORRUPT`, never wrong rows.
 - Exchange routing is the plan's routing hash `H_kg` (krishiv-exec `route`); observable `repartition` hashing is
   Murmur3 seed 42 (ADR 0010) when that task exists.
-- In memory, committed frames are not charged to a pool (tests and the simulation); files are not counted against
+- In memory, frames are charged to the pool given to `in_memory_charged` (the scheduler without a spill scope);
+  `in_memory` charges nothing (tests and the simulation); files are not counted against
   the spill cap.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.

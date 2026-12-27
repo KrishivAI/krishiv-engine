@@ -243,12 +243,19 @@ fn a_spark_delta_table_names_its_version_and_its_id() {
     let TableFormatIdentity::Delta { metadata_id, root } = &identity.format else {
         panic!("not a Delta identity: {identity:?}");
     };
-    assert!(!metadata_id.is_empty());
+    assert_eq!(metadata_id, "m");
     let root = root.as_plain().expect("a local root is plain");
-    assert!(
-        root.trim_end_matches('/').ends_with(data.to_str().unwrap()),
-        "{root}"
+    assert_eq!(
+        root.trim_end_matches('/'),
+        krishiv_exec::files::file_url(&data).trim_end_matches('/')
     );
+
+    // A plan analysed again asks for the version it pinned: the current one is read, any other
+    // is time travel.
+    let at =
+        |v| block_on(built.load_table(&caller, &ident(&["db"], "t"), Some(TableVersion(v)), FORM));
+    assert_eq!(at(0).unwrap().unwrap().version, Some(TableVersion(0)));
+    assert!(at(1).is_err());
 }
 
 #[test]

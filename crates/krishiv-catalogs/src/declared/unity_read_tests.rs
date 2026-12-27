@@ -8,10 +8,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::executor::block_on;
+use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_connectors_iceberg::testing::LocalIo;
+use krishiv_plan::analyzer::TableMeta;
 use krishiv_plan::{TableFormatIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::DeclMode;
-use krishiv_session::catalog_registry::{CatalogCaller, CatalogFactory, CatalogSetup};
+use krishiv_session::catalog_registry::{
+    CallerCatalog, CatalogCaller, CatalogFactory, CatalogSetup, ScanInputs, ScopedStores,
+};
 use krishiv_session::{EngineRuntime, Session};
 use krishiv_store::egress::PrivateAddresses;
 
@@ -89,6 +94,24 @@ fn a_delta_table_reads_the_files_of_its_log() {
     assert_eq!(rows(&s, joined), pairs(&[(1, "a"), (2, "b")]));
 }
 
+/// `lake.db.t` as a query loads it, with the query's inputs over `dir`.
+pub(super) fn loaded_in_a_query(
+    catalog: &Arc<dyn CallerCatalog>,
+    dir: &Path,
+    config: Config,
+) -> TableMeta {
+    let io = LocalIo::new(dir).unwrap();
+    let config = Arc::new(config);
+    let stores = ScopedStores::new(Arc::clone(&config), Arc::clone(io.io().scheduler()), "/");
+    let inputs = ScanInputs::new(io.io(), io.paths(), config, 1, stores);
+    let caller = CatalogCaller::server("lake");
+    let table = ident(&["db"], "t");
+    block_on(catalog.load_declared_with(&caller, &table, None, FORM, Some(inputs)))
+        .unwrap()
+        .unwrap()
+        .meta
+}
+
 /// The catalog's answer names the log version, the log's `metaData.id` and the table's root, so
 /// that a table made again at the same place is another table.
 #[test]
@@ -111,10 +134,13 @@ fn a_delta_table_names_its_version_and_its_id() {
             &deps(DeclMode::Embedded, PrivateAddresses::Allow),
         )
         .unwrap();
+    // Outside a query (`DESCRIBE`) no log is read.
     let caller = CatalogCaller::server("lake");
-    let meta = block_on(built.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+    let described = block_on(built.load_table(&caller, &ident(&["db"], "t"), None, FORM))
         .unwrap()
         .unwrap();
+    assert_eq!(described.version, None);
+    let meta = loaded_in_a_query(&built, &dir, Config::new());
     assert_eq!(meta.version, Some(TableVersion(0)));
     let identity = meta.identity.unwrap();
     assert_eq!(identity.storage, TableStorage::Node);

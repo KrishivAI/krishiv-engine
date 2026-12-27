@@ -162,6 +162,50 @@ fn a_cloned_session_reads_a_connector_view() {
     assert_eq!(scalar(&c, "SELECT count(*) FROM r"), 5);
 }
 
+/// [`Range`] under the next major version.
+struct NextMajorRange;
+
+impl Connector for NextMajorRange {
+    fn name(&self) -> Cow<'_, str> {
+        Range.name()
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(1, 0)
+    }
+    fn open<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        Box::pin(async { Ok(Arc::new(RangeTable(1)) as Arc<dyn Table>) })
+    }
+}
+
+/// A stored view keeps the major version it was analyzed with: a session holding another one
+/// refuses it instead of handing that connector options it may read differently.
+#[test]
+fn a_view_of_another_major_version_is_refused() {
+    let s = session(true);
+    let df = s
+        .read()
+        .format("range")
+        .option("n", "5")
+        .load(Vec::<String>::new());
+    block_on(df.create_global_temp_view("ranged")).unwrap();
+    let other = s.new_session();
+    other.with_connector(NextMajorRange).unwrap();
+    other.conf().set(KEY, "true").unwrap();
+    let err = block_on(async {
+        let df = other.sql("SELECT * FROM global_temp.ranged").await?;
+        df.collect().await
+    })
+    .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivConnectorUnavailable,
+        "{err}"
+    );
+}
+
 #[test]
 fn projection_filter_and_aggregate_run_above_the_scan() {
     let s = session(true);

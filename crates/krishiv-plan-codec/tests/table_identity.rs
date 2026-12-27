@@ -53,6 +53,13 @@ fn corrupt(m: &pb::PhysicalPlan, text: &str) {
     }
 }
 
+/// Decoding `m` succeeds and keeps every identity and base as `m` has it.
+#[track_caller]
+fn accepted(m: &pb::PhysicalPlan) {
+    let plan = decode(&m.encode_to_vec()).unwrap();
+    assert_eq!(&to_message(&plan).unwrap(), m);
+}
+
 /// The only scan of `m`.
 fn scan_of(m: &mut pb::PhysicalPlan) -> &mut pb::ScanNode {
     let mut scans = m.nodes.iter_mut().filter_map(|n| match &mut n.kind {
@@ -353,14 +360,14 @@ fn a_write_whose_identity_is_not_its_bases_is_corrupt() {
     // UUIDs compare without case.
     let mut m = message("identity_merge");
     iceberg(&mut target_of(&mut m).identity).table_uuid = Some(ICEBERG_UUID.to_uppercase());
-    decode(&m.encode_to_vec()).unwrap();
+    accepted(&m);
 
     // The base of a format v1 table without a UUID has the nil one, which is no other table's.
     for own in [None, Some(ICEBERG_UUID.to_owned())] {
         let mut m = message("identity_merge");
         *base_uuid(&mut m) = "00000000-0000-0000-0000-000000000000".to_owned();
         iceberg(&mut target_of(&mut m).identity).table_uuid = own;
-        decode(&m.encode_to_vec()).unwrap();
+        accepted(&m);
     }
 
     let mut m = message("identity_merge");

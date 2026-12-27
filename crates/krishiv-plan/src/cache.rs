@@ -68,8 +68,9 @@ impl CacheKey {
 }
 
 /// The ids of the lakehouse tables the resolved `plan` reads (an Iceberg table UUID, a Delta
-/// `metaData.id`), one per scan that has one, in the walk's order, subquery plans included. Two
-/// plans of the same shape list them in the same order.
+/// `metaData.id`), one per scan that has one, in the walk's order, subquery plans included. A node
+/// shared by several parents is walked once. Two plans of the same shape and sharing list them in
+/// the same order.
 #[must_use]
 pub fn table_ids(plan: &Arc<LogicalPlan>) -> Vec<String> {
     enum Step<'a> {
@@ -78,7 +79,16 @@ pub fn table_ids(plan: &Arc<LogicalPlan>) -> Vec<String> {
     }
     let mut out = Vec::new();
     let mut stack = vec![Step::Plan(plan)];
+    // Addresses of the nodes already walked: the walk is linear in a plan that shares subtrees.
+    let mut seen = std::collections::HashSet::new();
     while let Some(step) = stack.pop() {
+        let address = match &step {
+            Step::Plan(p) => Arc::as_ptr(p).addr(),
+            Step::Expr(e) => Arc::as_ptr(e).addr(),
+        };
+        if !seen.insert(address) {
+            continue;
+        }
         match step {
             Step::Plan(p) => {
                 if let PlanNode::Scan(s) = &p.node

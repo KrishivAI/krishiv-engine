@@ -1555,21 +1555,38 @@ fn made_at(s: &Session, dir: &Path, value: i64) {
     assert_eq!(versions(dir), 1, "the CTAS is one commit");
 }
 
-/// A table deleted and created again at the same path is at the same version with other rows:
-/// the result cache does not answer with the old table's.
+/// A table dropped, deleted and created again under the same name at the same path holds other
+/// rows: the result cache does not answer with the old table's. (A Delta table and a path read
+/// are never cached, so the table here is a permanent Parquet one.)
 #[test]
-fn a_recreated_table_at_the_same_version_is_not_answered_from_the_result_cache() {
+fn a_recreated_table_is_not_answered_from_the_result_cache() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("again");
     let s = Session::new().unwrap();
     s.conf().set("krishiv.resultCache.enabled", "true").unwrap();
-    let sql = format!("SELECT id FROM delta.`{}`", dir.display());
-    made_at(&s, &dir, 1);
-    assert_eq!(query(&s, &sql), serde_json::json!([[1]]));
-    assert_eq!(query(&s, &sql), serde_json::json!([[1]]));
+    let create = |value: i64| {
+        run(
+            &s,
+            &format!(
+                "CREATE TABLE again USING parquet LOCATION '{}' AS \
+                 SELECT CAST({value} AS BIGINT) AS id",
+                dir.display()
+            ),
+        )
+        .unwrap();
+    };
+    let sql = "SELECT id FROM again";
+    create(1);
+    assert_eq!(query(&s, sql), serde_json::json!([[1]]));
+    // The first run filled the cache: without a hit here the test would prove nothing.
+    let explain = query(&s, &format!("EXPLAIN {sql}")).to_string();
+    let verdict = explain.split("== Result Cache ==").nth(1).unwrap_or("");
+    let verdict = verdict.split("\\n").nth(1).unwrap_or("").trim();
+    assert!(verdict.starts_with("hit"), "{explain}");
+    run(&s, "DROP TABLE again").unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
-    made_at(&s, &dir, 2);
-    assert_eq!(query(&s, &sql), serde_json::json!([[2]]));
+    create(2);
+    assert_eq!(query(&s, sql), serde_json::json!([[2]]));
 }
 
 /// As above for a cached frame's rows: a query of the new table does not read them.

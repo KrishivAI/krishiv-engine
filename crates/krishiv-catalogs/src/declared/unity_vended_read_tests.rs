@@ -15,17 +15,17 @@ use std::time::Duration;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use futures::executor::block_on;
+use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_plan::{TableFormatIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
-use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
-};
+use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
 use krishiv_session::{EngineRuntime, Session};
 
 use super::UnityFactory;
 use super::delta_test_tables::{PLAIN, write_log, write_rows};
-use super::tests::{FORM, ident, path};
+use super::tests::path;
+use super::unity_read_tests::loaded_in_a_query;
 use super::vended::{VendedCache, VendedClock};
 use crate::http_test_server::{Reply, Server, serve};
 use crate::s3_test_server::{S3Server, serve_s3};
@@ -310,10 +310,11 @@ fn a_vended_delta_table_is_named_without_its_credential() {
     let s = Session::builder().runtime(runtime).build().unwrap();
     assert_eq!(ids(&s), vec![1, 2]);
     let catalog = kept.0.lock().unwrap().clone().unwrap();
-    let caller = CatalogCaller::server("lake");
-    let meta = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-        .unwrap()
-        .unwrap();
+    let mut config = Config::new();
+    config.set("fs.s3a.endpoint", &s3.endpoint).unwrap();
+    config.set("fs.s3a.region", "us-east-1").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let meta = loaded_in_a_query(&catalog, dir.path(), config);
     assert_eq!(meta.version, Some(TableVersion(0)));
     let identity = meta.identity.unwrap();
     assert_eq!(identity.storage, TableStorage::Vended);
