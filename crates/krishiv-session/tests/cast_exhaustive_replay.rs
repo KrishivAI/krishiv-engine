@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Integral and boolean casts against Spark 4.2.0
+//! Boolean and numeric casts against Spark 4.2.0
 //! (`tests/fixtures/spark-4.2.0/cast-exhaustive.json`, written by
 //! `tests/scripts/gen_cast_exhaustive.py`): every BOOLEAN, TINYINT and SMALLINT value,
-//! and boundary and seeded random INT and BIGINT values, cast to every accepted target.
+//! and boundary and seeded random INT, BIGINT, FLOAT, DOUBLE and DECIMAL values, cast to every
+//! accepted target.
 //! The record is a digest of the rendered results per chunk of source values, and the
 //! ranges that raise with the error at both ends.
 //!
@@ -28,6 +29,8 @@ struct Source {
     values: Vec<i64>,
     /// Whether the values are one contiguous range, queried with `range()`.
     contiguous: bool,
+    /// For FLOAT and DECIMAL sources, the string each value (its position) is cast from.
+    literals: Option<Vec<String>>,
     chunk: usize,
 }
 
@@ -42,9 +45,18 @@ fn source(doc: &Value, src: &str) -> Source {
         "smallint" => (-32768, 32768),
         _ => {
             let listed = doc["values"][src].as_array().expect("listed values");
+            let literals: Option<Vec<String>> = listed
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            let values = match &literals {
+                Some(literals) => (0..).take(literals.len()).collect(),
+                None => listed.iter().map(|v| v.as_i64().expect("value")).collect(),
+            };
             return Source {
-                values: listed.iter().map(|v| v.as_i64().expect("value")).collect(),
+                values,
                 contiguous: false,
+                literals,
                 chunk: size("list_chunk"),
             };
         }
@@ -52,6 +64,7 @@ fn source(doc: &Value, src: &str) -> Source {
     Source {
         values: (lo..hi).collect(),
         contiguous: true,
+        literals: None,
         chunk: size("chunk"),
     }
 }
@@ -60,19 +73,32 @@ fn query(
     mode: &str,
     src: &str,
     tgt: &str,
+    source: &Source,
     values: &[i64],
-    contiguous: bool,
     excluded: &[(i64, i64)],
 ) -> String {
-    let inner = render(mode, &format!("CAST(id AS {src})"), src, tgt);
-    let from = if contiguous {
+    let operand = if source.literals.is_some() { "s" } else { "id" };
+    let inner = render(mode, &format!("CAST({operand} AS {src})"), src, tgt);
+    let from = if source.contiguous {
         format!("range({}, {})", values[0], values[values.len() - 1] + 1)
     } else {
-        let rows: Vec<_> = values.iter().map(|v| format!("({v})")).collect();
-        format!(
-            "(SELECT CAST(col1 AS BIGINT) AS id FROM VALUES {})",
-            rows.join(", ")
-        )
+        let literal = |v: i64| {
+            let all = source.literals.as_ref()?;
+            all.get(usize::try_from(v).expect("position"))
+        };
+        let rows: Vec<_> = values
+            .iter()
+            .map(|&v| match literal(v) {
+                Some(s) => format!("({v}, '{s}')"),
+                None => format!("({v})"),
+            })
+            .collect();
+        let columns = if source.literals.is_some() {
+            "CAST(col1 AS BIGINT) AS id, col2 AS s"
+        } else {
+            "CAST(col1 AS BIGINT) AS id"
+        };
+        format!("(SELECT {columns} FROM VALUES {})", rows.join(", "))
     };
     let mut sql = format!("SELECT id, {inner} AS v FROM {from} WHERE true");
     for (a, b) in excluded {
@@ -142,7 +168,7 @@ fn check(source: &Source, [src, tgt, mode, tz]: [&str; 4], want: &Value) -> Vec<
         excluded.push((a, b));
         for (v, key) in [(a, "at_lo"), (b, "at_hi")] {
             // The error's own parameters only: one row, one column.
-            let sql = query(mode, src, tgt, &[v], source.contiguous, &[]);
+            let sql = query(mode, src, tgt, source, &[v], &[]);
             let column = sql.replacen("SELECT id, ", "SELECT ", 1);
             match first_row(&s, &column) {
                 Err(got) if same_error(&e[key], &got) => {}
@@ -150,7 +176,7 @@ fn check(source: &Source, [src, tgt, mode, tz]: [&str; 4], want: &Value) -> Vec<
             }
         }
     }
-    let sql = query(mode, src, tgt, &source.values, source.contiguous, &excluded);
+    let sql = query(mode, src, tgt, source, &source.values, &excluded);
     match rows(&s, &sql) {
         Err(e) => wrong.push(format!("{id}|query|{e}")),
         Ok(data) => {
@@ -169,7 +195,7 @@ fn check(source: &Source, [src, tgt, mode, tz]: [&str; 4], want: &Value) -> Vec<
 }
 
 #[test]
-fn every_integral_cast_agrees() {
+fn every_listed_cast_agrees() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/spark-4.2.0/cast-exhaustive.json"

@@ -342,11 +342,6 @@ fn to_integral<T: SparkIntegral>(
     let exact = match v {
         Num::Int(x) => x,
         // Truncation towards zero; the range check applies to the result.
-        // Divergence (pending an owner decision): for a decimal of
-        // precision > 18 to int/smallint/tinyint, Spark's ANSI and try
-        // casts go through `double`, so `0.99999999999999999999` becomes 1
-        // and `2147483647.99999999999999999999` overflows; Krishiv truncates
-        // exactly, as Spark's legacy cast and every bigint cast do.
         Num::Dec(x, s) => x.checked_div(pow10(s.unsigned_abs())).unwrap_or_default(),
         Num::Float(x, _) => return float_to_integral::<T>(x, mode, overflow),
     };
@@ -716,12 +711,22 @@ pub fn cast(
         KernelError::cast_overflow(row, v.sql_value(from), &from_name, &to_name)
     };
     let nums = NumArray::new(input);
+    // Spark holds a decimal of precision > 18 as a `BigDecimal`, and its ANSI
+    // and try casts to tinyint, smallint and int go through `double`:
+    // `0.99999999999999999999` is 1. Legacy and bigint casts truncate exactly.
+    let through_double =
+        mode != CastMode::Legacy && matches!(from, DataType::Decimal128(p, _) if *p > 18);
     macro_rules! numeric_to_int {
         ($t:ty) => {{
             let nums = nums.ok_or_else(unsupported)?;
             let out = map_rows::<$t>(input, |i| {
                 let v = nums.get(i);
-                to_integral::<$t>(v, mode, || overflow(i, v))
+                let seen = if through_double && <$t as SparkIntegral>::WIDTH != IntWidth::Long {
+                    Num::Float(to_float(v, false), false)
+                } else {
+                    v
+                };
+                to_integral::<$t>(seen, mode, || overflow(i, v))
             })?;
             Ok(Arc::new(out) as ArrayRef)
         }};
@@ -958,6 +963,32 @@ pub fn cast(
     }
 }
 
+/// Rounds half-even to 34 significant digits. Spark multiplies a decimal by
+/// the microseconds per second as a Scala `BigDecimal`, whose math context
+/// (`DECIMAL128`) rounds the product before its low 64 bits are kept.
+fn round_decimal128(x: i128) -> i128 {
+    const LIMIT: u128 = 10_u128.pow(34);
+    let magnitude = x.unsigned_abs();
+    let mut unit = 1_u128;
+    // `unit` is a power of ten, so the divisions never see zero.
+    while magnitude.checked_div(unit).unwrap_or_default() >= LIMIT {
+        unit = unit.saturating_mul(10);
+    }
+    let mut kept = magnitude.checked_div(unit).unwrap_or_default();
+    let rest = magnitude.checked_rem(unit).unwrap_or_default();
+    let half = unit / 2;
+    if unit > 1 && (rest > half || (rest == half && kept % 2 == 1)) {
+        kept = kept.saturating_add(1);
+    }
+    // A decimal has at most 38 digits, so the rounded value is at most 10^38.
+    let rounded = i128::try_from(kept.saturating_mul(unit)).unwrap_or(i128::MAX);
+    if x < 0 {
+        rounded.saturating_neg()
+    } else {
+        rounded
+    }
+}
+
 /// Numeric seconds since the epoch → `TIMESTAMP` micros: integral values
 /// saturate (`TimeUnit.SECONDS.toMicros`), fractions truncate towards
 /// zero, NaN and infinity are malformed, a double product beyond `bigint`
@@ -971,6 +1002,7 @@ fn to_micros(v: Num, mode: CastMode, row: usize) -> Result<Option<i64>, KernelEr
         )
         .unwrap_or_default(),
         Num::Dec(x, s) => {
+            let x = round_decimal128(x);
             let s = s.unsigned_abs();
             let m = if s <= 6 {
                 x.wrapping_mul(pow10(6_u8.saturating_sub(s)))
@@ -1004,7 +1036,7 @@ fn to_micros(v: Num, mode: CastMode, row: usize) -> Result<Option<i64>, KernelEr
                 return fail(mode, Some(java), || {
                     KernelError::cast_overflow(
                         row,
-                        format!("{}D", float_string(p, false)),
+                        Num::Float(p, false).sql_value(&DataType::Float64),
                         "DOUBLE",
                         "BIGINT",
                     )
