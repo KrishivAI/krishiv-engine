@@ -51,6 +51,10 @@ const CELESTO_WORKFLOW: &str = "ci.yml";
 /// pinned in `xtask/tests/policy.rs`.
 const CELESTO_GUARD: &str = "${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}";
 
+/// The second accepted `runs-on` value, for the merge-queue test shards (trial, owner 2026-12-27): `celesto-memory`
+/// only in merge-queue runs, while `KRISHIV_CELESTO_SHARDS` is `on` and `KRISHIV_CELESTO` is not `off`.
+const CELESTO_SHARD_GUARD: &str = "${{ vars.KRISHIV_CELESTO_SHARDS == 'on' && vars.KRISHIV_CELESTO != 'off' && github.event_name == 'merge_group' && 'celesto-memory' || 'ubuntu-latest' }}";
+
 /// Whether `rest` (what follows `uses:`) is pinned: a local action (`./` or `$/`), a Docker
 /// image by digest, or `owner/repo[/path]@<40-hex commit SHA>`.
 fn is_pinned(rest: &str) -> bool {
@@ -102,7 +106,7 @@ fn runs_on_labels(lines: &[&str], i: usize, rest: &str) -> Vec<String> {
 /// - Only GitHub-hosted runners are allowed (public repository policy):
 ///   every `runs-on` label must be a literal `ubuntu-*`, `macos-*` or
 ///   `windows-*` image. Self-hosted or custom labels and expressions fail, but
-///   for the exact `CELESTO_GUARD` in ci.yml.
+///   for the exact `CELESTO_GUARD` or `CELESTO_SHARD_GUARD` in ci.yml.
 /// - Every `uses:` is pinned to a full commit SHA (or a local action, or a
 ///   Docker image by digest).
 #[must_use]
@@ -124,7 +128,9 @@ pub fn workflow_violations(name: &str, text: &str) -> Vec<String> {
             continue;
         }
         let guarded = name.rsplit(['/', '\\']).next() == Some(CELESTO_WORKFLOW)
-            && t.strip_prefix("runs-on:").map(str::trim) == Some(CELESTO_GUARD);
+            && t.strip_prefix("runs-on:")
+                .map(str::trim)
+                .is_some_and(|v| v == CELESTO_GUARD || v == CELESTO_SHARD_GUARD);
         // Any mention outside the guard: a literal label, a matrix value, an expression of another shape. GitHub
         // compares labels without case.
         if !guarded && t.to_ascii_lowercase().contains("celesto") {

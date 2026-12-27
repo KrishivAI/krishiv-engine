@@ -47,6 +47,9 @@ env:
 #   repository and in the merge queue (those a queue run does not skip). Everything else runs on GitHub-hosted runners.
 #   The repository variable KRISHIV_CELESTO=off switches them back. `cargo xtask workflow-lint` accepts this
 #   `runs-on` value only whole and only in this file.
+# - Celesto test-shard trial (owner 2026-12-27): `test-shard` alone runs on `celesto-memory` in the merge queue,
+#   and only while the repository variable KRISHIV_CELESTO_SHARDS is `on` (and KRISHIV_CELESTO is not `off`).
+#   Its pull request and nightly runs stay on ubuntu-latest.
 
 # Every third-party action is pinned to a full commit SHA (enforced by
 # `cargo xtask workflow-lint`) with its version in a trailing comment; Renovate
@@ -549,7 +552,7 @@ jobs:
   test-shard:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KRISHIV_CELESTO_SHARDS == 'on' && vars.KRISHIV_CELESTO != 'off' && github.event_name == 'merge_group' && 'celesto-memory' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:

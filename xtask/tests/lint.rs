@@ -118,6 +118,19 @@ fn the_guarded_celesto_runner_passes_in_ci_yml() {
 }
 
 #[test]
+fn the_celesto_shard_runner_passes_only_whole_and_in_ci_yml() {
+    let guard = "${{ vars.KRISHIV_CELESTO_SHARDS == 'on' && vars.KRISHIV_CELESTO != 'off' && github.event_name == 'merge_group' && 'celesto-memory' || 'ubuntu-latest' }}";
+    assert!(workflow_violations("ci.yml", &celesto_job("pull_request", guard)).is_empty());
+    assert!(!workflow_violations("nightly.yml", &celesto_job("schedule", guard)).is_empty());
+    for other in [
+        guard.replace("merge_group", "push"),
+        guard.replace("vars.KRISHIV_CELESTO_SHARDS == 'on' && ", ""),
+    ] {
+        assert!(!workflow_violations("ci.yml", &celesto_job("pull_request", &other)).is_empty());
+    }
+}
+
+#[test]
 fn the_guarded_celesto_runner_fails_in_any_other_workflow() {
     for name in [
         "release.yml",

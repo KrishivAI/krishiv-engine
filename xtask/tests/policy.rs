@@ -2158,6 +2158,7 @@ fn only_the_agreed_jobs_run_on_celesto() {
             "layering",
             "machete",
             "test",
+            "test-shard",
             "text-lint",
             "wheels-ok"
         ]
