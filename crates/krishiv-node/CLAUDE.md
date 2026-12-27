@@ -13,7 +13,7 @@ a reason here.
 ## Key files
 Paths are relative to this crate.
 - `src/lib.rs` module wiring, the global allocator (feature `mimalloc`), `version()`
-- `src/session.rs` `NativeSession` (`open(conf)`, `execute(sql)`, `setConf`, `getConf`, `close`): one
+- `src/session.rs` `NativeSession` (`open(conf)`, `execute(sql)`, `setConf`, `getConf`, `memoryUsage`, `close`): one
   `krishiv_session::Session` with its own runtime, source `krishiv-node`; configuration applied in sorted key order;
   the session is kept after `close()`, so a later call is the engine's `INVALID_HANDLE.SESSION_CLOSED` (as remote mode)
 - `src/query.rs` `NativeQuery` (`next()`, `cancel()`): the first `next()` analyzes and starts the statement and

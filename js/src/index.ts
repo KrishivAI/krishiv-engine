@@ -7,7 +7,7 @@ export { DataFrameWriter, DataFrameWriterV2 } from "./writer.js";
 export type { SaveMode } from "./writer.js";
 export type { OptionValue } from "./options.js";
 export { KrishivError } from "./errors.js";
-export type { Backend, ResultStream } from "./backend.js";
+export type { Backend, MemoryUsage, ResultStream } from "./backend.js";
 export { toObjects, toRows, toColumns, toJSON, schemaToDDL, collectTable } from "./result.js";
 export type { Row, ObjectOptions } from "./result.js";
 export { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";

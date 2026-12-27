@@ -22,6 +22,15 @@ use napi_derive::napi;
 use crate::error::{guarded, guarded_async, to_json};
 use crate::{NativeQuery, NativeSession};
 
+/// The engine memory pool's bytes, as JavaScript numbers (the `MemoryUsage` of `js/src/backend.ts`).
+#[napi(object)]
+pub struct MemoryUsage {
+    /// Held now.
+    pub reserved_bytes: i64,
+    /// The highest held since the session opened.
+    pub peak_reserved_bytes: i64,
+}
+
 /// The napi error for `error`.
 fn to_napi(error: &KrishivError) -> napi::Error {
     napi::Error::new(napi::Status::GenericFailure, to_json(error))
@@ -57,6 +66,19 @@ impl NativeSession {
     #[napi]
     pub fn get_conf(&self, key: String) -> napi::Result<Option<String>> {
         napi_guarded(|| self.conf_value(&key))
+    }
+
+    /// Bytes the engine's memory pool holds, now and at their highest.
+    #[napi]
+    pub fn memory_usage(&self) -> napi::Result<MemoryUsage> {
+        let bytes = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        napi_guarded(|| {
+            let (reserved, peak) = self.pool_bytes()?;
+            Ok(MemoryUsage {
+                reserved_bytes: bytes(reserved),
+                peak_reserved_bytes: bytes(peak),
+            })
+        })
     }
 
     /// Closes the session: its running queries end and its state is freed. Idempotent.

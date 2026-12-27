@@ -495,6 +495,13 @@ impl Session {
         self.state.memory.reserved()
     }
 
+    /// The most bytes the session's memory pool has held at once since it was
+    /// built: the high-water mark of [`memory_reserved`](Self::memory_reserved).
+    #[must_use]
+    pub fn memory_peak_reserved(&self) -> usize {
+        self.state.memory.peak_reserved()
+    }
+
     /// The runtime configuration. A read-only session's (ON-E1) refuses every `set` and `unset`
     /// with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, as `SET` is refused there.
     ///
