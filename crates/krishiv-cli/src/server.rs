@@ -12,8 +12,9 @@
 //! certificates need TLS), uid 0 is refused without `--allow-root`, and
 //! core dumps are turned off unless `krishiv.server.allowCoreDumps`. With
 //! `krishiv.server.tls.certFile`/`keyFile` both listeners speak TLS; on
-//! SIGHUP (Unix) the certificate, key and client CA file are read again, and a
-//! failed read keeps the old ones serving. On SIGTERM or SIGINT the server drains
+//! SIGHUP (Unix), and when their files change (`tls_watch`), the certificate,
+//! key and client CA file are read again, and a failed read keeps the old ones
+//! serving. On SIGTERM or SIGINT the server drains
 //! (`/readyz` 503, new RPCs `UNAVAILABLE`), gives running queries
 //! `krishiv.server.shutdownTimeout`, closes every session, and returns; the
 //! engine runtime is dropped before `main` exits, which removes the spill
@@ -27,10 +28,12 @@
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
 
+mod signals;
+
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use krishiv_common::config::{
@@ -61,7 +64,9 @@ use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use self::signals::Signals;
 use crate::stderr_report;
+use crate::tls_watch::{SharedWatch, TlsWatch};
 
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
@@ -433,7 +438,10 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     {
         builder = builder.config(IO_EGRESS_PRIVATE_ADDRESSES.key, "deny");
     }
-    let tls = ServerTls::new(&tls_config, &auth_config.mtls).map_err(|e| e.to_string())?;
+    let tls_watch = TlsWatch::before_load(&tls_config, &auth_config.mtls);
+    let tls = ServerTls::new(&tls_config, &auth_config.mtls)
+        .map_err(|e| e.to_string())?
+        .map(|tls| (tls, tls_watch));
     let auth = ServerAuth::new(&auth_config).map_err(|e| e.to_string())?;
     if host::is_root() && !args.allow_root {
         return Err("refusing to run as root; pass --allow-root to override".to_owned());
@@ -770,13 +778,15 @@ async fn run_listeners(
     startup_auth: Vec<(String, String)>,
     auth: ServerAuth,
     mcp: Option<(McpHttpConfig, AuthConfig)>,
-    tls: Option<ServerTls>,
+    tls: Option<(ServerTls, TlsWatch)>,
     addrs: ListenAddrs,
 ) -> Result<(), String> {
     let ListenAddrs {
         connect: connect_addr,
         admin: admin_addr,
     } = addrs;
+    let (tls, tls_watch) = tls.unzip();
+    let tls_watch: Option<SharedWatch> = tls_watch.map(|watch| Arc::new(Mutex::new(watch)));
     // Read before anything listens, so a bad file stops the start; the statement routes'
     // `CorsLayer`.
     let statement_origins = statement_origins(config)?;
@@ -1031,11 +1041,15 @@ async fn run_listeners(
     // readiness must reload, not end the process (SIGHUP's default action).
     let reloads = (tls.is_some() || statement_origins.is_some()).then(|| {
         tokio::spawn(reload_on_hangup(
-            tls.clone(),
+            tls.clone().zip(tls_watch.clone()),
             statement_origins,
             Hangups::install(),
         ))
     });
+    let tls_watch = tls
+        .clone()
+        .zip(tls_watch)
+        .map(|(tls, watch)| tokio::spawn(TlsWatch::run(watch, tls)));
     let (sc_suffix, http) = if tls.is_some() {
         ("/;use_ssl=true", "https")
     } else {
@@ -1090,6 +1104,9 @@ async fn run_listeners(
     }
     if let Some(reloads) = reloads {
         reloads.abort();
+    }
+    if let Some(tls_watch) = tls_watch {
+        tls_watch.abort();
     }
     // The admin listener stopped accepting with the same signal; requests in
     // flight get `ADMIN_DRAIN` to finish. Open event streams never end on
@@ -1402,7 +1419,7 @@ fn statement_origins(config: &Config) -> Result<Option<(PathBuf, AllowedOrigins)
 /// logged and the old material or list serves on.
 #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
 async fn reload_on_hangup(
-    tls: Option<ServerTls>,
+    tls: Option<(ServerTls, SharedWatch)>,
     origins: Option<(PathBuf, AllowedOrigins)>,
     hangups: Hangups,
 ) {
@@ -1412,8 +1429,12 @@ async fn reload_on_hangup(
             return;
         };
         while hangups.recv().await.is_some() {
-            if let Some(tls) = tls.clone() {
-                match tokio::task::spawn_blocking(move || tls.reload()).await {
+            if let Some((tls, watch)) = tls.clone() {
+                let load = move || {
+                    let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
+                    watch.load_now(|| tls.reload())
+                };
+                match tokio::task::spawn_blocking(load).await {
                     Ok(Ok(())) => eprintln!("krishiv server: TLS files reloaded"),
                     Ok(Err(e)) => {
                         eprintln!(
@@ -1609,43 +1630,6 @@ impl Drainer {
     async fn drive(self: Arc<Self>) {
         while self.drive_once().is_some() {
             tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-}
-
-/// SIGTERM and SIGINT, registered when installed (tokio registers a
-/// handler only when its stream is created, not when it is first polled).
-struct Signals {
-    #[cfg(unix)]
-    term: tokio::signal::unix::Signal,
-    #[cfg(unix)]
-    int: tokio::signal::unix::Signal,
-}
-
-impl Signals {
-    #[cfg(unix)]
-    fn install() -> std::io::Result<Self> {
-        use tokio::signal::unix::{SignalKind, signal};
-        Ok(Self {
-            term: signal(SignalKind::terminate())?,
-            int: signal(SignalKind::interrupt())?,
-        })
-    }
-
-    #[cfg(not(unix))]
-    fn install() -> std::io::Result<Self> {
-        Ok(Self {})
-    }
-
-    async fn next(&mut self) {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = self.term.recv() => {}
-            _ = self.int.recv() => {}
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
         }
     }
 }
