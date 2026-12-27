@@ -17,8 +17,8 @@ use crate::format::{Decoder, FileMetadata, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::options::FormatOptions;
 use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
-use crate::text::reader::{LineReader, LineSep, ReadChunk};
-use crate::text::{BATCH_ROWS, Charset, TextMetadata};
+use crate::text::reader::{LineReader, ReadChunk};
+use crate::text::{BATCH_ROWS, Charset, LineSep, TextMetadata};
 
 /// One parsed row: 0-based indices in ascending order.
 #[derive(Debug, Clone, PartialEq)]

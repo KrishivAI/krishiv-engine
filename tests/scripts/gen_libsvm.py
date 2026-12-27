@@ -12,9 +12,10 @@ import json
 import re
 import sys
 import uuid
+from typing import Any
 
 from pyspark.ml.linalg import Vectors, VectorUDT
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType, StructField, StructType
 
@@ -53,7 +54,7 @@ def error(exc: Exception) -> dict:
     return {"condition": condition, "type": type(exc).__name__, "message": message[:600]}
 
 
-def vector(v: object) -> dict:
+def vector(v: Any) -> dict:
     if hasattr(v, "indices"):
         return {
             "sparse": True,
@@ -81,7 +82,7 @@ def read_case(spark: SparkSession, name: str, lines: list, options: dict) -> dic
     return case
 
 
-def write_case(spark: SparkSession, name: str, df: object) -> dict:
+def write_case(spark: SparkSession, name: str, df: DataFrame) -> dict:
     path = temp()
     case = {"name": name, "input_schema": json.loads(df.schema.json())}
     try:

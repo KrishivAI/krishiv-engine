@@ -16,9 +16,10 @@ use crate::error::{FormatError, FormatResult};
 use crate::io::FileRef;
 use crate::io::{ByteRange, IoContext};
 use crate::options::FormatOptions;
+use crate::text::LineSep;
 use crate::text::codec::{Codec, CompressionSuffixes};
 use crate::text::drive::{InferPartition, Run, infer_partition};
-use crate::text::reader::{LineReader, LineSep, ReadChunk};
+use crate::text::reader::{LineReader, ReadChunk};
 
 /// The storage and classes of Spark ML's `VectorUDT`.
 pub(super) fn vector_type() -> DataType {
