@@ -1284,6 +1284,9 @@ impl QueryLog {
 
     /// Settles row `id` when the caller dropped the write before its commit ended: the row says
     /// `cancelled`, and no file write stays `pending`.
+    ///
+    /// Limit: a drop during the commit does not learn whether the commit landed, so a commit
+    /// that did land is still recorded as `cancelled`, with no file outcome.
     pub(crate) fn abandon_files(&self, id: &str) {
         self.history.update(&self.session_id, id, |row| {
             if row.state == "finished" {
