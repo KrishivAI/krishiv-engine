@@ -34,7 +34,7 @@ async fn once_cuts_with_everything_available_and_records_its_profile() {
     assert_eq!(ranges(&io), [(0, 5)]);
     let record = store
         .get(&record_path(EpochId(0)))
-        .map(|b| decode_record(&b));
+        .map(|b| decode_record(EpochId(0), &b));
     let Some(Ok(record)) = record else {
         panic!("record 0 missing or unreadable");
     };
@@ -51,7 +51,7 @@ async fn by_default_the_cut_takes_the_read_limit() {
     assert_eq!(limits(&io), [ReadLimit::MaxRows(2)]);
     let record = store
         .get(&record_path(EpochId(0)))
-        .map(|b| decode_record(&b));
+        .map(|b| decode_record(EpochId(0), &b));
     let Some(Ok(record)) = record else {
         panic!("record 0 missing or unreadable");
     };

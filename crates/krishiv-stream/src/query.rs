@@ -383,7 +383,8 @@ async fn run_generation(
         conf,
         commit_every: cadence.commit_every,
         close_timeout: cadence.close_timeout,
-        previous_tasks: Vec::new(),
+        aligned_tasks: Vec::new(),
+        previous: None,
         cancel_grace_period: cadence.cancel_grace_period,
         replay: generation.replay.map(|replay| replay.facts),
     };
@@ -479,7 +480,7 @@ impl Stored {
             else {
                 continue;
             };
-            records.push((decode_record(&bytes)?.body, bytes));
+            records.push((decode_record(EpochId(epoch), &bytes)?.body, bytes));
         }
         Ok(Self {
             records,

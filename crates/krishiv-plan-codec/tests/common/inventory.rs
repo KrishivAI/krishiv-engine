@@ -260,6 +260,7 @@ pub(crate) fn subquery() -> SubqueryPlan {
             offset: 0,
             limit: 1,
         },
+        site: None,
     }
 }
 
@@ -1750,6 +1751,26 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "aggregate_product",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
+                    group_by: vec![0],
+                    aggregates: vec![AggregateExpr::new(
+                        AggregateFunction::Product,
+                        0,
+                        ArrowType::Float64,
+                        "x",
+                    )],
+                    distinct: vec![false],
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
+                },
+            },
+        ),
+        (
             "aggregate_any_value",
             PhysNode::Aggregate {
                 input: boxed(scan()),
@@ -2306,18 +2327,22 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
         (
             "nested_loop_existence",
             PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
                 probe: boxed(scan()),
                 build: boxed(PhysNode::OneRow),
                 join_type: JoinType::Existence,
+                marks: None,
                 residual: Some(residual()),
             }),
         ),
         (
             "nested_loop_join",
             PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
                 probe: boxed(scan()),
                 build: boxed(PhysNode::OneRow),
                 join_type: JoinType::LeftSemi,
+                marks: None,
                 residual: Some(residual()),
             }),
         ),
@@ -2501,6 +2526,31 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 keys: vec![1, 0],
                 schema: schema(),
             },
+        ),
+        (
+            "nested_loop_split",
+            PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
+                probe: boxed(scan()),
+                build: boxed(PhysNode::ExchangeSource {
+                    id: ExchangeId(19),
+                    partitioning: Partitioning::Broadcast,
+                    schema: schema(),
+                }),
+                join_type: JoinType::FullOuter,
+                marks: Some(krishiv_exec::physical::MarksId(2)),
+                residual: Some(residual()),
+            }),
+        ),
+        (
+            "unmatched_build",
+            PhysNode::UnmatchedBuild(krishiv_exec::physical::UnmatchedBuildPlan {
+                marks: krishiv_exec::physical::MarksId(2),
+                join_type: JoinType::RightOuter,
+                exchange: ExchangeId(19),
+                probe_schema: schema(),
+                build_schema: schema(),
+            }),
         ),
     ]
 }
@@ -2709,6 +2759,21 @@ pub(crate) fn collect_metrics() -> PhysNode {
 /// column, read by the projection above it. The call references the UDF by
 /// name and registration version only.
 pub(crate) fn python_eval() -> PhysNode {
+    python_call(vec![col(1, "a", DataType::Integer)], Vec::new())
+}
+
+/// The same with a second argument, passed by name (`py_udf(a, y => a)`).
+pub(crate) fn python_eval_named() -> PhysNode {
+    python_call(
+        vec![
+            col(1, "a", DataType::Integer),
+            col(1, "a", DataType::Integer),
+        ],
+        vec![None, Some("y".to_owned())],
+    )
+}
+
+fn python_call(args: Vec<Arc<Expr>>, arg_names: Vec<Option<String>>) -> PhysNode {
     let call = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             within_group: Vec::new(),
@@ -2717,9 +2782,10 @@ pub(crate) fn python_eval() -> PhysNode {
                 version: 3,
                 eval_type: krishiv_plan::PythonEvalType::ScalarPandas,
                 thread_safe: false,
+                arg_names,
             },
             kind: FunctionKind::Scalar,
-            args: vec![col(1, "a", DataType::Integer)],
+            args,
             distinct: false,
             filter: None,
             data_type: DataType::Long,
@@ -3194,6 +3260,10 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
     out.push(("expressions".to_owned(), plan_of(expressions())));
     out.push(("rust_udf".to_owned(), plan_of(udf_call())));
     out.push(("python_udf".to_owned(), plan_of(python_eval())));
+    out.push((
+        "python_udf_named_args".to_owned(),
+        plan_of(python_eval_named()),
+    ));
     out.push(("observe".to_owned(), plan_of(collect_metrics())));
     out.extend(
         python_relations()
@@ -3639,9 +3709,11 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
         },
     );
     let residual_join = PhysNode::NestedLoopJoin(NestedLoopPlan {
+        probe_schema: None,
         probe: boxed(scan()),
         build: boxed(PhysNode::OneRow),
         join_type: JoinType::Inner,
+        marks: None,
         residual: Some(Residual {
             layout: vec![AttrId(1), AttrId(5)],
             conjuncts: vec![call(Builtin::IsNull, vec![geometry], DataType::Boolean)],

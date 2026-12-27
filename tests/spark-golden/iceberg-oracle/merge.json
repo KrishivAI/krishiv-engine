@@ -1,0 +1,354 @@
+{
+  "cardinality": [
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v",
+      "name": "matched_update",
+      "result": {
+        "error": {
+          "class": "MERGE_CARDINALITY_VIOLATION",
+          "java_class": null,
+          "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+          "sqlstate": "23K01"
+        },
+        "ok": false
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+      ],
+      "snapshots": []
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN MATCHED THEN DELETE",
+      "name": "matched_delete_alone",
+      "result": {
+        "ok": true
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+      ],
+      "snapshots": [
+        {
+          "added-data-files": "1",
+          "added-records": "1",
+          "deleted-data-files": "1",
+          "deleted-records": "2",
+          "operation": "overwrite",
+          "total-records": "2"
+        }
+      ]
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT *",
+      "name": "matched_delete_and_insert",
+      "result": {
+        "ok": true
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+      ],
+      "snapshots": [
+        {
+          "added-data-files": "1",
+          "added-records": "1",
+          "deleted-data-files": "1",
+          "deleted-records": "2",
+          "operation": "overwrite",
+          "total-records": "2"
+        }
+      ]
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN MATCHED AND s.v = 'q' THEN DELETE",
+      "name": "matched_delete_conditional",
+      "result": {
+        "error": {
+          "class": "MERGE_CARDINALITY_VIOLATION",
+          "java_class": null,
+          "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+          "sqlstate": "23K01"
+        },
+        "ok": false
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+      ],
+      "snapshots": []
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN MATCHED AND true THEN DELETE",
+      "name": "matched_delete_condition_true",
+      "result": {
+        "error": {
+          "class": "MERGE_CARDINALITY_VIOLATION",
+          "java_class": null,
+          "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+          "sqlstate": "23K01"
+        },
+        "ok": false
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+      ],
+      "snapshots": []
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN MATCHED AND s.v = 'none' THEN UPDATE SET v = s.v",
+      "name": "matched_clause_never_fires",
+      "result": {
+        "error": {
+          "class": "MERGE_CARDINALITY_VIOLATION",
+          "java_class": null,
+          "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+          "sqlstate": "23K01"
+        },
+        "ok": false
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+      ],
+      "snapshots": []
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN MATCHED AND s.v = 'q' THEN UPDATE SET v = s.v",
+      "name": "matched_one_pair_fires",
+      "result": {
+        "error": {
+          "class": "MERGE_CARDINALITY_VIOLATION",
+          "java_class": null,
+          "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+          "sqlstate": "23K01"
+        },
+        "ok": false
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+      ],
+      "snapshots": []
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN MATCHED AND s.v = 'q' THEN DELETE WHEN MATCHED THEN DELETE",
+      "name": "matched_two_deletes",
+      "result": {
+        "error": {
+          "class": "MERGE_CARDINALITY_VIOLATION",
+          "java_class": null,
+          "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+          "sqlstate": "23K01"
+        },
+        "ok": false
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+      ],
+      "snapshots": []
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN NOT MATCHED THEN INSERT *",
+      "name": "insert_only_matching_duplicates",
+      "result": {
+        "ok": true
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+      ],
+      "snapshots": [
+        {
+          "operation": "append",
+          "total-records": "3"
+        }
+      ]
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 9 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 9, 'a', 'r') s ON t.id = s.id WHEN NOT MATCHED THEN INSERT *",
+      "name": "insert_only_new_duplicates",
+      "result": {
+        "ok": true
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+        "{\"id\": 9, \"p\": \"a\", \"v\": \"q\"}",
+        "{\"id\": 9, \"p\": \"a\", \"v\": \"r\"}"
+      ],
+      "snapshots": [
+        {
+          "added-data-files": "1",
+          "added-records": "2",
+          "operation": "append",
+          "total-records": "5"
+        }
+      ]
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 9 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 9, 'a', 'r') s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *",
+      "name": "update_with_new_duplicates",
+      "result": {
+        "ok": true
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+        "{\"id\": 9, \"p\": \"a\", \"v\": \"q\"}",
+        "{\"id\": 9, \"p\": \"a\", \"v\": \"r\"}"
+      ],
+      "snapshots": [
+        {
+          "added-data-files": "1",
+          "added-records": "2",
+          "operation": "append",
+          "total-records": "5"
+        }
+      ]
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN NOT MATCHED BY SOURCE THEN UPDATE SET v = 'gone'",
+      "name": "by_source_only",
+      "result": {
+        "ok": true
+      },
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"gone\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"gone\"}"
+      ],
+      "snapshots": [
+        {
+          "added-data-files": "2",
+          "added-records": "4",
+          "deleted-data-files": "2",
+          "deleted-records": "3",
+          "operation": "overwrite",
+          "total-records": "4"
+        }
+      ]
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN NOT MATCHED THEN INSERT * WHEN NOT MATCHED BY SOURCE THEN DELETE",
+      "name": "by_source_and_insert",
+      "result": {
+        "ok": true
+      },
+      "rows": [
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}"
+      ],
+      "snapshots": [
+        {
+          "added-data-files": "1",
+          "added-records": "2",
+          "deleted-data-files": "2",
+          "deleted-records": "3",
+          "operation": "overwrite",
+          "total-records": "2"
+        }
+      ]
+    },
+    {
+      "merge": "MERGE INTO <t> t USING (SELECT 2 AS id, 'a' AS p, 'q' AS v UNION ALL SELECT 2, 'a', 'r') s ON t.id = s.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED BY SOURCE THEN DELETE",
+      "name": "by_source_and_matched_delete",
+      "result": {
+        "ok": true
+      },
+      "rows": [],
+      "snapshots": [
+        {
+          "deleted-data-files": "2",
+          "deleted-records": "3",
+          "operation": "delete",
+          "total-records": "0"
+        }
+      ]
+    }
+  ],
+  "races": [
+    {
+      "held": "MERGE INTO <t> t USING (SELECT CAST(id AS INT) AS id, 'a' AS p, 'held' AS v FROM range(9, 10)) s ON t.id = s.id AND slow(t.id) WHEN NOT MATCHED THEN INSERT *",
+      "held_result": {
+        "ok": true,
+        "sql": "MERGE INTO o.db.insert_only_vs_same_key_insert t USING (SELECT CAST(id AS INT) AS id, 'a' AS p, 'held' AS v FROM range(9, 10)) s ON t.id = s.id AND slow(t.id) WHEN NOT MATCHED THEN INSERT *"
+      },
+      "name": "insert_only_vs_same_key_insert",
+      "other": "INSERT INTO <t> VALUES (9,'a','other')",
+      "other_result": {
+        "ok": true,
+        "sql": "INSERT INTO o.db.insert_only_vs_same_key_insert VALUES (9,'a','other')"
+      },
+      "props": "'write.merge.mode'='copy-on-write','write.merge.isolation-level'='serializable','format-version'='2'",
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+        "{\"id\": 9, \"p\": \"a\", \"v\": \"held\"}",
+        "{\"id\": 9, \"p\": \"a\", \"v\": \"other\"}"
+      ],
+      "snapshots_after_seed": [
+        {
+          "added-data-files": "1",
+          "added-records": "1",
+          "operation": "append",
+          "total-records": "4"
+        },
+        {
+          "added-data-files": "1",
+          "added-records": "1",
+          "operation": "append",
+          "total-records": "5"
+        }
+      ]
+    },
+    {
+      "held": "MERGE INTO <t> t USING (SELECT CAST(id AS INT) AS id, 'a' AS p, 'held' AS v FROM range(9, 10)) s ON t.id = s.id AND slow(t.id) WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *",
+      "held_result": {
+        "error": {
+          "class": null,
+          "java_class": "org.apache.iceberg.exceptions.ValidationException",
+          "message": "Found conflicting files that can contain records matching true: <files>",
+          "sqlstate": null
+        },
+        "ok": false,
+        "sql": "MERGE INTO o.db.upsert_vs_same_key_insert t USING (SELECT CAST(id AS INT) AS id, 'a' AS p, 'held' AS v FROM range(9, 10)) s ON t.id = s.id AND slow(t.id) WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"
+      },
+      "name": "upsert_vs_same_key_insert",
+      "other": "INSERT INTO <t> VALUES (9,'a','other')",
+      "other_result": {
+        "ok": true,
+        "sql": "INSERT INTO o.db.upsert_vs_same_key_insert VALUES (9,'a','other')"
+      },
+      "props": "'write.merge.mode'='copy-on-write','write.merge.isolation-level'='serializable','format-version'='2'",
+      "rows": [
+        "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+        "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+        "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+        "{\"id\": 9, \"p\": \"a\", \"v\": \"other\"}"
+      ],
+      "snapshots_after_seed": [
+        {
+          "added-data-files": "1",
+          "added-records": "1",
+          "operation": "append",
+          "total-records": "4"
+        }
+      ]
+    }
+  ],
+  "spark": "4.1.0"
+}

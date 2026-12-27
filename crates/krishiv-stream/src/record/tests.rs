@@ -87,7 +87,7 @@ fn record(epoch: u64) -> EpochRecord {
 #[test]
 fn record_round_trips_in_both_profiles() {
     let batched = record(3);
-    let file = decode_record(&encode_record(&batched, writer()).unwrap()).unwrap();
+    let file = decode_record(EpochId(3), &encode_record(&batched, writer()).unwrap()).unwrap();
     assert_eq!(file.body, batched);
     assert_eq!(file.format_version, RECORD_FORMAT_VERSION);
 
@@ -97,14 +97,14 @@ fn record_round_trips_in_both_profiles() {
         checkpoint: false,
         ..record(4)
     };
-    let back = decode_record(&encode_record(&continuous, writer()).unwrap()).unwrap();
+    let back = decode_record(EpochId(4), &encode_record(&continuous, writer()).unwrap()).unwrap();
     assert_eq!(back.body, continuous);
 
     let named = EpochRecord {
         sources: vec![source(1, Some("orders")), source(0, Some("users"))],
         ..record(4)
     };
-    let back = decode_record(&encode_record(&named, writer()).unwrap()).unwrap();
+    let back = decode_record(EpochId(4), &encode_record(&named, writer()).unwrap()).unwrap();
     assert_eq!(back.body, named);
     assert_eq!(record_path(EpochId(4)), "epochs/4.json");
     assert_eq!(cut_path(EpochId(4)), "epochs/4.cut.json");
@@ -133,7 +133,7 @@ fn a_record_with_a_wrong_source_list_is_refused() {
             sources,
             ..record(3)
         };
-        let e = decode_record(&encode_record(&bad, writer()).unwrap()).unwrap_err();
+        let e = decode_record(EpochId(3), &encode_record(&bad, writer()).unwrap()).unwrap_err();
         assert!(matches!(e, CheckpointFileError::Body { .. }), "{e}");
         assert!(e.to_string().contains(want), "{e}");
     }
@@ -143,7 +143,7 @@ fn a_record_with_a_wrong_source_list_is_refused() {
         end_offsets: None,
         ..record(3)
     };
-    let e = decode_record(&encode_record(&bad, writer()).unwrap()).unwrap_err();
+    let e = decode_record(EpochId(3), &encode_record(&bad, writer()).unwrap()).unwrap_err();
     assert!(e.to_string().contains("source id 1"), "{e}");
 }
 
@@ -155,7 +155,7 @@ fn cut_round_trips_and_is_not_a_record() {
         ended: BTreeSet::from([split(0, "p-1")]),
     };
     let bytes = cut.encode(writer()).unwrap();
-    assert_eq!(EpochCut::decode(&bytes).unwrap().body, cut);
+    assert_eq!(EpochCut::decode(EpochId(9), &bytes).unwrap().body, cut);
     // A repeated ended split is refused.
     let text = String::from_utf8(bytes.clone()).unwrap();
     let (_, body) = text.split_once('\n').unwrap();
@@ -166,11 +166,11 @@ fn cut_round_trips_and_is_not_a_record() {
     let doubled =
         checkpoint_file::encode("epoch_cut", CUT_FORMAT_VERSION, writer(), &json).unwrap();
     assert!(matches!(
-        EpochCut::decode(&doubled),
+        EpochCut::decode(EpochId(9), &doubled),
         Err(CheckpointFileError::Body { .. })
     ));
     assert!(matches!(
-        decode_record(&bytes),
+        decode_record(EpochId(9), &bytes),
         Err(CheckpointFileError::Kind { .. })
     ));
 }
@@ -189,14 +189,14 @@ fn repeated_entries_are_refused() {
         list.push(first);
         let bytes = checkpoint_file::encode(RECORD_KIND, RECORD_FORMAT_VERSION, writer(), &doubled)
             .unwrap();
-        let err = decode_record(&bytes).unwrap_err();
+        let err = decode_record(EpochId(1), &bytes).unwrap_err();
         assert!(err.to_string().contains("duplicate"), "{field}: {err}");
     }
     json["start_offsets"][0]["bytes"] = Value::from("0");
     let bytes =
         checkpoint_file::encode(RECORD_KIND, RECORD_FORMAT_VERSION, writer(), &json).unwrap();
     assert!(
-        decode_record(&bytes)
+        decode_record(EpochId(1), &bytes)
             .unwrap_err()
             .to_string()
             .contains("hex")
@@ -303,7 +303,7 @@ fn t18_records_match_spark_offset_log() {
                 replay: None,
             };
             previous_eviction_us = rec.context.watermark.for_eviction_us;
-            let back = decode_record(&encode_record(&rec, writer()).unwrap())
+            let back = decode_record(rec.context.epoch, &encode_record(&rec, writer()).unwrap())
                 .unwrap()
                 .body;
             assert_eq!(back, rec, "{case} {batch}");
@@ -335,6 +335,29 @@ fn a_version_1_record_reads_without_replay_facts() {
         "the version 1 form"
     );
     let bytes = checkpoint_file::encode(RECORD_KIND, 1, writer(), &body).unwrap();
-    let file = decode_record(&bytes).unwrap();
+    let file = decode_record(EpochId(3), &bytes).unwrap();
     assert_eq!((file.format_version, file.body), (1, old));
+}
+
+/// A record or cut read under another epoch's name is refused, never replayed as that epoch.
+#[test]
+fn a_file_naming_another_epoch_than_its_path_is_refused() {
+    let bytes = encode_record(&record(3), writer()).unwrap();
+    let err = decode_record(EpochId(4), &bytes).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("the record of epoch 4 names epoch 3"),
+        "{err}"
+    );
+    let cut = EpochCut {
+        epoch: EpochId(9),
+        positions: BTreeMap::new(),
+        ended: BTreeSet::new(),
+    };
+    let bytes = cut.encode(writer()).unwrap();
+    let err = EpochCut::decode(EpochId(8), &bytes).unwrap_err();
+    assert!(
+        err.to_string().contains("the cut of epoch 8 names epoch 9"),
+        "{err}"
+    );
 }

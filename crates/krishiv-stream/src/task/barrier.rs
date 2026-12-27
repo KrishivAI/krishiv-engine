@@ -53,6 +53,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, SourceSplit, WatermarkView};
 
 use super::run::{FrameStep, SourcePositions, StepInput, cancellable};
+use super::source::{WATERMARK_RUN, yield_once};
 use crate::ack::BarrierAck;
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
@@ -146,6 +147,9 @@ pub struct BarrierStep {
     task: StreamTaskContext,
     contexts: EpochContexts,
     pending: Vec<Option<Pending>>,
+    /// Per stage: memory was reserved for its retry; the grant is settled (unused credit
+    /// returned) once the retry's step asks for no more.
+    granted: Vec<bool>,
     drains: VecDeque<Drain>,
     epoch: Option<Arc<EpochContext>>,
     opened: bool,
@@ -208,12 +212,14 @@ impl BarrierStep {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let pending = slots.iter().map(|_| None).collect();
+        let granted = slots.iter().map(|_| false).collect();
         Ok(Self {
             slots,
             profile,
             task,
             contexts,
             pending,
+            granted,
             drains: VecDeque::new(),
             epoch: None,
             opened: false,
@@ -234,6 +240,11 @@ impl BarrierStep {
                 "EpochStart({}) inside an open epoch",
                 ctx.epoch.0
             )));
+        }
+        // In band, the epoch's view carries the watermark the coordinator holds (seeded from
+        // the checkpoint at a restore, R7): a row below it stays late (S0 §1.1).
+        if self.profile == WatermarkFrom::InBand {
+            self.last_watermark = self.last_watermark.max(ctx.watermark.for_eviction_us);
         }
         if !self.opened {
             for slot in &mut self.slots {
@@ -426,9 +437,11 @@ impl BarrierStep {
                 let out = op.execute(&p.batch, local)?;
                 if let OperatorOutput::NeedMemory { bytes } = out {
                     reserve(ctx, bytes, true).await?;
+                    self.granted[s] = true;
                     self.pending[s] = Some(p);
                     return Ok(None);
                 }
+                settle(&mut self.granted[s], ctx);
                 out
             }
             Slot::Stateful { op, local } => {
@@ -442,9 +455,11 @@ impl BarrierStep {
                 let out = op.process(p.input, &p.batch, local)?;
                 if let OperatorOutput::NeedMemory { bytes } = out {
                     make_room(op.as_ref(), &self.task, bytes, local).await?;
+                    self.granted[s] = true;
                     self.pending[s] = Some(p);
                     return Ok(None);
                 }
+                settle(&mut self.granted[s], &self.task.exec);
                 out
             }
         };
@@ -475,11 +490,16 @@ impl BarrierStep {
                 let local = local
                     .as_mut()
                     .ok_or_else(|| internal("stateful operator state missing".to_owned()))?;
-                match op.emit(trigger, local).await? {
+                let step = op.emit(trigger, local).await?;
+                if !matches!(step, EmitStep::NeedMemory { .. }) {
+                    settle(&mut self.granted[stage], &self.task.exec);
+                }
+                match step {
                     EmitStep::Batch(b) => Ok(Drained::Batch(stage, b)),
                     EmitStep::Continue => Ok(Drained::Again),
-                    EmitStep::NeedMemory => {
-                        make_room(op.as_ref(), &self.task, 1, local).await?;
+                    EmitStep::NeedMemory { bytes } => {
+                        make_room(op.as_ref(), &self.task, bytes, local).await?;
+                        self.granted[stage] = true;
                         Ok(Drained::Again)
                     }
                     EmitStep::Done(snapshots) => {
@@ -527,12 +547,17 @@ impl BarrierStep {
                 if first {
                     op.end_input(local, ctx).await?;
                 }
-                match op.flush(local, ctx).await? {
+                let step = op.flush(local, ctx).await?;
+                if !matches!(step, FlushOutput::NeedMemory { .. }) {
+                    settle(&mut self.granted[stage], ctx);
+                }
+                match step {
                     FlushOutput::Batch(b) => Ok(Drained::Batch(stage, b)),
                     FlushOutput::Continue => Ok(Drained::Again),
                     FlushOutput::Done => Ok(Drained::Done),
                     FlushOutput::NeedMemory { bytes } => {
                         reserve(ctx, bytes, false).await?;
+                        self.granted[stage] = true;
                         Ok(Drained::Again)
                     }
                 }
@@ -577,7 +602,15 @@ impl BarrierStep {
     }
 
     async fn next(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
+        let mut idle_turns = 0_usize;
         loop {
+            // Stages and drains that are always ready never return to the executor: yield every
+            // few turns without a frame, so the task's cancellation and its neighbours run.
+            if idle_turns == WATERMARK_RUN {
+                idle_turns = 0;
+                yield_once().await;
+            }
+            idle_turns += 1;
             if let Some(s) = (0..self.pending.len())
                 .rev()
                 .find(|&s| self.pending[s].is_some())
@@ -631,6 +664,13 @@ async fn reserve(ctx: &TaskContext, bytes: usize, may_abort: bool) -> Result<(),
         }
         Err(MemoryError::Exhausted { .. }) if !may_abort => Ok(()),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// The retry a grant was for asked for no more: unused credit goes back to the pool.
+fn settle(granted: &mut bool, ctx: &TaskContext) {
+    if std::mem::take(granted) {
+        ctx.consumer().settle_grant();
     }
 }
 
