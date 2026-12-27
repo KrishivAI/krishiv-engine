@@ -11,6 +11,7 @@ from typing import Any, NoReturn
 from krishiv import _native
 from krishiv.errors import PySparkValueError, not_expected_type, unsupported_feature
 from krishiv.sql.column import Column, _literal, _named
+from krishiv.sql.types import DataType, StructType
 
 __all__ = [
     "ColumnOrName",
@@ -27,6 +28,8 @@ __all__ = [
     "_one_of",
     "_opt",
     "_opts",
+    "_schema",
+    "_struct_schema",
     "_unsupported",
 ]
 
@@ -72,6 +75,16 @@ def _lit(value: Any, arg: str) -> _native.Column:
 def _lit_or_list(value: Any, arg: str) -> _native.Column:
     """As ``_lit``; a list or tuple is an array literal (``percentile("x", [0.25, 0.5])``)."""
     return _literal(list(value)) if isinstance(value, list | tuple) else _lit(value, arg)
+
+
+def _schema(value: Any, arg: str) -> _native.Column:
+    """A schema argument: a type object is a literal of its JSON, anything else as ``_lit``."""
+    return _literal(value.json()) if isinstance(value, DataType) else _lit(value, arg)
+
+
+def _struct_schema(value: Any, arg: str) -> _native.Column:
+    """As ``_schema``, for a function that takes a ``StructType`` and no other type."""
+    return _literal(value.json()) if isinstance(value, StructType) else _lit(value, arg)
 
 
 def _opts(value: Any, arg: str) -> _native.Column:

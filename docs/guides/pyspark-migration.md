@@ -98,6 +98,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python UDF calls over Spark Connect](../concepts/known-differences.md#python-udf-calls-over-spark-connect) |
 | [Python artifacts in server mode](../concepts/known-differences.md#python-artifacts-in-server-mode) |
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
+| [`VARIANT` inputs to Python functions](../concepts/known-differences.md#variant-inputs-to-python-functions) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
 | [Bytes of a shredded `VARIANT` read back](../concepts/known-differences.md#bytes-of-a-shredded-variant-read-back) |
 | [Variant fields read in the scan, and which partitions raise](../concepts/known-differences.md#variant-fields-read-in-the-scan-and-which-partitions-raise) |

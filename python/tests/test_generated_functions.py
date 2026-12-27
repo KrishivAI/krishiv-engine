@@ -159,7 +159,8 @@ def _sample(name: str, p: inspect.Parameter) -> tuple[list[Any], list[tuple[str,
     if annotation == "dict[str, str]":
         options = {"k_x": "v"}
         return [options], [("map_literal", list(options.items()))]
-    kind = next(k for k in annotation.split(" | ") if k != "Column")
+    # A schema may also be a type object (tests/test_from_schema.py); the sample here is its string form.
+    kind = next(k for k in annotation.split(" | ") if k not in ("Column", "DataType", "StructType"))
     value = CHECKED_VALUES.get((name, p.name), LITERALS[kind])
     return [value], [("lit", value)]
 
