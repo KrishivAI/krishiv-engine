@@ -165,7 +165,7 @@ pub struct Resume {
     /// open and is closed by the first checkpoint epoch above it.
     pub b_max: Option<EpochId>,
     /// The first epoch to cut. Given, the caller planned the replay
-    /// ([`crate::recovery::replay::plan_replay`]): `records` holds only the chain's records and
+    /// ([`crate::recovery::plan_replay`]): `records` holds only the chain's records and
     /// `durable`'s, and epochs between them may be missing. `None`: at most the one record after
     /// `durable` is replayed by the epoch-batched loop, and a gap is an error.
     pub first_new: Option<EpochId>,
