@@ -5,7 +5,8 @@ use std::cell::Cell;
 
 use krishiv_exec::window::{FrameBound, FrameUnits, WindowFunction, WindowFunctionPlan};
 
-use crate::encode::{aggregate_expr, arrow_bytes};
+use crate::encode::arrow_bytes;
+use crate::encode_agg::aggregate_expr;
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 

@@ -13,6 +13,7 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
+            | Self::UnmatchedBuild(_)
             | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
             | Self::StreamDeltaScan(_) => Vec::new(),
@@ -91,6 +92,7 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
+            | Self::UnmatchedBuild(_)
             | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
             | Self::StreamDeltaScan(_) => Vec::new(),

@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 48"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -289,8 +289,11 @@ pub mod node {
         /// feature: ivm_v1
         #[prost(message, tag = "42")]
         StreamRecomputeGroups(super::StreamAggregateNode),
-        /// feature: stream_join_v1
+        /// feature: nested_loop_split
         #[prost(message, tag = "43")]
+        UnmatchedBuild(super::UnmatchedBuildNode),
+        /// feature: stream_join_v1
+        #[prost(message, tag = "49")]
         StreamSymmetricJoin(super::StreamSymmetricJoinNode),
         /// feature: stream_dedup_v1
         #[prost(message, tag = "44")]
@@ -305,6 +308,26 @@ pub mod node {
         #[prost(message, tag = "48")]
         StreamWindow(super::StreamWindowNode),
     }
+}
+/// feature: nested_loop_split
+/// The build rows of a split nested-loop join, chosen by the OR of the
+/// bitmaps its local tasks published: a leaf reading the join's broadcast
+/// exchange again, in exchange order.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnmatchedBuildNode {
+    #[prost(uint64, tag = "1")]
+    pub marks: u64,
+    #[prost(enumeration = "JoinType", tag = "2")]
+    pub join_type: i32,
+    /// The join's broadcast build exchange.
+    #[prost(uint64, tag = "3")]
+    pub exchange: u64,
+    /// The join's probe columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "4")]
+    pub probe_schema: ::prost::alloc::vec::Vec<u8>,
+    /// The exchange's columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "5")]
+    pub build_schema: ::prost::alloc::vec::Vec<u8>,
 }
 /// feature: table_write
 /// The rows of `input` written into a table provider's sink: `table` names the
@@ -1761,6 +1784,16 @@ pub struct NestedLoopJoinNode {
     pub join_type: i32,
     #[prost(message, optional, tag = "4")]
     pub residual: ::core::option::Option<Residual>,
+    /// feature: nested_loop_split
+    /// The local half of a split join: the build-match bitmap it publishes
+    /// instead of emitting build rows.
+    #[prost(uint64, optional, tag = "5")]
+    pub marks: ::core::option::Option<u64>,
+    /// ignorable: the planner's probe columns of a join that returns build
+    /// rows (Arrow IPC `Schema` flatbuffer); a reader without it learns them
+    /// by instantiating.
+    #[prost(bytes = "vec", optional, tag = "6")]
+    pub probe_schema: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct JoinFilter {
