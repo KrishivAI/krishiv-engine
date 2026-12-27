@@ -157,6 +157,15 @@ pub(crate) struct Router {
 }
 
 impl Router {
+    /// The bytes the ranges' bounds hold, for the caller's reservation.
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.columns
+            .iter()
+            .chain([&self.files])
+            .map(|b| size_of_val(b.0.as_slice()) + b.0.iter().map(|k| k.len()).sum::<usize>())
+            .sum()
+    }
+
     /// The noise of the next `rows` rows.
     pub(crate) fn noise(&self, rows: usize) -> Noise {
         let step = GOLDEN_GAMMA.wrapping_mul(rows as u64);

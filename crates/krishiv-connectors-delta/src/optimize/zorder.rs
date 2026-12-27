@@ -198,16 +198,19 @@ impl ZSampler {
         self.held
     }
 
-    /// Ends the pass: the sink may write from now on.
-    pub(crate) fn finish(self) -> Result<(), KrishivError> {
+    /// Ends the pass: the sink may write from now on. Returns the bytes the ranges keep
+    /// for as long as the bin lives.
+    pub(crate) fn finish(self) -> Result<usize, KrishivError> {
         let conf = self.order.conf.clone();
         let router = self
             .sample
             .router(conf.curve, conf.ranges, conf.files, conf.noise);
+        let kept = router.held_bytes();
         self.order
             .router
             .set(router)
-            .map_err(|_| internal("a z-order bin was sampled twice"))
+            .map_err(|_| internal("a z-order bin was sampled twice"))?;
+        Ok(kept)
     }
 }
 

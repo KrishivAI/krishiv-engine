@@ -550,19 +550,19 @@ impl DeltaTable {
         &self,
         paths: Option<&std::collections::HashSet<String>>,
     ) -> Result<DeltaScan, KrishivError> {
-        Ok(DeltaScan::with_row_ids(match paths {
-            None => Arc::clone(&self.inner),
-            Some(paths) => self.narrowed(paths),
-        }))
+        Ok(DeltaScan::with_row_ids(self.rewrite_inner(paths)))
     }
 
     /// A plain scan (no row ids) of the files at `paths`, as the log names them.
     pub(crate) fn files_scan(&self, paths: &std::collections::HashSet<String>) -> DeltaScan {
-        DeltaScan::new(self.narrowed(paths))
+        DeltaScan::new(self.rewrite_inner(Some(paths)))
     }
 
-    /// This table with only the files at `paths`, in the listing's order.
-    fn narrowed(&self, paths: &std::collections::HashSet<String>) -> Arc<Inner> {
+    /// This table as a rewrite reads it: with `paths`, only those files, in the listing's order.
+    ///
+    /// `ignoreCorruptFiles` and `ignoreMissingFiles` are off: the commit removes every file the
+    /// rewrite was planned over, so a skipped file would lose its rows.
+    fn rewrite_inner(&self, paths: Option<&std::collections::HashSet<String>>) -> Arc<Inner> {
         let i = &self.inner;
         Arc::new(Inner {
             engine: i.engine.clone(),
@@ -574,12 +574,16 @@ impl DeltaTable {
             units: i
                 .units
                 .iter()
-                .filter(|u| paths.contains(u.path.as_str()))
+                .filter(|u| paths.is_none_or(|p| p.contains(u.path.as_str())))
                 .cloned()
                 .collect(),
-            // It covers every file, not these.
+            // A rewrite reads rows, never the summary (which covers every file).
             summary: None,
-            scan_options: i.scan_options,
+            scan_options: ScanOptions {
+                ignore_corrupt_files: false,
+                ignore_missing_files: false,
+                ..i.scan_options
+            },
             limits: i.limits,
             persistent_dvs: i.persistent_dvs,
         })

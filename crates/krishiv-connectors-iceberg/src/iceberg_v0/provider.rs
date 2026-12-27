@@ -281,6 +281,9 @@ impl IcebergTableProvider {
     /// scan, or with `lineage` its lineage scan; restricted to `files` (values
     /// of `_krishiv_row_file`) when given.
     ///
+    /// It reads with `ignoreCorruptFiles` and `ignoreMissingFiles` off: the commit removes
+    /// the files the statement read, so a skipped file would lose its rows.
+    ///
     /// # Errors
     /// [`Self::lineage_scan`]'s; `INTERNAL_ERROR` for a file value that does
     /// not decode or a file the snapshot does not hold.
@@ -289,11 +292,16 @@ impl IcebergTableProvider {
         lineage: bool,
         files: Option<&[Vec<u8>]>,
     ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        let mut scan = (*self.scan).clone();
+        scan.parts.scan_options.ignore_corrupt_files = false;
+        scan.parts.scan_options.ignore_missing_files = false;
+        scan.base = scan.parts.file_scan(scan.files.to_vec());
+        scan.planned = Arc::default();
         let scan = if lineage {
-            lineage::check_table(self.scan.snapshot.format_version, &self.scan.parts.table)?;
-            self.scan.with_lineage()
+            lineage::check_table(scan.snapshot.format_version, &scan.parts.table)?;
+            scan.with_lineage()
         } else {
-            (*self.scan).clone()
+            scan
         };
         let scan = match files {
             None => scan,

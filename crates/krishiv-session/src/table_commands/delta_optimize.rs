@@ -171,30 +171,37 @@ impl Session {
     ) -> Result<(), KrishivError> {
         while let Some(batch) = run.next_batch()? {
             // Boxed: the compiler cannot prove the stream of unboxed copies `Send`.
-            let mut copies: Vec<BoxFuture<'_, Result<(), KrishivError>>> = Vec::new();
+            let mut copies: Vec<BoxFuture<'_, Result<Option<Reservation>, KrishivError>>> =
+                Vec::new();
             for bin in &batch.bins {
                 copies.push(self.copy_bin(bin, columns, label).boxed());
             }
             let copied = stream::iter(copies)
                 .buffer_unordered(at_once)
-                .try_collect::<Vec<()>>()
+                .try_collect::<Vec<_>>()
                 .await;
-            if let Err(e) = copied {
-                run.abort(batch).await;
-                return Err(e);
-            }
+            // The z-order ranges of each bin live as long as the batch.
+            let held = match copied {
+                Ok(held) => held,
+                Err(e) => {
+                    run.abort(batch).await;
+                    return Err(e);
+                }
+            };
             run.commit(batch).await?;
+            drop(held);
         }
         Ok(())
     }
 
-    /// One bin: its live rows, unchanged, into its sink.
+    /// One bin: its live rows, unchanged, into its sink. Returns the reservation of what a
+    /// z-ordered bin keeps in memory.
     async fn copy_bin(
         &self,
         bin: &BinWrite,
         columns: &[TableColumn],
         label: &str,
-    ) -> Result<(), KrishivError> {
+    ) -> Result<Option<Reservation>, KrishivError> {
         let (part, entry) = self.state.catalog.put_hidden_provider(
             columns.to_vec(),
             Arc::new(BinTable {
@@ -209,6 +216,7 @@ impl Session {
                 })
                 .collect::<Result<Vec<_>, _>>()
         };
+        let mut ranges = None;
         if let Some(mut sampler) = bin.sampler() {
             let frame = self
                 .hidden_frame(&part, Arc::clone(&entry), columns)
@@ -230,7 +238,13 @@ impl Session {
                     reserved = bytes;
                 }
             }
-            sampler.finish()?;
+            let kept = sampler.finish()?;
+            if kept > reserved {
+                held.try_grow(kept - reserved).map_err(KrishivError::from)?;
+            } else {
+                held.shrink(reserved - kept);
+            }
+            ranges = Some(held);
         }
         let select = select(&mut columns.iter().map(|c| c.name.as_str()))?;
         let frame = self
@@ -250,7 +264,7 @@ impl Session {
         while let Some(batch) = stream.next().await {
             let _: RecordBatch = batch?;
         }
-        Ok(())
+        Ok(ranges)
     }
 }
 

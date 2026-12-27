@@ -529,3 +529,47 @@ fn delta_optimize_matches_spark() {
         report.0.join("\n")
     );
 }
+
+/// A rewrite removes every file it was planned over, so it must not skip one it cannot read,
+/// whatever `ignoreCorruptFiles` says.
+#[test]
+fn a_rewrite_does_not_skip_a_corrupt_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let table = tmp.path().join("t");
+    let session = Session::builder()
+        .config("krishiv.session.memoryLimit", "1g")
+        .build()
+        .unwrap();
+    let at = format!("delta.`{}`", table.display());
+    run(
+        &session,
+        &format!("CREATE TABLE {at} (id BIGINT) USING delta"),
+    )
+    .unwrap();
+    run(&session, &format!("INSERT INTO {at} VALUES (1)")).unwrap();
+    let parquet = || -> Vec<_> {
+        std::fs::read_dir(&table)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "parquet"))
+            .collect()
+    };
+    let broken = parquet().remove(0);
+    run(&session, &format!("INSERT INTO {at} VALUES (2)")).unwrap();
+    std::fs::write(&broken, vec![0_u8; std::fs::read(&broken).unwrap().len()]).unwrap();
+    run(&session, "SET spark.sql.files.ignoreCorruptFiles = true").unwrap();
+
+    // A read skips it, so the statements below would too without the override.
+    let read = run(&session, &format!("SELECT id FROM {at}")).unwrap();
+    assert_eq!(read.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+    let before = log(&table);
+    for statement in [
+        format!("OPTIMIZE {at}"),
+        format!("OPTIMIZE {at} ZORDER BY (id)"),
+        format!("UPDATE {at} SET id = id + 10"),
+    ] {
+        run(&session, &statement).unwrap_err();
+        assert_eq!(log(&table), before, "{statement} committed");
+    }
+    assert_eq!(session.memory_reserved(), 0);
+}

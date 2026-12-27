@@ -147,11 +147,12 @@ impl BinSampler {
         self.sampler.held_bytes()
     }
 
-    /// Fixes the ranges; the bin's sink can take its rows from then on.
+    /// Fixes the ranges; the bin's sink can take its rows from then on. Returns the bytes
+    /// the ranges keep until the batch is dropped, for the caller's reservation.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the bin was sampled twice.
-    pub fn finish(self) -> Result<(), KrishivError> {
+    pub fn finish(self) -> Result<usize, KrishivError> {
         self.sampler.finish()
     }
 }
