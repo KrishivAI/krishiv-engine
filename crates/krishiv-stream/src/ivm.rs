@@ -13,7 +13,8 @@ use arrow_schema::{Schema, SchemaRef};
 use krishiv_exec::Result;
 use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::physical::{
-    ExprEnv, OperatorId, PhysNode, StreamDeltaJoinPlan, WorkerContext, delta_join_residual,
+    DeltaJoinInput, ExprEnv, OperatorId, PhysNode, WorkerContext, delta_join_residual,
+    match_join_residual,
 };
 use krishiv_state::{StateBackend, StateSnapshot};
 
@@ -25,6 +26,8 @@ use crate::delta_join::lower::delta_join_spec;
 use crate::distinct::StreamDistinct;
 use crate::distinct::lower::distinct_spec;
 use crate::ivm_state::internal;
+use crate::match_join::StreamMatchJoin;
+use crate::match_join::lower::match_join_spec;
 use crate::operator::StreamStateOp;
 use crate::recompute::StreamRecomputeGroups;
 use crate::recompute::lower::recompute_spec;
@@ -68,11 +71,18 @@ pub fn ivm_operator(
     let backend = Arc::clone(&env.backend);
     Ok(match node {
         PhysNode::StreamDeltaJoin(plan) => {
-            let schema = joined_schema(plan, &inputs)?;
+            let schema = joined_schema(&plan.inputs, &inputs)?;
             let residual = delta_join_residual(plan, &schema, env.expr, env.worker)?;
             let restore = env.restore(plan.operator_id);
             let spec = delta_join_spec(plan, inputs, residual, schema, env.late, backend, restore)?;
             Arc::new(StreamDeltaJoin::new(spec)?)
+        }
+        PhysNode::StreamMatchJoin(plan) => {
+            let schema = joined_schema(&plan.inputs, &inputs)?;
+            let residual = match_join_residual(plan, &schema, env.expr, env.worker)?;
+            let restore = env.restore(plan.operator_id);
+            let spec = match_join_spec(plan, inputs, residual, schema, env.late, backend, restore)?;
+            Arc::new(StreamMatchJoin::new(spec)?)
         }
         PhysNode::StreamRecomputeGroups(plan) => {
             let input = only_input(inputs)?;
@@ -113,16 +123,16 @@ fn only_input(inputs: Vec<SchemaRef>) -> Result<SchemaRef> {
 }
 
 /// The columns a join keeps of each input, in input order.
-fn joined_schema(plan: &StreamDeltaJoinPlan, inputs: &[SchemaRef]) -> Result<SchemaRef> {
-    if plan.inputs.len() != inputs.len() {
+fn joined_schema(sides: &[DeltaJoinInput], inputs: &[SchemaRef]) -> Result<SchemaRef> {
+    if sides.len() != inputs.len() {
         return Err(internal(format!(
             "an incremental join of {} inputs has the schemas of {}",
-            plan.inputs.len(),
+            sides.len(),
             inputs.len()
         )));
     }
     let mut fields = Vec::new();
-    for (side, schema) in plan.inputs.iter().zip(inputs) {
+    for (side, schema) in sides.iter().zip(inputs) {
         for &column in &side.projection {
             let field = schema.fields().get(column).ok_or_else(|| {
                 internal("an incremental join projects a column its input does not have")

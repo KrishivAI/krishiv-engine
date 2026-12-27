@@ -28,6 +28,7 @@ pub mod join;
 pub mod limit;
 pub mod manifest;
 pub mod marker;
+pub mod match_join;
 pub mod operator;
 pub mod plan_check;
 pub mod recompute;

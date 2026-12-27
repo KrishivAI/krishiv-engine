@@ -14,8 +14,10 @@ use futures::future::{BoxFuture, ready};
 use krishiv_exec::TokioClock;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
+use krishiv_exec::join::JoinType;
 use krishiv_exec::physical::{
     AggregatePlan, DeltaJoinInput, RangeNode, Residual, StreamAggregatePlan, StreamDistinctPlan,
+    StreamMatchJoinPlan,
 };
 use krishiv_exec::planner::MemoryTables;
 use krishiv_exec::testing::standalone_task_context;
@@ -388,6 +390,67 @@ async fn a_join_evaluates_its_residual_over_the_projected_columns() {
         }
     }
     let expected = Rows::from([(vec![Some(1), Some(5), Some(10)], 1)]);
+    assert_eq!(rows, expected);
+}
+
+#[tokio::test]
+async fn a_match_join_reads_its_condition_over_both_sides_and_returns_its_own_columns() {
+    let PhysNode::StreamDeltaJoin(plan) = join(vec![1]) else {
+        panic!("a delta join");
+    };
+    let node = |join_type| {
+        PhysNode::StreamMatchJoin(StreamMatchJoinPlan {
+            operator_id: plan.operator_id,
+            inputs: plan.inputs.clone(),
+            join_type,
+            null_safe: plan.null_safe.clone(),
+            residual: plan.residual.clone(),
+        })
+    };
+    for (join_type, columns) in [
+        (JoinType::LeftOuter, vec!["k", "a", "b"]),
+        (JoinType::LeftAnti, vec!["k", "a"]),
+        (JoinType::Existence, vec!["k", "a", "exists"]),
+    ] {
+        let inputs = vec![longs(&["k", "a"]), longs(&["k", "b"])];
+        let operator = build(&node(join_type), inputs, &backend(), &[]).unwrap();
+        let schema = operator.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, columns, "{join_type:?}");
+    }
+
+    let (left, right) = (longs(&["k", "a"]), longs(&["k", "b"]));
+    let inputs = vec![Arc::clone(&left), Arc::clone(&right)];
+    let operator = build(&node(JoinType::LeftAnti), inputs, &backend(), &[]).unwrap();
+    let task = context();
+    let mut local = operator.local_state(&task).await.unwrap();
+    let start = EmitTrigger::EpochStart(epoch(0));
+    while !matches!(
+        operator.emit(&start, &mut local).await.unwrap(),
+        EmitStep::Done(_)
+    ) {}
+    let sides = [
+        pairs(left, &[(1, 5), (1, 20), (2, 1)]),
+        pairs(right, &[(1, 10), (3, 9)]),
+    ];
+    for (input, batch) in (0..).zip(&sides) {
+        operator.process(input, batch, &mut local).unwrap();
+    }
+    let barrier = EmitTrigger::Barrier(BarrierFrame {
+        epoch: EpochId(0),
+        kind: BarrierKind::Checkpoint,
+    });
+    let mut rows = Rows::new();
+    loop {
+        match operator.emit(&barrier, &mut local).await.unwrap() {
+            EmitStep::Batch(batch) => add(&mut rows, &batch),
+            EmitStep::Continue => {}
+            EmitStep::NeedMemory { bytes } => panic!("no memory for {bytes} bytes"),
+            EmitStep::Done(_) => break,
+        }
+    }
+    // `(1, 5)` has a match with a greater `b`, `(1, 20)` only one with a lesser, `(2, 1)` none.
+    let expected = Rows::from([(vec![Some(1), Some(20)], 1), (vec![Some(2), Some(1)], 1)]);
     assert_eq!(rows, expected);
 }
 

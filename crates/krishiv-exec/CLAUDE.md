@@ -79,6 +79,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/agg_state.rs` the invertible aggregate state `IncAggregateOp` wraps
 - `src/ivm/weighted.rs` the weighted multiset under the per-row IVM states
 - `src/ivm/arrangement.rs` the join arrangement `DeltaJoinOp` wraps
+- `src/ivm/match_count.rs` the matches of a preserved row (outer, semi, anti, existence joins; `StreamMatchJoin` wraps it)
 - `src/ivm/recompute.rs` `RecomputeGroupsOp`'s state
 - `src/ivm/partitions.rs` `RecomputePartitions`: the same recompute with several output rows per key (windows)
 - `src/ivm/ordered.rs` the ordered states: `TopN` (`ORDER BY` under a `LIMIT`), `AsOf` (as-of joins) and `ThetaJoin` (joins with no equality), over one key layout in sort order

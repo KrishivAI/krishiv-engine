@@ -193,7 +193,7 @@ impl Changes {
 pub(crate) struct Touched {
     pub(crate) group: KeyGroup,
     /// The join keys, encoded.
-    keys: BTreeSet<Vec<u8>>,
+    pub(crate) keys: BTreeSet<Vec<u8>>,
     /// Each input's rows, by their place in its [`Changes`].
     rows: Vec<Vec<u32>>,
 }
