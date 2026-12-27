@@ -174,7 +174,7 @@ pub struct CancelQueryRequest {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CancelQueryResponse {}
-/// The pipeline is named as ALTER PIPELINE names it.
+/// The pipeline is named by its id.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PausePipelineRequest {
     #[prost(string, tag = "1")]

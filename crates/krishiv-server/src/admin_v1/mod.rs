@@ -22,6 +22,7 @@ mod rest;
 mod session_admin;
 #[cfg(feature = "session")]
 mod session_admin_config;
+mod session_admin_pipelines;
 #[cfg(feature = "session")]
 pub use session_admin::{DrainOps, SessionAdmin};
 

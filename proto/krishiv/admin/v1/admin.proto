@@ -207,7 +207,7 @@ message CancelQueryRequest {
 
 message CancelQueryResponse {}
 
-// The pipeline is named as ALTER PIPELINE names it.
+// The pipeline is named by its id.
 message PausePipelineRequest {
   string pipeline = 1;
   string request_id = 2;

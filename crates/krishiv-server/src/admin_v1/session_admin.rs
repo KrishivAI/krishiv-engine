@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 use futures::future::{BoxFuture, FutureExt};
 use krishiv_session::auth::{Authenticated, DeniedCounts, Role, RolePolicy, Surface};
+
+use crate::session_source::CallerSessions;
 use krishiv_session::{
     CancelReason, EngineRuntime, PolicyVersion, Principal, PrincipalKind, Privilege, QueryId,
     QueryInfo, Securable, SessionInfo,
@@ -30,7 +32,8 @@ use super::{
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, Capability, ErrorKind,
     GetCapabilitiesResponse, GetVersionResponse, KillSessionRequest, KillSessionResponse,
     ListQueriesRequest, ListQueriesResponse, ListSessionsRequest, ListSessionsResponse, PREVIEW,
-    Query, Session,
+    PausePipelineRequest, PipelineStateResponse, Query, RefreshPipelineRequest,
+    RefreshPipelineResponse, ResumePipelineRequest, Session,
 };
 use super::{
     DrainRequest, DrainResponse, DrainStatus, GetConfigRequest, GetConfigResponse,
@@ -79,6 +82,8 @@ pub struct SessionAdmin {
     ops: Option<Arc<DrainOps>>,
     /// The `krishiv.auth.*` settings as the operator wrote them (references, never resolved).
     pub(super) startup_auth: Arc<[(String, String)]>,
+    /// Builds the session an authenticated caller's pipeline operations run in.
+    pub(super) caller_sessions: Option<Arc<CallerSessions>>,
 }
 
 impl std::fmt::Debug for SessionAdmin {
@@ -88,6 +93,11 @@ impl std::fmt::Debug for SessionAdmin {
 }
 
 impl SessionAdmin {
+    /// The runtime, to build a session over.
+    pub(super) fn shared_runtime(&self) -> Arc<EngineRuntime> {
+        Arc::clone(&self.runtime)
+    }
+
     pub(super) fn runtime(&self) -> &EngineRuntime {
         &self.runtime
     }
@@ -105,6 +115,7 @@ impl SessionAdmin {
             denials: None,
             ops: None,
             startup_auth: Arc::from([]),
+            caller_sessions: None,
         }
     }
 
@@ -547,6 +558,41 @@ impl AdminApi for SessionAdmin {
             })
         }
         .boxed()
+    }
+
+    fn pause_pipeline(
+        &self,
+        call: &Call,
+        request: PausePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
+        let call = call.clone();
+        async move {
+            self.change_pipeline(&call, "PausePipeline", request.pipeline, false)
+                .await
+        }
+        .boxed()
+    }
+
+    fn resume_pipeline(
+        &self,
+        call: &Call,
+        request: ResumePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
+        let call = call.clone();
+        async move {
+            self.change_pipeline(&call, "ResumePipeline", request.pipeline, true)
+                .await
+        }
+        .boxed()
+    }
+
+    fn refresh_pipeline(
+        &self,
+        call: &Call,
+        request: RefreshPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
+        let call = call.clone();
+        async move { self.run_pipeline(&call, request).await }.boxed()
     }
 
     fn cancel_query(
