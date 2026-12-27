@@ -16,7 +16,7 @@ on:
   merge_group:
     types: [checks_requested]
   schedule:
-    - cron: "41 5 * * 2"
+    - cron: "41 5 * * *"
 
 concurrency:
   group: security-${{ github.event.pull_request.number || github.ref }}

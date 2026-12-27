@@ -1073,9 +1073,63 @@ jobs:
           cargo xtask docs-config "$RUNNER_TEMP/configuration.md"
           diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"
 
+  # Pull requests run these only when their own build files change (main-push.yml runs them too).
+  binaries:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/binaries.yml
+    with:
+      skip_nightly_gate: true
+
+  docker:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    uses: $/.github/workflows/docker.yml
+
+  # Pull requests run these only when js or napi paths change (main-push.yml runs them too).
+  js-packages:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    permissions:
+      contents: read
+      id-token: write
+    uses: $/.github/workflows/publish-js.yml
+
+  # ci.yml's own notice does not see the jobs of this file: a failed scheduled build of one of these opens (or
+  # comments on) an issue, to be fixed first the next morning.
+  moved-jobs-notice:
+    needs: [binaries, docker, js-packages]
+    if: always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="nightly package builds failed (binaries, images or js-packages)"
+          body="Scheduled run $RUN_URL failed. These builds no longer run in the merge queue: fix this first."
+          n=$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --repo "$REPO" --body "$body"
+          else
+            gh issue create --repo "$REPO" --title "$title" --body "$body"
+          fi
+
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, clippy-all-features, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, clippy-all-features, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, binaries, docker, js-packages, moved-jobs-notice, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1093,7 +1147,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, clippy-all-features, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, clippy-all-features, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, binaries, docker, js-packages]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
