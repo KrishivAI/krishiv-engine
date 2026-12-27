@@ -385,7 +385,7 @@ fn rows_keep_the_order_of_one_task() {
         for sql in [
             format!("SELECT id FROM {table} LIMIT 1000"),
             format!("SELECT id FROM {table} LIMIT 20"),
-            format!("SELECT id FROM (SELECT /*+ REPARTITION(1) */ id FROM {table})"),
+            format!("SELECT id FROM {table} LIMIT 20 OFFSET 5"),
             format!("SELECT collect_list(id) FROM {table}"),
         ] {
             for tasks in [3, 8] {

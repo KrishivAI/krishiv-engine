@@ -216,7 +216,7 @@ fn a_column_without_event_times_is_an_error() {
 }
 
 #[test]
-fn the_table_has_the_querys_columns_and_three_more() {
+fn the_table_has_the_columns_of_the_query_and_three_more() {
     assert_eq!(future_rows_table("db.clicks"), "db.clicks__future");
     let table = future_rows_schema(&schema()).unwrap();
     let names: Vec<&str> = table.fields().iter().map(|f| f.name().as_str()).collect();
