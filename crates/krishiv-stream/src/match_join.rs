@@ -37,6 +37,9 @@ pub mod lower;
 #[cfg(test)]
 mod tests;
 
+/// The rows a barrier shows on their own, by which of them are kept.
+type ShownRows = Vec<(Keep, Vec<JoinedRow>)>;
+
 /// What a [`StreamMatchJoin`] joins, and how.
 #[derive(Debug, Clone)]
 pub struct StreamMatchJoinSpec {
@@ -269,7 +272,7 @@ impl StreamMatchJoin {
     }
 
     /// The changes of the rows shown on their own when any row of the same key is a match.
-    fn by_key(&self, sides: &Sides<'_>) -> Result<Vec<(Keep, Vec<JoinedRow>)>> {
+    fn by_key(&self, sides: &Sides<'_>) -> Result<ShownRows> {
         let rows = |&keep: &Keep| {
             let rows = key_matches(
                 sides.side,
@@ -290,7 +293,7 @@ impl StreamMatchJoin {
         sides: &Sides<'_>,
         counts: &mut MatchCounts,
         raw: u16,
-    ) -> Result<(Vec<(Keep, Vec<JoinedRow>)>, PreparedDelta)> {
+    ) -> Result<(ShownRows, PreparedDelta)> {
         let candidates = candidate_pairs(
             sides.side,
             sides.side_delta,

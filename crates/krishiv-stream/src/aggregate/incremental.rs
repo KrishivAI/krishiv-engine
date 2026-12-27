@@ -597,7 +597,7 @@ impl StreamIncAggregate {
                     .get(&norm_key.to_vec())
                     .copied()
                     .ok_or_else(|| internal("a key spelling outside the change"))?;
-                let state_key = [&norm_key[..], &row[..]].concat();
+                let state_key = [norm_key, row].concat();
                 let weight = held.weight(&state_key);
                 variant_weights.push((encode_key(group, &state_key), weight));
             }
