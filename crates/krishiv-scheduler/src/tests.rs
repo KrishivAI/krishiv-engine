@@ -415,6 +415,8 @@ fn streaming_scans_follow_every_join_kind_to_its_probe() {
         build: Box::new(scan(2)),
         join_type: krishiv_exec::JoinType::Inner,
         residual: None,
+        marks: None,
+        probe_schema: None,
     });
     let merge = PhysNode::SortMergeJoin(SortMergeJoinPlan {
         probe: Box::new(nested),
@@ -436,9 +438,10 @@ fn streaming_scans_follow_every_join_kind_to_its_probe() {
 
 /// A nested loop that returns build rows (right or full outer) runs as one
 /// task even where it reads a hash exchange: each task would emit the
-/// unmatched build rows of the whole broadcast (design P2-T052b §2.2; the
-/// local/final split moves to P5, owner decision 2026-11-06). An inner
-/// nested loop over the same inputs may run as many tasks.
+/// unmatched build rows of the whole broadcast (design P2-T052b §2.2). This
+/// holds for an unsplit join (`marks: None`); the split form is
+/// `split_nested_loops` (`tests/nested_split.rs`). An inner nested loop over
+/// the same inputs may run as many tasks.
 #[test]
 fn a_build_preserving_nested_loop_runs_as_one_task() {
     use krishiv_exec::JoinType;
@@ -450,6 +453,8 @@ fn a_build_preserving_nested_loop_runs_as_one_task() {
             build: Box::new(exchange(2, range(), Partitioning::Broadcast)),
             join_type,
             residual: None,
+            marks: None,
+            probe_schema: None,
         });
         let root = exchange(3, nested, Partitioning::Single);
         let stages = fragment(&plan(root), &schemas(&[1, 2, 3])).unwrap();

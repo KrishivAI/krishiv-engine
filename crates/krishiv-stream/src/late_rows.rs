@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Late data is never silent (0.4 S5 step C, NEW-LD).
 //!
-//! Every stateful operator counts the rows [`late_split`](crate::late::late_split) drops and acks
-//! the count per operator in [`BarrierAck::late_rows`](crate::BarrierAck::late_rows). The
-//! coordinator folds the acks of an epoch into a [`LateRowsTally`]: per operator and in total
-//! (`system.streams.late_rows_dropped`), and a [`LateRowsAlert`] for every epoch that dropped any.
-//! The counts come only from acks, so nothing here assumes one process.
+//! **Not wired yet:** no task operator calls [`late_split`](crate::late::late_split), so every ack
+//! carries an empty [`BarrierAck::late_rows`](crate::BarrierAck::late_rows) and the totals stay 0.
+//!
+//! The design: every stateful operator counts the rows `late_split` drops and acks the count per
+//! operator in `BarrierAck::late_rows`. The coordinator folds the acks of an epoch into a
+//! [`LateRowsTally`]: per operator and in total (`system.streams.late_rows_dropped`), and a
+//! [`LateRowsAlert`] for every epoch that dropped any. The counts come only from acks, so nothing
+//! here assumes one process.
 //!
 //! What happens to the rows is [`LateRowsPolicy`], from `krishiv.stream.lateRows`: `drop` (Spark's
 //! behaviour) or `side_output`, which also writes them, with [`side_output_rows`], to the table
