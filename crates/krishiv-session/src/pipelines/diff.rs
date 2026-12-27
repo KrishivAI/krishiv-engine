@@ -222,7 +222,8 @@ fn classify(old: &Member, new: &Member) -> Result<(MemberClass, Option<Cause>), 
 /// Why the definitions differ, `None` when they do not.
 fn definition_change(old: &Member, new: &Member) -> Option<Cause> {
     let same_code = code_set(old) == code_set(new);
-    let same_layout = same_layout(old, new) && old.schema == new.schema;
+    let same_layout =
+        same_layout(old, new) && old.schema == new.schema && old.sink_format == new.sink_format;
     if old.kind != new.kind || !same_layout || !same_code || !same_flows(old, new) {
         return Some(Cause::Edited);
     }

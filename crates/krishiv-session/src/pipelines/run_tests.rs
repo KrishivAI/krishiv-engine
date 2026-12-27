@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Runs and lifecycle changes end to end, over deployed pipelines and a refresher that only records its jobs.
 
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::Privilege;
 use tokio::sync::Semaphore;
 
-use super::{RefreshJob, RefreshKind, Refresher, run_with};
+use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, view};
 use crate::pipelines::{
@@ -317,15 +319,16 @@ async fn one_run_at_a_time_coalesces() {
     let waiting: Vec<_> = (0..3)
         .map(|_| spawn(&f.session, everything(&key), &recorder))
         .collect();
-    let queued = || async {
-        let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
-        runs.iter()
-            .filter(|r| r.status == RunStatus::Queued)
-            .count()
-    };
-    while queued().await == 0 {
-        tokio::task::yield_now().await;
-    }
+    // Every caller waits for the one queued run.
+    let locks = &f.session.state.runtime.pipeline_runs;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        // The driving caller and the three of the queued run.
+        while locks.waiters().values().sum::<usize>() < 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("every caller joins a run");
     assert_eq!(recorder.jobs.lock().unwrap().len(), 1, "the lock is held");
     recorder.release(8);
     let ran = running.await.unwrap().unwrap();
@@ -335,20 +338,12 @@ async fn one_run_at_a_time_coalesces() {
         assert_eq!(run.status, RunStatus::Succeeded);
         ids.push(run.run_id);
     }
+    ids.dedup();
+    assert_eq!(ids.len(), 1, "the waiting triggers share one run");
     assert!(!ids.contains(&ran.run_id));
     let recorded = f.session.pipelines().runs(&key, 10).await.unwrap();
-    ids.sort();
-    ids.dedup();
-    assert_eq!(
-        recorded.len(),
-        1 + ids.len(),
-        "joined triggers have one record"
-    );
-    assert_eq!(
-        recorder.take().len(),
-        recorded.len(),
-        "and do the work once"
-    );
+    assert_eq!(recorded.len(), 2, "joined triggers have one record");
+    assert_eq!(recorder.take().len(), 2, "and do the work once");
 }
 
 #[tokio::test]
@@ -375,6 +370,30 @@ async fn stop_cancels_and_keeps_epoch() {
     );
     f.session.pipelines().resume(&key).await.unwrap();
     start(&f.session, everything(&key), &quick).await.unwrap();
+}
+
+/// A run that waits for a slow caller looks for a `stop` after the wait, not before it.
+#[tokio::test]
+async fn a_stop_while_events_wait_starts_no_member() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Recorder::default();
+    let (send, mut receive) = tokio::sync::mpsc::channel(1);
+    let events = Events(send);
+    events.send(None, "fills the queue".to_owned()).await;
+    let mut run = pin!(execute(&f.session, everything(&key), &events, &recorder));
+    let waiting = tokio::time::timeout(Duration::from_millis(500), run.as_mut()).await;
+    assert!(waiting.is_err(), "the run waits for room");
+
+    f.session.pipelines().stop(&key).await.unwrap();
+    let ran = loop {
+        tokio::select! {
+            ran = run.as_mut() => break ran,
+            _ = receive.recv() => {}
+        }
+    };
+    assert_eq!(ran.unwrap().status, RunStatus::Cancelled);
+    assert_eq!(recorder.take(), [], "no member starts after the stop");
 }
 
 #[tokio::test]

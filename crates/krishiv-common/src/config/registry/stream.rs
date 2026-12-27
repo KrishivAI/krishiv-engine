@@ -221,7 +221,6 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
 /// The interval between a continuous query's barriers (S0 §2.4, S2 §4.3).
 pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.epochInterval",
-    group: ConfigGroup::General,
     value_type: ValueType::Duration,
     default: Some(ConfigValue::Duration(Duration::from_secs(1))),
     doc: "Interval between the barriers of a continuous streaming query: each barrier closes an \
@@ -233,6 +232,7 @@ pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -240,7 +240,6 @@ pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
 /// The time between a continuous query's checkpoints (S0 §2.4 as amended by S3-B).
 pub static STREAM_CHECKPOINT_INTERVAL: ConfigEntry = ConfigEntry {
     key: "krishiv.checkpointInterval",
-    group: ConfigGroup::General,
     value_type: ValueType::Duration,
     default: Some(ConfigValue::Duration(Duration::from_secs(10))),
     doc: "Time between the checkpoints of a continuous streaming query: a barrier is a \
@@ -253,6 +252,7 @@ pub static STREAM_CHECKPOINT_INTERVAL: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -260,7 +260,6 @@ pub static STREAM_CHECKPOINT_INTERVAL: ConfigEntry = ConfigEntry {
 /// How many checkpoints make one lake commit (S0 §2.4, §5.2).
 pub static STREAM_COMMIT_EVERY_CHECKPOINTS: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.commitEveryCheckpoints",
-    group: ConfigGroup::General,
     value_type: ValueType::Int32 { min: 1 },
     default: Some(ConfigValue::Int(1)),
     doc: "Number of checkpoints whose prepared sink transactions a streaming query commits to \
@@ -271,6 +270,7 @@ pub static STREAM_COMMIT_EVERY_CHECKPOINTS: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -278,7 +278,6 @@ pub static STREAM_COMMIT_EVERY_CHECKPOINTS: ConfigEntry = ConfigEntry {
 /// How many checkpoint epochs may await their manifest at once (S2 R11).
 pub static STREAM_MAX_IN_FLIGHT_CHECKPOINTS: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.maxInFlightCheckpoints",
-    group: ConfigGroup::General,
     value_type: ValueType::Int32 { min: 1 },
     default: Some(ConfigValue::Int(1)),
     doc: "Most checkpoint epochs of a continuous streaming query whose barrier was requested \
@@ -288,6 +287,7 @@ pub static STREAM_MAX_IN_FLIGHT_CHECKPOINTS: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -295,7 +295,6 @@ pub static STREAM_MAX_IN_FLIGHT_CHECKPOINTS: ConfigEntry = ConfigEntry {
 /// How many times an epoch is attempted before the query fails (S0 §2.7, S2 R17).
 pub static STREAM_MAX_EPOCH_ATTEMPTS: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.maxEpochAttempts",
-    group: ConfigGroup::General,
     value_type: ValueType::Int32 { min: 1 },
     default: Some(ConfigValue::Int(4)),
     doc: "Most attempts a streaming query makes at one epoch, counted since its newest durable \
@@ -305,6 +304,7 @@ pub static STREAM_MAX_EPOCH_ATTEMPTS: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -312,7 +312,6 @@ pub static STREAM_MAX_EPOCH_ATTEMPTS: ConfigEntry = ConfigEntry {
 /// How long a cancelled streaming task has to stop (S0 §2.7, S2 R17).
 pub static STREAM_CANCEL_GRACE_PERIOD: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.cancelGracePeriod",
-    group: ConfigGroup::General,
     value_type: ValueType::Duration,
     default: Some(ConfigValue::Duration(Duration::from_secs(30))),
     doc: "Time a streaming task has to stop after its query cancels it, for a retry or a stop. \
@@ -321,6 +320,7 @@ pub static STREAM_CANCEL_GRACE_PERIOD: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };

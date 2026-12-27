@@ -281,6 +281,15 @@ fn a_format_change_is_refused_whatever_else_changed() {
 }
 
 #[test]
+fn another_sink_format_is_a_changed_definition() {
+    let mut case = Case::new();
+    case.current.members[1].sink_format = Some("kafka".to_owned());
+    case.new.members[1].sink_format = Some("delta".to_owned());
+    let (class, _) = case.refused();
+    assert_eq!(class, ErrorClass::KrishivPipelineDefinitionChanged);
+}
+
+#[test]
 fn a_member_never_refreshed_starts_with_its_first_refresh() {
     let mut case = Case::sdp();
     case.progress.refreshed.clear();

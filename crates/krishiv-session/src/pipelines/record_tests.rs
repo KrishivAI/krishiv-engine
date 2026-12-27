@@ -56,6 +56,7 @@ pub(crate) fn view() -> Member {
             comment: Some("per day".to_owned()),
         },
         format: Some(StoredFormat::Delta),
+        sink_format: None,
         artifacts: vec![ArtifactRef {
             name: "udf.zip".to_owned(),
             sha256: Sha256([7; 32]),
@@ -97,6 +98,7 @@ fn streaming_table() -> Member {
         }],
         options: MemberOptions::default(),
         format: Some(StoredFormat::Iceberg),
+        sink_format: None,
         artifacts: Vec::new(),
         decision: None,
         code_set_by: None,
