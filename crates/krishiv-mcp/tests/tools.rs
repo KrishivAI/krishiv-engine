@@ -287,6 +287,21 @@ async fn list_catalogs_answers_without_sql() {
 }
 
 #[tokio::test]
+async fn test_connection_takes_only_a_declared_catalog() {
+    let (_d, t) = fixture();
+    let (text, err) = call(&t, "list_connections", json!({})).await;
+    assert!(!err, "{text}");
+    for args in [
+        json!({}),
+        json!({"name": "nowhere"}),
+        json!({"name": "spark_catalog"}),
+    ] {
+        let (text, err) = call(&t, "test_connection", args.clone()).await;
+        assert!(err, "{args}: {text}");
+    }
+}
+
+#[tokio::test]
 async fn the_scan_gate_covers_explain_analyze() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -1026,6 +1041,8 @@ fn the_guide_lists_every_tool() {
     let mut listed: Vec<&str> = GUIDE
         .lines()
         .filter_map(|l| l.strip_prefix("| `")?.split_once("` |").map(|(n, _)| n))
+        // The table of resource URIs is not one of tools.
+        .filter(|name| !name.contains("://"))
         .collect();
     listed.sort_unstable();
     let mut served: Vec<&str> = krishiv_mcp::tools::TOOL_NAMES.to_vec();
@@ -1040,4 +1057,80 @@ fn the_guide_states_the_default_caps() {
     assert_eq!(config.gate_bytes, 1 << 30);
     assert!(GUIDE.contains(&format!("after {:.0} seconds", config.max_seconds)));
     assert!(GUIDE.contains("scan 1 GiB or more"));
+}
+
+#[tokio::test]
+async fn sample_dataset_returns_the_first_rows_up_to_its_caps() {
+    let (d, t) = fixture();
+    for (a, want) in [
+        (json!({"dataset": "nums"}), 20),
+        (json!({"dataset": "nums", "max_rows": 3}), 3),
+        (json!({"dataset": "`nums`", "max_rows": 1000}), 50),
+        (json!({"dataset": "nums", "max_rows": 0}), 0),
+    ] {
+        let r = t.call("sample_dataset", &args(&a)).await;
+        assert!(!r.is_error, "{a}: {}", r.text);
+        let s = r.structured.unwrap();
+        assert_eq!(s["rows"].as_array().unwrap().len(), want, "{a}");
+        assert_eq!(s["columns"].as_array().unwrap().len(), 2, "{a}");
+    }
+    // More rows than the tool's own cap.
+    let big = Session::new().unwrap();
+    let df = futures::executor::block_on(big.sql("SELECT id FROM range(0, 150)")).unwrap();
+    futures::executor::block_on(
+        df.write()
+            .format("parquet")
+            .save(d.path().join("data/big").to_str().unwrap()),
+    )
+    .unwrap();
+    let r = t
+        .call(
+            "sample_dataset",
+            &args(&json!({"dataset": "big", "max_rows": 1000})),
+        )
+        .await;
+    assert!(!r.is_error, "{}", r.text);
+    assert_eq!(r.structured.unwrap()["rows"].as_array().unwrap().len(), 100);
+    // The server's row cap still holds below it.
+    let mut config = McpConfig::new(d.path().join("data"));
+    config.max_rows = 2;
+    let r = Tools::new(config)
+        .call("sample_dataset", &args(&json!({"dataset": "nums"})))
+        .await;
+    assert_eq!(
+        r.structured.unwrap()["rows"].as_array().unwrap().len(),
+        2,
+        "{}",
+        r.text
+    );
+}
+
+#[tokio::test]
+async fn sample_dataset_reads_one_named_table_and_nothing_else() {
+    let (d, t) = fixture();
+    for a in [
+        json!({}),
+        json!({"dataset": 1}),
+        json!({"dataset": "nums", "max_rows": -1}),
+        json!({"dataset": "nums", "allow_heavy": true}),
+        json!({"dataset": "nope"}),
+        json!({"dataset": "nums; DROP TABLE nums"}),
+        json!({"dataset": "nums UNION ALL SELECT 1, 'x'"}),
+        json!({"dataset": "(SELECT 1)"}),
+        json!({"dataset": format!("parquet.`{}`", d.path().join("secret.txt").display())}),
+    ] {
+        let (text, err) = call(&t, "sample_dataset", a.clone()).await;
+        assert!(err, "{a}: {text}");
+        assert!(!text.contains("| secret"), "{a}: {text}");
+    }
+    // The scan estimate gates it as it gates `run_query`.
+    let mut config = McpConfig::new(d.path().join("data"));
+    config.gate_bytes = 1;
+    let (text, err) = call(
+        &Tools::new(config),
+        "sample_dataset",
+        json!({"dataset": "nums"}),
+    )
+    .await;
+    assert!(!err && text.starts_with("-- not run"), "{text}");
 }
