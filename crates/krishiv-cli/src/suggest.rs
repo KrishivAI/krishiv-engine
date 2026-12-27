@@ -82,6 +82,6 @@ mod tests {
         );
         assert_eq!(closest_key("krishiv.nothing.like.this"), None);
         // A corrected namespace never yields a key that is not registered.
-        assert_eq!(closest_key("krishiv.connct.prot"), None);
+        assert_eq!(closest_key("krishiv.conxect.prot"), None);
     }
 }
