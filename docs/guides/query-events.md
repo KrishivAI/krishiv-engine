@@ -45,7 +45,7 @@ several lines here (the file has one line per event), shows the masked text:
 
 ```json
 {
-  "schema": "krishiv.event.v1", "minor": 6, "seq": 0, "kind": "submitted",
+  "schema": "krishiv.event.v1", "minor": 7, "seq": 0, "kind": "submitted",
   "emitted_at_ms": 1795384799099,
   "query": {"query_id": "01a20545-ef7b-7001-95bd-056f047eeaf5", "session_id": "01a20545-ef26-7000-aa66-d5ab0940f24d",
             "principal": "krishiv", "compute_id": "krishiv2", "tags": {}, "delegated_by": null, "actor": null, "trace_id": null,
@@ -74,5 +74,5 @@ To send which tables a query read and wrote to a lineage tool, see [OpenLineage 
 
 - Delivery never blocks or fails a query. A full queue drops events, counted in `krishiv.events.dropped`.
 - The final usage of a query can still be read from `system.queries` while the row is held.
-- Progress samples, audit events and an OTLP sink are not available yet. The event schema is experimental: do not
+- Audit events and an OTLP sink are not available yet. The event schema is experimental: do not
   treat `record_id` as a billing key.

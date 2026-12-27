@@ -1191,7 +1191,7 @@ pub use impersonation::is_name;
 #### Re-export `Alg`
 
 ```rust
-pub use jose::Alg;
+pub use krishiv_jose::Alg;
 ```
 
 #### Re-export `ClientCertificates`
@@ -3902,7 +3902,9 @@ Audit events ([`AuditEvent`], `audit.rs`: sign-ins, impersonation, refused check
 same bus as [`EngineEvent::Audit`], with a `seq` from the same counter; [`EventBus::audit`] builds one only
 while a sink is registered.
 
-Not built yet (design §6, §4.2): `Progress` samples, the OTLP logs sink, `profile` on a finished query,
+A running query also sends `Progress` usage samples (EN-B2, the `progress` module).
+
+Not built yet (design §6, §4.2): the OTLP logs sink, `profile` on a finished query,
 store request counters in the usage record.
 
 ```rust
@@ -4376,9 +4378,9 @@ Fields:
 |------|------|---------------|
 | `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone`, `scan_limit` or `result_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
-| `reads` | `Vec<SecurableRef>` | The tables, views, functions and paths it read, as [`FinishedEvent::reads`] (minor 6). |
-| `writes` | `Vec<SecurableRef>` | What it was to write; none of it is in the target unless the entry's `outcome` says so (minor 6). |
-| `started` | `bool` | Whether it ran at all: `false` when it was cancelled while it waited (minor 6). |
+| `reads` | `Vec<SecurableRef>` | The tables, views, functions and paths it read, as [`FinishedEvent::reads`] (minor 7). |
+| `writes` | `Vec<SecurableRef>` | What it was to write; none of it is in the target unless the entry's `outcome` says so (minor 7). |
+| `started` | `bool` | Whether it ran at all: `false` when it was cancelled while it waited (minor 7). |
 
 ##### Implementations
 
@@ -4863,7 +4865,8 @@ combines those records (one, with `worker_id` `None`, in-process) member by memb
 and `spill_files` are summed; `peak_memory_bytes`, `wall_ns` and `queued_ns` take the maximum (a peak and
 two times of the whole query, which workers' records overlap); `window_start_ms` takes the minimum and
 `window_end_ms` the maximum; `record_id` is per record (the query's key is `(session_id, query_id)`), and
-every other member is the same in all of a query's records. A null member counts as absent. The end
+every other member is the same in all of a query's records. `bytes_by_location` entries with the same
+`location`, `cloud` and `region` add up (and are folded again past [`krishiv_io::MAX_LOCATIONS`]). A null member counts as absent. The end
 figures are the usage of a `Finished` event or of a `Cancelled` one, whichever ended the query.
 
 ```rust
@@ -4888,6 +4891,7 @@ pub struct UsageRecord {
     pub rows_read: Option<i64>,
     pub files_read: Option<i64>,
     pub bytes_written: Option<i64>,
+    pub bytes_by_location: Vec<LocationBytes>,
     pub rows_written: Option<i64>,
     pub files_written: Option<i64>,
     pub spill_bytes: Option<i64>,
@@ -4921,6 +4925,7 @@ pub struct UsageRecord {
 | `rows_read` | `Option<i64>` | Rows its scans produced. |
 | `files_read` | `Option<i64>` | Files its scans opened. |
 | `bytes_written` | `Option<i64>` | Bytes it wrote. |
+| `bytes_by_location` | `Vec<LocationBytes>` | What `bytes_scanned` and `bytes_written` moved, per storage location; at most<br>[`krishiv_io::MAX_LOCATIONS`] named entries and one for the rest. Block-cache hits and<br>shuffle are not included. |
 | `rows_written` | `Option<i64>` | Rows its write sinks took. |
 | `files_written` | `Option<i64>` | Files it wrote. |
 | `spill_bytes` | `Option<i64>` | Bytes spilled. |
@@ -5813,6 +5818,12 @@ pub use audit::AuditEvent;
 
 ```rust
 pub use audit::AuditEventKind;
+```
+
+#### Re-export `LocationBytes`
+
+```rust
+pub use krishiv_io::LocationBytes;
 ```
 
 ## Module `functions`

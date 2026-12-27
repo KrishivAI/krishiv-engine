@@ -713,6 +713,8 @@ pub(crate) struct QueryRow {
     /// Admission refused the query, so it never ran (for events; not a column).
     pub(crate) refused: bool,
     pub(crate) bytes_written: Option<i64>,
+    /// For the usage record; not a column of `system.query_history`.
+    pub(crate) bytes_by_location: Vec<krishiv_io::LocationBytes>,
     pub(crate) spill_bytes: Option<i64>,
     pub(crate) spill_files: Option<i64>,
     pub(crate) pipelines: Option<i64>,
@@ -730,6 +732,10 @@ pub(crate) struct QueryRow {
     pub(crate) event_seq: u64,
     /// What its query read and its statement wrote, set at admission (SN3).
     pub(crate) used: crate::events::RowUses,
+    /// The counters a `progress` sample reads while the query runs.
+    pub(crate) live: Option<Arc<crate::progress::LiveProbe>>,
+    /// The last `progress` sample sent: the final figures are never below it.
+    pub(crate) sampled: Option<Arc<crate::progress::LiveUsage>>,
 }
 
 /// One operator of a finished query, as `system.operators` lists it.
@@ -835,7 +841,7 @@ pub(crate) struct Finished<'a> {
 }
 
 /// The query-wide counters of a finished query.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Totals {
     pub(crate) workload_class: &'static str,
     pub(crate) cpu_ns: i64,
@@ -853,6 +859,7 @@ pub(crate) struct Totals {
     /// Files the query's writers completed.
     pub(crate) files_written: i64,
     pub(crate) bytes_written: i64,
+    pub(crate) bytes_by_location: Vec<krishiv_io::LocationBytes>,
     pub(crate) spill_bytes: Option<i64>,
     pub(crate) spill_files: Option<i64>,
     pub(crate) pipelines: Option<i64>,
@@ -1028,6 +1035,7 @@ impl QueryLog {
             result_cache_hit: false,
             refused: false,
             bytes_written: None,
+            bytes_by_location: Vec::new(),
             spill_bytes: None,
             spill_files: None,
             pipelines: None,
@@ -1037,6 +1045,8 @@ impl QueryLog {
             column_lineage: None,
             event_seq: 0,
             used: crate::events::RowUses::default(),
+            live: None,
+            sampled: None,
         }
     }
 
@@ -1166,6 +1176,11 @@ impl QueryLog {
     pub(crate) fn set_state(&self, id: &str, state: &'static str) {
         self.history
             .update(&self.session_id, id, |row| row.state = state);
+    }
+
+    /// Keeps what `progress` samples of live row `id` read.
+    pub(crate) fn set_live(&self, id: &str, probe: crate::progress::LiveProbe) {
+        self.history.set_live(&self.session_id, id, probe);
     }
 
     /// Names the group the controller queued live row `id` in.
@@ -1568,6 +1583,10 @@ impl QueryRow {
             + opt(&self.text)
             + opt(&self.error_class)
             + opt(&self.error_message)
+            + location_bytes_heap(&self.bytes_by_location)
+            + self.sampled.as_deref().map_or(0, |s| {
+                size_of_val(s) + location_bytes_heap(&s.bytes_by_location)
+            })
             + self.hints.as_deref().map_or(0, |h| {
                 h.iter()
                     .map(|h| size_of::<HintRow>() + h.message.len())
@@ -1577,9 +1596,25 @@ impl QueryRow {
                 0,
                 crate::table_commands::column_mapping::WriteLineage::heap_bytes,
             )
+            + self
+                .live
+                .as_deref()
+                .map_or(0, |p| size_of_val(p) + location_bytes_heap(&p.locations))
             + operators
             + self.used.heap_bytes()
     }
+}
+
+/// The heap a row's per-location counts hold.
+fn location_bytes_heap(entries: &[krishiv_io::LocationBytes]) -> usize {
+    entries
+        .iter()
+        .map(|e| {
+            size_of_val(e)
+                + e.location.as_ref().map_or(0, String::len)
+                + e.region.as_ref().map_or(0, String::len)
+        })
+        .sum()
 }
 
 impl crate::table_commands::TableName {

@@ -49,6 +49,7 @@ pub(super) fn usage(seq: u64) -> UsageRecord {
         rows_read: None,
         files_read: None,
         bytes_written: None,
+        bytes_by_location: Vec::new(),
         rows_written: None,
         files_written: None,
         spill_bytes: None,
@@ -287,7 +288,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 6);
+        assert_eq!(doc["minor"], 7);
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["actor"], "agent-7");
         assert_eq!(doc["query"]["tags"]["k"], "v");
@@ -321,7 +322,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     );
     // No error message member exists on any kind.
     assert!(docs.iter().all(|d| d.get("error_message").is_none()));
-    // Minor 3 (SN3): what the query read and wrote.
+    // Minor 4 (SN3): what the query read and wrote.
     assert_eq!(docs[5]["reads"][0]["kind"], "table");
     assert_eq!(docs[5]["reads"][0]["privilege"], "SELECT");
     assert_eq!(docs[5]["reads"][0]["columns"][0], "a");
@@ -388,7 +389,7 @@ fn audit_events_have_the_v1_shape_and_no_query_member() {
     for (i, (k, name)) in kinds.into_iter().zip(names).enumerate() {
         let doc = audit(k, i as u64).to_json();
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 6);
+        assert_eq!(doc["minor"], 7);
         assert_eq!(doc["kind"], name);
         assert_eq!(doc["seq"], i as u64);
         assert_eq!(doc["compute_id"], "c");
