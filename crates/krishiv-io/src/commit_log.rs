@@ -311,10 +311,10 @@ impl<'a> CommitLog<'a> {
             Err(e) => return Err(e),
         };
         // A log was pruned once it has two checkpoints (the second one's commit prunes); the oldest
-        // readable version is then the oldest checkpoint (an entry before it is one a prune that
-        // stopped part way left, and no reader replays it).
+        // version a prune keeps is the second-newest checkpoint (an older checkpoint or entry is one
+        // a prune that stopped or failed part way left, and no reader replays it).
         let (_, checkpoints) = self.listing().await?;
-        let oldest = checkpoints.first().filter(|_| checkpoints.len() >= 2);
+        let oldest = checkpoints.iter().rev().nth(1);
         Err(match oldest.copied() {
             Some(oldest) if version < oldest => self.corrupt(&format!(
                 "version {version} was pruned: the log keeps versions from {oldest}"
@@ -439,7 +439,7 @@ impl<'a> CommitLog<'a> {
                 .io
                 .put_if_absent(&self.store, &self.entry_path(version), bytes.clone())
                 .await?;
-            match self.live_put(put, version, entry).await? {
+            match self.live_put(put, version, entry, true).await? {
                 PutIfAbsent::Created => {
                     if (version + 1).is_multiple_of(CHECKPOINT_EVERY) {
                         // A failed checkpoint only costs a longer replay.
@@ -504,7 +504,10 @@ impl<'a> CommitLog<'a> {
     /// put is [`PutIfAbsent::Created`]. An own entry is taken as stale only when it has no key and
     /// a later overwrite before that checkpoint removed a file it added (or it adds none): an
     /// append then commits again on the newest version (the append ordered after that overwrite)
-    /// and an overwrite conflicts (its result was replaced anyway); neither loses a committed file.
+    /// when every file it adds is still there, else conflicts (the overwrite deleted them after its
+    /// commit), and an overwrite conflicts (its result was replaced anyway); neither loses a
+    /// committed file or names a deleted one. `recommits` is false for a caller that does not commit
+    /// again on a taken slot ([`Self::initialize`]): no file is checked.
     ///
     /// # Errors
     /// Storage failures. A listing that fails twice after the put is an error although the entry
@@ -515,6 +518,7 @@ impl<'a> CommitLog<'a> {
         put: PutIfAbsent,
         version: u64,
         entry: &LogEntry,
+        recommits: bool,
     ) -> Result<PutIfAbsent> {
         if put != PutIfAbsent::Created {
             return Ok(put);
@@ -536,7 +540,37 @@ impl<'a> CommitLog<'a> {
         self.io
             .delete(&self.store, &self.entry_path(version))
             .await?;
+        // A logged overwrite deletes the objects it replaced after its commit: an own append it
+        // replaced must not name them again on the newest version.
+        if recommits
+            && entry.mode == CommitMode::Append
+            && self.any_file_missing(&entry.add).await?
+        {
+            return Err(self.conflict(version));
+        }
         Ok(PutIfAbsent::Exists)
+    }
+
+    /// Whether an object of `add` (paths relative to the root) is gone. Bounded concurrent HEADs;
+    /// a failed request is its own error.
+    async fn any_file_missing(&self, add: &[AddedFile]) -> Result<bool> {
+        for chunk in add.chunks(32) {
+            let mut heads = Vec::with_capacity(chunk.len());
+            for f in chunk {
+                let path = Path::parse(format!("{}/{}", self.root, f.path)).map_err(|e| {
+                    crate::error::unsupported(format!("committed file names ({e})"))
+                })?;
+                heads.push(Box::pin(
+                    async move { self.io.head(&self.store, &path).await },
+                ));
+            }
+            for head in futures::future::join_all(heads).await {
+                if head?.is_none() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Whether `entry`, put at `version`, is in the oldest of `checkpoints` (all at or after
@@ -658,7 +692,7 @@ impl<'a> CommitLog<'a> {
             )
             .await?;
         // A version 0 that was pruned is taken: the log is not empty.
-        match self.live_put(put, 0, entry).await? {
+        match self.live_put(put, 0, entry, false).await? {
             PutIfAbsent::Created => Ok(true),
             PutIfAbsent::Exists => Ok(false),
             PutIfAbsent::Unsupported => Err(crate::error::unsupported(format!(

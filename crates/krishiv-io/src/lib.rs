@@ -91,8 +91,8 @@ pub use io::{
     FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
     IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, LocationBytes,
     MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore,
-    PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, StoreId, StorePlace,
-    StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached,
+    PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile, StoreId,
+    StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached,
     is_server_scoped_option, parse_object_url, query_registry, register, register_with_options,
 };
 pub use json::JsonFormat;
