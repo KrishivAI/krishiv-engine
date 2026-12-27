@@ -67,7 +67,8 @@ struct Fixture {
 
 fn fixture(with_groups: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let mut builder = EngineRuntime::builder();
+    // Queue waits are recorded only while metrics are enabled (off by default).
+    let mut builder = EngineRuntime::builder().config("krishiv.metrics.enabled", "true");
     if with_groups {
         let path = dir.path().join("resource-groups.json");
         std::fs::write(&path, ONE_SLOT).unwrap();
