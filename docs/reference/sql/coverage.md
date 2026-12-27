@@ -14,7 +14,7 @@ Each count is one function, argument position and argument type, run against a r
 
 | Spark | Works | Spark refuses too | Krishiv gap | Not implemented | Matching |
 |---|---:|---:|---:|---:|---:|
-| 3.5.9 | 6160 | 6949 | 257 | 147 | 97.0% |
+| 3.5.9 | 6160 | 6873 | 331 | 147 | 96.4% |
 | 4.0.5 | 6877 | 8027 | 320 | 294 | 96.0% |
 | 4.1.4 | 7060 | 8394 | 525 | 294 | 94.9% |
 | 4.2.1 | 7106 | 8902 | 602 | 294 | 94.6% |
@@ -30,22 +30,22 @@ Each count is one function, argument position and argument type, run against a r
 | collection | 63 | 80 | 4 | 0 | 97.2% |
 | conditional | 206 | 141 | 0 | 0 | 100.0% |
 | conversion | 168 | 80 | 24 | 0 | 91.1% |
-| csv | 6 | 101 | 19 | 0 | 84.9% |
+| csv | 6 | 81 | 38 | 0 | 69.6% |
 | datetime | 1023 | 1217 | 0 | 0 | 100.0% |
 | generator | 10 | 176 | 22 | 0 | 89.4% |
 | hash | 151 | 101 | 0 | 0 | 100.0% |
-| json | 37 | 219 | 38 | 0 | 87.0% |
+| json | 37 | 218 | 38 | 0 | 87.0% |
 | lambda | 24 | 311 | 1 | 0 | 99.7% |
 | map | 86 | 328 | 26 | 0 | 94.0% |
-| math | 1063 | 1039 | 0 | 0 | 100.0% |
+| math | 1063 | 1034 | 5 | 0 | 99.7% |
 | misc | 212 | 247 | 1 | 126 | 78.3% |
 | operators | 91 | 52 | 4 | 0 | 97.2% |
 | predicate | 423 | 288 | 22 | 0 | 96.9% |
-| string | 2004 | 766 | 55 | 21 | 97.3% |
+| string | 2004 | 731 | 90 | 21 | 96.0% |
 | struct | 124 | 57 | 0 | 0 | 100.0% |
 | table | 27 | 33 | 3 | 0 | 95.2% |
 | url | 45 | 60 | 0 | 0 | 100.0% |
-| window | 10 | 31 | 1 | 0 | 97.6% |
+| window | 10 | 16 | 16 | 0 | 61.9% |
 | xml | 54 | 324 | 0 | 0 | 100.0% |
 
 ## Spark 4.0.5
