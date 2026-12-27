@@ -22,7 +22,7 @@ use krishiv_common::error::InternalError;
 use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};
 use krishiv_types::batch::Batch;
 
-use super::{EvalCall, PreparedUdf, PythonEvalSink};
+use super::{EvalCall, PreparedUdf, PythonEvalSink, arg_names_conf};
 use crate::operator::{Sink, SinkStatus};
 use crate::operators::ScalarExpr;
 use crate::{
@@ -499,4 +499,15 @@ async fn a_newer_slice_done_does_not_free_a_driver_whose_oldest_runs() {
     r.sink.finalize(&g, &r.ctx).await.unwrap();
     drop((g, r.ctx, r.query));
     assert_eq!(r.root.reserved(), 0, "memory left after the phase");
+}
+
+#[test]
+fn argument_names_are_a_json_array_and_absent_when_all_are_positional() {
+    let named = |n: &str| Some(n.to_owned());
+    assert_eq!(arg_names_conf(&[]), None);
+    assert_eq!(arg_names_conf(&[None, None]), None);
+    assert_eq!(
+        arg_names_conf(&[None, named("b"), named("a \"q\"")]).as_deref(),
+        Some(r#"[null,"b","a \"q\""]"#)
+    );
 }
