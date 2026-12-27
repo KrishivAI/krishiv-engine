@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, StringArray};
+use arrow_array::{Array, ArrayRef, StringArray};
 use arrow_schema::{Field, Schema};
+use krishiv_exec::physical::{OperatorId, PhysNode, RangeNode, StreamDistinctPlan};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
@@ -30,6 +31,8 @@ fn spec(backend: &Arc<MemoryBackend>) -> StreamDistinctSpec {
     StreamDistinctSpec {
         operator: StateOperatorId(3),
         schema: schema(),
+        columns: vec![0, 1],
+        group_columns: 2,
         late: LateRetraction::Error,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         restore: Vec::new(),
@@ -247,6 +250,116 @@ async fn a_full_pool_asks_for_memory() {
         matches!(step, OperatorOutput::NeedMemory { .. }),
         "{step:?}"
     );
+}
+
+/// The spec of a distinct aggregate over `schema()`, grouped by `keys` with the distinct arguments `args`.
+fn aggregate_spec(
+    backend: &Arc<MemoryBackend>,
+    keys: Vec<usize>,
+    args: Vec<usize>,
+) -> Result<StreamDistinctSpec> {
+    let plan = StreamDistinctPlan {
+        input: Box::new(PhysNode::Range(RangeNode {
+            start: 0,
+            end: 1,
+            step: 1,
+            num_slices: None,
+            output: krishiv_plan::AttrId(0),
+        })),
+        operator_id: OperatorId(3),
+        keys,
+        args,
+    };
+    lower::distinct_spec(
+        &plan,
+        schema(),
+        LateRetraction::Error,
+        Arc::clone(backend) as Arc<dyn StateBackend>,
+        Vec::new(),
+    )
+}
+
+/// The key groups that hold a row after an epoch of `changes`.
+async fn state_groups(spec: StreamDistinctSpec, changes: &[Change]) -> Vec<u32> {
+    let mut run = Run::new(spec).await;
+    run.epoch(&[changes], BarrierKind::EpochOnly, &mut Sink::new())
+        .await
+        .expect("an epoch");
+    let task = task_of(&mut run.local).expect("the task");
+    let mut held = Vec::new();
+    for group in 0..KEY_GROUPS {
+        let key_group = KeyGroup::new(group).expect("a key group");
+        let entries = task.rows.entries(&[], key_group).await;
+        if !entries.expect("the entries").is_empty() {
+            held.push(group);
+        }
+    }
+    held
+}
+
+#[tokio::test]
+async fn a_distinct_aggregate_emits_its_key_then_its_arguments() {
+    let backend = Arc::new(MemoryBackend::default());
+    // Grouped by `b`, so the output's columns are the input's swapped.
+    let spec = aggregate_spec(&backend, vec![1], vec![0]).expect("a spec");
+    let mut run = Run::new(spec).await;
+    assert_eq!(run.op.schema().field(0).name(), "b");
+    assert_eq!(run.op.schema().field(1).name(), "a");
+    let mut sink = Sink::new();
+    let changes: &[Change] = &[X, X, (Some("y"), Some("1"), 1), (None, Some("1"), 1)];
+    let (out, _) = run
+        .epoch(&[changes], BarrierKind::Checkpoint, &mut sink)
+        .await
+        .expect("epoch 1");
+    assert_eq!(out, [1, 1, 1]);
+    let one = || Some("1".to_owned());
+    assert_eq!(
+        sink,
+        Sink::from([
+            ((one(), None), 1),
+            ((one(), Some("x".to_owned())), 1),
+            ((one(), Some("y".to_owned())), 1),
+        ])
+    );
+    let (out, _) = run
+        .epoch(&[&[NOT_X, NOT_X]], BarrierKind::EpochOnly, &mut sink)
+        .await
+        .expect("epoch 2");
+    assert_eq!(out, [-1]);
+}
+
+#[tokio::test]
+async fn a_distinct_aggregates_state_is_in_its_group_keys_key_group() {
+    let backend = Arc::new(MemoryBackend::default());
+    let changes = ["p", "q", "r", "s", "t", "u"].map(|arg| (Some(arg), Some("1"), 1));
+
+    let key: ArrayRef = Arc::new(StringArray::from(vec!["1"]));
+    let group = NormKeyEncoder::new(&[DataType::String])
+        .and_then(|encoder| encoder.key_groups(&[key], 1))
+        .expect("a key group")[0];
+    let spec = aggregate_spec(&backend, vec![1], vec![0]).expect("a spec");
+    assert_eq!(state_groups(spec, &changes).await, [u32::from(group)]);
+
+    // A global aggregate has no key: every row is in the key group of the empty key.
+    let mut run = Run::new(aggregate_spec(&backend, Vec::new(), vec![0]).expect("a spec")).await;
+    assert_eq!(run.op.schema().fields().len(), 1);
+    let task = task_of(&mut run.local).expect("the task");
+    task.epoch = Some(EpochId(1));
+    run.op.hold(&batch(&changes), task).expect("held");
+    let output = run.op.evaluate(task).await.expect("an epoch");
+    assert_eq!(output.expect("rows").num_rows(), changes.len());
+    let empty_key = KeyGroup::new(579).expect("a key group");
+    let entries = task.rows.entries(&[], empty_key).await;
+    assert_eq!(entries.expect("the entries").len(), changes.len());
+}
+
+#[test]
+fn a_plan_the_operator_cannot_run_is_refused() {
+    let backend = Arc::new(MemoryBackend::default());
+    aggregate_spec(&backend, vec![1], Vec::new()).expect_err("no arguments and not every column");
+    aggregate_spec(&backend, vec![0], vec![2]).expect_err("a column the input does not have");
+    let whole = aggregate_spec(&backend, vec![0, 1], Vec::new()).expect("a whole row");
+    assert_eq!((whole.columns, whole.group_columns), (vec![0, 1], 2));
 }
 
 proptest! {

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `SELECT DISTINCT` and `UNION` over a change stream (0.4 M1 design §3): a row is emitted with weight `+1` when
-//! its first copy arrives and `-1` when its last copy is retracted.
+//! `SELECT DISTINCT`, `UNION` and a one-set distinct aggregate's arguments over a change stream (0.4 M1 design §3):
+//! a row is emitted with weight `+1` when its first copy arrives and `-1` when its last copy is retracted.
+//!
+//! The row is the whole input row, or a distinct aggregate's `(group key, arguments)`. The latter is routed by the
+//! group key alone, so its state is in the key group of the aggregate that reads it.
 //!
 //! The state is that of [`DistinctRows`], per key group: `distinct` (`norm(row)` ‖ `RowValue(row)` → weight) and
 //! `distinct_rep` (`norm(row)` → the emitted row).
@@ -23,6 +26,7 @@ use futures::future::BoxFuture;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::ivm::distinct::DistinctRows;
 use krishiv_exec::ivm::weighted::LateRetraction;
+use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::rows::row_value::decode_rows;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::Reservation;
@@ -50,8 +54,13 @@ mod tests;
 pub struct StreamDistinctSpec {
     /// The operator's id in the query.
     pub operator: StateOperatorId,
-    /// The input's schema, which is the output's.
+    /// The input's schema.
     pub schema: SchemaRef,
+    /// The input columns a row is made of, which are the output's: the group key, then the distinct arguments.
+    pub columns: Vec<usize>,
+    /// How many of `columns`, from the first, are the group key that routes a row: all of them for
+    /// `SELECT DISTINCT`, none for a global aggregate.
+    pub group_columns: usize,
     /// `krishiv.ivm.lateRetraction`.
     pub late: LateRetraction,
     /// Where the state lives.
@@ -64,7 +73,11 @@ pub struct StreamDistinctSpec {
 #[derive(Debug)]
 pub struct StreamDistinct {
     spec: StreamDistinctSpec,
+    /// The output's schema: `spec.columns` of the input.
+    output: SchemaRef,
     types: Vec<DataType>,
+    /// Routes a row by its group key.
+    router: NormKeyEncoder,
 }
 
 /// One task's state.
@@ -149,17 +162,34 @@ impl StreamDistinct {
     /// The operator of `spec`.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` for a schema with no column or with a type that is never a key.
+    /// `INTERNAL_ERROR` for no column, a column the input does not have, more group columns than columns, or a type
+    /// that is never a key.
     pub fn new(spec: StreamDistinctSpec) -> Result<Self> {
-        let types = spec
+        let output = spec
             .schema
+            .project(&spec.columns)
+            .map_err(|e| internal(format!("a stream distinct's columns: {e}")))?;
+        let types = output
             .fields()
             .iter()
             .map(|field| DataType::from_arrow_field(field))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         // Fails here, not in the first epoch, for types that cannot be keys.
         DistinctRows::new(spec.operator.0, &types)?;
-        Ok(Self { spec, types })
+        let group_types = types.get(..spec.group_columns).ok_or_else(|| {
+            internal(format!(
+                "a stream distinct routes by {} of its {} columns",
+                spec.group_columns,
+                types.len()
+            ))
+        })?;
+        let router = NormKeyEncoder::new(group_types)?;
+        Ok(Self {
+            spec,
+            output: Arc::new(output),
+            types,
+            router,
+        })
     }
 
     /// The retracted weight `warn_drop` dropped in the task that owns `local`.
@@ -213,12 +243,13 @@ impl StreamDistinct {
                 batch.data().num_columns()
             )));
         }
+        let batch = batch.project(&self.spec.columns)?;
         let bytes = batch.data().get_array_memory_size() + batch.data().num_rows() * 8;
         if task.memory.try_grow(bytes).is_err() {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }
         task.pending_bytes += bytes;
-        task.pending.push(batch.clone());
+        task.pending.push(batch);
         Ok(OperatorOutput::NeedMoreInput(None))
     }
 
@@ -228,7 +259,9 @@ impl StreamDistinct {
         let mut state = DistinctRows::new(self.spec.operator.0, &self.types)?;
         let num_rows = weights.len();
         let norm = state.encoder().encode(&columns, num_rows)?;
-        let groups = state.encoder().key_groups(&columns, num_rows)?;
+        let groups = self
+            .router
+            .key_groups(&columns[..self.spec.group_columns], num_rows)?;
         let mut keys = BTreeMap::new();
         for (norm_key, group) in norm.into_iter().zip(groups) {
             keys.insert(norm_key, own_group(group, &task.groups)?);
@@ -283,9 +316,9 @@ impl StreamDistinct {
             return Ok(None);
         }
         let values: Vec<&[u8]> = output.iter().map(|row| row.row.as_slice()).collect();
-        let columns = decode_rows(self.spec.schema.fields(), &values)
+        let columns = decode_rows(self.output.fields(), &values)
             .map_err(|e| corrupt(format!("a distinct row could not be decoded: {e}")))?;
-        let data = RecordBatch::try_new(Arc::clone(&self.spec.schema), columns)
+        let data = RecordBatch::try_new(Arc::clone(&self.output), columns)
             .map_err(|e| internal(format!("a stream distinct could not build its output: {e}")))?;
         let weights = Int64Array::from_iter_values(output.iter().map(|row| row.weight));
         Ok(Some(Batch::with_weights(data, Weights::Column(weights))?))
@@ -317,7 +350,7 @@ impl StreamDistinct {
 
 impl StreamStateOp for StreamDistinct {
     fn schema(&self) -> SchemaRef {
-        Arc::clone(&self.spec.schema)
+        Arc::clone(&self.output)
     }
 
     fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {

@@ -11,11 +11,13 @@ use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 
 use super::{StreamDistinctSpec, internal};
 
-/// The spec of the operator that runs `plan`, whose input has the schema `schema`. Its state is in `backend` and
+/// The spec of the operator that runs `plan`, whose input has the schema `schema`: a row is the plan's keys, then its
+/// distinct arguments, routed by the keys. The state is in `backend` and
 /// starts from the snapshots `restore` (empty for new state).
 ///
 /// # Errors
-/// An internal error for a distinct aggregate's arguments, or keys that are not every column in order.
+/// An internal error for a plan with no arguments whose keys are not every column in order, or a column the input
+/// does not have.
 pub fn distinct_spec(
     plan: &StreamDistinctPlan,
     schema: SchemaRef,
@@ -23,19 +25,22 @@ pub fn distinct_spec(
     backend: Arc<dyn StateBackend>,
     restore: Vec<StateSnapshot>,
 ) -> Result<StreamDistinctSpec> {
-    if !plan.args.is_empty() {
+    if plan.args.is_empty() && !plan.keys.iter().copied().eq(0..schema.fields().len()) {
         return Err(internal(
-            "a stream distinct over a distinct aggregate's arguments is not supported yet",
+            "a stream distinct with no arguments keys every column of its input, in order",
         ));
     }
-    if !plan.keys.iter().copied().eq(0..schema.fields().len()) {
-        return Err(internal(
-            "a stream distinct keys every column of its input, in order",
-        ));
+    let columns = [plan.keys.as_slice(), &plan.args].concat();
+    if let Some(column) = columns.iter().find(|&&c| c >= schema.fields().len()) {
+        return Err(internal(format!(
+            "a stream distinct reads column {column}, which its input does not have"
+        )));
     }
     Ok(StreamDistinctSpec {
         operator: StateOperatorId(plan.operator_id.0),
         schema,
+        columns,
+        group_columns: plan.keys.len(),
         late,
         backend,
         restore,
