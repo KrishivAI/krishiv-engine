@@ -54,6 +54,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/io/mod.rs` `IoContext` and `IoScheduler`, the only path to object stores
 - `src/io/cached_secrets.rs` `CachedSecrets`, the secrets one query resolved, and `SecretRefresh`, when it asks again
 - `src/io/inferred.rs` `InferredSchemas`: the schemas formats inferred, per format, parsed options and file keys, next to the metadata cache
+- `src/io/confined.rs` reads and writes confined to `krishiv.io.local.allowedRoots`: what is opened is what was checked
+- `src/io/refusal.rs` what a path outside the allowed roots becomes: the query fails with the denial an access policy gives (42501)
 - `src/schema_map.rs` `SchemaMapper`; `src/options.rs` typed format options
 - `src/partition/user_value.rs` a partition value read as a user schema's type, as Spark 4.2.0's `PartitioningUtils` converts it
 - `src/runtime_filter/mod.rs` runtime filters and their key normalization
