@@ -204,7 +204,11 @@ impl XmlOptions {
                 // A read does not split it: Spark ignores one only a writer
                 // would refuse.
                 if write {
-                    root(r)?
+                    // Spark's writer splits it in the write task.
+                    root(r).map_err(|e| match e {
+                        FormatError::Other(e) => FormatError::WriteFailed(e.to_string()),
+                        e => e,
+                    })?
                 } else {
                     (r.to_owned(), Vec::new())
                 }

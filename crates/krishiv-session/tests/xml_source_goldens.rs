@@ -47,6 +47,19 @@ fn cell(a: &ArrayRef, i: usize) -> Value {
             let v = l.value(i);
             Value::Array((0..v.len()).map(|j| cell(&v, j)).collect())
         }
+        DataType::Map(..) => {
+            let m = a.as_map();
+            let offsets = m.value_offsets();
+            Value::Object(
+                (offsets[i]..offsets[i + 1])
+                    .map(|j| {
+                        let j = usize::try_from(j).unwrap();
+                        let key = arrow_cast::display::array_value_to_string(m.keys(), j).unwrap();
+                        (key, cell(m.values(), j))
+                    })
+                    .collect(),
+            )
+        }
         DataType::Timestamp(unit, _) => {
             // The session zone is UTC, so the raw value is the wall clock; read it without a zone lookup.
             let micros = match unit {
@@ -76,7 +89,12 @@ fn cell(a: &ArrayRef, i: usize) -> Value {
             .unwrap_or_default();
             Value::String(t)
         }
-        _ => Value::String(arrow_cast::display::array_value_to_string(a, i).unwrap()),
+        _ => {
+            let text = arrow_cast::display::array_value_to_string(a, i).unwrap();
+            // The goldens spell a float as Python does, where NaN is `nan`.
+            let nan = a.data_type().is_floating() && text == "NaN";
+            Value::String(if nan { "nan".to_owned() } else { text })
+        }
     }
 }
 

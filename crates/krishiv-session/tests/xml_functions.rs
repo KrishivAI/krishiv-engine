@@ -348,16 +348,15 @@ fn the_wildcard_takes_the_elements_of_pruned_columns() {
             file.display()
         ),
     );
-    let rest = |query: &str| {
-        run(
-            &s,
-            &format!("select array_join(xs_any, ',') from ({query})"),
-        )
-    };
-    assert_eq!(rest("select xs_any from w"), ["1,2,3"]);
-    assert_eq!(rest("select a, xs_any from w"), ["2,3"]);
-    assert_eq!(rest("select * from w"), ["3"]);
-    assert_eq!(rest("select xs_any from w where b = '2'"), ["1,3"]);
+    // Each query is run as written: an outer select would prune `a` and `b` too.
+    let rest = "array_join(xs_any, ',')";
+    assert_eq!(run(&s, &format!("select {rest} from w")), ["1,2,3"]);
+    assert_eq!(run(&s, &format!("select a, {rest} from w")), ["1\t2,3"]);
+    assert_eq!(run(&s, &format!("select a, b, {rest} from w")), ["1\t2\t3"]);
+    assert_eq!(
+        run(&s, &format!("select {rest} from w where b = '2'")),
+        ["1,3"]
+    );
 }
 
 #[test]

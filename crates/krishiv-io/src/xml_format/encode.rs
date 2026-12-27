@@ -54,12 +54,12 @@ impl XmlEncoder {
             Some(d) => Some(format!("<?xml {d}?>")),
         };
         let mut root_start = format!("<{}", opts.root_tag);
-        writer
-            .check_name(&opts.root_tag)
-            .map_err(FormatError::Other)?;
+        // Spark meets these in the write task, so they are its write failure.
+        let failed = |e: krishiv_common::KrishivError| FormatError::WriteFailed(e.to_string());
+        writer.check_name(&opts.root_tag).map_err(failed)?;
         for (k, v) in &opts.root_attributes {
-            writer.check_name(k).map_err(FormatError::Other)?;
-            let v = escape(v, true, max).map_err(FormatError::Other)?;
+            writer.check_name(k).map_err(failed)?;
+            let v = escape(v, true, max).map_err(failed)?;
             root_start.push_str(&format!(" {k}=\"{v}\""));
         }
         root_start.push('>');
@@ -100,7 +100,10 @@ impl Encoder for XmlEncoder {
         let rows = StructArray::from(batch.clone());
         // Each row is written one level down, with its own line break and
         // indent, so a value that holds a line break is left as it is.
-        let docs = self.writer.write_at(&rows, 1).map_err(FormatError::Other)?;
+        let docs = self
+            .writer
+            .write_at(&rows, 1)
+            .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
         let docs = docs.as_string::<i32>();
         for i in 0..docs.len() {
             if docs.is_null(i) {
