@@ -1447,32 +1447,7 @@ impl Session {
                 action,
                 ..
             } => {
-                let typed = |t: &krishiv_sql::ast::DataTypeSpec| {
-                    t.to_column_type()
-                        .map(|(ty, declared)| ColumnChange::Type(ty, declared))
-                };
-                let changes = match action {
-                    ChangeColumnAction::Type(t) => vec![typed(t)?],
-                    ChangeColumnAction::Comment(c) => vec![ColumnChange::Comment(Some(c.clone()))],
-                    ChangeColumnAction::First | ChangeColumnAction::After(_) => {
-                        vec![ColumnChange::Position]
-                    }
-                    ChangeColumnAction::SetNotNull | ChangeColumnAction::DropNotNull => {
-                        vec![ColumnChange::Nullability]
-                    }
-                    ChangeColumnAction::Hive {
-                        data_type,
-                        comment,
-                        position,
-                    } => {
-                        let mut changes = vec![typed(data_type)?];
-                        changes.extend(comment.clone().map(|c| ColumnChange::Comment(Some(c))));
-                        changes.extend(position.as_ref().map(|_| ColumnChange::Position));
-                        changes
-                    }
-                    _ => return Err(unsupported("this CHANGE COLUMN")),
-                };
-                for change in changes {
+                for change in column_changes(action)? {
                     self.change_column(&mut changed, column, change, &env)?;
                 }
             }
@@ -1962,6 +1937,8 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+mod column_changes;
+use column_changes::column_changes;
 mod connector_writes;
 mod declared_alter;
 mod declared_refs;
