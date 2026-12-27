@@ -112,6 +112,21 @@ try {
 }
 ```
 
+## Memory
+
+The embedded engine runs inside the Node.js process and allocates outside the V8 heap, so
+`process.memoryUsage().heapUsed` does not include it and Node's `--max-old-space-size` does not limit it. The engine's
+pool is limited by [`krishiv.memory.limit`](../guides/deploy.md#the-memory-limit-in-a-container), set when the session
+is built:
+
+```js
+const spark = await Session.builder().config("krishiv.memory.limit", "2g").getOrCreate();
+console.log(await spark.memoryUsage()); // { reservedBytes, peakReservedBytes }
+```
+
+`memoryUsage()` returns what the pool holds now and the most it has held since the session opened. It returns
+`undefined` in a remote session.
+
 ## Examples
 
 Three complete programs are in the repository under
