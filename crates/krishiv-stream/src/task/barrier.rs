@@ -29,7 +29,8 @@
 //! consumer and parked as its grant credit (the operator's retry `try_grow` takes it), as the
 //! pipeline driver does; `FlushOutput::NeedMemory` the same way without aborting a query (no
 //! credit means the step takes its fallback). A stateful `NeedMemory` asks the operator to
-//! `spill`; when that frees nothing the bytes are reserved as for a stateless stage.
+//! `spill`; when that frees nothing the bytes are reserved as for a stateless stage. What a
+//! `prefetch` slice pins is reserved before the call and held until that slice is processed.
 //!
 //! **Acks.** The ack of `Barrier(e)` carries the barrier's source positions, the rows read and
 //! written since the last ack and, at a checkpoint barrier only, the stateful stages' state
@@ -47,7 +48,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
 use krishiv_exec::{FlushOutput, LocalState, Operator, OperatorOutput, TaskContext};
-use krishiv_memory::MemoryError;
+use krishiv_memory::{MemoryError, Reservation};
 use krishiv_state::StateSnapshot;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, SourceSplit, WatermarkView};
@@ -103,8 +104,26 @@ enum Slot {
     },
 }
 
-/// Bytes of state one `prefetch` slice may pin before it returns `More`.
+/// Most bytes of state one `prefetch` slice may pin before it returns `More`.
 const PREFETCH_BUDGET: usize = 16 << 20;
+
+/// Smallest budget worth a reservation; below it a slice gets none and pins one chunk.
+const PREFETCH_FLOOR: usize = 64 << 10;
+
+/// Reserves what the next slice pins and returns it with that budget: `PREFETCH_BUDGET`,
+/// halved until the pool has twice that free, so `process` keeps room for what the slice adds.
+fn reserve_slice(ctx: &TaskContext) -> (Reservation, usize) {
+    let mut r = ctx.consumer().reservation();
+    let mut budget = PREFETCH_BUDGET;
+    while budget >= PREFETCH_FLOOR {
+        if r.try_grow(2 * budget).is_ok() {
+            r.shrink(budget);
+            return (r, budget);
+        }
+        budget /= 2;
+    }
+    (r, 0)
+}
 
 struct Pending {
     input: u32,
@@ -112,6 +131,8 @@ struct Pending {
     prefetched: bool,
     /// The last slice was not the batch's last one.
     more: bool,
+    /// Accounts for what the current slice pins.
+    pinned: Option<Reservation>,
 }
 
 enum Drain {
@@ -353,6 +374,7 @@ impl BarrierStep {
                         batch,
                         prefetched: false,
                         more: false,
+                        pinned: None,
                     });
                 }
             }
@@ -424,6 +446,7 @@ impl BarrierStep {
                 batch,
                 prefetched: false,
                 more: false,
+                pinned: None,
             });
             return None;
         }
@@ -456,9 +479,9 @@ impl BarrierStep {
                     .as_mut()
                     .ok_or_else(|| internal("stateful operator state missing".to_owned()))?;
                 if !p.prefetched {
-                    let step = op
-                        .prefetch(p.input, &p.batch, PREFETCH_BUDGET, local)
-                        .await?;
+                    let (pinned, budget) = reserve_slice(&self.task.exec);
+                    p.pinned = Some(pinned);
+                    let step = op.prefetch(p.input, &p.batch, budget, local).await?;
                     p.prefetched = true;
                     p.more = step == PrefetchStep::More;
                 }
@@ -476,6 +499,7 @@ impl BarrierStep {
                     && let OperatorOutput::NeedMoreInput(b) = out
                 {
                     p.prefetched = false;
+                    p.pinned = None;
                     self.pending[s] = Some(p);
                     return Ok(b);
                 }

@@ -169,9 +169,12 @@ struct Recorder {
     log: Log,
     steps: i64,
     snapshots: usize,
+    /// How many times `prefetch` answers `More` before `Ready`.
+    slices: usize,
 }
 
 struct RecorderState {
+    sliced: usize,
     left: i64,
     asked_memory: bool,
 }
@@ -198,6 +201,7 @@ impl Recorder {
             log: Arc::clone(log),
             steps: 0,
             snapshots: 0,
+            slices: 0,
         })
     }
     fn note(&self, what: &str) {
@@ -214,6 +218,7 @@ impl StreamStateOp for Recorder {
         Box::pin(async {
             Ok(Box::new(RecorderState {
                 left: 0,
+                sliced: 0,
                 asked_memory: false,
             }) as LocalState)
         })
@@ -222,11 +227,19 @@ impl StreamStateOp for Recorder {
         &'a self,
         _input: u32,
         _batch: &'a Batch,
-        _budget: usize,
-        _local: &'a mut LocalState,
+        budget: usize,
+        local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<PrefetchStep>> {
         self.note("prefetch");
-        Box::pin(async { Ok(PrefetchStep::Ready) })
+        let s = local.downcast_mut::<RecorderState>().unwrap();
+        let step = if s.sliced < self.slices {
+            assert!(budget > 0, "a free pool gives a slice a budget");
+            s.sliced += 1;
+            PrefetchStep::More
+        } else {
+            PrefetchStep::Ready
+        };
+        Box::pin(async move { Ok(step) })
     }
     fn process(&self, input: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
         let s = local.downcast_mut::<RecorderState>().unwrap();
@@ -470,6 +483,7 @@ async fn a_watermark_emit_is_stepped_through_the_later_stages() {
         log: Arc::clone(&log),
         steps: 3,
         snapshots: 0,
+        slices: 0,
     });
     let mut s = step(
         vec![
@@ -503,6 +517,7 @@ async fn only_a_checkpoint_barrier_carries_state() {
         log: Arc::clone(&log),
         steps: 0,
         snapshots: 2,
+        slices: 0,
     });
     let mut s = step(vec![Stage::Stateful(rec)], WatermarkFrom::Record);
     feed(&mut s, start(1, 0, 0)).await.unwrap();
@@ -525,6 +540,7 @@ async fn end_mid_epoch_checkpoints_it_and_end_after_a_barrier_has_no_ack() {
         log: Arc::clone(&log),
         steps: 0,
         snapshots: 1,
+        slices: 0,
     });
     let mut s = step(
         vec![
@@ -842,4 +858,39 @@ async fn in_band_starts_from_the_epochs_watermark_after_a_restore() {
     let notes = log.lock().unwrap().clone();
     assert!(notes.contains(&"0:wm7000/9000".to_owned()), "{notes:?}");
     assert!(!notes.iter().any(|n| n.contains("/6000")), "{notes:?}");
+}
+
+#[tokio::test]
+async fn a_sliced_batch_is_finished_before_the_barrier_behind_it() {
+    let q = query(pool(1 << 30));
+    let log: Log = Log::default();
+    let mut op = Recorder::new(0, &log);
+    Arc::get_mut(&mut op).unwrap().slices = 1;
+    let mut s = BarrierStep::new(
+        vec![Stage::Stateful(op)],
+        WatermarkFrom::Record,
+        task(&q),
+        contexts(&q, Arc::default()),
+    )
+    .unwrap();
+    feed(&mut s, start(1, 0, 0)).await.unwrap();
+    log.lock().unwrap().clear();
+    let mut out = feed(&mut s, StreamFrame::Data(batch(3))).await.unwrap();
+    out.extend(
+        feed(&mut s, barrier(1, BarrierKind::EpochOnly))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(describe(&out), ["data[0]", "data[0]", "barrier1"]);
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(
+        &seen[..5],
+        [
+            "0:prefetch",
+            "0:need",
+            "0:process0",
+            "0:prefetch",
+            "0:process0"
+        ]
+    );
 }
