@@ -66,6 +66,8 @@ deleted or made again. With `failOnDataLoss` = `false` it logs a warning and con
 - `failOnDataLoss` = `true` needs Redis 7.0 or later, which counts the entries added to a stream. `false` works from Redis 6.2.
 - After a start at an id or a timestamp, entries that are trimmed before they were read are not noticed until the query has once read
   to the end of the stream. Deleted entries are.
+- A read with an end (`endingOffsets`) also fails for a deletion after the end when Redis cannot show that it was after it:
+  the server keeps only the greatest deleted id and a count of removed entries. `failOnDataLoss` = `false` reads the range.
 - Replicas are not always up to date. When a failover loses entries that the query has not seen, nothing shows that they existed.
 - After `XSETID`, or after a stream was restored from an older copy, the server's counts may be wrong, and losses can be missed or
   reported when there were none.

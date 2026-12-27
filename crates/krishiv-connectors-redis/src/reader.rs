@@ -73,24 +73,36 @@ impl RedisReader {
             .shared
             .range(self.position.id, Some(to.id), most)
             .await?;
-        // Bounds without a count have no number to compare with at the end, so each fetch is checked for deleted
-        // entries. Counted bounds are compared exactly, and are not failed by a deletion past the end.
-        let mut position = self.position;
-        let uncounted = self.from.count.zip(to.count).is_none();
-        if uncounted && self.shared.check(&position, &info)? == Loss::MadeAgain {
+        // A key made again has fewer entries ever added, or an older last id, than the end it was planned with,
+        // even where the new one holds as many entries as the bounds ask for. Bounds without a count have no number
+        // to compare with at the end, so each fetch is also checked for deleted entries. Counted bounds are compared
+        // exactly, and are not failed by a deletion past the end.
+        let (mut from, mut to, mut position, mut read) = (self.from, to, self.position, self.read);
+        let made_again = if Shared::made_again(&to, &info) {
+            let wanted = format!("the entries after {}", position.id);
+            self.shared
+                .data_loss(wanted, "the key was deleted or made again")?;
+            true
+        } else {
+            let uncounted = from.count.zip(to.count).is_none();
+            uncounted && self.shared.check(&position, &info)? == Loss::MadeAgain
+        };
+        if made_again {
             position = Position::restarted();
-            self.from = position;
-            self.read = 0;
+            from = position;
+            // The count belongs to the old key.
+            to.count = None;
+            read = 0;
             (found, _) = self.shared.range(position.id, Some(to.id), most).await?;
         }
-        let read = self.read + found.len() as u64;
+        read += found.len() as u64;
         if let Some(last) = found.last() {
             position.id = last.id;
             position.count = position.count.map(|c| c + found.len() as u64);
         }
         let done = found.len() < most || position.id == to.id;
         if done {
-            self.check_count(&to, read)?;
+            self.check_count(&from, &to, read)?;
             position = to;
         }
         let event = if found.is_empty() {
@@ -98,21 +110,21 @@ impl RedisReader {
         } else {
             SplitEvent::Data(self.batch(found)?)
         };
-        self.read = read;
+        (self.from, self.to, self.read) = (from, Some(to), read);
         self.position = position;
         self.done = done;
         Ok(event)
     }
 
     /// Entries that were trimmed or deleted after the end was chosen are missing in the number read.
-    fn check_count(&self, to: &Position, read: u64) -> Result<()> {
-        let Some((from, end)) = self.from.count.zip(to.count) else {
+    fn check_count(&self, from: &Position, to: &Position, read: u64) -> Result<()> {
+        let Some((first, end)) = from.count.zip(to.count) else {
             return Ok(());
         };
-        if end.checked_sub(from) == Some(read) {
+        if end.checked_sub(first) == Some(read) {
             return Ok(());
         }
-        let wanted = format!("the entries after {} up to {}", self.from.id, to.id);
+        let wanted = format!("the entries after {} up to {}", from.id, to.id);
         let available = "some of them were trimmed or deleted before they were read";
         self.shared.data_loss(wanted, available)
     }

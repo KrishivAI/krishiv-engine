@@ -375,6 +375,25 @@ async fn a_key_made_again_is_an_error_or_read_from_its_beginning() {
     assert!(lax.data_lost());
 }
 
+// The new key holds as many entries between the two bounds as the old one did, and as many entries ever added as
+// the start: only the end's count tells that it was made again.
+#[tokio::test]
+async fn a_key_made_again_between_counted_bounds_is_told_by_the_end() {
+    let fake = filled(2).await;
+    let strict = source(&fake, &[EARLIEST]);
+    let first = start(&strict).await;
+    let from = cut(&strict, &first).await;
+    add(&fake, 3..=4);
+    let to = cut(&strict, &from).await;
+    fake.remove(KEY);
+    add(&fake, 3..=4);
+    let error = batches(&strict, &from, &to).await.unwrap_err().to_string();
+    assert!(error.contains("deleted or made again"), "{error}");
+    let lax = source(&fake, &[EARLIEST, MAY_LOSE, ("maxRecordsPerFetch", "1")]);
+    assert_eq!(read(&lax, &from, &to).await, numbered(3..=4));
+    assert!(lax.data_lost());
+}
+
 #[tokio::test]
 async fn a_server_that_cannot_tell_of_losses_needs_the_option() {
     let fake = filled(2).await;

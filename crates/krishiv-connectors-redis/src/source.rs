@@ -210,12 +210,17 @@ impl Shared {
         }
     }
 
+    /// Whether the key was deleted or made again after `position`, a position with a count, was taken.
+    pub(crate) fn made_again(position: &Position, info: &StreamInfo) -> bool {
+        position.count.is_some_and(|count| {
+            info.last < position.id || info.added.is_some_and(|added| added < count)
+        })
+    }
+
     /// Whether entries after `from` are gone, which is an error unless `failOnDataLoss` is `false`.
     pub(crate) fn check(&self, from: &Position, info: &StreamInfo) -> Result<Loss> {
         // Without a count the id may be one that a user named and that is still to come.
-        let made_again = from
-            .count
-            .is_some_and(|count| info.last < from.id || info.added.is_some_and(|a| a < count));
+        let made_again = Self::made_again(from, info);
         let trimmed = info
             .removed()
             .zip(from.count)
