@@ -64,6 +64,20 @@ fn appends_are_appended_and_a_compaction_alone_is_unchanged() {
 }
 
 #[test]
+fn a_rewrite_committed_with_an_append_removes_nothing() {
+    let mut env = Env::bare();
+    let head = write(
+        &mut env,
+        &[
+            super::remove("a.parquet", false),
+            add("c.parquet", false),
+            add("b.parquet", true),
+        ],
+    );
+    assert_eq!(changes(&env, 0), (head, SourceChange::Appended));
+}
+
+#[test]
 fn an_overwrite_without_the_change_feed_has_no_undo() {
     let mut env = Env::bare();
     let head = write(

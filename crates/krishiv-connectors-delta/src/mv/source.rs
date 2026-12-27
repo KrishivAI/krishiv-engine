@@ -134,8 +134,11 @@ impl Walk {
         if !commit.data_change {
             return Ok(None);
         }
-        if commit.removes.is_empty() {
-            self.appended |= !commit.adds.is_empty();
+        // One commit can both append and rewrite files without changing their rows.
+        let adds = commit.adds.iter().filter(|f| f.data_change);
+        let mut removes = commit.removes.iter().filter(|f| f.data_change).peekable();
+        if removes.peek().is_none() {
+            self.appended |= adds.count() > 0;
             return Ok(None);
         }
         self.removed = true;
@@ -143,7 +146,7 @@ impl Walk {
         // Partition values are stored under physical names when columns are mapped.
         let mapped = self.state.configuration.contains_key(MAPPING) && !self.is_on(MAPPING, "none");
         self.whole |= mapped || self.state.partition_columns.is_empty();
-        for file in commit.adds.iter().chain(&commit.removes) {
+        for file in adds.chain(removes) {
             match partition_of(&self.state.partition_columns, file) {
                 Some(key) => {
                     self.partitions.insert(key);

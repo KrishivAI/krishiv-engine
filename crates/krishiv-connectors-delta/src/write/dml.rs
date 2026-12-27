@@ -806,6 +806,7 @@ pub(crate) async fn stage(
                         dv_actions.push(FileAction {
                             path: p.clone(),
                             partition_values: partition_values_of(&scan_rows, i)?,
+                            data_change: true,
                         });
                         continue;
                     }
@@ -814,11 +815,13 @@ pub(crate) async fn stage(
                         actions.push(FileAction {
                             path: p.clone(),
                             partition_values: partition_values_of(&scan_rows, i)?,
+                            data_change: true,
                         });
                     } else if live && candidate.get(i).copied().unwrap_or(false) {
                         also_read.push(FileAction {
                             path: p.clone(),
                             partition_values: partition_values_of(&scan_rows, i)?,
+                            data_change: true,
                         });
                     }
                 }
