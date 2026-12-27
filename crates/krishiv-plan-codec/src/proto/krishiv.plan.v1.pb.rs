@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -289,10 +289,33 @@ pub mod node {
         /// feature: ivm_v1
         #[prost(message, tag = "42")]
         StreamRecomputeGroups(super::StreamAggregateNode),
-        /// feature: ai_functions
+        /// feature: nested_loop_split
         #[prost(message, tag = "43")]
+        UnmatchedBuild(super::UnmatchedBuildNode),
+        /// feature: ai_functions
+        #[prost(message, tag = "44")]
         AiEval(super::AiEvalNode),
     }
+}
+/// feature: nested_loop_split
+/// The build rows of a split nested-loop join, chosen by the OR of the
+/// bitmaps its local tasks published: a leaf reading the join's broadcast
+/// exchange again, in exchange order.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnmatchedBuildNode {
+    #[prost(uint64, tag = "1")]
+    pub marks: u64,
+    #[prost(enumeration = "JoinType", tag = "2")]
+    pub join_type: i32,
+    /// The join's broadcast build exchange.
+    #[prost(uint64, tag = "3")]
+    pub exchange: u64,
+    /// The join's probe columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "4")]
+    pub probe_schema: ::prost::alloc::vec::Vec<u8>,
+    /// The exchange's columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "5")]
+    pub build_schema: ::prost::alloc::vec::Vec<u8>,
 }
 /// feature: table_write
 /// The rows of `input` written into a table provider's sink: `table` names the
@@ -944,6 +967,9 @@ pub struct SubqueryPlan {
     pub data_type: ::prost::alloc::vec::Vec<u8>,
     #[prost(uint32, tag = "4")]
     pub plan: u32,
+    /// ignorable: a reader that skips it raises the same errors without their SQL position.
+    #[prost(message, optional, tag = "5")]
+    pub site: ::core::option::Option<SqlSpan>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LimitNode {
@@ -1554,6 +1580,16 @@ pub struct NestedLoopJoinNode {
     pub join_type: i32,
     #[prost(message, optional, tag = "4")]
     pub residual: ::core::option::Option<Residual>,
+    /// feature: nested_loop_split
+    /// The local half of a split join: the build-match bitmap it publishes
+    /// instead of emitting build rows.
+    #[prost(uint64, optional, tag = "5")]
+    pub marks: ::core::option::Option<u64>,
+    /// ignorable: the planner's probe columns of a join that returns build
+    /// rows (Arrow IPC `Schema` flatbuffer); a reader without it learns them
+    /// by instantiating.
+    #[prost(bytes = "vec", optional, tag = "6")]
+    pub probe_schema: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct JoinFilter {
@@ -2112,7 +2148,7 @@ pub struct UdfFunction {
 /// A session-registered Python UDF, by name and registration version; the
 /// worker resolves the callable through its UDF runtime.
 /// feature: python_udf
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PythonUdfFunction {
     #[prost(string, tag = "1")]
     pub name: ::prost::alloc::string::String,
@@ -2123,6 +2159,17 @@ pub struct PythonUdfFunction {
     pub eval_type: i32,
     #[prost(bool, tag = "4")]
     pub thread_safe: bool,
+    /// The names of the call's arguments, one per argument (unset for one
+    /// passed by position); empty when every argument is positional.
+    /// feature: python_udf_named_args
+    #[prost(message, repeated, tag = "5")]
+    pub arg_names: ::prost::alloc::vec::Vec<PythonUdfArgName>,
+}
+/// feature: python_udf_named_args
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PythonUdfArgName {
+    #[prost(string, optional, tag = "1")]
+    pub name: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A call of a model by its declared name. The process that runs the call
 /// resolves the name through its own provider registry: an endpoint, a header
@@ -2962,6 +3009,8 @@ pub enum AggregateFunction {
     /// `approx_top_k_combine(state, maxItemsTracked)`: its folded size is `top_k_max_items`, -1 when not given.
     /// feature: approx_top_k_aggregates
     ApproxTopKCombine = 73,
+    /// feature: product_aggregate
+    Product = 74,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -3048,6 +3097,7 @@ impl AggregateFunction {
             Self::ApproxTopK => "AGGREGATE_FUNCTION_APPROX_TOP_K",
             Self::ApproxTopKAccumulate => "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE",
             Self::ApproxTopKCombine => "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE",
+            Self::Product => "AGGREGATE_FUNCTION_PRODUCT",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3143,6 +3193,7 @@ impl AggregateFunction {
                 Some(Self::ApproxTopKAccumulate)
             }
             "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE" => Some(Self::ApproxTopKCombine),
+            "AGGREGATE_FUNCTION_PRODUCT" => Some(Self::Product),
             _ => None,
         }
     }

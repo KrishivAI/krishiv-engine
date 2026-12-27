@@ -365,3 +365,13 @@ fn the_identity_of_a_shared_expression_is_linear() {
     );
     assert_ne!(crate::identity_string(&a), crate::identity_string(&b));
 }
+
+/// A model call is reported as a user function, so a session that runs built-ins only refuses it.
+#[test]
+fn a_model_call_is_not_a_built_in_function() {
+    let call =
+        crate::AiCall::new(crate::AiFunction::Complete, "m").over(vec![col("a")], DataType::String);
+    let call = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call))));
+    let plan = crate::LogicalPlan::new(crate::PlanNode::OneRowRelation).filter(call);
+    assert!(crate::user_function(&plan).is_some());
+}

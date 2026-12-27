@@ -17,10 +17,10 @@
 //! | the scan was cancelled | `OPERATION_CANCELED` |
 //!
 //! Spark wraps reader failures as `FAILED_READ_FILE.NO_HINT` with the detail in
-//! the Java cause. Where Spark's cause is a classified condition (the
-//! duplicate-field error), the error carries it as its
-//! [`cause`](KrishivError::cause); the detail of an unclassified cause is
-//! logged with the redacted path.
+//! the Java cause. The error carries it as its [`cause`](KrishivError::cause):
+//! the classified condition where Spark's cause has one (the duplicate-field
+//! error), `KRISHIV_FILE_NOT_DECODED` with the decoder's reason for a damaged
+//! file. The reason is also logged with the redacted path.
 
 use std::fmt;
 
@@ -30,8 +30,8 @@ use krishiv_common::error::{
     FailedReadFileCannotReadFileFooter, FailedReadFileFileNotExist, FailedReadFileNoHint,
     FailedReadFileParquetColumnDataTypeMismatch, InternalError, InvalidUtf8String,
     KrishivCompressedChunkTooLarge, KrishivError, KrishivFileChangedDuringRead,
-    KrishivObjectStoreRequestFailed, KrishivRowTooLargeToRead, KrishivUnsupportedFeature,
-    OperationCanceled, TaskWriteFailed,
+    KrishivFileNotDecoded, KrishivObjectStoreAccessDenied, KrishivObjectStoreRequestFailed,
+    KrishivRowTooLargeToRead, KrishivUnsupportedFeature, OperationCanceled, TaskWriteFailed,
 };
 
 /// Result alias for this crate.
@@ -99,17 +99,17 @@ impl FormatError {
         match self {
             Self::CorruptFooter(reason) => {
                 tracing::warn!(path, reason, "cannot read file footer");
-                FailedReadFileCannotReadFileFooter {
+                KrishivError::from(FailedReadFileCannotReadFileFooter {
                     path: path.to_owned(),
-                }
-                .into()
+                })
+                .with_cause(not_decoded(&reason))
             }
             Self::Corrupt(reason) => {
                 tracing::warn!(path, reason, "cannot decode file");
-                FailedReadFileNoHint {
+                KrishivError::from(FailedReadFileNoHint {
                     path: scan_path(path).into_owned(),
-                }
-                .into()
+                })
+                .with_cause(not_decoded(&reason))
             }
             Self::ChunkTooLarge { codec, limit } => KrishivCompressedChunkTooLarge {
                 codec,
@@ -194,6 +194,17 @@ impl From<KrishivError> for FormatError {
     }
 }
 
+/// The cause of a file that cannot be decoded: what the decoder found, as a
+/// client may see it. A decoder's text can quote a store's, so it is redacted.
+fn not_decoded(reason: &str) -> KrishivError {
+    KrishivFileNotDecoded {
+        reason: krishiv_common::redact::redact(reason)
+            .trim_end_matches('.')
+            .to_owned(),
+    }
+    .into()
+}
+
 /// `FAILED_READ_FILE.NO_HINT` with the reason logged.
 pub(crate) fn read_failed(path: &str, reason: &str) -> KrishivError {
     let reason = krishiv_common::redact::redact(reason);
@@ -224,6 +235,29 @@ pub(crate) fn store_failed(path: &str, attempts: u32, reason: &str) -> KrishivEr
         reason: reason.into_owned(),
     }
     .into()
+}
+
+/// The error of a request the store did not complete. A refused request (HTTP 401 or 403) is
+/// `KRISHIV_OBJECT_STORE_ACCESS_DENIED`, which has no parameters, so a client learns the kind of
+/// failure and nothing else; its path and reason are logged. Any other failure is [`store_failed`].
+pub(crate) fn request_error(
+    path: &str,
+    attempts: u32,
+    error: &object_store::Error,
+    reason: &str,
+) -> KrishivError {
+    if matches!(
+        error,
+        object_store::Error::PermissionDenied { .. } | object_store::Error::Unauthenticated { .. }
+    ) {
+        tracing::warn!(
+            path,
+            reason = &*krishiv_common::redact::redact(reason),
+            "object store denied access"
+        );
+        return KrishivObjectStoreAccessDenied {}.into();
+    }
+    store_failed(path, attempts, reason)
 }
 
 /// `FAILED_READ_FILE.FILE_NOT_EXIST`.
@@ -335,4 +369,41 @@ pub(crate) fn internal(message: impl Into<String>) -> KrishivError {
 /// `OPERATION_CANCELED`.
 pub(crate) fn cancelled() -> KrishivError {
     OperationCanceled {}.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_damaged_file_names_its_reason_as_the_cause() {
+        for (e, class) in [
+            (
+                FormatError::CorruptFooter("bad magic.".to_owned()),
+                "FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER",
+            ),
+            (
+                FormatError::Corrupt("bad magic.".to_owned()),
+                "FAILED_READ_FILE.NO_HINT",
+            ),
+        ] {
+            let e = e.into_error("file:/t/a.parquet");
+            assert_eq!(e.error_class().name(), class);
+            let cause = e.cause().expect("cause");
+            assert_eq!(cause.error_class().name(), "KRISHIV_FILE_NOT_DECODED");
+            assert!(
+                cause.message().contains("decoded: bad magic. It may"),
+                "{cause}"
+            );
+            assert!(cause.cause().is_none());
+        }
+    }
+
+    #[test]
+    fn the_cause_of_a_damaged_file_hides_a_signed_url() {
+        let e = FormatError::Corrupt("GET https://h/c/x?sig=SECRETVALUE failed".to_owned())
+            .into_error("file:/t/a.parquet");
+        let cause = e.cause().expect("cause");
+        assert!(!cause.message().contains("SECRETVALUE"), "{cause}");
+    }
 }

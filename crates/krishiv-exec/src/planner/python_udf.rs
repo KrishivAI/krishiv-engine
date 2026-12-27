@@ -467,6 +467,7 @@ mod tests {
                     version: 1,
                     eval_type: PythonEvalType::ArrowBatched,
                     thread_safe: true,
+                    arg_names: Vec::new(),
                 },
                 kind: FunctionKind::Scalar,
                 args: Vec::new(),

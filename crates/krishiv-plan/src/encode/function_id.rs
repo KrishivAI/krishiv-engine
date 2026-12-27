@@ -25,6 +25,7 @@ impl Encoder<'_, '_> {
                 version,
                 eval_type,
                 thread_safe,
+                arg_names,
                 ..
             } => {
                 // A tag no Rust UDF key has, so the two never share a key.
@@ -32,6 +33,17 @@ impl Encoder<'_, '_> {
                 self.u32(*version);
                 self.u32(eval_type.code().unsigned_abs());
                 self.u32(u32::from(*thread_safe));
+                // Only a call by name writes names: a positional call keeps
+                // the key it had. The tag is no argument count, which is what
+                // follows a positional call.
+                if !arg_names.is_empty() {
+                    self.u32(u32::MAX);
+                    self.len(arg_names.len());
+                    for name in arg_names {
+                        self.bool(name.is_some());
+                        self.str(name.as_deref().unwrap_or_default());
+                    }
+                }
             }
             FunctionId::Ai(call) => {
                 self.u32(AI_TAG);

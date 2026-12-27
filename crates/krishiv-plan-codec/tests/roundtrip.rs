@@ -80,11 +80,13 @@ variants!(
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
+    UnmatchedBuild,
 );
 
 fn variant_of(node: &PhysNode) -> Variant {
     match node {
         PhysNode::Scan(_) => Variant::Scan,
+        PhysNode::UnmatchedBuild(_) => Variant::UnmatchedBuild,
         PhysNode::OneRow => Variant::OneRow,
         PhysNode::Range(_) => Variant::Range,
         PhysNode::Filter { .. } => Variant::Filter,
@@ -286,6 +288,19 @@ fn an_exchanges_planned_schema_round_trips_and_is_ignorable() {
     )])));
     assert_eq!(round_trip(&variant), variant);
     assert!(plan_features(&variant).contains(&krishiv_plan_codec::Feature::VariantType));
+    // A partial aggregate's list-typed state columns name the nested type;
+    // the encoder must agree with the header (percentile_cont, nightly).
+    let list = with(Arc::new(Schema::new(vec![Field::new(
+        "values",
+        arrow_schema::DataType::List(Arc::new(Field::new(
+            "item",
+            arrow_schema::DataType::Float64,
+            true,
+        ))),
+        true,
+    )])));
+    assert_eq!(round_trip(&list), list);
+    assert!(plan_features(&list).contains(&krishiv_plan_codec::Feature::NestedTypes));
 }
 
 /// An exchange's and an exchange source's schema with a nested column puts `nested_types` in the
@@ -325,6 +340,28 @@ fn a_nested_schema_on_an_exchange_or_its_source_lists_nested_types() {
         assert!(plan_features(&plan).contains(&krishiv_plan_codec::Feature::NestedTypes));
         assert_eq!(round_trip(&plan), plan);
     }
+}
+
+#[test]
+fn a_subquerys_sql_span_round_trips_and_is_ignorable() {
+    let plan = |site| {
+        plan_of(PhysNode::Filter {
+            input: Box::new(PhysNode::OneRow),
+            layout: Vec::new(),
+            predicate: inventory::predicate(),
+            subqueries: vec![krishiv_exec::physical::SubqueryPlan {
+                site,
+                ..inventory::subquery()
+            }],
+        })
+    };
+    let spanned = plan(Some(krishiv_common::error::ErrorSite {
+        source: 0,
+        start: 7,
+        end: 30,
+    }));
+    assert_eq!(round_trip(&spanned), spanned);
+    assert_eq!(plan_features(&spanned), plan_features(&plan(None)));
 }
 
 #[test]
@@ -795,7 +832,9 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "local_relation_source"
             | "timestamp_nanos" => 6,
             // Before the `variant_` prefix: added after the migration.
-            "variant_scan_request" => POST_MIGRATION_READER_VERSION,
+            "variant_scan_request" | "aggregate_product" | "python_udf_named_args" => {
+                POST_MIGRATION_READER_VERSION
+            }
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")
@@ -821,6 +860,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "nested_loop_existence"
             | "exchange_hash_key_group"
             | "exchange_filters"
+            | "nested_loop_split"
+            | "unmatched_build"
             | "window_frames"
             | "window_offset_values"
             | "window_counter_diff"

@@ -137,6 +137,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_COMMITTED_FILE_MISSING
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again.
+~~~
+
 ## KRISHIV_COMMIT_LOG_CORRUPT
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -225,6 +233,14 @@ SQLSTATE `22003`.
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
 ~~~
 
+## KRISHIV_DELTA_VACUUM_PATH_UNREADABLE
+
+SQLSTATE `22000`.
+
+~~~text
+VACUUM cannot read the path <path> in the Delta log: <reason>. No file was deleted.
+~~~
+
 ## KRISHIV_EXPERIMENTAL_FEATURE_DISABLED
 
 SQLSTATE `0A000`.
@@ -239,6 +255,14 @@ SQLSTATE `KD001`. Only operators see its details: a server sends a client the me
 
 ~~~text
 The file <path> changed while it was being read: it no longer matches the version <version> seen when the scan was planned. Run REFRESH TABLE, or re-run the query to read the new version.
+~~~
+
+## KRISHIV_FILE_NOT_DECODED
+
+SQLSTATE `58030`.
+
+~~~text
+The file could not be decoded: <reason>. It may be cut short or damaged: write or copy it again, or set "spark.sql.files.ignoreCorruptFiles" to true to skip such files.
 ~~~
 
 ## KRISHIV_FLIGHT_SQL_FETCH_IDLE
@@ -620,6 +644,14 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_LISTENER_IO_ERROR
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it.
+~~~
+
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
 
 SQLSTATE `0A000`.
@@ -652,12 +684,28 @@ SQLSTATE `22018`.
 The JSON string <json> is malformed. Provide valid JSON.
 ~~~
 
+## KRISHIV_MCP_COST_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The estimated cost of this query, <cost>, is over the limit <maxCost> of the MCP server, so it was not run. Read fewer rows or columns, or add a filter.
+~~~
+
 ## KRISHIV_MCP_QUEUE_FULL
 
 SQLSTATE `53400`.
 
 ~~~text
 The MCP server already has <maxQueued> calls waiting behind the running query, so this call is refused. Retry when one of them has finished.
+~~~
+
+## KRISHIV_MCP_RESULT_TOO_WIDE
+
+SQLSTATE `54000`.
+
+~~~text
+The statement was cancelled: its first <rows> rows are more than the MCP server holds for one answer. Select fewer columns, shorten long values with substr, or lower max_rows.
 ~~~
 
 ## KRISHIV_MCP_STATEMENT_NOT_ALLOWED
@@ -714,6 +762,14 @@ SQLSTATE `42K0E`.
 
 ~~~text
 The observation <name> was read before a DataFrame was observed with it. Call `DataFrame.observe` with it first. (PySpark's `NO_OBSERVE_BEFORE_GET`.)
+~~~
+
+## KRISHIV_OBJECT_STORE_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
 ~~~
 
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
@@ -938,6 +994,14 @@ SQLSTATE `22023`.
 
 ~~~text
 requirement failed: Sampling fraction (<fraction>) must be on interval [0, 1] without replacement
+~~~
+
+## KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD
+
+SQLSTATE `0A000`.
+
+~~~text
+The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV.
 ~~~
 
 ## KRISHIV_SERVER_DRAINING
@@ -1202,6 +1266,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: the <side> side has no watermark. Declare one with WATERMARK or withWatermark.
+~~~
+
+## KRISHIV_THREAD_START_FAILED
+
+SQLSTATE `53000`.
+
+~~~text
+The operating system refused a new thread for <purpose>. Run fewer queries at once, or raise the thread and memory limits of the process.
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND

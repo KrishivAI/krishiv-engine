@@ -70,7 +70,8 @@ writes slowed as it grew; writing to a new directory was the workaround).
 
 Files that another engine or writer adds to such a directory are not read: after `MSCK REPAIR TABLE` or
 `ALTER TABLE .. RECOVER PARTITIONS` the new partition is listed by `SHOW PARTITIONS`, but `SELECT` returns none of its
-rows, and nothing warns. Spark reads them. Write such a table only through Krishiv, or create it with
+rows. Spark reads them. The read logs one warning with the number of files it left out and the first of them; files
+that an unfinished or stopped Krishiv write or overwrite left there are counted too. Write such a table only through Krishiv, or create it with
 `krishiv.sql.files.commitProtocol=NONE` so that it has no log.
 
 ## An unset `spark.sql.warehouse.dir` has no value
@@ -81,6 +82,17 @@ directory); unset, Krishiv answers no value for it (`<undefined>` in `SET`) and 
 default warehouse. That default warehouse is temporary: it is deleted when the runtime ends, so managed table
 files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
 static key) to keep them, and to read it back.
+
+The setting keeps the files, not the catalog entry. The session catalog is in memory, so after a restart on the same
+warehouse its tables and persistent views are not listed, reading one is `TABLE_OR_VIEW_NOT_FOUND`, and creating a
+managed table of the same name again is `LOCATION_ALREADY_EXISTS`. Spark 4.2.0's Connect server and a plain
+`SparkSession.builder` do the same. A Spark session with Hive support, which `spark-shell` turns on when the Hive
+classes are present, keeps them in its metastore; Krishiv does not.
+
+To get a table back, register its files: `CREATE TABLE t USING parquet LOCATION '<warehouse>/t'`, with the table's
+own format. A table of a database other than `default` is under `<warehouse>/<database>.db/`; create the database again first. The table is now
+external, so `DROP TABLE` leaves its files. A partitioned table shows no rows until
+`MSCK REPAIR TABLE t` recovers its partitions. A view has to be created again.
 
 ## Zstandard text files under the Spark 3.5 and 4.0 profiles
 
@@ -108,7 +120,9 @@ Without `multiLine` a UTF-16 or UTF-32 read fails: for JSON with Spark's message
 and without `multiLine`, which Spark reads line by line, fails too (with `multiLine` it reads as in Spark), as do
 writes in these charsets. Under the 3.5 profile, or with
 `spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
-charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
+charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`. When a CSV read infers its schema and
+the first file starts with a UTF-16 byte order mark that the charset does not read, Krishiv logs a warning that names
+the file; a read with a schema of its own, and later files, log none.
 
 ## A string that fails inside a nested value of a JSON record
 
@@ -216,7 +230,6 @@ column with an alias to read it by name.
 
 ## Errors without Spark's position or class
 
-- `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
 - A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
@@ -451,10 +464,13 @@ that keeps state across its iterator (a running total, a call count) sees other 
 operator also reads all its input and keeps all its output before the next operator reads any, so a `LIMIT` above
 it does not stop it early.
 
-## Python UDF calls over Spark Connect
+## Named arguments of a Python UDF under the Spark 3.5 profile
 
-A Python UDF called with keyword arguments (`f(b=df.x, a=df.y)`) fails with `KRISHIV_UNSUPPORTED_FEATURE`; Spark passes
-them by name. Pass the arguments by position. A Python table function takes keyword arguments as in Spark.
+`SELECT f(a => k)` on a registered Python UDF fails with `NAMED_PARAMETERS_NOT_SUPPORTED` when the query is analyzed.
+Spark 3.5.9 accepts the query and then fails every such call at run time with `INTERNAL_ERROR` ("Cannot evaluate
+expression"). From Spark 4.0 on, both engines pass the arguments by name.
+
+## Python UDF calls over Spark Connect
 
 A grouped-aggregate UDF with `Iterator` hints over a window fails with `KRISHIV_UNSUPPORTED_FEATURE`. Spark 4.2.0 cannot
 run it either and fails with `INTERNAL_ERROR`.
@@ -512,6 +528,12 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   (`KRISHIV_UNSUPPORTED_FEATURE`) until its rows are checked against a Spark run; an inner `JOIN LATERAL f(..) ON
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
+
+## `VARIANT` inputs to Python functions
+
+Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv refuses it, also inside arrays, structs and
+maps, with `KRISHIV_UNSUPPORTED_FEATURE`: this covers Python UDFs, UDTFs, the pandas and Arrow functions and Python
+data source writes. Pass `to_json(v)` to the function and parse the text there.
 
 ## Parquet `VARIANT` annotation settings
 
@@ -665,6 +687,8 @@ setting was on is refused at the call, as in Spark. Pinned by `crates/krishiv-se
   With `relativeError` above 0 the result may differ from Spark's Greenwald-Khanna summary in the last rank;
   `relativeError=0` is exact. An empty `probabilities` raises `CANNOT_BE_EMPTY` (Spark fails with a
   `NullPointerException`).
+- Over Spark Connect, `randomSplit` and `sample` with replacement are not supported yet and fail with
+  `KRISHIV_UNSUPPORTED_FEATURE`. The rest of this list about `randomSplit` is the embedded Python API.
 - `sample`, `randomSplit` and `sampleBy` draw one number per row from Spark's `XORShiftRandom` (`rand(seed)`, seeded
   with `seed + partition`) and keep the rows Spark keeps only when the partitions and the order of the rows inside
   them are Spark's. Krishiv ignores `numSlices` (`spark.range(0, 20, 1, 4)` is one partition), reads a `union` as one
@@ -973,6 +997,10 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   not know. `get_all` lists a registered key under its Spark name when it has one, else under its `krishiv.*` name.
   Setting a key the registry marks admin-only answers `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501, gRPC
   `PERMISSION_DENIED`) for a non-admin role (no role exists before authentication, so the local user is the admin).
+- **Column names of a URL with a password.** A column named after a URL literal shows the password as
+  `*********(redacted)` (`parse_url(http://bob:*********(redacted)@h.example/p, HOST)`), where Spark 4.2.0 puts the
+  password itself in the name. The values the query returns are the same as Spark's, so `parse_url(..., 'USERINFO')`
+  still returns it. Give the column an alias to choose its name.
 - **Interrupt by tag** fails with `UNSUPPORTED_FEATURE.INTERRUPT_TYPE` until operation tags can be interrupted.
 - **AddArtifacts.** Names are checked before anything is written and more strictly than Spark: one of the prefixes
   `cache/`, `pyfiles/`, `archives/` or `files/`, `/`-separated, without empty, `.` or `..` segments, `\`, control or
@@ -1010,9 +1038,8 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   cases has not been checked against Spark yet: Krishiv reports `CANCELLED` for an `ExecutePlan` whose client went
   away during analysis, `FAILED` for one that failed there, and `TERMINATING` for an interrupted operation that has
   not stopped yet.
-- **`ml_command.clean_cache` answers with no result.** PySpark sends it when its process exits; Krishiv has no ML
-  cache, so the operation succeeds with no response (only `result_complete` when reattachable). Spark sends an
-  `ml_command_result`, whose content for this command is not verified; PySpark ignores it. Its operation id is not
+- **`ml_command.clean_cache` has nothing to clean.** PySpark sends it when its process exits; Krishiv has no ML
+  cache and answers with the integer 0, as Spark does when it removed nothing. Its operation id is not
   remembered after it ends, so the same id may be reused (Spark refuses a reused id with `OPERATION_ABANDONED`;
   clients send fresh ids). Every other `ml_command` fails with SQLSTATE 56K00.
 - **A raw-proto `lateral_join` with a right, full, semi or anti join type** fails with `INVALID_LATERAL_JOIN_TYPE`

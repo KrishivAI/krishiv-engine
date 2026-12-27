@@ -12,6 +12,7 @@ mod ai_calls;
 mod as_of;
 mod barrier;
 mod cse;
+mod dependent_keys;
 mod derived_keys;
 mod dpp;
 mod eager_correlated;

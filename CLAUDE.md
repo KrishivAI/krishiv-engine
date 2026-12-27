@@ -63,7 +63,7 @@ taplo fmt --check; typos                         # TOML format, spelling (markdo
 Pre-push hook refuses pushes to `main` and force pushes unless `KRISHIV_ALLOW_MAIN_PUSH=1` (`cargo xtask setup`); it also runs `workflow-lint` (when `.github` changed), then fmt, clippy and nextest for the crates changed since the branch left `origin/main` or the nearest `origin/release/*`, without their dependents (`cargo xtask hook-scope`; dependents run in CI and the merge queue; documentation, scripts and workflows run none; a `Cargo.lock` or `deny.toml` change runs `cargo build` and `cargo deny check`; `KRISHIV_HOOKS_FULL=1` runs the workspace, `KRISHIV_SKIP_TESTS=1` skips the tests, `SKIP_CLIPPY=1` clippy; CI runs everything). All hook builds share one folder without debug info (`KRISHIV_HOOK_TARGET_DIR`; its build is deleted past `KRISHIV_HOOK_TARGET_MAX_GB`, default 70). It skips these
 scoped checks when there is no comparison base (no merge base with `origin/main` or a release branch, for example not fetched or an orphan branch, and the branch is new on the remote) or the pushed commit is not checked out, and
 runs no tests when the selected scope is empty or `cargo-nextest` is missing. Run the tests yourself in those cases.
-CI has three tiers (CONTRIBUTING.md "CI tiers"): a PR tests its changed crates and their dependents, the merge queue the workspace and the two main wheels, nightly the rest. PR gates use default features; `--all-features`, coverage, mutation and fuzz run nightly on GitHub-hosted
+CI has three tiers (CONTRIBUTING.md "CI tiers"): a PR tests its changed crates and their dependents, the merge queue the workspace and the two main wheels, `main` pushes and nightly the rest (coverage, images, binaries, npm). PR gates use default features; `--all-features`, coverage, mutation and fuzz run nightly on GitHub-hosted
 runners (`.github/workflows/nightly.yml`; coverage of main: `coverage-main.yml`); self-hosted runners are banned by `workflow-lint`. Never `pull_request_target`.
 macOS jobs run on a pull request only with the `ci:macos` label (add it before the run starts, or push after adding
 it); nightly, release and manual runs always build them.
@@ -95,8 +95,9 @@ A crate depends only on crates in the same or a lower layer.
 - L4 ai, exec, plan-codec, state, stream
 - L5 shuffle, scheduler, connectors-{kafka,iceberg,delta,cdc}
 - L6 connect, flight-sql, mcp, server, python, ui-assets
-- L7 krishiv (facade), krishiv-cli (binary `krishiv`); test infrastructure krishiv-testkit (conformance harness) and
-  krishiv-sim (deterministic simulation), both `publish = false` and never depended on by product crates
+- L7 krishiv (facade), krishiv-cli (binary `krishiv`), krishiv-cluster-operator (Kubernetes operator, own binary); test
+  infrastructure krishiv-testkit (conformance harness) and krishiv-sim (deterministic simulation), both
+  `publish = false` and never depended on by product crates
 
 New crate → add it to `xtask/layers.toml` and root `Cargo.toml`, and write its `CLAUDE.md`.
 

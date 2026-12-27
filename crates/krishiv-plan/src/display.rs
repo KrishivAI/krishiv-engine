@@ -1169,7 +1169,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 id.name(),
                 op,
                 args,
-                &[],
+                id.arg_names(),
                 *distinct,
                 filter.as_deref(),
                 within_group,

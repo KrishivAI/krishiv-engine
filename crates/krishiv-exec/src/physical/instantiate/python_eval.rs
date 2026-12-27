@@ -104,6 +104,7 @@ impl Instantiation<'_> {
                 version,
                 eval_type,
                 thread_safe,
+                arg_names,
             } = &f.id
             else {
                 return Err(internal("a PythonEval call is not a Python UDF".to_owned()));
@@ -126,6 +127,7 @@ impl Instantiation<'_> {
                 eval_type: *eval_type,
                 thread_safe: *thread_safe,
                 arg_types,
+                arg_names: arg_names.clone(),
                 return_type: f.data_type.clone(),
                 return_arrow: client.clone(),
             })?;
