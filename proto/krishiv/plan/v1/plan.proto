@@ -228,7 +228,7 @@ message Node {
     // feature: nested_loop_split
     UnmatchedBuildNode unmatched_build = 43;
     // feature: stream_join_v1
-    StreamSymmetricJoinNode stream_symmetric_join = 44;
+    StreamSymmetricJoinNode stream_symmetric_join = 49;
   }
 }
 
