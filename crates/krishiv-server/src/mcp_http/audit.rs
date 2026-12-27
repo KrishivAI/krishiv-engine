@@ -64,6 +64,10 @@ impl CallerTools for AuditedTools {
         })
     }
 
+    fn can_write(&self, parts: &Parts) -> bool {
+        (parts.extensions.get::<McpCaller>()).is_some_and(|caller| self.tools.can_write(caller))
+    }
+
     fn unknown_tool(&self, parts: &Parts) {
         if let Some(caller) = parts.extensions.get::<McpCaller>() {
             not_run(caller, "unknown_tool");
