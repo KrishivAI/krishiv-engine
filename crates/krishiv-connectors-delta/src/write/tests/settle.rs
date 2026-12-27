@@ -184,6 +184,9 @@ fn messages_without_files_commit_only_removes() {
         let before = env.latest();
         assert!(!settle(&env, mode.clone(), &[&[], &[]]));
         assert_eq!(env.latest(), before + version, "{mode:?}");
+        let ids: Vec<i64> = content(&env).into_iter().map(|r| r.0).collect();
+        let want = if version == 0 { vec![1, 2, 3] } else { vec![] };
+        assert_eq!(ids, want, "{mode:?}");
     }
 }
 

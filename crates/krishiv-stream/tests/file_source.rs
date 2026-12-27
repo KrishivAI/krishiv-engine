@@ -2,7 +2,7 @@
 //! The file directory source against the Spark 4.2.0 goldens in `tests/spark-golden/streaming/file-source/`
 //! (S10b, P4-T022).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::future::Future;
 use std::pin::pin;
@@ -85,6 +85,8 @@ struct MemStore {
     archived: Mutex<Vec<String>>,
     /// The bytes of the files that are not rows: the sink log's.
     texts: Mutex<BTreeMap<String, String>>,
+    /// The directories with no file in them.
+    dirs: Mutex<BTreeSet<String>>,
 }
 
 impl MemStore {
@@ -111,6 +113,15 @@ impl MemStore {
 }
 
 impl FileStore for MemStore {
+    fn dir_exists<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<bool>> {
+        let below = format!("{path}/");
+        let found = self.dirs.lock().is_ok_and(|d| d.contains(path))
+            || self
+                .files
+                .lock()
+                .is_ok_and(|f| f.keys().any(|p| p.starts_with(&below)));
+        ready(Ok(found)).boxed()
+    }
     fn list(&self) -> BoxFuture<'_, ExecResult<Vec<FileEntry>>> {
         let all = self.files.lock().map(|f| {
             f.iter()
@@ -606,6 +617,26 @@ fn a_sink_log_limits_the_stream_to_its_files() -> TestResult {
         &sink_batch(&["file:///w/out/part-1"]),
     );
     assert_eq!(run.drain()?, vec![vec![2]]);
+    Ok(())
+}
+
+/// A query that has started its sink but committed nothing leaves an empty log directory.
+#[test]
+fn an_empty_sink_log_directory_reads_nothing() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store
+        .dirs
+        .lock()
+        .map_err(|_| "poisoned")?
+        .insert("w/out/_spark_metadata".to_owned());
+    store.put("w/out/part-0", 10, 1, 1);
+    let mut run = Run::new(source_at(&store, &[], "w/out")?)?;
+    assert_eq!(run.drain()?, Vec::<Vec<i64>>::new());
+    store.put_text(
+        "w/out/_spark_metadata/0",
+        &sink_batch(&["file:///w/out/part-0"]),
+    );
+    assert_eq!(run.drain()?, vec![vec![1]]);
     Ok(())
 }
 

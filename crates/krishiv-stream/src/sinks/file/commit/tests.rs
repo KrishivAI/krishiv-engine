@@ -297,8 +297,26 @@ async fn a_writer_that_slept_commits_again() {
     });
     let c = committer(&store, 1, options());
     assert_eq!(ok(&c, &fresh(0, None), &[file("a")]).await, Committed);
-    assert_eq!(store.names(), ["0", "2.compact", "3", "4"]);
+    // The 0 it created is below the compaction, so it took it away again.
+    assert_eq!(store.names(), ["2.compact", "3", "4"]);
     assert_eq!(store.visible(), paths(&["x", "y", "a"]));
+}
+
+#[tokio::test]
+async fn a_late_compaction_file_does_not_change_the_interval() {
+    let store = Arc::new(MemStore::default());
+    let c = committer(&store, 1, options());
+    for i in 0..2 {
+        let files = [file(&format!("f{i}"))];
+        assert_eq!(ok(&c, &fresh(i, i.checked_sub(1)), &files).await, Committed);
+    }
+    // Before this writer's create of 2 arrives, others commit up to 8 and keep only the newest compaction file.
+    store.before("2.compact", |s| {
+        lock(&s.files).clear();
+        s.put("8.compact", &[file("x"), other(8)]);
+    });
+    assert_eq!(ok(&c, &fresh(2, Some(1)), &[file("a")]).await, Committed);
+    assert_eq!(store.names(), ["8.compact", "9"]);
 }
 
 #[tokio::test]

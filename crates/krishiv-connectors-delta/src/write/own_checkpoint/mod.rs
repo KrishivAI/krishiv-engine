@@ -145,8 +145,9 @@ fn write_file(engine: &DeltaEngine, snapshot: &Snapshot) -> KernelResult<Written
             .await
             .map_err(|e| e.into_error(&name))
     })?;
-    let send =
-        |upload: &mut Upload, bytes: Bytes| shared.block_on(async { upload.write(bytes).await });
+    let send = |upload: &mut Upload, bytes: Bytes| {
+        shared.block_on_to_completion(async { upload.write(bytes).await })
+    };
     let failed = |e: krishiv_io::FormatError| to_kernel(e.into_error(&name));
 
     for batch in snapshot.log_segment().read_actions(engine, read)? {
@@ -176,7 +177,7 @@ fn write_file(engine: &DeltaEngine, snapshot: &Snapshot) -> KernelResult<Written
     }
     let tail = encoder.finish().map_err(failed)?.tail;
     send(&mut upload, tail)?;
-    let bytes = shared.block_on(upload.finish())?;
+    let bytes = shared.block_on_to_completion(upload.finish())?;
     Ok(Written {
         actions: reconciler.actions,
         adds: reconciler.adds,
@@ -194,9 +195,11 @@ fn write_hint(engine: &DeltaEngine, version: u64, file: &Written) -> KernelResul
         "sizeInBytes": file.bytes,
         "numOfAddFiles": file.adds,
     });
-    engine.shared().block_on(async {
-        let (io, store) = (engine.io(), engine.store());
-        let now = io.get_object(store, &path).await?;
+    let shared = engine.shared();
+    let (io, store) = (engine.io(), engine.store());
+    let now = shared.block_on(io.get_object(store, &path))?;
+    // A put dropped on cancellation may still land, so it runs to completion.
+    shared.block_on_to_completion(async {
         // A hint that does not read is replaced: readers ignore it as well.
         let newer = now
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())

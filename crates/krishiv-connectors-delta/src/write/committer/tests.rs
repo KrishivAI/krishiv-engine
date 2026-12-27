@@ -142,6 +142,10 @@ fn a_commit_of_unknown_outcome_keeps_its_files() {
         .block_on(committer.commit(key, vec![part], read))
         .unwrap_err();
     assert!(!failure.not_landed);
+    assert_eq!(
+        failure.error.error_class().name(),
+        "KRISHIV_DELTA_COMMIT_STATE_UNKNOWN"
+    );
     assert_eq!(env.snapshot().version(), snapshot.version());
     assert!(env.dir.join(&x).exists());
 }

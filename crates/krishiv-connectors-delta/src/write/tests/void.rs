@@ -149,7 +149,10 @@ fn void_columns_with_column_mapping() {
         assert_eq!(stats[0]["nullCount"][physical(v)], 2);
         assert_eq!(stats[0]["nullCount"][physical(s)][&below], 2);
     }
-    assert_eq!(read(&env).len(), 4);
+    assert_eq!(
+        read(&env),
+        [(1, Some(1)), (1, Some(1)), (2, None), (2, None)]
+    );
 }
 
 const ALL_VOID: &str = "[DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_ALL_VOID_COLUMNS]";

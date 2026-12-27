@@ -834,6 +834,20 @@ impl FileReads {
         })
     }
 
+    /// The read option `ignoreMissingFiles`, or else the session conf.
+    fn ignores_missing_files(&self, options: &BTreeMap<String, OptionValue>) -> bool {
+        let on = |v: &str| v.trim().eq_ignore_ascii_case("true");
+        let option = options
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("ignoreMissingFiles"))
+            .map(|(_, v)| v.as_plain().is_some_and(on));
+        option.unwrap_or_else(|| {
+            self.session
+                .get_unregistered("spark.sql.files.ignoreMissingFiles")
+                .is_some_and(on)
+        })
+    }
+
     /// How many paths are listed at a time: as many as requests may run.
     fn width(&self) -> usize {
         self.io.config().max_concurrent_requests.max(1)
@@ -1044,6 +1058,7 @@ impl FileReads {
             skip_foreign_dirs: mode.skip_foreign_dirs,
             skip_all_dirs: mode.skip_all_dirs,
             ignore_invalid: mode.ignore_invalid,
+            ignore_missing: mode.ignore_missing,
             sink_log: false,
         };
         let mut dirs = Vec::new();
@@ -1104,6 +1119,7 @@ impl FileReads {
             skip_all_dirs: false,
             sink_log: false,
             ignore_invalid: self.ignores_invalid_partition_paths(options),
+            ignore_missing: self.ignores_missing_files(options),
         })
     }
 
@@ -1290,7 +1306,9 @@ impl FileReads {
         };
         // The output of Spark's streaming file sink: the files its log lists.
         let sunk = match (&committed, &inherited) {
-            (None, None) if mode.sink_log => Box::pin(self.sink_log_files(at, &listed)).await?,
+            (None, None) if mode.sink_log => {
+                Box::pin(self.sink_log_files(at, &listed, mode.ignore_missing)).await?
+            }
             _ => None,
         };
         let mut seen = 0;
@@ -1589,6 +1607,8 @@ struct ListMode {
     /// `ignoreInvalidPartitionPaths`: a directory that is not `name=value` beside partition
     /// directories is skipped without `CONFLICTING_DIRECTORY_STRUCTURES` (Spark 4.2.0).
     ignore_invalid: bool,
+    /// `ignoreMissingFiles`: a file a commit log lists that is gone is left out.
+    ignore_missing: bool,
     /// The read is of one plain directory, whose `_spark_metadata` log (if any) lists its files.
     sink_log: bool,
 }

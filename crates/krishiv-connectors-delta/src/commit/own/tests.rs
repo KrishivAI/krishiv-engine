@@ -584,8 +584,9 @@ fn in_commit_timestamps_are_the_kernels() {
         adds: vec![partitioned_adds()],
         ..staged()
     };
-    let own = assert_parity(env.both(append()));
+    assert_parity(env.both(append()));
     // The clock is behind the previous commit's timestamp.
+    let own = env.own(append(), stamp(1, Some(FUTURE_ICT)));
     let ict = &own[0]["commitInfo"]["inCommitTimestamp"];
     assert_eq!(ict, &json!(FUTURE_ICT + 1));
 

@@ -8,7 +8,7 @@
 //! file is one read unit, read through the provider's delete-aware scan of the snapshot that
 //! holds it. The caller runs the scans ([`ScanRunner`]) and says how to reload the table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_schema::SchemaRef;
@@ -34,9 +34,17 @@ use crate::plan::{EntryStatus, TableSnapshot, VersionSpec};
 
 const SPLIT: &str = "0";
 const VERSION: u16 = 1;
-/// The position of an offset that waits after its snapshot: `stream-from-timestamp` is later than
-/// everything committed, so nothing of that snapshot is read.
+/// The position of an offset that waits after its snapshot, of which nothing more is read: the
+/// snapshot was skipped, or is older than `stream-from-timestamp`.
 const WAITING: u64 = u64::MAX;
+
+/// The snapshot file listings a source keeps.
+const CACHED_LISTINGS: usize = 8;
+
+/// `(path, size, rows)`.
+type SnapshotFile = (String, u64, u64);
+/// `(snapshot id, scan all files)` and its listing, which a snapshot id fixes for good.
+type Listing = ((i64, bool), Arc<Vec<SnapshotFile>>);
 const FORMAT: &str = "iceberg";
 
 /// Runs a scan and returns its batches.
@@ -244,6 +252,7 @@ pub struct IcebergStreamSource {
     schema: SchemaRef,
     /// The provider of the last snapshot read, so that its files do not each plan it again.
     provider: Mutex<Option<CachedProvider>>,
+    listings: Mutex<VecDeque<Listing>>,
 }
 
 /// A snapshot's provider, valid while the table it was opened from is the current one.
@@ -287,6 +296,7 @@ impl IcebergStreamSource {
             runner,
             schema,
             provider: Mutex::new(None),
+            listings: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -341,16 +351,17 @@ impl IcebergStreamSource {
         out
     }
 
-    /// The files after `start`, in order, up to the cut.
+    /// The files after `start`, in order, up to the cut, and the offset the walk got to:
+    /// past the skipped and empty snapshots too, so they are not walked again.
     async fn collect(
         &self,
         table: &IcebergTable,
         start: &IcebergOffset,
         until: &Until<'_>,
-    ) -> Result<Vec<Entry>, KrishivError> {
+    ) -> Result<(Vec<Entry>, IcebergOffset), KrishivError> {
         // An empty range: its snapshot may be one the walk below passes over.
         if matches!(until, Until::Offset(to) if *to == start) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), start.clone()));
         }
         let chain = Self::chain(table);
         // `stream-from-timestamp` holds until the first snapshot committed at or after it.
@@ -365,7 +376,7 @@ impl IcebergStreamSource {
         // Where the walk begins: the start's own snapshot, or the oldest one.
         let (first, mut skip, mut scan_all) = if start.snapshot_id == -1 {
             if chain.is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), start.clone()));
             }
             (0, 0, not_before.is_none())
         } else {
@@ -400,16 +411,32 @@ impl IcebergStreamSource {
             }
         }
         let mut out = Vec::new();
+        let mut end = start.clone();
+        let at_position = |snapshot_id, position, scan_all_files| IcebergOffset {
+            version: 1,
+            snapshot_id,
+            position,
+            scan_all_files,
+        };
         for id in &chain[first..] {
+            // A bounded walk stops at its end's snapshot, read or skipped.
+            let last = matches!(until, Until::Offset(to) if to.snapshot_id == *id);
             let metadata = table.table.metadata();
             let snapshot = metadata.snapshot_by_id(*id);
             let operation = snapshot.map(|s| s.summary().operation.clone());
             // The snapshot a waiting offset stands after, and those older than the boundary.
-            if skip == WAITING
+            let waited_for = skip == WAITING;
+            if waited_for
                 || not_before.is_some_and(|ts| snapshot.is_some_and(|s| s.timestamp_ms() < ts))
             {
+                if !waited_for {
+                    end = at_position(*id, WAITING, false);
+                }
                 skip = 0;
                 scan_all = false;
+                if last {
+                    break;
+                }
                 continue;
             }
             not_before = None;
@@ -427,7 +454,11 @@ impl IcebergStreamSource {
                         )));
                     }
                     Some(Operation::Replace | Operation::Delete | Operation::Overwrite) => {
+                        end = at_position(*id, WAITING, false);
                         skip = 0;
+                        if last {
+                            break;
+                        }
                         continue;
                     }
                     _ => {}
@@ -438,11 +469,9 @@ impl IcebergStreamSource {
                 Until::Offset(to) if to.snapshot_id == *id => Some(to.position),
                 _ => None,
             };
-            for (index, (path, size, rows)) in files.into_iter().enumerate() {
+            let taken = usize::try_from(skip).unwrap_or(usize::MAX);
+            for (index, (path, size, rows)) in files.iter().enumerate().skip(taken) {
                 let index = index as u64;
-                if index < skip {
-                    continue;
-                }
                 if stop_here.is_some_and(|p| index >= p) {
                     break;
                 }
@@ -450,31 +479,44 @@ impl IcebergStreamSource {
                     snapshot_id: *id,
                     scan_all,
                     index,
-                    path,
-                    size,
-                    rows,
+                    path: path.clone(),
+                    size: *size,
+                    rows: *rows,
                 };
                 if budget.as_mut().is_some_and(|b| !b.admit(&e)) {
-                    return Ok(out);
+                    return Ok((out, end));
                 }
+                end = at_position(*id, index + 1, scan_all);
                 out.push(e);
             }
             if stop_here.is_some() {
-                return Ok(out);
+                break;
             }
+            end = at_position(*id, skip.max(files.len() as u64), scan_all);
             skip = 0;
             scan_all = false;
         }
-        Ok(out)
+        Ok((out, end))
     }
 
-    /// `(path, size, rows)` of the files to read for one snapshot.
-    async fn files_of(
+    /// `(path, size, rows)` of the files to read for one snapshot, sorted. The last few
+    /// listings are kept, so the batches that split one snapshot plan it once.
+    pub(super) async fn files_of(
         &self,
         table: &IcebergTable,
         id: i64,
         scan_all: bool,
-    ) -> Result<Vec<(String, u64, u64)>, KrishivError> {
+    ) -> Result<Arc<Vec<SnapshotFile>>, KrishivError> {
+        let cached = |listings: &VecDeque<Listing>| {
+            listings
+                .iter()
+                .find(|(key, _)| *key == (id, scan_all))
+                .map(|(_, files)| Arc::clone(files))
+        };
+        let hit = cached(&self.listings.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(files) = hit {
+            return Ok(files);
+        }
         // The snapshot's own manifests say what it added, so an expired parent is not needed.
         let snapshot = table.snapshot(&VersionSpec::Id(id))?;
         let (plan, _) = table.plan_files(&snapshot).await?;
@@ -486,19 +528,13 @@ impl IcebergStreamSource {
             .map(|f| (f.file.path.clone(), f.file.size, f.file.record_count))
             .collect();
         files.sort();
-        Ok(files)
-    }
-
-    fn end_of(start: &IcebergOffset, taken: &[Entry]) -> IcebergOffset {
-        match taken.last() {
-            Some(e) => IcebergOffset {
-                version: 1,
-                snapshot_id: e.snapshot_id,
-                position: e.index + 1,
-                scan_all_files: e.scan_all,
-            },
-            None => start.clone(),
+        let files = Arc::new(files);
+        let mut listings = self.listings.lock().unwrap_or_else(PoisonError::into_inner);
+        if listings.len() >= CACHED_LISTINGS {
+            listings.pop_front();
         }
+        listings.push_back(((id, scan_all), Arc::clone(&files)));
+        Ok(files)
     }
 }
 
@@ -600,10 +636,10 @@ impl StreamSource for IcebergStreamSource {
                 split_key(split)?;
                 let from = IcebergOffset::decode(offset)?;
                 let table = self.reload().await?;
-                let taken = self
+                let (_, end) = self
                     .collect(&table, &from, &Until::Limit(limit, &self.options))
                     .await?;
-                out.insert(split.clone(), Self::end_of(&from, &taken).encode()?);
+                out.insert(split.clone(), end.encode()?);
             }
             Ok(out)
         }
@@ -621,10 +657,8 @@ impl StreamSource for IcebergStreamSource {
             let from = IcebergOffset::decode(&from)?;
             let to = to.as_ref().map(IcebergOffset::decode).transpose()?;
             let table = self.table();
-            let entries = match &to {
-                Some(to) => self.collect(&table, &from, &Until::Offset(to)).await?,
-                None => self.collect(&table, &from, &Until::All).await?,
-            };
+            let until = to.as_ref().map_or(Until::All, Until::Offset);
+            let (entries, _) = self.collect(&table, &from, &until).await?;
             entries
                 .into_iter()
                 .enumerate()

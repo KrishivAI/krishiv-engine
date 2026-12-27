@@ -458,7 +458,7 @@ impl LogListing {
         }
         let default = u64::from(default_interval);
         let mut newest = compact.iter().rev();
-        let interval = match (newest.next(), newest.next()) {
+        let derived = match (newest.next(), newest.next()) {
             (Some(last), Some(previous)) => last - previous,
             (Some(only), None) => derive_interval(default, *only),
             (None, _) => default,
@@ -466,8 +466,19 @@ impl LogListing {
         Ok(Self {
             plain,
             compact,
-            interval,
+            interval: derived,
         })
+    }
+
+    /// Reads a listing of a directory whose interval is recorded, whatever the file names imply. A writer that slept
+    /// can create a compaction file that others have already passed and deleted, which misleads the names' spacing.
+    pub(crate) fn recorded<'a>(
+        names: impl IntoIterator<Item = &'a str>,
+        interval: u32,
+    ) -> Result<Self, FileLogError> {
+        let mut listing = Self::new(names, interval)?;
+        listing.interval = u64::from(interval);
+        Ok(listing)
     }
 
     /// The compaction interval, by Spark's rule.

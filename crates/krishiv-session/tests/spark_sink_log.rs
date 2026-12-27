@@ -98,6 +98,11 @@ fn a_logged_file_that_is_gone_fails_the_read() {
     std::fs::remove_file(&second).unwrap();
     let error = ids(&s, &root).unwrap_err();
     assert!(error.contains("FILE_NOT_EXIST"), "{error}");
+
+    s.conf()
+        .set("spark.sql.files.ignoreMissingFiles", "true")
+        .unwrap();
+    assert_eq!(ids(&s, &root).unwrap(), [1]);
 }
 
 #[test]

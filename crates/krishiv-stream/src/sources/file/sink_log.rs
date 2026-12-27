@@ -4,8 +4,8 @@
 //!
 //! The source decides once. A log at the first listing that finds one, or files without a log,
 //! settle it for the life of the source; an empty listing does not. A glob input path never
-//! uses the log. A [`FileStore`](super::FileStore) lists files only, so a log directory with no
-//! batch in it yet is not seen (Spark reads nothing from such a directory).
+//! uses the log. A log directory with no batch in it yet is a log too: nothing is read
+//! ([`FileStore::dir_exists`](super::FileStore::dir_exists)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
@@ -84,7 +84,13 @@ impl FileSource {
                 }
             }
         }
-        if batches.is_empty() && used.is_none() {
+        let dir = format!(
+            "{}/{}",
+            self.sink_log.input_path.trim_end_matches('/'),
+            spark_sink_log::DIR
+        );
+        // Asked after the listing, so a log created during it is seen.
+        if batches.is_empty() && used.is_none() && !self.store.dir_exists(&dir).await? {
             let visible = files
                 .values()
                 .any(|f| !is_hidden_path(&f.path, &self.input_parts));
@@ -97,11 +103,6 @@ impl FileSource {
             return Err(LegacyErrorTemp2261 {}.into());
         }
         self.sink_log.decide(true);
-        let dir = format!(
-            "{}/{}",
-            self.sink_log.input_path.trim_end_matches('/'),
-            spark_sink_log::DIR
-        );
         let names: Vec<&str> = batches.keys().map(String::as_str).collect();
         let mut logged = Vec::new();
         for name in spark_sink_log::batches_to_read(&names, self.sink_log.compact_interval, &dir)? {

@@ -221,6 +221,9 @@ impl FileCommitter {
                             self.clean(&listing, &log_files, id, now_ms).await.err();
                         return Ok(done);
                     }
+                    // The file is below a newer compaction file, so no reader needs it. Left in place, a late
+                    // compaction file would change the interval that Spark derives from the names.
+                    self.store.delete(&listing.file_name(id)).await?;
                     missing = None;
                 }
             }
@@ -314,15 +317,19 @@ impl FileCommitter {
     }
 
     /// The directory's compact interval. The first commit to a directory records it in [`CONFIG_FILE`], so that all
-    /// writers name the same ids compaction files.
+    /// writers name the same ids compaction files. A directory that already has compaction files keeps their spacing.
     async fn interval(&self) -> Result<u32, FileCommitError> {
         if let Some(interval) = self.interval.get() {
             return Ok(*interval);
         }
         let mut stored = self.store.read(CONFIG_FILE).await?;
         if stored.is_none() {
+            let files = self.store.list().await?;
+            let names = files.iter().map(|f| f.name.as_str());
+            let found = LogListing::new(names, self.options.compact_interval)?.interval();
             let own = LogConfig {
-                compact_interval: self.options.compact_interval,
+                compact_interval: u32::try_from(found)
+                    .map_err(|_| FileLogError::BadConfig(format!("interval {found}")))?,
             };
             let bytes = Bytes::from(own.serialize()?);
             stored = match self.store.create(CONFIG_FILE, bytes.clone()).await? {
@@ -394,7 +401,7 @@ impl FileCommitter {
 }
 
 fn listing_of(files: &[LogFile], interval: u32) -> Result<LogListing, FileLogError> {
-    LogListing::new(files.iter().map(|f| f.name.as_str()), interval)
+    LogListing::recorded(files.iter().map(|f| f.name.as_str()), interval)
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use krishiv_common::error::FailedReadFileFileNotExist;
+use krishiv_common::error::{FailedReadFileFileNotExist, KrishivConcurrentCommit};
 use krishiv_io::spark_sink_log;
 use object_store::ObjectMeta;
 
@@ -35,6 +35,7 @@ impl FileReads {
         &self,
         at: &LocatedPath,
         listed: &[ObjectMeta],
+        ignore_missing: bool,
     ) -> Result<Option<BTreeSet<String>>> {
         let base = at.path.parts().count();
         let mut names = Vec::new();
@@ -74,8 +75,15 @@ impl FileReads {
                 continue;
             };
             let bytes = self.io.get_object(&at.store, path).await?;
-            // Listed and then gone (the log was cleaned up): an empty file is Spark's error.
-            spark_sink_log::parse_batch(&bytes.unwrap_or_default(), &mut logged)?;
+            // Listed and then gone: the log was cleaned up (a compaction), so list again.
+            let Some(bytes) = bytes else {
+                return Err(KrishivConcurrentCommit {
+                    root: at.display.clone(),
+                    version: "the version this read started at".to_owned(),
+                }
+                .into());
+            };
+            spark_sink_log::parse_batch(&bytes, &mut logged)?;
         }
         let root: Vec<_> = at.path.parts().collect();
         let root: Vec<&str> = root.iter().map(AsRef::as_ref).collect();
@@ -99,6 +107,9 @@ impl FileReads {
                 continue;
             }
             if !present.contains(&rel) {
+                if ignore_missing {
+                    continue;
+                }
                 return Err(FailedReadFileFileNotExist { path: entry }.into());
             }
             files.insert(rel);

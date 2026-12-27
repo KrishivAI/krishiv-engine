@@ -48,7 +48,7 @@ fn assert_names(error: &str, features: &str) {
         error.contains("DELTA_UNSUPPORTED_FEATURES_FOR_WRITE"),
         "{error}"
     );
-    assert!(error.contains(features), "{error}");
+    assert!(error.contains(&format!("\": {features}.")), "{error}");
 }
 
 /// The features a legacy writer version's upgrade to table features lists.

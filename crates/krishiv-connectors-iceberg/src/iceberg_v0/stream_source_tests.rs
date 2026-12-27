@@ -262,6 +262,33 @@ fn a_delete_or_overwrite_snapshot_is_refused_unless_skipped() {
     assert_eq!(cut(&g, &ok, &ReadLimit::All), ok);
 }
 
+/// The offset moves past skipped snapshots, so the next cut does not walk them again and a
+/// replay to that offset stops there.
+#[test]
+fn skipped_snapshots_after_the_last_file_are_passed() {
+    let f = open(
+        "pos_deletes",
+        IcebergStreamOptions {
+            skip_delete: true,
+            skip_overwrite: true,
+            ..IcebergStreamOptions::default()
+        },
+    );
+    let from = initial(&f);
+    let end = cut(&f, &from, &ReadLimit::All);
+    let current = expected()["pos_deletes"]["snapshots"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .as_i64()
+        .unwrap();
+    assert_eq!(decode(&end).snapshot_id, current);
+    assert_eq!(decode(&end).position, u64::MAX);
+    assert_eq!(files(&f, &from, Some(&end)), files(&f, &from, None));
+    assert!(files(&f, &end, None).is_empty());
+}
+
 #[test]
 fn offsets_render_as_iceberg_spark_does() {
     let f = open("basic", IcebergStreamOptions::default());
