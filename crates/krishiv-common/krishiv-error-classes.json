@@ -508,7 +508,7 @@
   },
   "KRISHIV_MV_CATALOG_UNREADABLE" : {
     "message" : [
-      "The stored record of a materialized view cannot be read: <reason>."
+      "The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup."
     ],
     "sqlState" : "XX000",
     "audience" : "operator"

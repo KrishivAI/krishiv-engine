@@ -17,7 +17,7 @@
 //! store is shared by sessions and outlives their pools. A fill guarded by the store's generation
 //! (taken before the query is analyzed) is dropped if an invalidation ran meanwhile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -395,10 +395,17 @@ pub(crate) fn survey(plan: &Arc<LogicalPlan>) -> Found {
         Expr(&'a Arc<Expr>),
     }
     let mut found = Found::default();
+    // A plan or an expression several parents share is looked at once: a plan that shares its
+    // inputs level by level has exponentially many paths.
+    let mut plans = HashSet::new();
+    let mut exprs = HashSet::new();
     let mut stack = vec![Step::Plan(plan)];
     while let Some(step) = stack.pop() {
         match step {
             Step::Plan(p) => {
+                if !plans.insert(Arc::as_ptr(p)) {
+                    continue;
+                }
                 if matches!(&p.node, PlanNode::CollectMetrics { .. }) {
                     found.observed = true;
                 }
@@ -430,6 +437,9 @@ pub(crate) fn survey(plan: &Arc<LogicalPlan>) -> Found {
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
             }
             Step::Expr(e) => {
+                if !exprs.insert(Arc::as_ptr(e)) {
+                    continue;
+                }
                 match &e.node {
                     ExprNode::Subquery { plan, .. } => stack.push(Step::Plan(plan)),
                     ExprNode::Resolved(ResolvedExpr::Function(f)) => {
@@ -703,6 +713,56 @@ mod tests {
         assert!(cached(&key), "the rows were stored when the stream ended");
         // The second run is a hit: the stored batches are replayed.
         assert_eq!(rows(&run(&s, "SELECT a FROM rc_hit WHERE a > 1")), 2);
+    }
+
+    #[test]
+    fn a_survey_visits_a_shared_input_once() {
+        // 64 levels that read their input twice have 2^64 paths.
+        let mut plan = Arc::new(LogicalPlan::new(PlanNode::OneRowRelation));
+        for _ in 0..64 {
+            plan = Arc::new(LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::clone(&plan), plan],
+                by_name: false,
+                allow_missing_columns: false,
+            }));
+        }
+        let found = survey(&plan);
+        assert!(!found.files && !found.nondeterministic && found.tables.is_empty());
+    }
+
+    /// An uncached frame reads its sources: it neither stores its rows nor is served stored ones.
+    #[cfg(feature = "delta")]
+    #[test]
+    fn an_uncached_frame_neither_fills_nor_reads_the_cache() {
+        let s = session_as("ana");
+        table(&s, "rc_uncached", "(1), (2), (3)");
+        let sql = "SELECT a FROM rc_uncached";
+        let key = key_of(&s, sql).unwrap();
+        let uncached = || {
+            block_on(async {
+                let df = s.sql(sql).await.unwrap().uncached();
+                df.collect().await.unwrap()
+            })
+        };
+        assert_eq!(rows(&uncached()), 3);
+        assert!(!cached(&key), "an uncached run stored its rows");
+        // A planted empty result shows who is served from the cache.
+        // The store is shared with the tests that run beside this one: an invalidation of theirs between the two
+        // calls refuses the insert, so try again; the cap must not evict their entries.
+        let plant = || {
+            let generation = global().generation();
+            global().insert(
+                key.clone(),
+                Vec::new(),
+                0,
+                generation,
+                usize::MAX,
+                Duration::ZERO,
+            )
+        };
+        assert!((0..1_000).any(|_| plant()), "the entry was never stored");
+        assert_eq!(rows(&run(&s, sql)), 0, "a plain run is served the entry");
+        assert_eq!(rows(&uncached()), 3);
     }
 
     #[test]

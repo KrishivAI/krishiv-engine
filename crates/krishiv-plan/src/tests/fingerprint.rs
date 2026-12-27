@@ -351,10 +351,10 @@ fn a_with_query_ignores_an_unreferenced_source_column() {
     }
 }
 
-/// What version 1 writes, pinned. These values are stored by deploys and compared by later
+/// What version 2 writes, pinned. These values are stored by deploys and compared by later
 /// releases.
 #[test]
-fn version_1_fingerprints_are_pinned() {
+fn version_2_fingerprints_are_pinned() {
     let project = || t().project(vec![c("a")]);
     let window = Expr::new(ExprNode::Window(WindowExpr {
         function: Arc::new(f("count", vec![c("a")])),
@@ -414,19 +414,19 @@ fn version_1_fingerprints_are_pinned() {
         })
         .collect();
     let pinned: [(&str, &str); 7] = [
-        ("scan, filter, project", "6eddaca83191cad043c7bf546375b688"),
-        ("join", "6ded2b293b1c0a192f81b1884db8d959"),
-        ("aggregate", "5ce2915f96386d332a6770ab567f7f31"),
-        ("window", "84f102b844100d349bdfc118c85086fe"),
-        ("union", "7a1af2e18d185f01ad6115f2b97782b3"),
-        ("subquery", "15bd67cc902ce23122894f1b37d7c4a9"),
-        ("with", "f6a530b11b778a3e33859a8408ef81e4"),
+        ("scan, filter, project", "bc96b417f685956cb47fc56496fda873"),
+        ("join", "d6c49603328124dd296796342b655cce"),
+        ("aggregate", "232bc011fc18c63dd3cbb22602eece85"),
+        ("window", "fb2b7cb248d27b0ab2a5c4f84267c776"),
+        ("union", "aee157850c77aa8c32687e36719f4172"),
+        ("subquery", "13f0b0335d61bc20fbae0d2d667d2575"),
+        ("with", "797c2f43acc6337bcda7ea8d34d22f90"),
     ];
     let pinned: Vec<(&str, String)> = pinned.iter().map(|(n, v)| (*n, (*v).to_owned())).collect();
     assert_eq!(
         actual, pinned,
         "what the fingerprint writes changed: stored deployments would read every member as \
-         changed. Bump FINGERPRINT_VERSION and keep the version 1 walk."
+         changed. Bump FINGERPRINT_VERSION and keep the version 2 walk."
     );
 }
 

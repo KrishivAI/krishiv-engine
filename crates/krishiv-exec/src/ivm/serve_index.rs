@@ -119,10 +119,10 @@ impl ServeIndex {
             let entry = per_key.entry(key.as_slice()).or_default();
             match weight {
                 1 => {
-                    entry.0 += 1;
+                    entry.0 = entry.0.saturating_add(1);
                     entry.2 = Some(row);
                 }
-                -1 => entry.1 += 1,
+                -1 => entry.1 = entry.1.saturating_add(1),
                 other => {
                     return Err(self.mismatch(format!(
                         "the serving index received a row of weight {other}, a keyed view holds one row per key"

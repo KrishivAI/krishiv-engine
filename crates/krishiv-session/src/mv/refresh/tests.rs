@@ -147,6 +147,9 @@ fn an_idle_view_moves_its_data_time_and_not_its_source_commit_time() {
     assert_eq!(record.data_time_before_us, None);
     assert_eq!(record.data_time_after_us, Some(t1));
     let committed = first.source_commit_time_us.unwrap();
+    // An older stored time, so the test does not depend on the clock moving between two refreshes.
+    let t1 = t1 - 1_000_000;
+    edit_state(&session, |state| state.data_time_us = Some(t1));
 
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
     let (second, record) = times(&session);
@@ -156,6 +159,8 @@ fn an_idle_view_moves_its_data_time_and_not_its_source_commit_time() {
     assert_eq!(record.data_time_before_us, Some(t1));
     assert_eq!(record.data_time_after_us, Some(t2));
 
+    let t2 = t2 - 1_000_000;
+    edit_state(&session, |state| state.data_time_us = Some(t2));
     // Delta's commit times are in milliseconds.
     std::thread::sleep(std::time::Duration::from_millis(5));
     sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
@@ -293,7 +298,25 @@ fn an_always_incremental_view_refuses_a_plain_refresh() {
         error.error_class().name(),
         "KRISHIV_MV_NOT_INCREMENTALIZABLE"
     );
+    let before = commits(dir.path());
     sql(&session, "REFRESH MATERIALIZED VIEW v FULL").unwrap();
+    assert!(commits(dir.path()) > before, "FULL commits the view's rows");
+    assert_eq!(rows(&session, dir.path()), 1);
+}
+
+/// How many versions the Delta log of the table at `path` holds.
+fn commits(path: &Path) -> usize {
+    std::fs::read_dir(path.join("_delta_log")).map_or(0, |entries| {
+        entries
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "json")
+            })
+            .count()
+    })
 }
 
 #[test]
@@ -377,4 +400,116 @@ fn a_refresh_drops_cached_reads_of_the_view_table() {
     sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
     sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap();
     assert_eq!(ints(&session, &read), [1, 2]);
+}
+
+/// The local directory the stored view `v` names as its table.
+#[cfg(unix)]
+fn stored_location(session: &Session) -> std::path::PathBuf {
+    let stored = session.runtime().mvs.store.get(&name(session)).unwrap();
+    let MvStorage::Lake { location, .. } = stored.unwrap().entry.storage else {
+        panic!("the view is stored in a lake table");
+    };
+    url::Url::parse(&location).unwrap().to_file_path().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refresh_writes_the_directory_the_create_was_allowed() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (allowed, other, link) = (root.join("allowed"), root.join("other"), root.join("link"));
+    std::fs::create_dir(&allowed).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&allowed, &link).unwrap();
+    let session = Session::new().unwrap();
+    let definition = definition(&session, "SELECT 1 AS a", "auto");
+    let table = link.join("mv");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+    assert_eq!(stored_location(&session), allowed.join("mv"));
+
+    let before = commits(&allowed.join("mv"));
+    std::fs::remove_file(&link).unwrap();
+    symlink(&other, &link).unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v FULL").unwrap();
+    assert!(commits(&allowed.join("mv")) > before);
+    assert!(!other.join("mv").exists(), "the link was followed again");
+}
+
+#[test]
+fn a_first_refresh_is_retried_over_the_table_it_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a");
+    // As if the first refresh stopped between creating the table and recording its id.
+    let store = &session.runtime().mvs.store;
+    let mut stored = store.get(&name(&session)).unwrap().unwrap();
+    stored.entry.table_id = None;
+    stored.entry.state = MvState::default();
+    let mut other = stored.entry.clone();
+    let revision = store.replace(stored.entry, stored.revision).unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap();
+    assert_eq!(rows(&session, &dir.path().join("mv")), 1);
+    assert!(revision.is_some());
+
+    // Another view does not take that table over.
+    let stored = store.get(&name(&session)).unwrap().unwrap();
+    other.id = crate::session::job_uuid();
+    store.replace(other, stored.revision).unwrap().unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+}
+
+#[test]
+fn a_result_row_limit_does_not_cap_a_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resource-groups.json");
+    std::fs::write(
+        &path,
+        r#"{"rootGroups": [{"name": "root", "hardConcurrencyLimit": 8, "maxQueued": 8,
+            "perQueryResultRowsLimit": 1}], "defaultGroup": "root"}"#,
+    )
+    .unwrap();
+    let runtime = crate::EngineRuntime::builder()
+        .config(
+            "krishiv.workload.resourceGroups.file",
+            path.to_string_lossy().into_owned(),
+        )
+        .build()
+        .unwrap();
+    let session = Session::builder().runtime(runtime).build().unwrap();
+    let query = "SELECT * FROM VALUES (1), (2), (3) AS t(a)";
+    sql(&session, query).unwrap_err();
+    let definition = definition(&session, query, "auto");
+    let table = dir.path().join("mv");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+    assert_eq!(rows(&Session::new().unwrap(), &table), 3);
+}
+
+#[test]
+fn a_refresh_charges_its_rows_and_stops_at_the_memory_limit() {
+    let session = Session::new().unwrap();
+    let pool = |limit| -> Arc<dyn MemoryPool> {
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(limit),
+            quantum: 1,
+            spill_scratch_reserve: 0,
+            resident_guard: false,
+            ..krishiv_memory::MemoryConfig::default()
+        })
+    };
+    let frame = || block_on(session.sql("SELECT id FROM range(10000)")).unwrap();
+    let roomy = pool(64 << 20);
+    let (_, rows, reservation) = block_on(mv_rows(frame(), &roomy)).unwrap();
+    let held: usize = rows.iter().map(RecordBatch::get_array_memory_size).sum();
+    assert!(roomy.reserved() >= held, "the rows are charged");
+    drop(reservation);
+    assert_eq!(roomy.reserved(), 0);
+
+    let tiny = pool(1 << 10);
+    assert!(block_on(mv_rows(frame(), &tiny)).is_err());
+    assert_eq!(
+        tiny.reserved(),
+        0,
+        "a refused refresh gives its memory back"
+    );
 }

@@ -24,7 +24,7 @@
 //! it, and the deploy then reads both the old and the new walk (design §3.2: N and N-1) or treats
 //! the difference as `analyzer_changed`. [`ResolutionConf`] is destructured without `..`, so a
 //! new flag does not compile until it is written here and the version is considered. The golden
-//! values in `tests/fingerprint.rs` pin what version 1 writes.
+//! values in `tests/fingerprint.rs` pin what version 2 writes.
 //!
 //! Scan and CTE reference columns are pruned to the referenced ones only when every node of the
 //! plan is one the walk proves: scans and ranges, the one-row relation, project, filter,
@@ -45,7 +45,7 @@ use crate::{
 };
 
 /// The version of what [`plan_fingerprint`] writes.
-pub const FINGERPRINT_VERSION: u8 = 1;
+pub const FINGERPRINT_VERSION: u8 = 2;
 
 /// A member's `plan_fp`: XXH3-128, for change detection only (no security decision reads it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

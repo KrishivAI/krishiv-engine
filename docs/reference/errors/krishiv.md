@@ -665,7 +665,7 @@ A read-only session runs read statements only; this statement is of class <state
 SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-The stored record of a materialized view cannot be read: <reason>.
+The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup.
 ~~~
 
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
