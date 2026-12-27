@@ -1087,6 +1087,8 @@ jobs:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
     uses: $/.github/workflows/docker.yml
+    with:
+      unpublished: true
 
   # Pull requests run these only when js or napi paths change (main-push.yml runs them too).
   js-packages:

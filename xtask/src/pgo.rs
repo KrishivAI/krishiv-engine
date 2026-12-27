@@ -947,6 +947,17 @@ mod tests {
         assert!(read(".github/workflows/docker.yml").contains("KRISHIV_PGO_CHECK=$mode"));
         let mode = read(".github/scripts/pgo-check-mode.sh");
         assert!(mode.contains("-- pgo xtask/src/pgo.rs"), "{mode}");
+        // Builds of main that publish nothing warn; release callers pass neither input.
+        assert!(mode.contains("\"${PGO_UNPUBLISHED:-}\" = true"), "{mode}");
+        assert!(binaries.contains("PGO_UNPUBLISHED: ${{ inputs.skip_nightly_gate }}"));
+        assert!(
+            read(".github/workflows/docker.yml")
+                .contains("PGO_UNPUBLISHED: ${{ inputs.unpublished }}")
+        );
+        for caller in ["release.yml", "publish-release-assets.yml"] {
+            let text = read(&format!(".github/workflows/{caller}"));
+            assert!(!text.contains("skip_nightly_gate: true"), "{caller}");
+        }
     }
 
     #[test]
