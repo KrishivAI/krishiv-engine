@@ -100,7 +100,12 @@ fn scan_kept(
         let pool: Arc<dyn krishiv_memory::MemoryPool> =
             krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
         let consumer = pool.register("scan", None);
-        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, true)]));
+        // `b` is the CSV file's second column: with `a` alone every row would
+        // have a token too many, which Spark also calls malformed.
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Int32, true),
+            Field::new("b", DataType::Utf8, true),
+        ]));
         let mut s = ScanStream::open(
             &sched.context(),
             format,
