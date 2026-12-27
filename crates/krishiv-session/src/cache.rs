@@ -1733,6 +1733,7 @@ mod tests {
                         name: "src".to_owned(),
                     },
                     canonical: Canonical::Current,
+                    schema_id: None,
                 },
                 TableVersion(version).into(),
             )]),

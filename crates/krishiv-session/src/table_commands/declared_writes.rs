@@ -43,7 +43,7 @@ use krishiv_sql::ast::DdlName;
 use krishiv_types::{DataType, StructField};
 
 use super::{TableName, unsupported};
-use crate::access::audit;
+use crate::access::{WriteTargetPolicy, audit};
 use crate::catalog::CATALOG;
 use crate::catalog_registry::DeclaredKey;
 use crate::dataframe::DataFrame;
@@ -723,7 +723,7 @@ impl Session {
         let mode = match insert {
             DeclaredMode::Append => WriteMode::Append,
             DeclaredMode::Replace(condition) => WriteMode::OverwriteByFilter(
-                self.overwrite_filter(&written, condition, &analysis.env)
+                self.overwrite_filter(&written, &target.meta.ident, condition, &analysis.env)
                     .await?,
             ),
             _ if !dynamic && statics.is_empty() => WriteMode::Truncate,
@@ -731,7 +731,7 @@ impl Session {
                 let escaped = analysis.env.parser.escaped_string_literals;
                 let condition = static_condition(&loaded.meta.columns, statics, escaped)?;
                 WriteMode::OverwriteByFilter(
-                    self.overwrite_filter(&written, &condition, &analysis.env)
+                    self.overwrite_filter(&written, &target.meta.ident, &condition, &analysis.env)
                         .await?,
                 )
             }
@@ -789,14 +789,22 @@ impl Session {
     async fn overwrite_filter(
         &self,
         quoted: &str,
+        target: &TableIdent,
         condition: &str,
         env: &QueryEnv,
     ) -> Result<Arc<krishiv_plan::Expr>, KrishivError> {
+        // The write is already authorized to modify `target`; binding its condition needs no
+        // grant to read it.
+        let mut env = env.clone();
+        env.analysis.policy = Arc::new(WriteTargetPolicy::new(
+            Arc::clone(&env.analysis.policy),
+            target.clone(),
+        ));
         // The line break ends a `--` comment the condition may close with.
         let sql = format!("SELECT * FROM {quoted} WHERE ({condition}\n) LIMIT 0");
         let analysis = self
             .with_locals(Vec::new())
-            .analyze_variable_query_in(&sql, env.clone())
+            .analyze_variable_query_in(&sql, env)
             .await?;
         super::row_level::target_filter(analysis.analyzed.plan.root())
             .filter(|p| !super::row_level::has_subquery(p))

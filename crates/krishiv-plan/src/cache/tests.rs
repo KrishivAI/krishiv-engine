@@ -881,6 +881,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
                 name: "t".to_owned(),
             },
             canonical: crate::Canonical::Current,
+            schema_id: None,
         },
         crate::TableVersion(3).into(),
     );

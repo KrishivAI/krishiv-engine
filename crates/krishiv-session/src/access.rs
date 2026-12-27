@@ -36,6 +36,8 @@ mod own_refusals;
 mod path_prefix;
 mod read_only;
 mod statement_context;
+mod write_target;
+pub(crate) use write_target::WriteTargetPolicy;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};

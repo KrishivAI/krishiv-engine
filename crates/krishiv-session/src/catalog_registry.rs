@@ -1019,11 +1019,19 @@ impl DeclaredLoads {
     }
 
     /// The table a scan of `key` reads, when a declared catalog loaded it in this query.
+    ///
+    /// Analysing a resolved plan again loads a scan's pin, so the table is recorded as a snapshot
+    /// read while the scan keeps the branch or current selector it was written with. When no key
+    /// matches, the table loaded for the same name and pin serves.
     pub(crate) fn loaded(&self, key: &DeclaredKey) -> Option<Arc<dyn DeclaredTable>> {
-        self.loaded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded
             .get(key)
+            .or_else(|| {
+                let pin = key.pin?;
+                let same = |held: &&DeclaredKey| held.name == key.name && held.pin == Some(pin);
+                loaded.keys().find(same).and_then(|held| loaded.get(held))
+            })
             .cloned()
     }
 

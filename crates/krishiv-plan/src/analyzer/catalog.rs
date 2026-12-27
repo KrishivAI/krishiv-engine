@@ -159,6 +159,11 @@ impl TableMeta {
         PinKey {
             table: self.ident.clone(),
             canonical: self.canonical.clone(),
+            // A snapshot read with the snapshot's own schema and one with another schema are two reads.
+            schema_id: match self.canonical {
+                Canonical::Snapshot(_) => self.pin.and_then(|pin| pin.schema_id),
+                _ => None,
+            },
         }
     }
 }
@@ -171,6 +176,8 @@ pub struct PinKey {
     pub table: TableIdent,
     /// Which of its versions.
     pub canonical: Canonical,
+    /// The schema a snapshot read asks for, when it is not the snapshot's own. `None` for every other selector.
+    pub schema_id: Option<i32>,
 }
 
 /// The pin `read` asks of the table `id` in a catalog without time travel.

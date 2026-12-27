@@ -671,3 +671,40 @@ fn the_policy_is_told_the_table_behind_a_branch_ahead_of_the_checks() {
         assert!(hinted.iter().any(|h| h == name), "{name} in {hinted:?}");
     }
 }
+
+/// One snapshot read under its own schema and under another are two pins; a current or branch read
+/// is keyed by its selector alone.
+#[test]
+fn only_a_snapshot_pin_is_keyed_by_its_schema() {
+    let t = TableIdent {
+        catalog: "spark_catalog".to_owned(),
+        namespace: vec!["default".to_owned()],
+        name: "t".to_owned(),
+    };
+    let meta = crate::analyzer::testing::block_on(memory().load_table(
+        &t,
+        TableRead::Current,
+        NameForm {
+            case_sensitive: false,
+            qualified: true,
+            temporary_only: false,
+        },
+    ))
+    .unwrap()
+    .unwrap();
+    let key = |canonical: Canonical, schema: i32| {
+        TableMeta {
+            canonical,
+            pin: Some(pin(5, schema)),
+            ..meta.clone()
+        }
+        .pin_key()
+    };
+    assert_ne!(
+        key(Canonical::Snapshot(5), 1),
+        key(Canonical::Snapshot(5), 2)
+    );
+    for canonical in [Canonical::Current, Canonical::Branch("b".to_owned())] {
+        assert_eq!(key(canonical.clone(), 1), key(canonical, 2));
+    }
+}
