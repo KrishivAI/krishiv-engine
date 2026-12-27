@@ -26,6 +26,7 @@ the batch record in a pool worker), so one wrapper serves every session.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
 from typing import Any
@@ -115,6 +116,33 @@ def fail_on_stopiteration(f: Callable[..., Any]) -> Callable[..., Any]:
             ) from exc
 
     return wrapper
+
+
+#: The runner conf entry of a call with named arguments (``f(a=1)``): a JSON array with one entry per argument,
+#: null for a positional one. The engine writes it (``krishiv_exec::python_eval::ARG_NAMES_CONF``).
+ARG_NAMES_CONF = "krishiv.python.udf.arg_names"
+
+
+def with_names(f: Callable[..., Any], conf: RunnerConf) -> Callable[..., Any]:
+    """``f`` called with the argument values in order, passing the named ones by keyword: Spark's
+    ``args_kwargs_offsets`` split of ``wrap_kwargs_support`` (``pyspark/sql/pandas/functions.py``). ``f`` itself when
+    every argument is positional."""
+    names_json = conf.get(ARG_NAMES_CONF, None, lower_str=False)
+    if names_json is None:
+        return f
+    names: list[str | None] = json.loads(names_json)
+
+    def call(*values: Any) -> Any:
+        args = []
+        kwargs = {}
+        for name, value in zip(names, values, strict=True):
+            if name is None:
+                args.append(value)
+            else:
+                kwargs[name] = value
+        return f(*args, **kwargs)
+
+    return call
 
 
 #: The longest sleep of :func:`_map_on_pool` between two looks at a running row.
@@ -306,10 +334,11 @@ def arrow_batched_wrapper(
 
     def func(*arrays: Any) -> Any:
         conf = _runner_conf()
+        named = with_names(udf_func, conf)
         # The legacy pandas path is Spark's for ``SQL_ARROW_BATCHED_UDF`` only; a ``SQL_BATCHED_UDF``
         # (``useArrow=False``) is pickled in Spark and never sees pandas values.
         if legacy_allowed and conf.use_legacy_pandas_udf_conversion:
-            return _arrow_batched_legacy(udf_func, return_type, arrays, conf)
+            return _arrow_batched_legacy(named, return_type, arrays, conf)
         zero_arg = len(arrays) == 0
         arrow_return_type = _arrow_return_type(return_type, conf)
         result_conv = LocalDataToArrowConversion._create_converter(
@@ -341,7 +370,7 @@ def arrow_batched_wrapper(
 
         # --- Process: evaluate the UDF row-by-row ---
         rows = [() for _ in range(num_rows)] if zero_arg else list(zip(*columns, strict=True))
-        results = _evaluate_batch_udf(udf_func, rows, conf)
+        results = _evaluate_batch_udf(named, rows, conf)
         verify_result_row_count(len(results), num_rows)
 
         # --- Output: Python -> Arrow ---
@@ -434,7 +463,7 @@ def scalar_pandas_wrapper(f: Callable[..., Any], return_type: DataType) -> Calla
     from krishiv._udf.conversion import ArrowBatchTransformer, PandasToArrowConversion
 
     # `read_single_udf` wraps every eval type but 101 and the iterator kinds (`worker.py:1103-1110`).
-    udf = wrap_scalar_pandas_udf(fail_on_stopiteration(f), return_type)
+    udf_func = fail_on_stopiteration(f)
 
     def func(*arrays: Any) -> Any:
         import pandas as pd
@@ -455,7 +484,7 @@ def scalar_pandas_wrapper(f: Callable[..., Any], return_type: DataType) -> Calla
             df_for_struct=True,
         )
         # The mapper (`worker.py:3543-3551`) for one UDF over every column.
-        result, spark_type = udf(*series)
+        result, spark_type = wrap_scalar_pandas_udf(with_names(udf_func, conf), return_type)(*series)
         # dump_stream's create_batch (`serializers.py:509-539`).
         if isinstance(spark_type, StructType) and not isinstance(result, pd.DataFrame):
             raise PySparkValueError(
@@ -517,7 +546,7 @@ def scalar_arrow_wrapper(f: Callable[..., Any], return_type: DataType) -> Callab
 
     def func(*arrays: Any) -> Any:
         conf = _runner_conf()
-        result = udf_func(*[_to_spark(a, conf.timezone) for a in arrays])
+        result = with_names(udf_func, conf)(*[_to_spark(a, conf.timezone) for a in arrays])
         # Spark's `RecordBatch.from_arrays` builds an array from a list, tuple, numpy array or pandas Series
         # with `pa.array`; so does Krishiv, which keeps pyarrow the only producer. Only pyarrow's own arrays
         # are imported (design "Trusted producer"): any other object, even with `__arrow_c_array__`, is
