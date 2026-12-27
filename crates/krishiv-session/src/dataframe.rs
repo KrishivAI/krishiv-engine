@@ -313,7 +313,9 @@ impl DataFrame {
 
     /// This frame as the recompute of a materialized view: the rows a limit keeps among tied ones
     /// are those a refresh from changes keeps ([`Session::physical_refresh`]), and no cached
-    /// relation or result, which may hold another choice, is read or filled.
+    /// relation or result, which may hold another choice, is read or filled. The rows are stored
+    /// with the source versions they came from, and a cached relation may also be older than the
+    /// version a table has now.
     pub(crate) fn refreshing(mut self) -> Self {
         self.refreshing = true;
         self
