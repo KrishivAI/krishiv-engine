@@ -470,7 +470,7 @@ fn missing_features<'a>(
     engine_version: &str,
     features: impl IntoIterator<Item = &'a str>,
 ) -> Option<KrishivError> {
-    let missing = config.plan_features.missing(features);
+    let missing = crate::manifest::missing_features(&config.plan_features, features);
     (!missing.is_empty()).then(|| {
         KrishivStreamCheckpointPlanFeatures {
             file: format!("`{}`", Manifest::path(EpochId(epoch))),
