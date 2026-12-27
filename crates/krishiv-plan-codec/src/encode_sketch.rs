@@ -51,7 +51,7 @@ fn count_min_expr(
         count_min_depth: depth,
         count_min_width: width,
         count_min_seed: seed,
-        ..crate::encode::percentile_expr(function, &[], false, false, 0, false, 0, a, nested)
+        ..crate::encode_agg::percentile_expr(function, &[], false, false, 0, false, 0, a, nested)
     }
 }
 
@@ -72,7 +72,7 @@ fn top_k_expr(a: &AggregateExpr, nested: &Cell<bool>) -> pb::AggregateExpr {
     pb::AggregateExpr {
         top_k,
         top_k_max_items: max,
-        ..crate::encode::percentile_expr(function, &[], false, false, 0, false, 0, a, nested)
+        ..crate::encode_agg::percentile_expr(function, &[], false, false, 0, false, 0, a, nested)
     }
 }
 
@@ -174,5 +174,5 @@ pub(crate) fn sketch_expr(a: &AggregateExpr, nested: &Cell<bool>) -> pb::Aggrega
         _ => {}
     }
     let (f, k) = sketch_function(&a.function);
-    crate::encode::percentile_expr(f, &[], false, false, 0, false, k, a, nested)
+    crate::encode_agg::percentile_expr(f, &[], false, false, 0, false, k, a, nested)
 }
