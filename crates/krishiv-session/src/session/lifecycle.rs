@@ -319,7 +319,7 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
-            mode: SessionMode::ReadOnly,
+            mode: self.read_only_mode(),
             managed: None,
         };
         let config = runtime.current_config();
@@ -351,7 +351,7 @@ impl Session {
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
         match self.state.mode {
-            SessionMode::ReadOnly => {
+            SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins => {
                 self.new_read_only_session_as_with_profile(principal, policy, profile)
             }
             SessionMode::NoPaths => {
@@ -374,7 +374,40 @@ impl Session {
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
         let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
-        self.session_as(principal, policy, profile, SessionMode::ReadOnly, None)
+        self.session_as(principal, policy, profile, self.read_only_mode(), None)
+    }
+
+    /// [`Self::new_read_only_session_as_with_profile`] for a caller whose statements may run
+    /// built-in functions only (the MCP HTTP route): a statement that reaches a user function,
+    /// written by the caller or inside a view, a row filter or a mask, is refused with
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` before any of its code runs. `${...}` in a statement is
+    /// left as written, whatever `spark.sql.variable.substitute` and
+    /// `krishiv.server.sql.substituteEnvironment` say.
+    #[must_use]
+    pub fn new_built_ins_only_session_as_with_profile(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
+        self.session_as(
+            principal,
+            policy,
+            profile,
+            SessionMode::ReadOnlyBuiltins,
+            None,
+        )
+    }
+
+    /// The mode of a read-only session made from this one: a session that runs built-in functions
+    /// only never makes one that runs more.
+    fn read_only_mode(&self) -> SessionMode {
+        if self.state.mode == SessionMode::ReadOnlyBuiltins {
+            SessionMode::ReadOnlyBuiltins
+        } else {
+            SessionMode::ReadOnly
+        }
     }
 
     /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
@@ -606,9 +639,10 @@ impl Session {
         // The session's cached relations go with it: their memory, and the
         // spill scopes of those on disk (once no cancelled query reads them).
         self.state.cache.close();
-        // Under the runtime's registry lock: a query that registers after
-        // this is refused there (`EngineRuntime::attach`), so none slips
-        // between the flag and the cancellation.
+        // Under the runtime's registry lock: a query reserved before this ends
+        // as cancelled when it attaches, one reserved after it is refused there
+        // (`EngineRuntime::attach`), so none slips between the flag and the
+        // cancellation.
         let n = self
             .state
             .runtime
@@ -991,7 +1025,7 @@ impl Session {
     /// that arrived before the query's context existed is applied now.
     ///
     /// # Errors
-    /// `INVALID_HANDLE.SESSION_CLOSED` when the session closed meanwhile.
+    /// `INVALID_HANDLE.SESSION_CLOSED` when the session closed before the query was reserved.
     pub(crate) fn attach(
         &self,
         query: &Arc<krishiv_exec::QueryContext>,
@@ -1189,27 +1223,45 @@ mod tests {
             .find(|r| r.id == id)
             .unwrap();
         assert_eq!(row.cancel_reason, Some("user"));
-        // Attaching on a closed session is refused.
-        let late = s
-            .state
-            .queries
-            .begin_as(
-                crate::system::TextPolicy::default(),
-                Some("late"),
-                None,
-                None,
-            )
-            .unwrap();
-        let index = runtime.reserve(s.state.number, s.state.queries.session_id(), &late);
-        s.close();
-        let query = QueryContext::new(
-            QueryId(index),
-            WorkloadClass::Interactive,
-            ExecConfig::default(),
-            s.state.memory.child("late", None),
-        );
-        let e = s.attach(&query, &late, &Config::new(), None).unwrap_err();
-        assert_eq!(e.error_class().name(), "INVALID_HANDLE.SESSION_CLOSED");
+        // A session ended before the context attaches: the query ends with the reason the
+        // session was ended for, and one reserved after that is refused.
+        for (killed, class) in [
+            (false, "OPERATION_CANCELED"),
+            (true, "KRISHIV_QUERY_KILLED"),
+        ] {
+            let s = s.new_session();
+            let begin = |name: &str| {
+                s.state
+                    .queries
+                    .begin_as(crate::system::TextPolicy::default(), Some(name), None, None)
+                    .unwrap()
+            };
+            let reserve = |id: &str| {
+                let index = runtime.reserve(s.state.number, s.state.queries.session_id(), id);
+                QueryContext::new(
+                    QueryId(index),
+                    WorkloadClass::Interactive,
+                    ExecConfig::default(),
+                    s.state.memory.child("late", None),
+                )
+            };
+            let (starting, late) = (begin("starting"), begin("late"));
+            let query = reserve(&starting);
+            if killed {
+                let n = runtime.kill_session(s.id(), crate::CancelReason::Admin);
+                assert_eq!(n, Some(1));
+            } else {
+                assert_eq!(s.close(), 1);
+            }
+            s.attach(&query, &starting, &Config::new(), None).unwrap();
+            assert_eq!(
+                query.check_cancelled().unwrap_err().error_class().name(),
+                class
+            );
+            let query = reserve(&late);
+            let e = s.attach(&query, &late, &Config::new(), None).unwrap_err();
+            assert_eq!(e.error_class().name(), "INVALID_HANDLE.SESSION_CLOSED");
+        }
     }
 
     /// Recorded difference (design P3-T011a §3.11): the Rust UDF library is

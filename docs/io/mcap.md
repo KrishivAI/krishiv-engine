@@ -11,6 +11,7 @@ option below are a Krishiv extension, since Apache Spark has no MCAP source, and
 (each with a topic; several channels may share one) and messages, usually in `zstd` or `lz4` compressed chunks, and an optional summary section at the end that
 indexes the chunks by time and channel. Krishiv reads files with or without a summary; uncompressed, `zstd` and `lz4` chunks.
 
+<!-- no-run: needs your own MCAP file and an S3 bucket -->
 ```python
 df = spark.read.format("mcap").load("run-42.mcap")
 imu = (spark.read.format("mcap")
@@ -96,6 +97,7 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
 
 A write takes message rows, the columns of the `messages` table, and copies each `payload` into the file unchanged:
 
+<!-- no-run: needs your own MCAP file -->
 ```python
 (spark.read.format("mcap").option("includeSchema", "true").load("run-42.mcap")
       .where("topic = '/imu'")
@@ -130,7 +132,10 @@ Rows with a `message` struct column and no `payload` are encoded as Protobuf, on
 built from the struct's type is stored as the channel's schema, so a viewer can decode the file:
 
 ```python
-(poses.select(col("t_ns").alias("log_time"), struct("x", "y", "frame").alias("message"))
+from krishiv.sql import functions as F
+
+poses = spark.createDataFrame([(1000, 1.0, 2.0, "map")], ["t_ns", "x", "y", "frame"])
+(poses.select(F.col("t_ns").alias("log_time"), F.struct("x", "y", "frame").alias("message"))
       .coalesce(1)
       .sortWithinPartitions("log_time")
       .write.format("mcap").option("topic", "/pose").save("poses"))
@@ -156,6 +161,10 @@ every singular field `optional`, so a NULL field is left out and a zero is writt
 A type outside this table (such as `decimal`, `timestamp_ntz`, an interval or `variant`), an array or map directly
 inside an array or as a map's value, a field name that is not a Protobuf identifier, and two field names that differ
 only in case or `_` (Protobuf's JSON names would collide) are refused when the write is planned.
+
+`tests/scripts/check_mcap_written.py` reads written files, both message rows and typed, with the MCAP Python library
+(checking the CRCs), runs `mcap doctor` on them and converts them with `rerun mcap convert`. The nightly
+`mcap-interop` job runs it.
 
 ## Filters and splits
 

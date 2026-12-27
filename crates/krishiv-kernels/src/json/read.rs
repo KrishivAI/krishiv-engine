@@ -1962,13 +1962,13 @@ impl Builder {
                     .zip(children)
                     .map(|(f, child)| child.finish(f.data_type()))
                     .collect::<Result<Vec<_>, _>>()?;
-                // A struct with no fields has no child to take its row count from.
-                let len = valid.len();
+                // With no fields there is no child to take the row count from.
+                let rows = valid.len();
                 let array = arrow_array::StructArray::try_new_with_length(
                     fields,
                     arrays,
                     nulls(valid),
-                    len,
+                    rows,
                 )
                 .map_err(|e| InternalError {
                     message: e.to_string(),
