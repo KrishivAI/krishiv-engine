@@ -61,7 +61,7 @@ filed), different = the engine bug with Spark's rows attached.
 ## Key files
 Paths are relative to this crate.
 - `src/golden/` the SQLQueryTestSuite runner, report and manifest; `src/file_format/` the `FileFormat` conformance suite
-- `src/kernel_eval/` kernel evaluation for the Spark function matrix; `src/fn_matrix.rs` matrix loader
+- `src/kernel_eval/` kernel evaluation for the Spark function matrix; `src/fn_matrix.rs` matrix loader; `src/fn_replay.rs` its replay through a session
 - `src/hash_fixture.rs` hash golden fixtures; `src/batch_stream.rs` batch == bounded-stream harness (`batch_stream/tolerance.rs`: the ADR 0017 floating-point tolerance, `assert_batch_equals_stream_with`); `src/slt.rs` sqllogictest runner
 - `src/partitioned_writes.rs` (P2-T082b acceptance): partitioned writes Spark reads back. `tests/fixtures/partitioned-writes/cases.json` is written by the `write-partition-cases` binary and read by a real Spark 4.2.0 (`tests/scripts/gen_partitioned_write_goldens.py`); test `partitioned_write_goldens` checks the partition directories and that Krishiv reads Spark's schema (partition-type inference included) and rows
 - `src/bin/` report binaries; `tests/` the differential and interop suites (e.g. `registry_matrix.rs`, `file_format_mock.rs`, `parquet_interop.rs`)
@@ -86,6 +86,11 @@ Paths are relative to this crate.
 (`v4.3.0`, `v4.1.4`, `v4.0.5`, `v3.5.9`) against its committed baseline `tests/spark-golden/profiles/<tag>/` (same split layout as the 4.2 baseline, with the 4.2 categories plus `s43-*` for 4.3.0 and `v35-ansi-default` for 3.5.9); the goldens themselves are fetched by `tests/scripts/import_spark_golden.sh <tag>` in the nightly `golden-profiles` job
 (the test is `#[ignore]`d locally). Refresh all of them with `tests/scripts/refresh_golden_profiles.sh [tag ...]` (fetches the tags, builds `golden-report`, runs the update for each; review `git diff --stat`, a refresh is data only, and a statement that newly fails is a regression to fix, not to list), or one with `golden-report --engine session --tag <tag> --ratchet update --known-failures
 tests/spark-golden/profiles/<tag>/known-failures.json`; a new failure needs a rule in that directory's categories first (`s43-other` and each older profile's `other-version` have cases but no rule, on purpose). `--ignored` fails locally until the tag is fetched.
+
+**Function values per Spark version (audit SC-07).** `tests/fn_matrix_replay.rs` (`#[ignore]`d; nightly `function-matrix-replay` job) runs every
+case of `tests/fixtures/spark-<version>/function-matrix/` under that version's profile and compares error class, types, rows (text, then
+typed cells: `src/fn_replay/typed.rs`), names and nullability. Known differences are listed in `tests/parity/function-matrix/<version>.json` as `<case id> <difference>`; a new one fails, a
+gone one is only reported. `KRISHIV_FN_REPLAY_OUT=<dir>` writes the lists a run found; review them before copying them over.
 
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.

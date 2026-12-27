@@ -770,6 +770,7 @@ impl Session {
                 // Spark captures the session's SQL configs with the view (`views.scala` line 557).
                 cte_precedence: Some(cte_precedence),
                 timestamp_ntz: Some(env.parser.timestamp_ntz),
+                relation_precedence: Some(env.parser.ansi_relation_precedence),
                 functions,
                 // The store sets the version (review r10 M10).
                 revision: 0,
@@ -1298,6 +1299,7 @@ impl Session {
                     // Captured again with the new query, as Spark's `ALTER VIEW .. AS` does.
                     cte_precedence: Some(cte_precedence),
                     timestamp_ntz: Some(env.parser.timestamp_ntz),
+                    relation_precedence: Some(env.parser.ansi_relation_precedence),
                     functions,
                     // A new text: the store gives it a new version (review r10 M10).
                     revision: 0,
@@ -1517,7 +1519,7 @@ impl Session {
                 resolve_column(&changed, from, &env)?;
                 return Err(table_operation(&name, "RENAME COLUMN"));
             }
-            AlterTableAction::DropColumns(columns) => {
+            AlterTableAction::DropColumns(columns, _) => {
                 for c in columns {
                     resolve_column(&changed, c, &env)?;
                 }
