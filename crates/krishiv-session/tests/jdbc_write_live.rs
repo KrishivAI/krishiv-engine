@@ -12,7 +12,6 @@
 //! What the server holds is checked by the server: a `DO` block that raises is the
 //! `sessionInitStatement` of one more write.
 #![cfg(test)]
-#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
