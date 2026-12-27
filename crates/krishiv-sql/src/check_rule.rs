@@ -201,7 +201,7 @@ fn alter_table(action: &AlterTableAction) -> CheckRule<'_> {
         AlterTableAction::RenameTo { .. }
         | AlterTableAction::SetLocation(_)
         | AlterTableAction::AddColumns(..)
-        | AlterTableAction::DropColumns(_)
+        | AlterTableAction::DropColumns(..)
         | AlterTableAction::RenameColumn { .. }
         | AlterTableAction::ChangeColumn { .. }
         | AlterTableAction::AlterColumn { .. }

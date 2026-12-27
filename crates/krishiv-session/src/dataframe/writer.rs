@@ -729,7 +729,7 @@ impl DataFrameWriterV2 {
             V2Mode::Create => Some("writeTo(...).create"),
             V2Mode::Replace => Some("writeTo(...).replace"),
             V2Mode::CreateOrReplace => Some("writeTo(...).createOrReplace"),
-            V2Mode::Append => None,
+            V2Mode::Append | V2Mode::OverwritePartitions => None,
         };
         match refused {
             Some(what) => self
@@ -847,15 +847,14 @@ impl DataFrameWriterV2 {
         .into())
     }
 
-    /// Overwrites the dynamic partitions (`INSERT OVERWRITE` with dynamic
-    /// partitions): always fails naming it.
+    /// Replaces the partitions of a Delta table that the rows fall in; an
+    /// unpartitioned table is replaced whole. Columns match by name.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`.
+    /// `TABLE_OR_VIEW_NOT_FOUND` for a missing table, `_LEGACY_ERROR_TEMP_1012`
+    /// for a table that is not Delta, else the errors of an insert.
     pub async fn overwrite_partitions(self) -> Result<(), KrishivError> {
-        Err(KrishivUnsupportedFeature {
-            feature: "INSERT OVERWRITE with dynamic partitions".to_owned(),
-        }
-        .into())
+        self.run(crate::table_commands::V2Mode::OverwritePartitions)
+            .await
     }
 }

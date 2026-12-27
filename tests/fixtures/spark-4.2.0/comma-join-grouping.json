@@ -1,0 +1,7254 @@
+{
+ "spark": "4.2.0",
+ "setup": [
+  "CREATE OR REPLACE TEMP VIEW a AS SELECT * FROM VALUES (1), (2) AS v(x)",
+  "CREATE OR REPLACE TEMP VIEW b AS SELECT * FROM VALUES (1) AS v(y)",
+  "CREATE OR REPLACE TEMP VIEW c AS SELECT * FROM VALUES (2) AS v(z)",
+  "CREATE OR REPLACE TEMP VIEW d AS SELECT * FROM VALUES (1, 5) AS v(y, w)",
+  "CREATE OR REPLACE TEMP VIEW e AS SELECT * FROM VALUES (2, 7) AS v(x, u)",
+  "CREATE OR REPLACE TEMP VIEW p AS SELECT * FROM VALUES (1, 'k', 10), (2, 'm', 20) AS v(i, k, n)",
+  "CREATE OR REPLACE TEMP VIEW k1 AS SELECT * FROM VALUES (1, 10), (2, 11) AS v(x, p)",
+  "CREATE OR REPLACE TEMP VIEW k2 AS SELECT * FROM VALUES (2, 20), (3, 21) AS v(x, q)",
+  "CREATE OR REPLACE TEMP VIEW k3 AS SELECT * FROM VALUES (1, 30), (3, 31) AS v(x, r)"
+ ],
+ "cases": [
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b INNER JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b FULL JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     "2"
+    ],
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b INNER JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b FULL JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b INNER JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b FULL JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b INNER JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b FULL JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL INNER JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL RIGHT JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL FULL JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT SEMI JOIN d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT ANTI JOIN d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL INNER JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL RIGHT JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL FULL JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT SEMI JOIN e",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT ANTI JOIN e",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 INNER JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 LEFT JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 RIGHT JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 FULL JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 LEFT SEMI JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 LEFT ANTI JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "2",
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL INNER JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL RIGHT JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL FULL JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT SEMI JOIN k3",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT ANTI JOIN k3",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 INNER JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 LEFT JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 RIGHT JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 FULL JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 LEFT SEMI JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 LEFT ANTI JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r"
+   ],
+   "rows": [
+    [
+     "3",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL INNER JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL LEFT JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL RIGHT JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL FULL JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL LEFT SEMI JOIN (SELECT * FROM k1, k2) d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL LEFT ANTI JOIN (SELECT * FROM k1, k2) d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1 CROSS JOIN k2 JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT x FROM k1, k2 JOIN k3 USING (x)",
+   "error_class": "AMBIGUOUS_REFERENCE"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT k1.x, k2.x, k3.x FROM k1, k2 JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "x",
+    "x"
+   ],
+   "rows": [
+    [
+     "1",
+     "2",
+     "1"
+    ],
+    [
+     "1",
+     "3",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 FULL JOIN k3 USING (x) FULL JOIN k3 AS k4 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null,
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null,
+     null
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b CROSS JOIN c",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b, c RIGHT JOIN d ON a.x = d.y AND c.z = 3",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     null,
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z, d",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z, d FULL JOIN e ON d.y = e.x",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w",
+    "x",
+    "u"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     null,
+     null,
+     null,
+     "2",
+     "7"
+    ],
+    [
+     null,
+     null,
+     "2",
+     "1",
+     "5",
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, (b RIGHT JOIN c ON b.y = c.z)",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     null,
+     "2"
+    ],
+    [
+     "2",
+     null,
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, (b JOIN c ON a.x = c.z)",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l)",
+   "columns": [
+    "x",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "3"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l) RIGHT JOIN c ON l = c.z",
+   "columns": [
+    "x",
+    "l",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "2",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l) JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "l",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "3",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b JOIN LATERAL (SELECT b.y + 1 AS l)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b JOIN LATERAL (SELECT a.x + 1 AS l)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "3"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN LATERAL (SELECT a.x AS l WHERE a.x = 2)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, p PIVOT (sum(n) FOR k IN ('k', 'm'))",
+   "columns": [
+    "x",
+    "i",
+    "k",
+    "m"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "1",
+     "2",
+     null,
+     "20"
+    ],
+    [
+     "2",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "2",
+     "2",
+     null,
+     "20"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM p, a PIVOT (sum(n) FOR k IN ('k', 'm'))",
+   "columns": [
+    "i",
+    "x",
+    "k",
+    "m"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "1",
+     "2",
+     "10",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null,
+     "20"
+    ],
+    [
+     "2",
+     "2",
+     null,
+     "20"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, d UNPIVOT (val FOR name IN (y, w))",
+   "columns": [
+    "x",
+    "name",
+    "val"
+   ],
+   "rows": [
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "y",
+     "1"
+    ],
+    [
+     "2",
+     "w",
+     "5"
+    ],
+    [
+     "2",
+     "y",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, d UNPIVOT (val FOR name IN (x, w))",
+   "columns": [
+    "y",
+    "name",
+    "val"
+   ],
+   "rows": [
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "x",
+     "1"
+    ],
+    [
+     "1",
+     "x",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b INNER JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     null,
+     "2"
+    ],
+    [
+     "2",
+     null,
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b FULL JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     null,
+     "2"
+    ],
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     null,
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b INNER JOIN c ON a.x = c.z",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN c ON a.x = c.z",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON a.x = c.z",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b FULL JOIN c ON a.x = c.z",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN c ON a.x = c.z",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN c ON a.x = c.z",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b INNER JOIN d USING (y)",
+   "columns": [
+    "x",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN d USING (y)",
+   "columns": [
+    "x",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN d USING (y)",
+   "columns": [
+    "x",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b FULL JOIN d USING (y)",
+   "columns": [
+    "x",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN d USING (y)",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN d USING (y)",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b INNER JOIN e USING (x)",
+   "error_class": "UNRESOLVED_USING_COLUMN_FOR_JOIN"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN e USING (x)",
+   "error_class": "UNRESOLVED_USING_COLUMN_FOR_JOIN"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN e USING (x)",
+   "error_class": "UNRESOLVED_USING_COLUMN_FOR_JOIN"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b FULL JOIN e USING (x)",
+   "error_class": "UNRESOLVED_USING_COLUMN_FOR_JOIN"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN e USING (x)",
+   "error_class": "UNRESOLVED_USING_COLUMN_FOR_JOIN"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN e USING (x)",
+   "error_class": "UNRESOLVED_USING_COLUMN_FOR_JOIN"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL INNER JOIN d",
+   "columns": [
+    "x",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT JOIN d",
+   "columns": [
+    "x",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL RIGHT JOIN d",
+   "columns": [
+    "x",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL FULL JOIN d",
+   "columns": [
+    "x",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT SEMI JOIN d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT ANTI JOIN d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL INNER JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "x",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2",
+     "7"
+    ],
+    [
+     "2",
+     "1",
+     "2",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "x",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2",
+     "7"
+    ],
+    [
+     "2",
+     "1",
+     "2",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL RIGHT JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "x",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2",
+     "7"
+    ],
+    [
+     "2",
+     "1",
+     "2",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL FULL JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "x",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2",
+     "7"
+    ],
+    [
+     "2",
+     "1",
+     "2",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT SEMI JOIN e",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT ANTI JOIN e",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 INNER JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "31"
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 LEFT JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "31"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 RIGHT JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "1",
+     null,
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "31"
+    ],
+    [
+     "2",
+     "11",
+     "1",
+     null,
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 FULL JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "1",
+     null,
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "31"
+    ],
+    [
+     "2",
+     "11",
+     "1",
+     null,
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 LEFT SEMI JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 LEFT ANTI JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL INNER JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "31"
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "31"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL RIGHT JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "1",
+     null,
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "31"
+    ],
+    [
+     "2",
+     "11",
+     "1",
+     null,
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL FULL JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "1",
+     null,
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "31"
+    ],
+    [
+     "2",
+     "11",
+     "1",
+     null,
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT SEMI JOIN k3",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT ANTI JOIN k3",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 INNER JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 LEFT JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 RIGHT JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 FULL JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 LEFT SEMI JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 LEFT ANTI JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r"
+   ],
+   "rows": [
+    [
+     "3",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL INNER JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL LEFT JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL RIGHT JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL FULL JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL LEFT SEMI JOIN (SELECT * FROM k1, k2) d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL LEFT ANTI JOIN (SELECT * FROM k1, k2) d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1 CROSS JOIN k2 JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT x FROM k1, k2 JOIN k3 USING (x)",
+   "error_class": "AMBIGUOUS_REFERENCE"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT k1.x, k2.x, k3.x FROM k1, k2 JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "x",
+    "x"
+   ],
+   "rows": [
+    [
+     "1",
+     "3",
+     "3"
+    ],
+    [
+     "2",
+     "3",
+     "3"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 FULL JOIN k3 USING (x) FULL JOIN k3 AS k4 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "1",
+     null,
+     "30",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     null,
+     null
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "31",
+     "31"
+    ],
+    [
+     "2",
+     "11",
+     "1",
+     null,
+     "30",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null,
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     "31",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b CROSS JOIN c",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b, c RIGHT JOIN d ON a.x = d.y AND c.z = 3",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z, d",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     null,
+     "2",
+     "1",
+     "5"
+    ],
+    [
+     "2",
+     null,
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z, d FULL JOIN e ON d.y = e.x",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w",
+    "x",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     null,
+     "2",
+     null,
+     null,
+     "2",
+     "7"
+    ],
+    [
+     "1",
+     null,
+     "2",
+     "1",
+     "5",
+     null,
+     null
+    ],
+    [
+     "2",
+     null,
+     "2",
+     null,
+     null,
+     "2",
+     "7"
+    ],
+    [
+     "2",
+     null,
+     "2",
+     "1",
+     "5",
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, (b RIGHT JOIN c ON b.y = c.z)",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     null,
+     "2"
+    ],
+    [
+     "2",
+     null,
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, (b JOIN c ON a.x = c.z)",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l)",
+   "columns": [
+    "x",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "3"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l) RIGHT JOIN c ON l = c.z",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.ACCESSING_OUTER_QUERY_COLUMN_IS_NOT_ALLOWED"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l) JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "l",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "3",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b JOIN LATERAL (SELECT b.y + 1 AS l)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b JOIN LATERAL (SELECT a.x + 1 AS l)",
+   "error_class": "UNRESOLVED_COLUMN.WITHOUT_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN LATERAL (SELECT a.x AS l WHERE a.x = 2)",
+   "error_class": "UNRESOLVED_COLUMN.WITHOUT_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, p PIVOT (sum(n) FOR k IN ('k', 'm'))",
+   "columns": [
+    "x",
+    "i",
+    "k",
+    "m"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "1",
+     "2",
+     null,
+     "20"
+    ],
+    [
+     "2",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "2",
+     "2",
+     null,
+     "20"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM p, a PIVOT (sum(n) FOR k IN ('k', 'm'))",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, d UNPIVOT (val FOR name IN (y, w))",
+   "columns": [
+    "x",
+    "name",
+    "val"
+   ],
+   "rows": [
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "y",
+     "1"
+    ],
+    [
+     "2",
+     "w",
+     "5"
+    ],
+    [
+     "2",
+     "y",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": true,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, d UNPIVOT (val FOR name IN (x, w))",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b INNER JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b FULL JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     "2"
+    ],
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b INNER JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b FULL JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b INNER JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b FULL JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b INNER JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b FULL JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL INNER JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL RIGHT JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL FULL JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT SEMI JOIN d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT ANTI JOIN d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL INNER JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL RIGHT JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL FULL JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT SEMI JOIN e",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b NATURAL LEFT ANTI JOIN e",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 INNER JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 LEFT JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 RIGHT JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 FULL JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 LEFT SEMI JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 LEFT ANTI JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "2",
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL INNER JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL RIGHT JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL FULL JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT SEMI JOIN k3",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT ANTI JOIN k3",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 INNER JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 LEFT JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 RIGHT JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 FULL JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 LEFT SEMI JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 LEFT ANTI JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r"
+   ],
+   "rows": [
+    [
+     "3",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL INNER JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL LEFT JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL RIGHT JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL FULL JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL LEFT SEMI JOIN (SELECT * FROM k1, k2) d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k3 NATURAL LEFT ANTI JOIN (SELECT * FROM k1, k2) d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1 CROSS JOIN k2 JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT x FROM k1, k2 JOIN k3 USING (x)",
+   "error_class": "AMBIGUOUS_REFERENCE"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT k1.x, k2.x, k3.x FROM k1, k2 JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "x",
+    "x"
+   ],
+   "rows": [
+    [
+     "1",
+     "2",
+     "1"
+    ],
+    [
+     "1",
+     "3",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM k1, k2 FULL JOIN k3 USING (x) FULL JOIN k3 AS k4 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null,
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null,
+     null
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b CROSS JOIN c",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b, c RIGHT JOIN d ON a.x = d.y AND c.z = 3",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     null,
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z, d",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z, d FULL JOIN e ON d.y = e.x",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w",
+    "x",
+    "u"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     null,
+     null,
+     null,
+     "2",
+     "7"
+    ],
+    [
+     null,
+     null,
+     "2",
+     "1",
+     "5",
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, (b RIGHT JOIN c ON b.y = c.z)",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     null,
+     "2"
+    ],
+    [
+     "2",
+     null,
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, (b JOIN c ON a.x = c.z)",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l)",
+   "columns": [
+    "x",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "3"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l) RIGHT JOIN c ON l = c.z",
+   "columns": [
+    "x",
+    "l",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "2",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l) JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "l",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "3",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b JOIN LATERAL (SELECT b.y + 1 AS l)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b JOIN LATERAL (SELECT a.x + 1 AS l)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "3"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, b LEFT JOIN LATERAL (SELECT a.x AS l WHERE a.x = 2)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, p PIVOT (sum(n) FOR k IN ('k', 'm'))",
+   "columns": [
+    "x",
+    "i",
+    "k",
+    "m"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "1",
+     "2",
+     null,
+     "20"
+    ],
+    [
+     "2",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "2",
+     "2",
+     null,
+     "20"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM p, a PIVOT (sum(n) FOR k IN ('k', 'm'))",
+   "columns": [
+    "i",
+    "x",
+    "k",
+    "m"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "1",
+     "2",
+     "10",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null,
+     "20"
+    ],
+    [
+     "2",
+     "2",
+     null,
+     "20"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, d UNPIVOT (val FOR name IN (y, w))",
+   "columns": [
+    "x",
+    "name",
+    "val"
+   ],
+   "rows": [
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "y",
+     "1"
+    ],
+    [
+     "2",
+     "w",
+     "5"
+    ],
+    [
+     "2",
+     "y",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": false,
+   "sql": "SELECT * FROM a, d UNPIVOT (val FOR name IN (x, w))",
+   "columns": [
+    "y",
+    "name",
+    "val"
+   ],
+   "rows": [
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "x",
+     "1"
+    ],
+    [
+     "1",
+     "x",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b INNER JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b FULL JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     "2"
+    ],
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN c ON b.y = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b INNER JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b FULL JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b INNER JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b FULL JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN d USING (y)",
+   "columns": [
+    "y",
+    "x"
+   ],
+   "rows": []
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b INNER JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b FULL JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT SEMI JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "2",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT ANTI JOIN e USING (x)",
+   "columns": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL INNER JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL RIGHT JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL FULL JOIN d",
+   "columns": [
+    "y",
+    "x",
+    "w"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "5"
+    ],
+    [
+     "1",
+     "2",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT SEMI JOIN d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT ANTI JOIN d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL INNER JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL RIGHT JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL FULL JOIN e",
+   "columns": [
+    "x",
+    "y",
+    "u"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "7"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT SEMI JOIN e",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b NATURAL LEFT ANTI JOIN e",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 INNER JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 LEFT JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 RIGHT JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 FULL JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 LEFT SEMI JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 LEFT ANTI JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "2",
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL INNER JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL RIGHT JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL FULL JOIN k3",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT SEMI JOIN k3",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 NATURAL LEFT ANTI JOIN k3",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 INNER JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 LEFT JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 RIGHT JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 FULL JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 LEFT SEMI JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 LEFT ANTI JOIN (SELECT * FROM k1, k2) d USING (x)",
+   "columns": [
+    "x",
+    "r"
+   ],
+   "rows": [
+    [
+     "3",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL INNER JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL LEFT JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL RIGHT JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL FULL JOIN (SELECT * FROM k1, k2) d",
+   "columns": [
+    "x",
+    "r",
+    "p",
+    "x",
+    "q"
+   ],
+   "rows": [
+    [
+     "1",
+     "30",
+     "10",
+     "2",
+     "20"
+    ],
+    [
+     "1",
+     "30",
+     "10",
+     "3",
+     "21"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "2",
+     "20"
+    ],
+    [
+     "2",
+     null,
+     "11",
+     "3",
+     "21"
+    ],
+    [
+     "3",
+     "31",
+     null,
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL LEFT SEMI JOIN (SELECT * FROM k1, k2) d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftSemi"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k3 NATURAL LEFT ANTI JOIN (SELECT * FROM k1, k2) d",
+   "error_class": null,
+   "error": "requirement failed: Unsupported natural join type LeftAnti"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1 CROSS JOIN k2 JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT x FROM k1, k2 JOIN k3 USING (x)",
+   "error_class": "AMBIGUOUS_REFERENCE"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT k1.x, k2.x, k3.x FROM k1, k2 JOIN k3 USING (x)",
+   "columns": [
+    "x",
+    "x",
+    "x"
+   ],
+   "rows": [
+    [
+     "1",
+     "2",
+     "1"
+    ],
+    [
+     "1",
+     "3",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM k1, k2 FULL JOIN k3 USING (x) FULL JOIN k3 AS k4 USING (x)",
+   "columns": [
+    "x",
+    "p",
+    "x",
+    "q",
+    "r",
+    "r"
+   ],
+   "rows": [
+    [
+     "1",
+     "10",
+     "2",
+     "20",
+     "30",
+     "30"
+    ],
+    [
+     "1",
+     "10",
+     "3",
+     "21",
+     "30",
+     "30"
+    ],
+    [
+     "2",
+     "11",
+     "2",
+     "20",
+     null,
+     null
+    ],
+    [
+     "2",
+     "11",
+     "3",
+     "21",
+     null,
+     null
+    ],
+    [
+     "3",
+     null,
+     null,
+     null,
+     "31",
+     "31"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b CROSS JOIN c",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b, c RIGHT JOIN d ON a.x = d.y AND c.z = 3",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     null,
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z, d",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     "2",
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b RIGHT JOIN c ON b.y = c.z, d FULL JOIN e ON d.y = e.x",
+   "columns": [
+    "x",
+    "y",
+    "z",
+    "y",
+    "w",
+    "x",
+    "u"
+   ],
+   "rows": [
+    [
+     null,
+     null,
+     null,
+     null,
+     null,
+     "2",
+     "7"
+    ],
+    [
+     null,
+     null,
+     "2",
+     "1",
+     "5",
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, (b RIGHT JOIN c ON b.y = c.z)",
+   "columns": [
+    "x",
+    "y",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     null,
+     "2"
+    ],
+    [
+     "2",
+     null,
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, (b JOIN c ON a.x = c.z)",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l)",
+   "columns": [
+    "x",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "3"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l) RIGHT JOIN c ON l = c.z",
+   "columns": [
+    "x",
+    "l",
+    "z"
+   ],
+   "rows": [
+    [
+     "1",
+     "2",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, LATERAL (SELECT a.x + 1 AS l) JOIN c ON a.x = c.z",
+   "columns": [
+    "x",
+    "l",
+    "z"
+   ],
+   "rows": [
+    [
+     "2",
+     "3",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b JOIN LATERAL (SELECT b.y + 1 AS l)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b JOIN LATERAL (SELECT a.x + 1 AS l)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "2"
+    ],
+    [
+     "2",
+     "1",
+     "3"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, b LEFT JOIN LATERAL (SELECT a.x AS l WHERE a.x = 2)",
+   "columns": [
+    "x",
+    "y",
+    "l"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     null
+    ],
+    [
+     "2",
+     "1",
+     "2"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, p PIVOT (sum(n) FOR k IN ('k', 'm'))",
+   "columns": [
+    "x",
+    "i",
+    "k",
+    "m"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "1",
+     "2",
+     null,
+     "20"
+    ],
+    [
+     "2",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "2",
+     "2",
+     null,
+     "20"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM p, a PIVOT (sum(n) FOR k IN ('k', 'm'))",
+   "columns": [
+    "i",
+    "x",
+    "k",
+    "m"
+   ],
+   "rows": [
+    [
+     "1",
+     "1",
+     "10",
+     null
+    ],
+    [
+     "1",
+     "2",
+     "10",
+     null
+    ],
+    [
+     "2",
+     "1",
+     null,
+     "20"
+    ],
+    [
+     "2",
+     "2",
+     null,
+     "20"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, d UNPIVOT (val FOR name IN (y, w))",
+   "columns": [
+    "x",
+    "name",
+    "val"
+   ],
+   "rows": [
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "y",
+     "1"
+    ],
+    [
+     "2",
+     "w",
+     "5"
+    ],
+    [
+     "2",
+     "y",
+     "1"
+    ]
+   ]
+  },
+  {
+   "ansi": false,
+   "relation_precedence": true,
+   "sql": "SELECT * FROM a, d UNPIVOT (val FOR name IN (x, w))",
+   "columns": [
+    "y",
+    "name",
+    "val"
+   ],
+   "rows": [
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "w",
+     "5"
+    ],
+    [
+     "1",
+     "x",
+     "1"
+    ],
+    [
+     "1",
+     "x",
+     "2"
+    ]
+   ]
+  }
+ ]
+}

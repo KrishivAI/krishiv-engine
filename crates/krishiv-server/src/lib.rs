@@ -39,6 +39,8 @@ pub mod drain;
 pub mod embed;
 pub mod guard;
 pub mod internal;
+#[cfg(feature = "mcp-http")]
+pub mod mcp_http;
 pub mod pages;
 pub mod readiness;
 mod streams;

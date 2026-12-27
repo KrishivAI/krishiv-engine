@@ -11,6 +11,8 @@
 //! record (target `krishiv::auth`: surface, method, peer, failure; never the credential) and
 //! counts once per `(surface, method)`.
 
+#[cfg(feature = "oidc")]
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -66,7 +68,7 @@ pub struct ServerAuth {
     throttle: FailureThrottle,
     /// The OIDC verifier, when configured.
     #[cfg(feature = "oidc")]
-    oidc: Option<Oidc>,
+    oidc: Option<Arc<Oidc>>,
     /// The roles of OIDC role-claim values.
     #[cfg(feature = "oidc")]
     oidc_roles: RoleLists,
@@ -108,7 +110,7 @@ impl ServerAuth {
     pub fn jwks_ready(&self) -> Option<Result<(), String>> {
         #[cfg(feature = "oidc")]
         {
-            self.oidc.as_ref().map(Oidc::jwks_ready)
+            self.oidc.as_deref().map(Oidc::jwks_ready)
         }
         #[cfg(not(feature = "oidc"))]
         {
@@ -183,10 +185,15 @@ impl ServerAuth {
         self
     }
 
-    /// The OIDC verifier (tests).
-    #[cfg(test)]
+    /// The failure throttle, which the MCP endpoint shares.
     #[cfg(feature = "oidc")]
-    pub(crate) fn oidc(&self) -> Option<&Oidc> {
+    pub(crate) fn throttle(&self) -> &FailureThrottle {
+        &self.throttle
+    }
+
+    /// The OIDC verifier, whose key set the MCP endpoint shares.
+    #[cfg(feature = "oidc")]
+    pub(crate) fn oidc(&self) -> Option<&Arc<Oidc>> {
         self.oidc.as_ref()
     }
 
@@ -213,7 +220,7 @@ impl ServerAuth {
             roles: config.roles.clone(),
             throttle: FailureThrottle::new(config.throttle),
             #[cfg(feature = "oidc")]
-            oidc,
+            oidc: oidc.map(Arc::new),
             #[cfg(feature = "oidc")]
             oidc_roles: config.oidc.roles.clone(),
             #[cfg(feature = "oidc")]
