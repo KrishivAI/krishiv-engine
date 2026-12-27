@@ -7,21 +7,15 @@ name: Iceberg interop (PyIceberg)
 # is the published version matrix.
 on:
   workflow_dispatch:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - crates/krishiv-connectors-iceberg/**
-      - crates/krishiv-catalogs/**
-      - crates/krishiv-session/src/catalog/**
-      - crates/krishiv-session/src/catalog_decl.rs
-      - tests/iceberg-interop/**
-      - .github/workflows/iceberg-interop.yml
+  # Merge queue only; merge_group takes no `paths` filter, so the guard job checks the changed files.
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "41 1 * * *"
 
 concurrency:
   group: iceberg-interop-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -35,10 +29,12 @@ env:
 jobs:
   # A scheduled run that GitHub delayed into the working day exits at once (window 18:00-06:00 UTC, start only).
   guard:
-    if: github.repository == 'KrishivAI/krishiv-engine' && github.event.pull_request.draft != true
+    if: github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    permissions: {}
+    # Read-only: the compare API lists a merge group's files.
+    permissions:
+      contents: read
     outputs:
       go: ${{ steps.g.outputs.go }}
     steps:
@@ -47,7 +43,20 @@ jobs:
         with:
           egress-policy: audit
       - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            # The compare API lists at most 300 files: a larger group runs the job.
+            files="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '.files[].filename')"
+            if [ "$(wc -l <<<"$files")" -lt 300 ] && ! grep -qE '^(crates/krishiv-connectors-iceberg/|crates/krishiv-catalogs/|crates/krishiv-session/src/catalog/|crates/krishiv-session/src/catalog_decl\.rs$|tests/iceberg-interop/|\.github/workflows/iceberg-interop\.yml$)' <<<"$files"; then
+              echo "go=false" >> "$GITHUB_OUTPUT"
+              echo "The merge group changes none of this job's files: skipped." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
           hour=$((10#$(date -u +%H)))
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$hour" -ge 6 ] && [ "$hour" -lt 18 ]; then
             echo "go=false" >> "$GITHUB_OUTPUT"
