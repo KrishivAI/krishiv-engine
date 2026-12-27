@@ -1397,6 +1397,24 @@ fn security_workflows_are_wired() {
             "{name} is a license exception but the Jupyter example does not pin it"
         );
     }
+    // Go modules of the Connect test client only.
+    const GO_MODULES: [&str; 3] = ["golang.org/x/exp", "golang.org/x/net", "golang.org/x/sys"];
+    let mut golang: Vec<&str> = purls
+        .iter()
+        .filter_map(|p| p.strip_prefix("pkg:golang/"))
+        .collect();
+    golang.sort_unstable();
+    assert_eq!(
+        golang, GO_MODULES,
+        "pkg:golang purls must be the Go Connect client's"
+    );
+    let go_mod = read("tests/connect-clients/go/go.mod");
+    for name in GO_MODULES {
+        assert!(
+            go_mod.contains(&format!("\t{name} v")),
+            "{name} is a license exception but the Go Connect client does not require it"
+        );
+    }
     let workflows: String = std::fs::read_dir(root().join(".github/workflows"))
         .unwrap()
         .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
@@ -1409,7 +1427,9 @@ fn security_workflows_are_wired() {
             );
         } else {
             assert!(
-                purl.starts_with("pkg:cargo/") || purl.starts_with("pkg:pypi/"),
+                ["pkg:cargo/", "pkg:pypi/", "pkg:golang/"]
+                    .iter()
+                    .any(|category| purl.starts_with(category)),
                 "unknown exception category: {purl}"
             );
         }
