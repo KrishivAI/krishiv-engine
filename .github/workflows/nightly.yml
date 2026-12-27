@@ -670,6 +670,8 @@ jobs:
             --known tests/spark-golden/dfspark/v56.1.0 --skips tests/spark-golden/dfspark/v56.1.0/skips.json \
             --name "Spark 4.2 goldens" --report "$RUNNER_TEMP/v42.json" --known tests/spark-golden \
             --check docs/reference/compat/datafusion-spark.md
+          "$report" --engine session --tag v4.3.0 --out "$RUNNER_TEMP/v43.json"
+          cargo xtask docs-compat --report "$RUNNER_TEMP/v43.json" --check docs/concepts/compatibility.md
 
   # The recorded Spark function values (tests/fixtures/spark-<version>/function-matrix), replayed under each
   # version's profile against tests/parity/function-matrix/<version>.json (audit SC-07).
