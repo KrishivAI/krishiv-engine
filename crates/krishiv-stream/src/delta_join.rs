@@ -177,7 +177,7 @@ impl StreamDeltaJoin {
             let types = side
                 .keys
                 .iter()
-                .map(|k| Ok(DataType::from_arrow_field(field(k)?)?))
+                .map(|k| DataType::from_arrow_field(field(k)?))
                 .collect::<Result<Vec<_>>>()?;
             if types.len() != spec.null_safe.len() || keys.as_ref().is_some_and(|k| *k != types) {
                 return Err(internal(format!(

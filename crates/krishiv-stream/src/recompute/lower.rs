@@ -45,7 +45,7 @@ pub fn recompute_spec(
                     "a stream recompute groups by column {ordinal}, which its input does not have"
                 ))
             })?;
-            Ok(DataType::from_arrow_field(field)?)
+            DataType::from_arrow_field(field)
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(StreamRecomputeSpec {
