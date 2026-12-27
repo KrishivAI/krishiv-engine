@@ -13,7 +13,9 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use super::append_tests::MAX;
 use super::commit::CommitTable;
 use super::commit_tests::TestClock;
-use super::cow_tests::{add_deletes, append, create, dvs_in_one_puffin, live, position_delete};
+use super::cow_tests::{
+    add_deletes, append, create, dvs_in_one_puffin, live, position_delete, position_delete_scoped,
+};
 use super::maintenance::rewrite_deletes::{DeletesRewritten, rewrite_position_delete_files};
 use super::maintenance_tests::{edit, make_current};
 use super::mor_tests::upgrade;
@@ -125,8 +127,8 @@ fn a_concurrent_deletion_vector_refuses_only_its_own_commit() {
     add_deletes(&env, &catalog, |files| {
         let files = sorted(files);
         vec![
-            position_delete(&env, "pos-0.parquet", &files[0], 0),
-            position_delete(&env, "pos-1.parquet", &files[1], 0),
+            position_delete_scoped(&env, "pos-0.parquet", &files[0], 0, true),
+            position_delete_scoped(&env, "pos-1.parquet", &files[1], 0, true),
         ]
     });
     upgrade(&env, &catalog);

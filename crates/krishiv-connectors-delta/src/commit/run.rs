@@ -398,7 +398,7 @@ fn transaction(
     }
     for r in &p.staged.removes {
         let rows = FilteredEngineData::try_new(
-            Box::new(KrishivEngineData::new(r.scan_rows.clone())),
+            Box::new(KrishivEngineData::new(with_record_counts(&r.scan_rows)?)),
             r.selection.clone(),
         )
         .map_err(|err| kernel(&err))?;
@@ -746,6 +746,28 @@ pub(super) fn partition_columns(
             })
         })
         .collect()
+}
+
+/// `rows` (scan rows of files to remove) with each file's statistics cut to its record count,
+/// which is all delta-spark writes in a `remove` action.
+pub(crate) fn with_record_counts(rows: &RecordBatch) -> Result<RecordBatch, KrishivError> {
+    let Ok(at) = rows.schema_ref().index_of("stats") else {
+        return Ok(rows.clone());
+    };
+    let kind = rows.column(at).data_type().clone();
+    let counts: arrow_array::StringArray = strings(rows.column(at))?
+        .into_iter()
+        .map(|stats| {
+            let stats: serde_json::Value = serde_json::from_str(&stats?).ok()?;
+            let n = stats.get("numRecords")?.as_u64()?;
+            Some(format!("{{\"numRecords\":{n}}}"))
+        })
+        .collect();
+    let mut columns = rows.columns().to_vec();
+    columns[at] = arrow_cast::cast(&counts, &kind)
+        .map_err(|e| internal(&format!("a remove's statistics: {e}")))?;
+    RecordBatch::try_new(rows.schema(), columns)
+        .map_err(|e| internal(&format!("a remove's scan rows: {e}")))
 }
 
 /// The removed files of `r`: their paths and partition values.

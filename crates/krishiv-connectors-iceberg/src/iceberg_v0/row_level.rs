@@ -363,15 +363,17 @@ impl RowLevelTable for IcebergRowLevel {
         krishiv_exec::Result<Option<Box<dyn krishiv_exec::planner::TableStats>>>,
     > {
         let target = self.provider.write_target().cloned();
+        let source = self.provider.snapshot_source().cloned();
         let columns = columns.map(<[String]>::to_vec);
         Box::pin(async move {
-            let target = target.ok_or_else(|| {
-                KrishivError::from(krishiv_common::error::InternalError {
+            let (Some(target), Some(source)) = (target, source) else {
+                return Err(KrishivError::from(krishiv_common::error::InternalError {
                     message: "an Iceberg table without a write target".to_owned(),
-                })
-            })?;
+                }));
+            };
             let stats = super::maintenance::table_stats::IcebergTableStats::new(
                 target,
+                &source,
                 snapshot_id,
                 columns.as_deref(),
                 memory,

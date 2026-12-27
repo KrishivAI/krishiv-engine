@@ -3761,7 +3761,8 @@ fn a_conflict_filter_needs_its_feature_and_can_be_left_out() {
         std::sync::Arc::clone(root.schema()),
         root.explain().clone(),
         root.env().clone(),
-    );
+    )
+    .with_warnings(root.warnings().to_vec());
     let masked = encode(&root).unwrap();
     assert_eq!(masked, encode(&case("table_write_row_level")).unwrap());
     assert_eq!(

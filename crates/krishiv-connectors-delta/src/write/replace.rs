@@ -20,7 +20,7 @@ use crate::clustering;
 use crate::commit::replace::{
     Capture, ProtocolSummary, ReplaceBuild, ReplaceCommitter, ReplaceState,
 };
-use crate::commit::{StagedRemoves, WRITE_ID_TAG, winner};
+use crate::commit::{StagedRemoves, WRITE_ID_TAG, winner, with_record_counts};
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_create, check_write};
@@ -213,7 +213,9 @@ pub(super) fn commit_replace(
         .map_err(|err| not_committed(kernel(&err)))?;
     for r in &removes {
         let rows = FilteredEngineData::try_new(
-            Box::new(KrishivEngineData::new(r.scan_rows.clone())),
+            Box::new(KrishivEngineData::new(
+                with_record_counts(&r.scan_rows).map_err(not_committed)?,
+            )),
             r.selection.clone(),
         )
         .map_err(|err| not_committed(kernel(&err)))?;

@@ -1347,6 +1347,7 @@ pub(super) fn plan_create(
             new.description.clone(),
             crate::properties::stored(&new.properties),
             new.column_defaults,
+            new.partition_columns.is_empty() && !new.cluster_by.is_empty(),
         )),
     );
     let txn = match built {

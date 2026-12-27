@@ -33,6 +33,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow_schema::{FieldRef, SchemaRef};
+use iceberg::spec::TableMetadata;
 use krishiv_common::config::{
     Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED,
@@ -89,6 +90,37 @@ pub struct IcebergTableProvider {
     /// Where an append goes: set when the table has a committer and the
     /// provider reads its current state ([`super::sink`]).
     write: Option<Arc<WriteTarget>>,
+    /// Set with `write`: what opens another snapshot of the same table.
+    source: Option<Arc<SnapshotSource>>,
+}
+
+/// The table, settings and drivers a provider was opened with.
+#[derive(Debug)]
+pub(super) struct SnapshotSource {
+    table: IcebergTable,
+    config: Config,
+    worker_slots: u64,
+}
+
+impl SnapshotSource {
+    /// The provider of snapshot `id` of `metadata`, a load of the table that holds it.
+    ///
+    /// # Errors
+    /// As [`IcebergTableProvider::open`].
+    pub(super) async fn open(
+        &self,
+        metadata: TableMetadata,
+        id: i64,
+    ) -> Result<IcebergTableProvider, KrishivError> {
+        let table = self.table.at_metadata(metadata)?;
+        IcebergTableProvider::open(
+            &table,
+            &VersionSpec::Id(id),
+            &self.config,
+            self.worker_slots,
+        )
+        .await
+    }
 }
 
 impl IcebergTableProvider {
@@ -132,6 +164,11 @@ impl IcebergTableProvider {
                 })
                 .unwrap_or(false);
             let base = table.table.metadata();
+            provider.source = Some(Arc::new(SnapshotSource {
+                table: table.at_metadata(base.clone())?,
+                config: config.clone(),
+                worker_slots,
+            }));
             provider.write = Some(Arc::new(WriteTarget {
                 committer: Arc::clone(committer),
                 statistics: statistics_enabled(statistics, base.properties()),
@@ -208,6 +245,7 @@ impl IcebergTableProvider {
         Ok(Self {
             scan: Arc::new(scan),
             write: None,
+            source: None,
         })
     }
 
@@ -425,6 +463,11 @@ impl IcebergTableProvider {
     pub(super) fn with_write_target(mut self, target: Arc<WriteTarget>) -> Self {
         self.write = Some(target);
         self
+    }
+
+    /// What opens another snapshot of a provider that has a write target.
+    pub(super) fn snapshot_source(&self) -> Option<&Arc<SnapshotSource>> {
+        self.source.as_ref()
     }
 
     /// Where an append or a row-level change of this provider commits, when it is a write target.

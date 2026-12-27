@@ -222,50 +222,99 @@ fn with_table_metadata(
     )))
 }
 
-/// The `protocol` action `data` of a create as delta-spark writes it for a table that also
-/// supports `allowColumnDefaults` ([`crate::commit::protocol::for_new_table`]); `data` as it is
-/// when `column_defaults` is off.
-fn with_column_defaults(
+/// The `protocol` action `data` of a create as delta-spark writes it
+/// ([`crate::commit::protocol::for_new_table`]) when the table also supports
+/// `allowColumnDefaults` or is clustered; `data` as it is otherwise.
+fn new_table_protocol(
     data: FilteredEngineData,
     column_defaults: bool,
+    clustered: bool,
 ) -> KernelResult<FilteredEngineData> {
-    if !column_defaults {
+    if !column_defaults && !clustered {
         return Ok(data);
     }
+    let add: &[&str] = if column_defaults {
+        &["allowColumnDefaults"]
+    } else {
+        &[]
+    };
     let batch = KrishivEngineData::batch_of(data.data())?;
-    let protocol = ProtocolSummary::of_batch(batch)?.with_column_defaults()?;
+    let protocol = ProtocolSummary::of_batch(batch)?.for_new_table(add)?;
     Ok(FilteredEngineData::with_all_rows_selected(Box::new(
         KrishivEngineData::new(protocol.to_batch(batch)?),
     )))
 }
 
+/// The clustering `domainMetadata` action `data` of a create with the `domainName` delta-spark
+/// writes in its configuration, which the kernel's create leaves out; any other domain as it is.
+fn with_domain_name(data: FilteredEngineData) -> KernelResult<FilteredEngineData> {
+    let bad = || KernelError::internal_error("a domainMetadata action that is not a struct batch");
+    let arrow = |e: arrow_schema::ArrowError| {
+        KernelError::internal_error(format!("a clustering domain action: {e}"))
+    };
+    let batch = KrishivEngineData::batch_of(data.data())?;
+    let action = batch.column(0).as_struct_opt().ok_or_else(bad)?;
+    let text = |name: &str| -> KernelResult<String> {
+        let column = action.column_by_name(name).ok_or_else(bad)?;
+        let column = arrow_cast::cast(column, &ArrowType::Utf8).map_err(arrow)?;
+        Ok(column.as_string::<i32>().value(0).to_owned())
+    };
+    if text("domain")? != clustering::DOMAIN {
+        return Ok(data);
+    }
+    let mut configuration: serde_json::Value = serde_json::from_str(&text("configuration")?)
+        .map_err(|e| KernelError::internal_error(format!("a clustering domain: {e}")))?;
+    configuration["domainName"] = clustering::DOMAIN.into();
+    let at = action
+        .fields()
+        .iter()
+        .position(|f| f.name() == "configuration")
+        .ok_or_else(bad)?;
+    let mut columns = action.columns().to_vec();
+    columns[at] = arrow_cast::cast(
+        &StringArray::from(vec![configuration.to_string()]),
+        columns[at].data_type(),
+    )
+    .map_err(arrow)?;
+    let action = StructArray::try_new(action.fields().clone(), columns, action.nulls().cloned())
+        .map_err(arrow)?;
+    let batch = RecordBatch::try_new(batch.schema(), vec![Arc::new(action)]).map_err(arrow)?;
+    Ok(FilteredEngineData::with_all_rows_selected(Box::new(
+        KrishivEngineData::new(batch),
+    )))
+}
+
 /// The kernel's file-system committer of a new table's version 0, with what the kernel's create
 /// cannot write: the table's comment as the `description` of the `metaData`, the properties it
-/// refuses in its `configuration`, and the
+/// refuses in its `configuration`, the
 /// `allowColumnDefaults` writer feature in the `protocol` (the kernel's create accepts no
-/// `delta.feature.allowColumnDefaults`).
+/// `delta.feature.allowColumnDefaults`), and for a clustered table delta-spark's `protocol` and
+/// the `domainName` in its clustering domain.
 #[derive(Debug)]
 pub(crate) struct DescribedCommitter {
     inner: delta_kernel::committer::FileSystemCommitter,
     description: Option<String>,
     stored: BTreeMap<String, String>,
     column_defaults: bool,
+    clustered: bool,
 }
 
 impl DescribedCommitter {
     /// The committer of a create whose table has the comment `description`, the properties
     /// `stored` beside the kernel's and, with `column_defaults`, the `allowColumnDefaults`
-    /// feature.
+    /// feature; `clustered` when the create has `CLUSTER BY` columns.
     pub(crate) fn new(
         description: Option<String>,
         stored: BTreeMap<String, String>,
         column_defaults: bool,
+        clustered: bool,
     ) -> Self {
         Self {
             inner: delta_kernel::committer::FileSystemCommitter::new(),
             description,
             stored,
             column_defaults,
+            clustered,
         }
     }
 }
@@ -280,11 +329,13 @@ impl Committer for DescribedCommitter {
         let description = self.description.clone();
         let stored = self.stored.clone();
         let column_defaults = self.column_defaults;
+        let clustered = self.clustered;
         let actions = actions.map(move |data| {
             let data = data?;
             match action_name(&data)?.as_str() {
                 "metaData" => with_table_metadata(data, description.as_deref(), &stored),
-                "protocol" => with_column_defaults(data, column_defaults),
+                "protocol" => new_table_protocol(data, column_defaults, clustered),
+                "domainMetadata" => with_domain_name(data),
                 _ => Ok(data),
             }
         });
@@ -475,7 +526,7 @@ impl Committer for ReplaceCommitter {
                     let batch = KrishivEngineData::batch_of(data.data())?;
                     let mut new = ProtocolSummary::of_batch(batch)?;
                     if state.column_defaults {
-                        new = new.with_column_defaults()?;
+                        new = new.for_new_table(&["allowColumnDefaults"])?;
                     }
                     if let Some(union) = state.read_protocol.union(&new) {
                         out.push(FilteredEngineData::with_all_rows_selected(Box::new(
@@ -488,6 +539,7 @@ impl Committer for ReplaceCommitter {
                     state.description.as_deref(),
                     &state.stored,
                 )?),
+                "domainMetadata" => out.push(with_domain_name(data)?),
                 _ => out.push(data),
             }
         }
@@ -595,20 +647,20 @@ impl ProtocolSummary {
         )
     }
 
-    /// This protocol (a new table's) with `allowColumnDefaults` supported, in delta-spark's
+    /// This protocol (a new table's) with the features `add` supported too, in delta-spark's
     /// shape ([`crate::commit::protocol::for_new_table`]).
     ///
     /// # Errors
     /// A feature Krishiv cannot add to a protocol (an internal error).
-    fn with_column_defaults(&self) -> KernelResult<Self> {
+    fn for_new_table(&self, add: &[&str]) -> KernelResult<Self> {
         let p = crate::commit::protocol::Protocol {
             reader: self.reader,
             writer: self.writer,
             reader_features: self.reader_features.clone(),
             writer_features: self.writer_features.clone(),
         };
-        let out = crate::commit::protocol::for_new_table(&p, &["allowColumnDefaults"])
-            .map_err(KernelError::internal_error)?;
+        let out =
+            crate::commit::protocol::for_new_table(&p, add).map_err(KernelError::internal_error)?;
         Ok(Self {
             reader: out.reader,
             writer: out.writer,

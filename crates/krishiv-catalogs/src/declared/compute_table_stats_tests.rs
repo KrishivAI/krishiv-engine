@@ -107,7 +107,7 @@ impl Table {
             .iter()
             .flat_map(|b| {
                 assert_eq!(b.schema().field(0).name(), "statistics_file");
-                let paths = b.column(0).as_string::<i32>();
+                let paths = b.column(0).as_string_view();
                 paths
                     .iter()
                     .map(|p| p.unwrap().to_owned())

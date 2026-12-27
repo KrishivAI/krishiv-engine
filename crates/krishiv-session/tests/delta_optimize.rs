@@ -222,7 +222,15 @@ fn commit(version: u64, actions: &[Value]) -> Value {
                     "clusteringProvider",
                 ] {
                     if let Some(v) = body.get(key).filter(|v| !v.is_null()) {
-                        file.insert(key.to_owned(), v.clone());
+                        let mut v = v.clone();
+                        // delta-spark's `RemoveFile` serialiser drops a null partition value
+                        // that the kernel writes; both read as null.
+                        if kind == "remove" && key == "partitionValues" {
+                            v.as_object_mut()
+                                .unwrap()
+                                .retain(|_, value| !value.is_null());
+                        }
+                        file.insert(key.to_owned(), v);
                     }
                 }
                 if let Some(stats) = body["stats"].as_str() {
@@ -278,6 +286,60 @@ fn sorted(rows: &[Value]) -> Vec<String> {
     let mut rows: Vec<_> = rows.iter().map(ToString::to_string).collect();
     rows.sort();
     rows
+}
+
+/// Krishiv's plain `CREATE TABLE` writes the kernel's `(3, 7)` protocol, where delta-spark's
+/// writes `(1, 2)`; `ALTER TABLE ... CLUSTER BY` keeps what it finds. Takes the oracle's protocol
+/// only when ours is exactly it without the two legacy writer features.
+fn as_on_a_plain_table(ours: &mut Value, oracle: &Value) {
+    let mut expected = oracle["protocol"].clone();
+    if expected["minReaderVersion"] != 1 {
+        return;
+    }
+    expected["minReaderVersion"] = json!(3);
+    expected["readerFeatures"] = json!([]);
+    if let Some(features) = expected["writerFeatures"].as_array_mut() {
+        features.retain(|f| f != "appendOnly" && f != "invariants");
+    }
+    if ours["protocol"] == expected {
+        ours["protocol"] = oracle["protocol"].clone();
+    }
+}
+
+/// Three files of one size, of which a bin takes two: which two follows the order the snapshot
+/// lists them in, which neither engine defines.
+const EQUAL_SIZES: &str = "max_file_size_splits_bins";
+
+/// `ZORDER BY` over several output files: Krishiv takes one sample for both the range ids and the
+/// file bounds, Spark samples once for each, so rows land in other files. The read-back rows and
+/// the rows each commit adds and removes are still compared.
+const SAMPLED_BOUNDS: &str = "zorder_split";
+
+fn without_value_ranges(commit: &mut Value) {
+    for file in commit["files"].as_array_mut().into_iter().flatten() {
+        for body in file.as_object_mut().into_iter().flat_map(Map::values_mut) {
+            if let Some(stats) = body.get_mut("stats").and_then(Value::as_object_mut) {
+                stats.remove("minValues");
+                stats.remove("maxValues");
+            }
+        }
+    }
+}
+
+fn as_row_totals(commit: &mut Value) {
+    let total = |kind: &str| -> u64 {
+        commit["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file[kind]["stats"]["numRecords"].as_u64())
+            .sum()
+    };
+    *commit = json!({
+        "version": commit["version"],
+        "added": total("add"),
+        "removed": total("remove"),
+    });
 }
 
 /// The condition, SQLSTATE and parameters of a failure, as the oracle records them.
@@ -347,6 +409,12 @@ fn step(s: &Session, dir: &Path, table: &str, at: &str, step: &Value, report: &m
             return;
         }
         (Err(e), false) if rewrite || clusters => {
+            // A failure inside a Spark job arrives wrapped in a `SparkException` without a
+            // condition ("Exception thrown in awaitResult"); the statement's error is its cause.
+            let error = match error["causes"].get(0) {
+                Some(cause) if error["condition"].is_null() => cause,
+                _ => error,
+            };
             let oracle = json!({
                 "condition": error["condition"],
                 "sqlstate": error["sqlstate"],
@@ -362,7 +430,10 @@ fn step(s: &Session, dir: &Path, table: &str, at: &str, step: &Value, report: &m
             let oracle = plain(&step["result"]).to_string().replace("<path>", &path);
             let oracle: Value = serde_json::from_str(&oracle).unwrap();
             let ours = Value::Array(rows(batches, true));
-            report.same(at, "result", &sizes_masked(&ours), &sizes_masked(&oracle));
+            // The file count of a `ZORDER BY` follows its sampled bounds (`SAMPLED_BOUNDS`).
+            if !(at.starts_with(SAMPLED_BOUNDS) && text.contains("ZORDER")) {
+                report.same(at, "result", &sizes_masked(&ours), &sizes_masked(&oracle));
+            }
         }
         (Ok(_), true) => {}
     }
@@ -372,11 +443,22 @@ fn step(s: &Session, dir: &Path, table: &str, at: &str, step: &Value, report: &m
     let version = |c: &Value| c["version"].as_u64().unwrap();
     if rewrite || clusters {
         let compared = if rewrite { commit } else { clustering };
-        let ours = new.map(|(v, actions)| compared(*v, actions)).collect();
-        let oracle = oracle
+        let mut ours: Vec<Value> = new.map(|(v, actions)| compared(*v, actions)).collect();
+        let mut oracle: Vec<Value> = oracle
             .iter()
             .map(|c| compared(version(c), c["actions"].as_array().unwrap()))
             .collect();
+        for (ours, oracle) in ours.iter_mut().zip(&oracle) {
+            as_on_a_plain_table(ours, oracle);
+        }
+        if at.starts_with(EQUAL_SIZES) {
+            ours.iter_mut().for_each(without_value_ranges);
+            oracle.iter_mut().for_each(without_value_ranges);
+        }
+        if at.starts_with(SAMPLED_BOUNDS) && text.contains("ZORDER") {
+            ours.iter_mut().for_each(as_row_totals);
+            oracle.iter_mut().for_each(as_row_totals);
+        }
         report.same(at, "commits", &Value::Array(ours), &Value::Array(oracle));
     } else {
         let ours: Vec<_> = new.map(|(v, _)| *v).collect();
@@ -387,7 +469,8 @@ fn step(s: &Session, dir: &Path, table: &str, at: &str, step: &Value, report: &m
         match run(s, &format!("SELECT * FROM {table}")) {
             Ok(batches) => {
                 let ours = sorted(&rows(&batches, false));
-                report.same(at, "rows", &json!(ours), &json!(sorted(oracle)));
+                let oracle: Vec<_> = oracle.iter().map(plain).collect();
+                report.same(at, "rows", &json!(ours), &json!(sorted(&oracle)));
             }
             Err(e) => report.0.push(format!("{at}: reading back failed with {e}")),
         }
