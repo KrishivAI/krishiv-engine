@@ -65,7 +65,7 @@ fn plain(text: &str) -> String {
 /// The written type of a recorded one; nothing for a type the database has none for.
 fn column_type(name: &str) -> Option<ColumnType> {
     if let Some(element) = name.strip_prefix("array<") {
-        let element = column_type(element.strip_suffix('>').unwrap())?;
+        let element = column_type(element.strip_suffix('>')?)?;
         return Some(ColumnType::Array(Box::new(element)));
     }
     Some(match name {
