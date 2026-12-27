@@ -616,8 +616,7 @@ impl DataFrame {
         }
         if self.session.state.hides_history {
             // Logged for its record; the plan below is still the answer.
-            let _: Result<(), _> =
-                crate::access::audit(&self.session, StatementClass::Read, Err(refusal));
+            crate::access::log_denial(&self.session.state, StatementClass::Read, &refusal);
         }
         let (optimized, physical) = match self
             .session
