@@ -136,7 +136,7 @@ impl FileSource {
             }
             match files.remove(&rel) {
                 Some(file) => kept.push(file),
-                None if is_hidden_path(&rel, &[]) || self.was_read(&entry) => {}
+                None if is_hidden_path(&rel, &[]) || self.was_read(&rel) => {}
                 None => return Err(FailedReadFileFileNotExist { path: entry }.into()),
             }
         }

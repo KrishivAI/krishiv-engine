@@ -18,6 +18,7 @@ use krishiv_common::error::{
     KrishivError,
 };
 
+use crate::cancel::CancelReason;
 use crate::system::{Finished, OperatorRow, QueryRow};
 
 /// Finished rows one principal keeps; its oldest finished row goes first.
@@ -508,11 +509,18 @@ impl QueryHistory {
     /// Marks the query `id` of session `session` finished.
     pub(crate) fn finish(&self, session: &str, id: &str, done: &Finished<'_>) {
         self.update(session, id, |row| {
-            row.state = done.state;
+            // The result cap may have closed the row first, as cancelled (`cancel::cap_result`).
+            let capped = row.state == "cancelled"
+                && row.cancel_reason == Some(CancelReason::ResultLimit.as_str());
+            if !capped {
+                row.state = done.state;
+            }
             row.ended_ms = Some(crate::system::now_ms());
             row.wall_ns = Some(done.wall_ns);
             row.peak_memory_bytes = Some(done.peak_memory_bytes);
-            row.error_class = done.error_class.map(str::to_owned);
+            if !capped {
+                row.error_class = done.error_class.map(str::to_owned);
+            }
             row.operators = done
                 .operators
                 .iter()

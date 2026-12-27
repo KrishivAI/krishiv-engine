@@ -409,7 +409,8 @@ impl IcebergMvTable {
         rows: Vec<RecordBatch>,
     ) -> Result<SinkCommit, KrishivError> {
         let w = self.writer()?;
-        let mut base = self.committer.load(false).await?;
+        // Every snapshot, here and on the retry: the writer guard walks the branch history.
+        let mut base = self.committer.load(true).await?;
         // At most one retry: a foreign `ADD COLUMN` in the window took the fresh ids Q's new
         // columns were given (review of 0a3a8ada6 finding 2); Q's schema is mapped again on
         // the new head, as Delta's loop rebuilds it.
@@ -458,7 +459,7 @@ impl IcebergMvTable {
                 // now holds a kind §3.1 refuses. A rebase past Q's fresh ids: once more on
                 // the new head. Any other failure, an unknown outcome above all, stays.
                 Err(e) if e.error_class() == ErrorClass::KrishivIcebergCommitConflict => {
-                    let now = self.committer.load(false).await?;
+                    let now = self.committer.load(true).await?;
                     if let Some(refused) = refused_head(&now, &self.ref_name, table_id)? {
                         return Ok(SinkCommit::NotClean(refused));
                     }

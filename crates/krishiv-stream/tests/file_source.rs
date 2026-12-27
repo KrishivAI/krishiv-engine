@@ -627,6 +627,22 @@ fn a_sink_log_limits_the_stream_to_its_files() -> TestResult {
     Ok(())
 }
 
+/// A logged file that is missing was read only if its own path was, not another of its name.
+#[test]
+fn a_missing_logged_file_is_not_excused_by_a_namesake() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/a/part-0", 10, 1, 1);
+    store.put_text("w/out/_spark_metadata/0", &sink_batch(&["w/out/a/part-0"]));
+    let mut run = Run::new(source_at(&store, &[], "w/out")?)?;
+    assert_eq!(run.drain()?, vec![vec![1]]);
+    store.put_text("w/out/_spark_metadata/1", &sink_batch(&["w/out/b/part-0"]));
+    let error = run
+        .drain()
+        .map_or_else(|e| e.to_string(), |d| format!("{d:?}"));
+    assert!(error.contains("FILE_NOT_EXIST"), "{error}");
+    Ok(())
+}
+
 /// A sink that has created its log and committed nothing has no rows yet.
 #[test]
 fn an_empty_sink_log_directory_reads_nothing() -> TestResult {

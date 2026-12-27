@@ -88,6 +88,16 @@ fn only_the_files_the_sink_log_names_are_read() {
 }
 
 #[test]
+fn an_ordinary_file_named_as_the_log_directory_is_not_a_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("out");
+    let s = Session::new().unwrap();
+    append(&s, &root, 1);
+    std::fs::write(root.join("_spark_metadata"), "not a log").unwrap();
+    assert_eq!(ids(&s, &root).unwrap(), [1]);
+}
+
+#[test]
 fn a_logged_file_that_is_gone_fails_the_read() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("out");

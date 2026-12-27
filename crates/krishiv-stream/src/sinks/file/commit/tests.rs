@@ -330,6 +330,24 @@ async fn another_runs_mark_stops_the_query() {
 }
 
 #[tokio::test]
+async fn a_run_accepts_its_own_earlier_generations() {
+    let store = Arc::new(MemStore::default());
+    let first = committer(&store, 1, options());
+    assert_eq!(ok(&first, &fresh(0, None), &[file("a")]).await, Committed);
+    let later = FileCommitter::new(
+        Arc::clone(&store) as Arc<dyn FileLogStore>,
+        BASE.to_owned(),
+        writer(3),
+        Vec::new(),
+        options(),
+    );
+    assert_eq!(
+        ok(&later, &fresh(1, Some(0)), &[file("b")]).await,
+        Committed
+    );
+}
+
+#[tokio::test]
 async fn a_run_accepts_every_ancestors_mark() {
     let store = Arc::new(MemStore::default());
     let first = committer(&store, 1, options());

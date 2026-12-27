@@ -177,9 +177,14 @@ impl<'a> DeltaCommitter<'a> {
     /// Deletes the files of parts that were never given to [`Self::commit`] (best effort).
     #[cfg_attr(not(test), expect(dead_code, reason = "for the Delta streaming sink"))]
     pub(crate) async fn abort(&self, prepared: Vec<PreparedCommit>) {
-        for part in prepared {
-            self.delete(part.files).await;
-        }
+        // A part read back from bytes may name any file under the table, a live one
+        // included, so its files are left to VACUUM.
+        let files = prepared
+            .into_iter()
+            .filter(|p| !p.recovered)
+            .flat_map(|p| p.files)
+            .collect();
+        self.delete(files).await;
     }
 
     /// Deletes `files` (best effort). A part may come from bytes, so a path outside the table or

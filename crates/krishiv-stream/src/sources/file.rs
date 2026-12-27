@@ -342,12 +342,18 @@ impl FileSource {
         }
     }
 
-    /// Whether the logged file `entry` is one an earlier batch already holds.
-    fn was_read(&self, entry: &str) -> bool {
-        let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    /// Whether an earlier batch already holds the file at `rel`, a path below the input path:
+    /// the same path, or with `fileNameOnly` the same name.
+    fn was_read(&self, rel: &str) -> bool {
         let log = self.lock();
-        let wanted = name(entry);
-        log.seen.iter().any(|identity| name(identity) == wanted)
+        if self.options.file_name_only {
+            return log.seen.contains(&self.identity(rel));
+        }
+        log.seen.iter().any(|identity| {
+            let parts = path_parts(identity);
+            let below = parts.strip_prefix(&*self.input_parts).unwrap_or(&parts);
+            below.join("/") == rel
+        })
     }
 
     /// Selects the next batch from `listed` and appends it; the newest batch id after.
