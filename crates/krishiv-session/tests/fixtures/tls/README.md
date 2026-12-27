@@ -12,7 +12,7 @@ never use them anywhere else. EC P-256, valid until 2126 except `expired.pem`.
 - `ca2.pem`: a second test CA (`CN=krishiv test CA 2`), signs only `client_ca2.*`; its key is not kept. Made 2026-12-22.
 - `client_ca2.*`: the same names as `client.*`, signed by `ca2.pem` (for the CA rotation tests).
 - `ca3.pem`: a third test CA (`CN=krishiv test CA 3`), signs only `program.*`; its key is not kept. Made 2026-12-22.
-- `program.*`: `O=krishiv, CN=platform-mcp`, one SAN `URI:spiffe://acme-install/krishiv-dataplane/platform-mcp`,
+- `program.*` (`.der` made from the `.pem` on 2026-12-23): `O=krishiv, CN=platform-mcp`, one SAN `URI:spiffe://acme-install/krishiv-dataplane/platform-mcp`,
   clientAuth: a platform program's certificate (MCP-E3).
 
 Key files are mode 0600 in the tests (git does not keep modes; the tests copy them).

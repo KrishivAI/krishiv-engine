@@ -24,8 +24,8 @@ krishiv-connect-server
 krishiv-flight-sql
 krishiv-ui-assets
 krishiv-access-proto
-krishiv-server
 krishiv-mcp
+krishiv-server
 krishiv
 krishiv-alloc
 krishiv-cli

@@ -91,6 +91,7 @@ def test_native_stub_matches_runtime() -> None:
         "Observation",
         "Console",
         "PipelineGraph",
+        "PipelineStore",
     }
     for cls_name, methods in classes.items():
         runtime = getattr(krishiv_native, cls_name)
@@ -118,6 +119,7 @@ def test_native_stub_matches_runtime() -> None:
         "map_literal",
         "lambda_function",
         "expr",
+        "call_distinct_function",
         "call_function",
         "typed_literal",
         "count_star",
