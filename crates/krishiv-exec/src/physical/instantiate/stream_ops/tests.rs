@@ -199,6 +199,7 @@ fn what_a_stream_cannot_run_is_refused() {
             kind: SubqueryValueKind::Exists,
             data_type: arrow_schema::DataType::Boolean,
             plan: source(),
+            site: None,
         }],
     };
     for (root, want) in [

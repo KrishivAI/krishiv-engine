@@ -139,9 +139,11 @@ fn task_run() -> TaskRun {
     TaskRun {
         query_id: QueryId(7),
         generation: 1,
+        writer: crate::checkpoint_file::WriterId([1; 16]),
         conf: Arc::new(BTreeMap::new()),
         query,
         executor,
+        released: crate::released::ReleasedThrough::default(),
     }
 }
 

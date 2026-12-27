@@ -731,7 +731,8 @@ impl<'a> LoopCore<'a> {
         epoch: EpochId,
     ) -> Result<Option<()>, KrishivError> {
         let io = self.io;
-        for source in self.config.sources.clone() {
+        for entry in self.config.sources.clone() {
+            let source = entry.id;
             let held_back =
                 self.config.destructive_hold_back && io.committed_is_destructive(source);
             let Some((manifest, offsets)) = self.source_commits.due(epoch, source, held_back)

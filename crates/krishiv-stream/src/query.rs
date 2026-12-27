@@ -248,13 +248,16 @@ async fn run_generation(
     let committed = ledger.committed();
     let start = local_start(restored, &run.sink_id, committed);
 
+    let released = ReleasedThrough::default();
     let tasks = run.lowered.tasks(
         &TaskRun {
             query_id: metadata.query_id,
             generation: started.generation,
+            writer: log.writer(),
             conf: Arc::new(settings.clone()),
             query: Arc::clone(&run.query),
             executor: Arc::clone(&run.executor),
+            released: released.clone(),
         },
         run.parallelism,
     );
@@ -298,7 +301,7 @@ async fn run_generation(
         close_timeout: cadence.close_timeout,
         previous: None,
         cancel_grace_period: cadence.cancel_grace_period,
-        released: ReleasedThrough::default(),
+        released,
         destructive_hold_back: run.start.destructive_hold_back,
     };
     let retention = retention(log, &settings).await?;

@@ -120,10 +120,12 @@ impl Setup {
                 ctx: StreamTaskContext {
                     query: QueryId(7),
                     task: *task,
+                    writer: WRITER,
                     generation: 1,
                     conf: Arc::new(BTreeMap::new()),
                     key_groups: 0..128,
                     exec: context(&query, &executor, 100),
+                    released: crate::released::ReleasedThrough::default(),
                 },
                 stages: vec![Stage::Stateless(Arc::new(Pass {
                     panics: self.panics,

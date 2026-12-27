@@ -1327,7 +1327,7 @@ async fn a_start_gives_source_ids_once_and_reads_them_back() {
 #[tokio::test]
 async fn a_damaged_newest_restore_refuses_the_start_and_names_the_file() {
     let (store, log) = ran(&[1]).await;
-    put_raw(&store, "generations/1", b"x".to_vec()).await;
+    assert!(log.create_start(1, &gen_start(1)).await.is_ok());
     put_raw(&store, "generations/1.restore", b"x".to_vec()).await;
     let r = start(&log, &config(), &Fake::default()).await;
     let e = r.unwrap_err().to_string();

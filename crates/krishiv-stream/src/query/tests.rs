@@ -19,6 +19,7 @@ use object_store::path::Path;
 use super::*;
 use crate::context::StreamTaskContext;
 use crate::coordinator::drive::{OperatorNoData, Progress};
+use crate::coordinator::store::CheckpointStore;
 use crate::generation::{OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::local::tests::{rows, runtime, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
