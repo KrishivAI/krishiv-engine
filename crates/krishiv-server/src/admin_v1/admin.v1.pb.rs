@@ -455,6 +455,233 @@ pub struct SetConfigDefaultsResponse {
     #[prost(int32, tag = "2")]
     pub unset_count: i32,
 }
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RevokeCredentialsRequest {
+    /// Token ids (the `jti` claim). An entry stays for the longest time a token can be valid.
+    #[prost(string, repeated, tag = "1")]
+    pub token_ids: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Principals: their signed tokens issued up to now, and their static tokens, client certificates and
+    /// act-as assertions, which carry no issue time, until the entry ends or is lifted.
+    #[prost(string, repeated, tag = "2")]
+    pub principals: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// When the entries of `principals` end for credentials without an issue time. Unset: no end.
+    #[prost(message, optional, tag = "3")]
+    pub until: ::core::option::Option<::prost_types::Timestamp>,
+    /// Also ends the open sessions of `principals` and their queries, as `KillSession` does. Refused
+    /// without `principals`: a session does not record the token that opened it.
+    #[prost(bool, tag = "4")]
+    pub end_live_work: bool,
+    #[prost(string, tag = "5")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RevokeCredentialsResponse {
+    /// The token ids and principals named, whether or not they were revoked before.
+    #[prost(int32, tag = "1")]
+    pub revoked_count: i32,
+    #[prost(int64, tag = "2")]
+    pub sessions_ended: i64,
+    #[prost(int64, tag = "3")]
+    pub queries_cancelled: i64,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LiftRevocationRequest {
+    #[prost(string, repeated, tag = "1")]
+    pub token_ids: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "2")]
+    pub principals: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, tag = "3")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LiftRevocationResponse {
+    /// The entries that were on the list.
+    #[prost(int32, tag = "1")]
+    pub lifted_count: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListRevocationsRequest {
+    #[prost(int32, tag = "1")]
+    pub page_size: i32,
+    #[prost(string, tag = "2")]
+    pub page_token: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListRevocationsResponse {
+    /// Token ids first, then principals, each by name.
+    #[prost(message, repeated, tag = "1")]
+    pub revocations: ::prost::alloc::vec::Vec<Revocation>,
+    #[prost(string, tag = "2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
+/// One entry of the revocation list.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Revocation {
+    /// `token_id` or `principal`.
+    #[prost(string, tag = "1")]
+    pub kind: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "3")]
+    pub revoked: ::core::option::Option<::prost_types::Timestamp>,
+    /// When the entry ends; unset when it stays until it is lifted.
+    #[prost(message, optional, tag = "4")]
+    pub until: ::core::option::Option<::prost_types::Timestamp>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetLoadRequest {}
+/// A histogram whose counts only grow while the process lives.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct LoadHistogram {
+    /// The upper bounds in seconds, ascending; the last bucket has none and is `count`.
+    #[prost(double, repeated, tag = "1")]
+    pub upper_bounds: ::prost::alloc::vec::Vec<f64>,
+    /// Per bound, how many observations were at or below it.
+    #[prost(int64, repeated, tag = "2")]
+    pub cumulative_counts: ::prost::alloc::vec::Vec<i64>,
+    #[prost(int64, tag = "3")]
+    pub count: i64,
+    /// The sum of the observations, in seconds.
+    #[prost(double, tag = "4")]
+    pub sum: f64,
+}
+/// The load of one workload class.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ClassLoad {
+    /// `interactive`, `batch`, `background` or `agent`.
+    #[prost(string, tag = "1")]
+    pub workload_class: ::prost::alloc::string::String,
+    /// Queries executing now.
+    #[prost(int64, tag = "2")]
+    pub running: i64,
+    /// Queries waiting for a slot now. Unset without resource groups.
+    #[prost(int64, optional, tag = "3")]
+    pub queued: ::core::option::Option<i64>,
+    /// Memory admitted queries reserve now. Unset without resource groups.
+    #[prost(int64, optional, tag = "4")]
+    pub memory_reserved_bytes: ::core::option::Option<i64>,
+    /// How long admitted queries waited for a slot, since start; one that ran at once counts as 0, one
+    /// cancelled while it waited is not in it.
+    #[prost(message, optional, tag = "5")]
+    pub queue_wait: ::core::option::Option<LoadHistogram>,
+    /// Compute time of finished queries since start, in seconds. Like the spill and cache totals, it
+    /// counts only queries that ran with `krishiv.metrics.enabled` set.
+    #[prost(double, tag = "6")]
+    pub cpu_seconds: f64,
+}
+/// The hits of one cache.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CacheLoad {
+    #[prost(string, tag = "1")]
+    pub cache: ::prost::alloc::string::String,
+    /// Hits of finished queries since start.
+    #[prost(int64, tag = "2")]
+    pub hits: i64,
+}
+/// Totals since start restart from 0 with the process, and a query adds to them when it finishes, so
+/// a long query shows late. Spill, cache hits and `cpu_seconds` count only queries that ran with
+/// `krishiv.metrics.enabled` set; the other numbers do not depend on it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetLoadResponse {
+    /// Every class, busy or not.
+    #[prost(message, repeated, tag = "1")]
+    pub classes: ::prost::alloc::vec::Vec<ClassLoad>,
+    /// Queries waiting for a slot, over all classes.
+    #[prost(int64, tag = "2")]
+    pub queued: i64,
+    /// Bytes and files finished queries spilled, since start.
+    #[prost(int64, tag = "3")]
+    pub spill_bytes: i64,
+    #[prost(int64, tag = "4")]
+    pub spill_files: i64,
+    #[prost(message, repeated, tag = "5")]
+    pub caches: ::prost::alloc::vec::Vec<CacheLoad>,
+    /// Work a drain would wait for: running and queued queries, running fetches, and tickets nobody
+    /// fetched yet, until their handle expires. Unset on a server that cannot drain.
+    #[prost(int64, optional, tag = "6")]
+    pub held: ::core::option::Option<i64>,
+    /// Streaming queries starting or running, as the runtime's stream registry knows them. No query
+    /// registers there yet, so this stays 0 until they do.
+    #[prost(int64, tag = "7")]
+    pub live_streams: i64,
+    /// Since when the server has had no work at all; unset while it has any. Open sessions without
+    /// work do not count as work. Any query does, a read of a `system` table too.
+    #[prost(message, optional, tag = "8")]
+    pub idle_since: ::core::option::Option<::prost_types::Timestamp>,
+}
+/// A streaming query. A number that is unset was not measured; it is not zero.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Stream {
+    #[prost(string, tag = "1")]
+    pub stream_id: ::prost::alloc::string::String,
+    /// Unset when the query has no name.
+    #[prost(string, optional, tag = "2")]
+    pub name: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, tag = "3")]
+    pub principal: ::prost::alloc::string::String,
+    /// `starting`, `running`, `stopped` or `failed`.
+    #[prost(string, tag = "4")]
+    pub state: ::prost::alloc::string::String,
+    /// The query is starting or running on this server.
+    #[prost(bool, tag = "5")]
+    pub live: bool,
+    #[prost(message, optional, tag = "6")]
+    pub started: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(message, optional, tag = "7")]
+    pub last_progress: ::core::option::Option<::prost_types::Timestamp>,
+    /// `at_least_once` or `exactly_once`.
+    #[prost(string, tag = "8")]
+    pub delivery_guarantee: ::prost::alloc::string::String,
+    /// How far the query is behind the head of its source, in records (or bytes, per source).
+    #[prost(int64, optional, tag = "9")]
+    pub source_lag: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "10")]
+    pub watermark_lag_ms: ::core::option::Option<i64>,
+    #[prost(double, optional, tag = "11")]
+    pub input_rows_per_sec: ::core::option::Option<f64>,
+    #[prost(int64, optional, tag = "12")]
+    pub epoch_latency_ms: ::core::option::Option<i64>,
+    #[prost(message, optional, tag = "13")]
+    pub last_checkpoint: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(int64, optional, tag = "14")]
+    pub checkpoint_duration_ms: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "15")]
+    pub checkpoint_size_bytes: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "16")]
+    pub checkpoint_alignment_ms: ::core::option::Option<i64>,
+    #[prost(double, optional, tag = "17")]
+    pub backpressure_ratio: ::core::option::Option<f64>,
+    #[prost(int64, optional, tag = "18")]
+    pub state_size_bytes: ::core::option::Option<i64>,
+    #[prost(int64, tag = "19")]
+    pub late_rows_dropped: i64,
+    /// Why the query failed; empty otherwise.
+    #[prost(string, tag = "20")]
+    pub error: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListStreamsRequest {
+    #[prost(int32, tag = "1")]
+    pub page_size: i32,
+    #[prost(string, tag = "2")]
+    pub page_token: ::prost::alloc::string::String,
+    /// Keeps the stream with this id. An empty answer means that this server does not know it, or that
+    /// the caller may not see it: the query may still run on another server.
+    #[prost(string, tag = "3")]
+    pub stream_id: ::prost::alloc::string::String,
+    /// Keeps the streams that are starting or running.
+    #[prost(bool, tag = "4")]
+    pub live_only: bool,
+}
+/// Oldest first. Stopped and failed streams stay listed for a while, and the server forgets them all
+/// when it restarts.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListStreamsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub streams: ::prost::alloc::vec::Vec<Stream>,
+    #[prost(string, tag = "2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
 /// Generated server implementations.
 pub mod admin_service_server {
     #![allow(
@@ -616,6 +843,47 @@ pub mod admin_service_server {
             request: tonic::Request<super::SetConfigDefaultsRequest>,
         ) -> std::result::Result<
             tonic::Response<super::SetConfigDefaultsResponse>,
+            tonic::Status,
+        >;
+        /// Refuses token ids and principals from now on, on every surface of this server. It does not reach
+        /// other servers: call each. Needs `Manage` on the cluster; the caller's own principal is refused.
+        async fn revoke_credentials(
+            &self,
+            request: tonic::Request<super::RevokeCredentialsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RevokeCredentialsResponse>,
+            tonic::Status,
+        >;
+        /// Takes token ids and principals off the revocation list. A static token that leaked must leave the
+        /// configuration first: lifting its principal accepts it again. Needs `Manage` on the cluster.
+        async fn lift_revocation(
+            &self,
+            request: tonic::Request<super::LiftRevocationRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::LiftRevocationResponse>,
+            tonic::Status,
+        >;
+        /// The revocation list: ids, names and times, never a token. Needs `Monitor`.
+        async fn list_revocations(
+            &self,
+            request: tonic::Request<super::ListRevocationsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListRevocationsResponse>,
+            tonic::Status,
+        >;
+        /// How busy this server is, for an autoscaler: work per class, totals since start, and since when
+        /// nothing runs. Runs no query. Needs `Monitor`.
+        async fn get_load(
+            &self,
+            request: tonic::Request<super::GetLoadRequest>,
+        ) -> std::result::Result<tonic::Response<super::GetLoadResponse>, tonic::Status>;
+        /// The streaming queries of this server, the rows of `system.streams`. The caller's own streams;
+        /// with `Monitor`, everybody's.
+        async fn list_streams(
+            &self,
+            request: tonic::Request<super::ListStreamsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListStreamsResponse>,
             tonic::Status,
         >;
     }
@@ -1517,6 +1785,232 @@ pub mod admin_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SetConfigDefaultsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/RevokeCredentials" => {
+                    #[allow(non_camel_case_types)]
+                    struct RevokeCredentialsSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::RevokeCredentialsRequest>
+                    for RevokeCredentialsSvc<T> {
+                        type Response = super::RevokeCredentialsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RevokeCredentialsRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::revoke_credentials(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RevokeCredentialsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/LiftRevocation" => {
+                    #[allow(non_camel_case_types)]
+                    struct LiftRevocationSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::LiftRevocationRequest>
+                    for LiftRevocationSvc<T> {
+                        type Response = super::LiftRevocationResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::LiftRevocationRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::lift_revocation(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = LiftRevocationSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/ListRevocations" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListRevocationsSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::ListRevocationsRequest>
+                    for ListRevocationsSvc<T> {
+                        type Response = super::ListRevocationsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListRevocationsRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::list_revocations(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListRevocationsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/GetLoad" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetLoadSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::GetLoadRequest>
+                    for GetLoadSvc<T> {
+                        type Response = super::GetLoadResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetLoadRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::get_load(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetLoadSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/ListStreams" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListStreamsSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::ListStreamsRequest>
+                    for ListStreamsSvc<T> {
+                        type Response = super::ListStreamsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListStreamsRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::list_streams(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListStreamsSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

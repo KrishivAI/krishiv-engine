@@ -100,6 +100,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.exec.join.rowLayout", &EXEC_JOIN_ROW_LAYOUT),
     ("krishiv.flightSql.handleTtl", &FLIGHT_SQL_HANDLE_TTL),
     ("krishiv.io.cache.blockBytes", &IO_CACHE_BLOCK_BYTES),
+    ("krishiv.mcp.http.writeTools", &MCP_HTTP_WRITE_TOOLS),
     ("krishiv.mcp.limits.maxBytes", &MCP_LIMITS_MAX_BYTES),
     ("krishiv.mcp.limits.perToken", &MCP_LIMITS_PER_TOKEN),
     ("krishiv.mcp.revocation.file", &MCP_REVOCATION_FILE),
