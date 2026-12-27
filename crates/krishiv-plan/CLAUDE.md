@@ -36,7 +36,6 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/access.rs` `authorize`, `table_ident` / `namespace_parts`
 - `AnalysisContext::definer_texts`: the inlined queries of `SQL SECURITY DEFINER` views authorized for their owner, trusted by node identity only (`analyzer/view_ctes.rs`, `view_ctes.rs`, `src/tests/definer_sources.rs`)
 - `src/analyzer/reads.rs` `column_reads`: the columns each table read reads, walked over the final resolved plan per scan appearance
-- `src/analyzer/access_control.rs` the IR of `GRANT` / `REVOKE` / `SHOW GRANTS` / role statements
 - `src/analyzer/table_change.rs` `CatalogCapabilities`, `TableChange` / `NamespaceChange`, and `apply_changes`
 - `src/analyzer/catalog_write.rs` `CatalogWrite`, `TableInfo`, `NamespaceInfo`, `CreateMode`
 - `src/analyzer/contract.rs` the tests every catalog shares

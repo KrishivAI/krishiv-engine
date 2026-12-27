@@ -4,6 +4,7 @@
 //! with a syntax error where malformed, and leave every statement Spark parses (identifiers named
 //! `grant`, `revoke`, `role`, `grants`) as it was. A Krishiv extension: open Spark has no grammar for
 //! them, so there is no Spark golden.
+#![cfg(feature = "lower")]
 #![expect(clippy::panic, reason = "test code")]
 
 use krishiv_common::error::ErrorClass;
