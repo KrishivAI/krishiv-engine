@@ -65,6 +65,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/excel/` the Excel reader, a Krishiv extension with Databricks Runtime 17.1's option names
 - `src/csv/mod.rs` CSV format; `src/text/codec.rs` the Hadoop codecs of CSV/JSON/text files and which suffixes name them per Spark line
 - `src/xml_format/` the Spark `xml` data source
+- `src/libsvm/` the Spark `libsvm` data source
 
 ## Extension points
 - New format: implement `FileFormat` in a module like `src/parquet/`, route all bytes through `IoContext`, and instantiate `krishiv_testkit::file_format_conformance!`.
