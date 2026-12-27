@@ -1827,7 +1827,9 @@ Krishiv raises.
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |
 | [`KRISHIV_MALFORMED_JSON`](krishiv.md#krishiv_malformed_json) | `22018` |
+| [`KRISHIV_MCP_COST_LIMIT`](krishiv.md#krishiv_mcp_cost_limit) | `54000` |
 | [`KRISHIV_MCP_QUEUE_FULL`](krishiv.md#krishiv_mcp_queue_full) | `53400` |
+| [`KRISHIV_MCP_RESULT_TOO_WIDE`](krishiv.md#krishiv_mcp_result_too_wide) | `54000` |
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
@@ -1884,10 +1886,16 @@ Krishiv raises.
 | [`KRISHIV_STATEMENT_UNAVAILABLE`](krishiv.md#krishiv_statement_unavailable) | `08001` |
 | [`KRISHIV_STATEMENT_UNSUPPORTED_FORMAT`](krishiv.md#krishiv_statement_unsupported_format) | `0A000` |
 | [`KRISHIV_STATE_KEY_TOO_LARGE`](krishiv.md#krishiv_state_key_too_large) | `54000` |
+| [`KRISHIV_STATE_TTL_CHANGELOG_INPUT`](krishiv.md#krishiv_state_ttl_changelog_input) | `0A000` |
+| [`KRISHIV_STATE_TTL_CLOCK_CHANGED`](krishiv.md#krishiv_state_ttl_clock_changed) | `22023` |
+| [`KRISHIV_STATE_TTL_COMPLETE_MODE`](krishiv.md#krishiv_state_ttl_complete_mode) | `0A000` |
+| [`KRISHIV_STATE_TTL_NEEDS_WATERMARK`](krishiv.md#krishiv_state_ttl_needs_watermark) | `22023` |
+| [`KRISHIV_STATE_TTL_PROCESSING_NONDETERMINISTIC`](krishiv.md#krishiv_state_ttl_processing_nondeterministic) | `22023` |
 | [`KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE`](krishiv.md#krishiv_statistics_percentile_out_of_range) | `22023` |
 | [`KRISHIV_STATISTICS_REQUIREMENT`](krishiv.md#krishiv_statistics_requirement) | `22023` |
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
+| [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
 | [`KRISHIV_SUBSTITUTION_LIMIT`](krishiv.md#krishiv_substitution_limit) | `54000` |

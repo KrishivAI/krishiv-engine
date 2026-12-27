@@ -161,3 +161,12 @@ fn the_header_and_the_digest_are_frozen() {
     let (version, body) = decode::<Body>("manifest", 1..=3, &bytes).unwrap();
     assert_eq!((version, body), (3, Body { a: 7 }));
 }
+
+/// `unhex` takes two hex digits per byte, nothing else (`from_str_radix` alone would take `+f`).
+#[test]
+fn unhex_takes_hex_digits_only() {
+    assert_eq!(&*super::unhex("00ff").unwrap(), &[0, 255]);
+    for bad in ["+f", "0+", "-1", "0g", "f"] {
+        assert!(super::unhex(bad).is_err(), "{bad}");
+    }
+}

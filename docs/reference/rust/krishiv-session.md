@@ -76,6 +76,7 @@ access policy.
   strict, fuzzed parser (`jose.rs`), signatures checked on aws-lc-rs with the algorithm pinned
   by construction (no `none`, no HMAC), keys from a cached JWK set fetched on a thread of its
   own, the role from the groups claim through the role lists.
+- `McpAuth` (feature `oidc`): the sign-in of the MCP HTTP endpoint, which takes short-lived signed tokens only.
 - [`ServerAuth`]: the chain (throttle, client certificate, bearer token), its failure log record (target `krishiv::auth`, never the
   credential) and its failure counters.
 

@@ -12,7 +12,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::release_check::{JS_VERSION_FILES, is_version, js_versions, workspace_version};
+use crate::release_check::{
+    JS_VERSION_FILES, PY_VERSION_FILES, is_version, js_versions, python_version_spans,
+    workspace_version,
+};
 
 /// Directories that never hold a manifest of ours.
 const SKIP: &[&str] = &["target", ".git", ".worktrees", "node_modules", ".venv"];
@@ -31,7 +34,7 @@ fn internal_pin(line: &str) -> Option<(usize, usize)> {
 }
 
 /// The byte range of the value of a `version = "X.Y.Z"` line, in any spacing and with a trailing comment.
-fn version_value(line: &str) -> Option<(usize, usize)> {
+pub(crate) fn version_value(line: &str) -> Option<(usize, usize)> {
     let rest = line.trim_start().strip_prefix("version")?;
     let rest = rest
         .trim_start()
@@ -69,6 +72,17 @@ fn bump_manifest(text: &str, new: &str, root: bool) -> Option<String> {
         }
     }
     changed.then_some(out)
+}
+
+/// `text` (a lockstep package's `pyproject.toml`) with its version and `krishiv` pin set to `new`, or `None` when
+/// they already are.
+fn bump_python(text: &str, new: &str) -> Option<String> {
+    let mut out = text.to_owned();
+    // From the end, so a replacement does not move the ranges still to do.
+    for (lo, hi) in python_version_spans(text).into_iter().rev() {
+        out.replace_range(lo..hi, new);
+    }
+    (out != text).then_some(out)
 }
 
 /// `text` with its root `"version": "X"` lines set to `new` (the top-level `version`, and in a lockfile the one of
@@ -229,6 +243,24 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
             println!("bumped {f}");
         }
     }
+    for f in PY_VERSION_FILES {
+        let path = root.join(f);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{f}: {e}")),
+        };
+        let Some(new_text) = bump_python(&text, version) else {
+            continue;
+        };
+        touched += 1;
+        if check {
+            println!("would change {f}");
+        } else {
+            std::fs::write(&path, new_text).map_err(|e| format!("{f}: {e}"))?;
+            println!("bumped {f}");
+        }
+    }
     if touched == 0 {
         println!("release-bump: the workspace is already at {version}");
         return Ok(());
@@ -247,6 +279,15 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_python_package_follows_the_version_and_the_pin() {
+        let text = "[project]\nversion = \"0.3.0\"\ndependencies = [\"krishiv[dbapi]==0.3.0\", \"a>=1\"]\n\
+                    [tool.x]\nversion = \"9\"\n";
+        let bumped = super::bump_python(text, "0.4.0").unwrap();
+        assert_eq!(bumped, text.replace("0.3.0", "0.4.0"));
+        assert!(super::bump_python(&bumped, "0.4.0").is_none());
+    }
+
     use super::*;
 
     #[test]
