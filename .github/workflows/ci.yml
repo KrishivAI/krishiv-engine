@@ -550,12 +550,14 @@ jobs:
   # its name, so the stages and the shards agree); `test` below is the one required check. A 2h15m single job
   # held every PR.
   test-shard:
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ${{ vars.KRISHIV_CELESTO_SHARDS == 'on' && vars.KRISHIV_CELESTO != 'off' && github.event_name == 'merge_group' && 'celesto-memory' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         # Tier 1: a pull request's scope gets 2 or 4 shards; the workspace (merge queue, nightly) gets 6.
-        shard: [1]
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     # The whole workspace test build fills the runner's disk ("No space left on device" in the bench-runner spill
     # tests, ld Bus errors; merge-queue ejections 2026-11-07/08). Line tables were not enough: on 2026-11-15 the job
     # started with 119 GB free and ended with 84 MB (#746, #756) or with ld killed by SIGBUS (#772). So the test
@@ -565,11 +567,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "false"
       CARGO_PROFILE_TEST_DEBUG: "false"
     steps:
-      - name: Trial, sample memory
-        run: |
-          nproc; free -m; df -h /
-          date +%s > "$RUNNER_TEMP/start"
-          nohup bash -c 'while :; do free -m | awk "/^Mem:/{print \$2-\$7}"; sleep 5; done' > "$RUNNER_TEMP/mem" 2>&1 &
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
@@ -616,9 +613,9 @@ jobs:
       # resolve has on (`cargo metadata` resolve), grouped by first letter.
       - name: Tests, shard ${{ matrix.shard }} of ${{ strategy.job-total }}, in stages
         env:
-          PACKAGES: ""
+          PACKAGES: ${{ needs.changes.outputs.packages }}
           SHARD: ${{ matrix.shard }}
-          TOTAL: "6"
+          TOTAL: ${{ strategy.job-total }}
           KRISHIV_REQUIRE_TARGETS: baseline,x86_64v3
           KRISHIV_SIM_TPCH_DIR: ${{ runner.temp }}/tpch-sf0.1
           KRISHIV_TEST_UDF_PYTHON: ${{ runner.temp }}/udf-python/bin/python
@@ -667,137 +664,6 @@ jobs:
         run: |
           df -h / "$RUNNER_TEMP"
           du -sh target target/debug/deps target/debug/build 2> /dev/null || true
-      - name: Trial result
-        if: always()
-        run: |
-          echo "peak used MiB: $(sort -n "$RUNNER_TEMP/mem" | tail -1)"
-          echo "seconds since the first step: $(( $(date +%s) - $(cat "$RUNNER_TEMP/start") ))"
-          free -m; nproc
-
-  test-shard-hosted:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # Tier 1: a pull request's scope gets 2 or 4 shards; the workspace (merge queue, nightly) gets 6.
-        shard: [1]
-    # The whole workspace test build fills the runner's disk ("No space left on device" in the bench-runner spill
-    # tests, ld Bus errors; merge-queue ejections 2026-11-07/08). Line tables were not enough: on 2026-11-15 the job
-    # started with 119 GB free and ended with 84 MB (#746, #756) or with ld killed by SIGBUS (#772). So the test
-    # build carries no debug info (panic backtraces keep function names, not line numbers; no test reads DWARF),
-    # and each stage's test binaries are removed before the next stage builds its own.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "false"
-      CARGO_PROFILE_TEST_DEBUG: "false"
-    steps:
-      - name: Trial, sample memory
-        run: |
-          nproc; free -m; df -h /
-          date +%s > "$RUNNER_TEMP/start"
-          nohup bash -c 'while :; do free -m | awk "/^Mem:/{print \$2-\$7}"; sleep 5; done' > "$RUNNER_TEMP/mem" 2>&1 &
-      - name: Harden the runner (audit egress)
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The runner image ships toolchains and images the build never uses (the job runs no containers).
-      - uses: $/.github/actions/free-disk
-      - uses: $/.github/actions/setup-rust
-        with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only a run on main saves (a save from a queue run can hold the queue for an hour);
-          # main-measure.yml's `test` job saves the one PR and queue runs restore.
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
-          shared-key: test-shard
-      - uses: $/.github/actions/setup-mold
-      - uses: $/.github/actions/install-tool
-        with:
-          tool: cargo-nextest
-      # TPC-H SF 0.1 for the simulated two-worker cluster (krishiv-sim
-      # `tpch_sim`, design P2-T176 unit 2); without it the test reads the SF
-      # 0.01 fixture.
-      - uses: $/.github/actions/setup-uv
-      - name: TPC-H SF 0.1 Parquet
-        run: uv run --frozen --project bench python -I tests/scripts/gen_tpch_parquet.py 0.1 "$RUNNER_TEMP/tpch-sf0.1"
-      # The Python UDF worker interpreter of krishiv-udf-pool's tests (P3-T014): a uv-installed CPython (a
-      # python-build-standalone build, the case the sandbox's PT_INTERP reader must handle) with what a worker
-      # needs. KRISHIV_UDF_POOL_REQUIRED makes those tests fail rather than pass with a note without it.
-      - name: UDF worker interpreter
-        run: |
-          uv venv --python 3.12 "$RUNNER_TEMP/udf-python"
-          uv pip install --python "$RUNNER_TEMP/udf-python/bin/python" --require-hashes --no-deps \
-            -r tests/udf-worker/requirements.txt
-      # Every GitHub-hosted x64 runner has x86-64-v3, so the kernel tests must
-      # run that clone, not skip it (AVX-512 varies by runner: not required).
-      # One workspace run built all ~560 test executables at once (116 GB of target on 2026-11-24, then "No space left
-      # on device" in the merge queue). The run is split by target so each stage's executables are deleted before
-      # the next: the package selection stays `--workspace`, so feature unification is the one a single run had.
-      # A `--test` glob that matches a target whose `required-features` are off is an error (a whole-workspace run
-      # skips it), so the stages name their targets: every integration test whose `required-features` the workspace
-      # resolve has on (`cargo metadata` resolve), grouped by first letter.
-      - name: Tests, shard ${{ matrix.shard }} of ${{ strategy.job-total }}, in stages
-        env:
-          PACKAGES: ""
-          SHARD: ${{ matrix.shard }}
-          TOTAL: "6"
-          KRISHIV_REQUIRE_TARGETS: baseline,x86_64v3
-          KRISHIV_SIM_TPCH_DIR: ${{ runner.temp }}/tpch-sf0.1
-          KRISHIV_TEST_UDF_PYTHON: ${{ runner.temp }}/udf-python/bin/python
-          KRISHIV_UDF_POOL_REQUIRED: "1"
-        run: |
-          # The slow tests are dealt to the shards by their past durations (.github/test-timings.tsv), the rest by
-          # nextest's hash partition: two runs per stage, which together cover this shard's tests once.
-          stage() {
-            echo "::group::nextest stage ($# args)"
-            cargo nextest run --locked --no-tests=pass --partition "hash:$SHARD/$TOTAL" -E "${filters[0]}" "$@"
-            [ -z "${filters[1]}" ] || cargo nextest run --locked --no-tests=pass -E "${filters[1]}" "$@"
-            echo "::endgroup::"
-            find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
-            df -h /
-          }
-          df -h /
-          # Tier 1, a pull request's crates and their dependents (at most 20, `changes.scope`): the same stages with
-          # that `-p` selection on each, so its feature unification is the one `cargo nextest run -p ...` has locally
-          # (one krishiv-session change selects ~480 of the ~580 test executables: one stage would fill the disk).
-          # The features each package has under that selection come from `cargo tree` (normal, build and dev edges,
-          # as a test build resolves them); the workspace run takes them from the `cargo metadata` resolve.
-          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
-          python3 -I .github/scripts/shard-filter.py split "$SHARD" "$TOTAL" .github/test-timings.tsv \
-            "$RUNNER_TEMP/meta.json" > "$RUNNER_TEMP/filters.txt"
-          mapfile -t filters < "$RUNNER_TEMP/filters.txt"
-          if [ -n "$PACKAGES" ]; then
-            echo "scope: $PACKAGES"
-            select=$PACKAGES
-            # shellcheck disable=SC2086
-            cargo tree --locked $PACKAGES -e normal,build,dev --prefix none -f '{p}|{f}' > "$RUNNER_TEMP/features.txt"
-          else
-            select=--workspace
-            : > "$RUNNER_TEMP/features.txt"
-          fi
-          # The helper prints each stage's target arguments for the selection, or nothing for a stage with no
-          # target in it: `--lib` is an error when no selected package has a library (krishiv-cli is binaries only).
-          for range in units a-c d-l m-r s t-z; do
-            args=$(python3 -I .github/scripts/stage-args.py "$range" "$RUNNER_TEMP/meta.json" "$RUNNER_TEMP/features.txt" "$PACKAGES")
-            [ -n "$args" ] || { echo "no test targets in $range"; continue; }
-            echo "stage $range: $args"
-            # shellcheck disable=SC2086
-            stage $select $args
-          done
-      - name: Disk left
-        if: always()
-        run: |
-          df -h / "$RUNNER_TEMP"
-          du -sh target target/debug/deps target/debug/build 2> /dev/null || true
-      - name: Trial result
-        if: always()
-        run: |
-          echo "peak used MiB: $(sort -n "$RUNNER_TEMP/mem" | tail -1)"
-          echo "seconds since the first step: $(( $(date +%s) - $(cat "$RUNNER_TEMP/start") ))"
-          free -m; nproc
 
   # Doctests and the feature-gated runs: not partitioned, they run once beside the shards.
   test-extra:
