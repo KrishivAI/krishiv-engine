@@ -32,12 +32,15 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/profile_history.rs` the persisted query history
 - `src/sessions.rs` the runtime's session registry
 - `src/streams.rs` the runtime's streaming query registry behind `system.streams`
+- `src/work_clock.rs` `WorkClock`: the runtime's work and since when it has none (`idle_since_ms`)
 - `src/information_schema.rs` `information_schema.catalogs|schemata|tables|columns|views|routines` of `spark_catalog`
 - `src/conf.rs` configuration snapshot taken per query
 - `src/spark_catalog.rs` `Session::catalog()`: `Database`/`Table`/`Column`/`Function` structs
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/catalog.rs` session catalog
-- `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``
+- `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
+- `src/catalog/pinning.rs` pins the temporary views a stored plan reads to the definitions they have now
+- `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``; ALTER with column mapping (`tests/delta_schema_evolution.rs` against `SCHEMA-EVOLUTION.json`)
 - `src/carrier.rs` decimals and calendar intervals at the session's edges
 - `src/local_relation.rs` `Session::local_relation(ipc, user_schema)`
 - `src/view_schema.rs` schema binding modes of permanent views
@@ -56,6 +59,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document
 - `src/auth/` server authentication: `Role`, `Credentials` / `Authenticated` / `AuthFailure`, `basic.rs` `basic_header`
+- `src/auth/mcp*.rs` tokens for `/mcp` only: the `McpAuth` facade, token rules, the local ES256 issuer
+- `src/auth/revocations.rs` the process's one list of revoked token ids and principals, for every surface
+- `src/session/builtins_only.rs` a session that refuses user functions and Python data sources before their code runs
 - `src/grants/` the `grants` provider: `Grants` and `GrantsPolicy`
 - Read-only sessions: `Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile` wrap the policy (`access.rs`, `tests/read_only_use.rs`, `tests/access_audit.rs`)
 - `src/access/canonical_path_tests.rs`, `src/access/read_only_refusal_tests.rs` unit tests of `access.rs`
@@ -65,7 +71,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/metric_view.rs` `parse_metric_view_yaml`
 - `src/table_commands/metric_view.rs` `exec_create_metric_view`
 - `src/partition_keys.rs` the partition columns of `key=value` directories, for a `CREATE TABLE... LOCATION` without columns
-- `src/partitions.rs` partitioned and bucketed tables
+- `src/partitions.rs` partitioned and bucketed tables; `partitions/paths.rs` partition directory names
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
@@ -76,9 +82,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/result_cache.rs` the result cache of an engine runtime
 - `src/dataframe.rs` `DataFrameWriter` and `DataFrameWriterV2`
 - `src/observation.rs` + `src/dataframe/observe.rs` `Observation` and `DataFrame::observe`
+- `src/dataframe/relist.rs` runs an action again when a listed file is gone before the first row
 - `src/explain.rs` EXPLAIN and `DataFrame::estimate`
 - `src/cache.rs` the session relation cache; `cache/tier.rs` where an entry lives and `CacheSpill`, the `relation_cache` consumer's `Spillable`
 - `src/system.rs` the reserved `system` catalog
+- `src/system/capabilities.rs` the rows of `system.capabilities`: build, stored formats, surfaces, cargo features
 - `src/config_defaults.rs` `EngineRuntime::set_config_defaults` / `config_defaults` and `config_listing`
 - `src/system_groups.rs` the `system.resource_groups` table
 - `src/system_pipelines.rs` the `system.pipelines` and `system.pipeline_runs` tables
@@ -119,7 +127,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points. `catalog/session_catalog.rs` holds `SessionCatalog`'s methods (temporary tables and views, current catalog, namespace, SQL path). `catalog/view_checks.rs` holds a new view's reference checks (`check_view_cycle`, `reads_temporary`, `session_view_name`).
-- `session/` `env.rs` (`QueryEnv`, parser options), `spill.rs` (per-query spill scopes, `WriteTarget`), `writes.rs` (write helpers), `ops.rs` (more `impl Session`, `AbortOnDrop`, the admission wait `admit` / `admit_query`), `planning.rs` (`physical`, `physical_inspected`, `physical_traced`: files, optimizer, physical plan), `plan_frames.rs` (feature `unstable-ir`: `plan_frame`, `plan_statement`, the `spark.sql` statement a `from_plan` frame lists its runs under), `definer.rs` (`authorize_definer`: a `SQL SECURITY DEFINER` view's query read as its definer, bound through `ViewCatalogs`, with the stored functions its text calls and what their bodies look up asked of the definer, those of nested definer views' texts left to their own definers (`QueryFunctions::definer_scope`, review r5 M7, r6 M8/m1), and each body's own lookups and calls asked of its function's owner too (r7 M9); `authorize_body_reads`: the reader's body lookups, without the bodies only definer texts reach, a definer view's text read in a body redacted as a definer failure; `definer_failure`: what its reader is told; `check_stored_views`: the schema binding of the stored views a query inlined); `catalog/expand.rs` (view expansion; a stored view's bare scalar and table function calls are qualified through its frozen path or namespace, `StoredViews::qualify`/`qualify_table`, review r5 Z1, r6 R6-1; a stored function body's under the body rule, `StoredViews::stored_body`, r7 R7-1), `command/tests.rs`, `command/frames.rs` (`string_frame`, the command result frames); `dataframe/reader.rs` (`DataFrameReader`, with the user schema of `schema`/`schema_ddl`); `dataframe/boxed.rs` (`collect_boxed`, `schema_boxed`, `execute_stream_boxed`: the `async fn`s as boxed futures compiled once in this crate, for callers in other crates such as the console, with `Session::sql_boxed`); `dataframe/writer.rs` (`DataFrameWriter`, `DataFrameWriterV2`); `table_commands/` `owned_directory.rs` (`OwnedDirectory`), `create.rs` (create, drop, truncate, analyze, row-level changes), `writes.rs` (INSERT, saveAsTable, v2 writes), `namespace_names.rs` (the namespace a command names: Spark's refusals per command, 4.3.0; `nested_namespace` / `Session::refuse_nested_name` refuse a table, schema or function name with too many namespace parts, 4.2.0 and 4.3.0).
+- `session/` `env.rs` (`QueryEnv`, parser options), `spill.rs` (per-query spill scopes, `WriteTarget`), `writes.rs` (write helpers), `ops.rs` (more `impl Session`, `AbortOnDrop`, the admission wait `admit` / `admit_query`), `planning.rs` (`physical`, `physical_inspected`, `physical_traced`: files, optimizer, physical plan), `cache_commands.rs` (`clear_cache`, `uncache_table`, `refresh_table`, `refresh_files`, `cache_reserved`), `plan_frames.rs` (feature `unstable-ir`: `plan_frame`, `plan_statement`, the `spark.sql` statement a `from_plan` frame lists its runs under), `definer.rs` (`authorize_definer`: a `SQL SECURITY DEFINER` view's query read as its definer, bound through `ViewCatalogs`, with the stored functions its text calls and what their bodies look up asked of the definer, those of nested definer views' texts left to their own definers (`QueryFunctions::definer_scope`, review r5 M7, r6 M8/m1), and each body's own lookups and calls asked of its function's owner too (r7 M9); `authorize_body_reads`: the reader's body lookups, without the bodies only definer texts reach, a definer view's text read in a body redacted as a definer failure; `definer_failure`: what its reader is told; `check_stored_views`: the schema binding of the stored views a query inlined); `catalog/expand.rs` (view expansion; a stored view's bare scalar and table function calls are qualified through its frozen path or namespace, `StoredViews::qualify`/`qualify_table`, review r5 Z1, r6 R6-1; a stored function body's under the body rule, `StoredViews::stored_body`, r7 R7-1), `command/tests.rs`, `command/frames.rs` (`string_frame`, the command result frames); `dataframe/reader.rs` (`DataFrameReader`, with the user schema of `schema`/`schema_ddl`); `dataframe/boxed.rs` (`collect_boxed`, `schema_boxed`, `execute_stream_boxed`: the `async fn`s as boxed futures compiled once in this crate, for callers in other crates such as the console, with `Session::sql_boxed`); `dataframe/writer.rs` (`DataFrameWriter`, `DataFrameWriterV2`); `table_commands/` `owned_directory.rs` (`OwnedDirectory`), `create.rs` (create, drop, truncate, analyze, row-level changes), `writes.rs` (INSERT, saveAsTable, v2 writes), `namespace_names.rs` (the namespace a command names: Spark's refusals per command, 4.3.0; `nested_namespace` / `Session::refuse_nested_name` refuse a table, schema or function name with too many namespace parts, 4.2.0 and 4.3.0).
 
 ## Vector carrier (P3-T075)
 A column registered or read as `FixedSizeList<float|double, N>` runs as a vector carrier; callers, UDFs and `collect` see Spark `array<float>` (a plain list). Tests: `tests/vector_carrier.rs` (plain-list read, array functions, hash/equality, UDF edge, unions, Parquet path vs table).

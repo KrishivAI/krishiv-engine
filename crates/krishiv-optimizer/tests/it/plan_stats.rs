@@ -1255,3 +1255,74 @@ fn a_left_as_of_join_gains_its_unmatched_fraction_as_nulls() {
         "NULL as-of values match nothing",
     );
 }
+
+/// Spark's leaf statistics: `OneRowRelation` is one row
+/// (`basicLogicalOperators.scala:2154`), so an inline table (an `Expand` over
+/// it) is one row per `VALUES` row; `Range` is exact (`:1121-1135`).
+/// Without these a 4-row `VALUES` was costed as 4,000,000 rows and never
+/// broadcast (`research/p3/hash-join-match-order.md`).
+#[test]
+fn one_row_relation_inline_tables_and_ranges_are_exact() {
+    let e = Estimated::of("SELECT 1", |p| matches!(p.node, PlanNode::OneRowRelation));
+    close(e.rows(), 1.0, "OneRowRelation");
+    let e = Estimated::of(
+        "SELECT * FROM VALUES (0, 0), (0, 1), (1, 0), (1, 1) AS z(c, n)",
+        |p| matches!(p.node, PlanNode::Expand { .. }),
+    );
+    close(e.rows(), 4.0, "inline table");
+
+    let range = |sql: &str| Estimated::of(sql, |p| matches!(p.node, PlanNode::Range { .. }));
+    let e = range("SELECT * FROM range(10)");
+    close(e.rows(), 10.0, "range(10)");
+    let id = e.col("id");
+    assert!(id.ndv_known(), "{id:?}");
+    close(id.ndv, 10.0, "ndv");
+    assert_eq!((id.min, id.max, id.null_frac), (Some(0.0), Some(9.0), 0.0));
+    let e = range("SELECT * FROM range(0, 10, 3)");
+    close(e.rows(), 4.0, "step 3");
+    let id = e.col("id");
+    assert_eq!((id.min, id.max), (Some(0.0), Some(9.0)));
+    let e = range("SELECT * FROM range(10, 0, -3)");
+    close(e.rows(), 4.0, "step -3");
+    let id = e.col("id");
+    assert_eq!((id.min, id.max), (Some(1.0), Some(10.0)));
+    let e = range("SELECT * FROM range(5, 0)");
+    close(e.rows(), 0.0, "empty");
+    // A step past the end: one element.
+    let e = range("SELECT * FROM range(3, 10, 100)");
+    close(e.rows(), 1.0, "one element");
+    let id = e.col("id");
+    assert_eq!((id.min, id.max), (Some(3.0), Some(3.0)));
+    // The full i64 span has more elements than an i64 holds: no bounds, as Spark.
+    let e = range("SELECT * FROM range(-9223372036854775808, 9223372036854775807)");
+    close(e.rows(), 1.844_674_407_370_955e19, "full span");
+    let id = e.col("id");
+    assert_eq!((id.min, id.max), (None, None));
+    // Descending at the i64 limit: (MIN - MAX) / -2 rounds up to 2^63, more than an i64.
+    let e = range("SELECT * FROM range(9223372036854775807, -9223372036854775808, -2)");
+    close(e.rows(), 9.223_372_036_854_776e18, "descending span");
+    assert_eq!((e.col("id").min, e.col("id").max), (None, None));
+    // Descending near the limit with a count that fits: the last value (MIN + 1) is computed
+    // without overflow and both bounds are kept (f64 cannot tell them apart at this scale).
+    let e = range("SELECT * FROM range(-9223372036854775805, -9223372036854775808, -1)");
+    close(e.rows(), 3.0, "descending near MIN");
+    let id = e.col("id");
+    assert!(id.min.is_some() && id.min <= id.max, "{id:?}");
+    // Descending, small: the last value is the minimum.
+    let e = range("SELECT * FROM range(-10, -13, -1)");
+    let id = e.col("id");
+    assert_eq!((id.min, id.max), (Some(-12.0), Some(-10.0)));
+}
+
+/// A recursive CTE's reference is unknown, as Spark's `UnionLoopRef.computeStats`
+/// (`defaultSizeInBytes`, `cteOperators.scala:86`): estimated by default and not counted as
+/// resting on statistics, so statistics-gated rules do not treat it as measured.
+#[test]
+fn a_recursive_reference_is_not_from_statistics() {
+    let e = Estimated::of(
+        "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT * FROM r",
+        |p| matches!(p.node, PlanNode::UnionLoopRef { .. }),
+    );
+    let est = e.stats.get(&e.node).unwrap();
+    assert!(!est.from_statistics, "{est:?}");
+}

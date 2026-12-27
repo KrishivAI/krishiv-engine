@@ -16,7 +16,7 @@
 
 use std::fmt;
 
-use krishiv_plan::analyzer::Privilege;
+use krishiv_common::access_control::Privilege;
 
 use crate::ParserOptions;
 
@@ -715,7 +715,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                     out.extend(parts.iter().flat_map(|p| location(&p.location)));
                 }
                 AlterTableAction::AddColumns(..)
-                | AlterTableAction::DropColumns(_)
+                | AlterTableAction::DropColumns(..)
                 | AlterTableAction::RenameColumn { .. }
                 | AlterTableAction::ChangeColumn { .. }
                 | AlterTableAction::AlterColumn { .. }

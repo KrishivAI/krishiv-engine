@@ -67,6 +67,12 @@ impl Surfaces {
         rust: true,
         js: true,
     };
+    /// Python and Rust, not JS.
+    pub(crate) const PYTHON_RUST: Self = Self {
+        python: true,
+        rust: true,
+        js: false,
+    };
     /// Python only.
     pub(crate) const PYTHON: Self = Self {
         python: true,
@@ -114,12 +120,13 @@ impl Exclusion {
         }
     }
 
-    /// Excluded from every generated surface until IE-1 slice 2b gives Rust and JS the form it needs
-    /// (lambdas, `stack`, `log`, `unix_timestamp`); Python's is written by hand.
+    /// Excluded from Python and Rust: Python's is written by hand, and Rust's waits for IE-1 slice 2b
+    /// (lambdas, `stack`, `log`, `unix_timestamp`). JS's is written by hand too, in
+    /// `js/src/functions/lambda.ts` (see `js::HAND_WRITTEN_REGISTRY`).
     pub(crate) const fn python_rust(name: &'static str, reason: &'static str) -> Self {
         Self {
             name,
-            surfaces: Surfaces::ALL,
+            surfaces: Surfaces::PYTHON_RUST,
             reason,
         }
     }
@@ -267,6 +274,9 @@ pub(crate) enum Kind {
     ColumnOrLiteral(Ty),
     /// A literal of the type (`int`, `str`; PySpark also accepts a column here).
     Literal(Ty),
+    /// A schema: `Column | str`, or in Python also a type object, sent as its JSON
+    /// (`structs_only`: PySpark takes a `StructType` and no other type).
+    Schema { structs_only: bool },
     /// Any number of arguments of the inner kind.
     Varargs(Box<Kind>),
     /// String options (`dict[str, str]`), sent as a map literal.
@@ -285,6 +295,10 @@ impl Kind {
             "Column | float" => Self::ColumnOrLiteral(Ty::Float),
             "Column | str" | "str | Column" => Self::ColumnOrLiteral(Ty::Str),
             "bool | Column" => Self::ColumnOrLiteral(Ty::Bool),
+            "DataType | Column | str" => Self::Schema {
+                structs_only: false,
+            },
+            "StructType | Column | str" => Self::Schema { structs_only: true },
             "int" => Self::Literal(Ty::Int),
             "str" => Self::Literal(Ty::Str),
             "bool" => Self::Literal(Ty::Bool),

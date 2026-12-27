@@ -12,17 +12,23 @@
 //! - `browser`: the rules for requests that come from a browser (design §3).
 
 pub mod action;
-mod browser;
+pub(crate) mod browser;
 mod core;
 mod grpc;
 pub mod idempotency;
 pub mod page;
-mod rest;
+pub(crate) mod rest;
 #[cfg(feature = "session")]
 mod session_admin;
 #[cfg(feature = "session")]
 mod session_admin_config;
+#[cfg(feature = "session")]
+mod session_admin_load;
 mod session_admin_pipelines;
+#[cfg(feature = "session")]
+mod session_admin_revocations;
+#[cfg(feature = "session")]
+mod session_admin_streams;
 #[cfg(feature = "session")]
 pub use session_admin::{DrainOps, SessionAdmin};
 
@@ -50,19 +56,22 @@ mod pb {
 
 pub use pb::admin_service_server::{AdminService, AdminServiceServer};
 pub use pb::{
-    CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse,
-    Capability, ConfigEntry, ConfigProblem, DrainRequest, DrainResponse, DrainStatus,
-    GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse,
-    GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest, GetReadinessResponse,
-    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
-    GetVersionResponse, KillSessionRequest, KillSessionResponse, ListQueriesRequest,
+    CacheLoad, CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest,
+    CancelQueryResponse, Capability, ClassLoad, ConfigEntry, ConfigProblem, DrainRequest,
+    DrainResponse, DrainStatus, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
+    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
+    GetLoadResponse, GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
+    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
     ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListSessionsRequest, ListSessionsResponse, PausePipelineRequest, PipelineStateResponse, Query,
-    ReadinessCheck, RefreshPipelineRequest, RefreshPipelineResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    ListStreamsRequest, ListStreamsResponse, LoadHistogram, PausePipelineRequest,
+    PipelineStateResponse, Query, ReadinessCheck, RefreshPipelineRequest, RefreshPipelineResponse,
     ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
-    ResumePipelineRequest, ResumeServingRequest, ResumeServingResponse, Session,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
+    ResumePipelineRequest, ResumeServingRequest, ResumeServingResponse, Revocation,
+    RevokeCredentialsRequest, RevokeCredentialsResponse, Session, SetConfigDefaultsRequest,
+    SetConfigDefaultsResponse, Stream, ValidateResourceGroupConfigRequest,
     ValidateResourceGroupConfigResponse,
 };
 
@@ -438,6 +447,51 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: RefreshPipelineRequest,
     ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
         unsupported("RefreshPipeline")
+    }
+
+    /// `RevokeCredentials` (HTTP-E24).
+    fn revoke_credentials(
+        &self,
+        _call: &Call,
+        _request: RevokeCredentialsRequest,
+    ) -> BoxFuture<'_, AdminResult<RevokeCredentialsResponse>> {
+        unsupported("RevokeCredentials")
+    }
+
+    /// `LiftRevocation` (HTTP-E24).
+    fn lift_revocation(
+        &self,
+        _call: &Call,
+        _request: LiftRevocationRequest,
+    ) -> BoxFuture<'_, AdminResult<LiftRevocationResponse>> {
+        unsupported("LiftRevocation")
+    }
+
+    /// `ListRevocations` (HTTP-E24).
+    fn list_revocations(
+        &self,
+        _call: &Call,
+        _request: ListRevocationsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListRevocationsResponse>> {
+        unsupported("ListRevocations")
+    }
+
+    /// `GetLoad` (`Monitor`).
+    fn get_load(
+        &self,
+        _call: &Call,
+        _request: GetLoadRequest,
+    ) -> BoxFuture<'_, AdminResult<GetLoadResponse>> {
+        unsupported("GetLoad")
+    }
+
+    /// `ListStreams`: the caller's own streaming queries, or all with `Monitor`.
+    fn list_streams(
+        &self,
+        _call: &Call,
+        _request: ListStreamsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListStreamsResponse>> {
+        unsupported("ListStreams")
     }
 }
 

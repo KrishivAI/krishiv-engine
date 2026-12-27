@@ -107,8 +107,7 @@ pub(super) fn addr<T: ?Sized>(p: &T) -> usize {
 
 /// Said after a refusal that comes from an ICU collation in a build without `collations-icu`
 /// (every Python wheel): Krishiv-only text, not Spark-observable.
-pub(super) const NO_ICU: &str =
-    " (this build has no ICU collations; the `krishiv` binary and the Docker image have them)";
+pub(super) const NO_ICU: &str = " (this build has no ICU collations, feature `collations-icu`; the `krishiv` binary and the Docker image have them)";
 
 /// `feature`, with [`NO_ICU`] after it when `icu` (the refused leaf is an ICU collation) and the
 /// `collations-icu` feature is off.
@@ -724,7 +723,10 @@ fn check_function(
                 origin,
             ));
         }
-        if named && super::builtins::named_signature(&f.name).is_none() {
+        if named
+            && super::builtins::named_signature(&f.name).is_none()
+            && !super::exprs::passes_names(&registry, ctx.profile)
+        {
             return Err(AnalysisError::new(
                 NamedParametersNotSupported {
                     function_name: quoted(&parts),
@@ -841,7 +843,10 @@ fn check_function(
     // call with a signature is checked during resolution, which rearranges
     // first.
     if named {
-        if super::builtins::named_signature(name).is_none() {
+        let python = registry
+            .as_ref()
+            .is_some_and(|found| super::exprs::passes_names(found, ctx.profile));
+        if super::builtins::named_signature(name).is_none() && !python {
             return Err(AnalysisError::new(
                 NamedParametersNotSupported {
                     function_name: quoted(&parts),
