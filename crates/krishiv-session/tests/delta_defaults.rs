@@ -243,10 +243,11 @@ fn krishiv_expectation(case: &str, sql: &str) -> Option<Krishiv> {
                 "DELTA_UNSUPPORTED_FEATURES_FOR_WRITE",
             ))
         }
-        // `INSERT .. REPLACE WHERE` on a Delta table is not wired yet (the last step of `insert_forms`).
-        _ if sql.contains("REPLACE WHERE") => Some(Krishiv::FailsAndStops(
-            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
-        )),
+        // `INSERT .. REPLACE WHERE` on a Delta table is not wired yet (the last step of `insert_forms`):
+        // an engine class, because delta-spark runs it.
+        _ if sql.contains("REPLACE WHERE") => {
+            Some(Krishiv::FailsAndStops("KRISHIV_UNSUPPORTED_FEATURE"))
+        }
         // Krishiv's parser has no `REPLACE COLUMNS` yet (Spark refuses its default by name).
         _ if sql.contains("REPLACE COLUMNS") => Some(Krishiv::Fails("PARSE_SYNTAX_ERROR")),
         // Spark's grammar has no `ADD COLUMN .. GENERATED`; Krishiv names the refusal.
