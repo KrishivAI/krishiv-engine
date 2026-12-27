@@ -267,6 +267,17 @@ impl<'a> Dml<'a> {
         )
     }
 
+    /// A copy-on-write `MERGE` as the session's join leaves it: `matched` picks the touched
+    /// files, `select` gives the rows they keep or change, `inserted` the new ones.
+    pub(super) fn merge(
+        &self,
+        matched: &str,
+        select: &str,
+        inserted: Vec<RecordBatch>,
+    ) -> Result<(), KrishivError> {
+        self.rewrite(self.find(matched), select, inserted)
+    }
+
     /// A merge-on-read statement: the rows `select` gives over the whole snapshot (ending with
     /// the row id) into the rewriter, which recognizes them by the row id columns.
     pub(super) fn merge_on_read(&self, select: &str) -> Result<(), KrishivError> {

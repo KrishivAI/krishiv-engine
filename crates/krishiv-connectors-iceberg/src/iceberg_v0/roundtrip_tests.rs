@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Spark and Krishiv on the same Iceberg tables (P3-T028b, PR-53b, round trip): Spark 4.1.0 +
 //! iceberg-spark-runtime 1.12.0 makes the tables, Krishiv appends and runs copy-on-write and merge-on-read `DELETE`
-//! and `UPDATE` on them, Spark reads that and runs merge-on-read DML on top, Krishiv reads Spark's result.
+//! and `UPDATE` (and `MERGE` on the copy-on-write table) on them, Spark reads that and runs merge-on-read DML on top, Krishiv reads Spark's result.
 //!
 //! Four steps, run in order by `tests/scripts/iceberg_roundtrip.sh` (Docker, so both Rust steps are `#[ignore]`d):
 //!
@@ -10,7 +10,7 @@
 //!    into `$KRISHIV_ICEBERG_RT_OUT/wh` and records its reads in `SPARK-CREATE.json`;
 //! 2. [`krishiv_meets_spark_tables`] reads each table (it must read what Spark read), appends, deletes a row of a
 //!    Spark file that carries Spark's deletes, and updates one row of Spark's and one of its own (copy-on-write),
-//!    then on `mor2`/`mor3` deletes (and on `mor2` updates) through merge-on-read; after each commit it records the
+//!    then on `mor2`/`mor3` deletes (and on `mor2` updates) through merge-on-read, on `evolved` runs a `MERGE`; after each commit it records the
 //!    snapshot, its own read and the live delete files in `KRISHIV-RT.json`, and leaves its last metadata as the Hadoop
 //!    catalog's next version;
 //! 3. `gen_iceberg_roundtrip.py readback` (Spark) reads Krishiv's result, time travels to each Krishiv snapshot,
@@ -158,7 +158,7 @@ fn step(env: &Env, catalog: &Catalog, name: &str, what: &str) -> Value {
 }
 
 /// Step 2: Krishiv reads Spark's tables, appends, runs copy-on-write `DELETE` and `UPDATE` on them, then
-/// merge-on-read `DELETE` (and on v2 `UPDATE`) on the merge-on-read ones.
+/// merge-on-read `DELETE` (and on v2 `UPDATE`) on the merge-on-read ones, and `MERGE` on the copy-on-write one.
 #[test]
 #[ignore = "step 2 of tests/scripts/iceberg_roundtrip.sh (needs SPARK-CREATE.json from Spark)"]
 fn krishiv_meets_spark_tables() {
@@ -220,6 +220,20 @@ fn krishiv_meets_spark_tables() {
                     .unwrap();
                 steps.push(step(&env, &catalog, name, "mor-update"));
             }
+        }
+
+        // MERGE on the copy-on-write table (Iceberg `MERGE` on the merge-on-read ones is refused): id 8 updated,
+        // id 101 deleted, id 120 inserted. The NULL id matches no source row and is kept.
+        if name == "evolved" {
+            Dml::open(&env, &catalog, RowLevelOperation::Merge)
+                .merge(
+                    "id IN (8, 101)",
+                    "SELECT id, x, CASE WHEN id = 8 THEN 'g' ELSE name END FROM t \
+                     WHERE coalesce(id <> 101, true)",
+                    vec![range(120, 121)],
+                )
+                .unwrap();
+            steps.push(step(&env, &catalog, name, "merge"));
         }
 
         // A second plain append on top of the rewrites.
