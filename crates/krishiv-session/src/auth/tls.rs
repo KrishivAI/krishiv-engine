@@ -7,14 +7,14 @@
 //! - Client certificates ([`MtlsConfig`]): rustls checks the chain against the client CA and
 //!   the validity dates at the handshake; with `optional` a client may present none.
 //! - [`ServerTls::reload`] re-reads the certificate and key, and the CA file that client
-//!   certificates are checked against (the binary calls it on `SIGHUP`): new handshakes get the new
-//!   material, connections already up keep theirs, and if any file fails to load all of the old
-//!   material serves on.
+//!   certificates are checked against (the binary calls it on `SIGHUP` and when the files change):
+//!   new handshakes get the new material, connections already up keep theirs, and if any file fails
+//!   to load all of the old material serves on.
 //! - With client certificates on, no TLS session is resumed: a resumed session skips the client
 //!   verifier, so it would let a client of a CA that a reload removed back in.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use krishiv_common::error::KrishivError;
 use rustls::client::danger::HandshakeSignatureValid;
@@ -32,7 +32,7 @@ use rustls::{
 };
 
 use super::mtls::{ClientCertificates, MtlsConfig};
-use super::secret_ref::{invalid, read_private_file, read_public_file};
+use super::secret_ref::{invalid, read_key_file, read_public_file};
 use super::tls_config::{CERT_KEY, KEY_KEY, MIN_VERSION_KEY, TlsConfig};
 
 /// The longest certificate chain or CA file read.
@@ -45,6 +45,8 @@ const MAX_KEY_FILE_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 struct Current {
     key: RwLock<Arc<CertifiedKey>>,
+    /// Held for a whole reload, so one that read older files never replaces a newer one's result.
+    reloading: Mutex<()>,
 }
 
 impl ResolvesServerCert for Current {
@@ -187,7 +189,7 @@ impl ServerTls {
     ///
     /// # Errors
     /// `KRISHIV_INVALID_CONFIG_VALUE` when a file cannot be read or parsed, the key file is
-    /// readable by group or others, the key does not match the certificate, or the client CA
+    /// open to group or others (a root-owned key may be group-readable, 0440 or 0640), the key does not match the certificate, or the client CA
     /// holds no usable certificate.
     pub fn new(tls: &TlsConfig, mtls: &MtlsConfig) -> Result<Option<Self>, KrishivError> {
         let (Some(cert_file), Some(key_file)) = (&tls.cert_file, &tls.key_file) else {
@@ -196,6 +198,7 @@ impl ServerTls {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let current = Arc::new(Current {
             key: RwLock::new(Arc::new(load_key(cert_file, key_file, &provider)?)),
+            reloading: Mutex::new(()),
         });
         let versions: &[&rustls::SupportedProtocolVersion] = if tls.tls13_only {
             &[&rustls::version::TLS13]
@@ -252,12 +255,17 @@ impl ServerTls {
     }
 
     /// Re-reads the certificate, the key and the client CA file (`krishiv.auth.clientCa`). New handshakes get the new
-    /// material; on an error in any of them nothing changes. Blocking file I/O: an async caller (the `SIGHUP` handler)
-    /// runs it on a blocking thread.
+    /// material; on an error in any of them nothing changes. Blocking file I/O: an async caller (the `SIGHUP` handler,
+    /// the file watch) runs it on a blocking thread. Concurrent reloads run in turn.
     ///
     /// # Errors
     /// As [`ServerTls::new`] for the certificate, the key and the client CA.
     pub fn reload(&self) -> Result<(), KrishivError> {
+        let _turn = self
+            .current
+            .reloading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = load_key(&self.cert_file, &self.key_file, &self.provider)?;
         // Load everything before the first swap, so that a bad file changes nothing.
         let clients = match &self.clients {
@@ -294,7 +302,7 @@ fn load_key(
     if chain.is_empty() {
         return Err(invalid(CERT_KEY, &shown(cert_file), "holds no certificate"));
     }
-    let key_pem = read_private_file(KEY_KEY, key_file, MAX_KEY_FILE_BYTES)?;
+    let key_pem = read_key_file(KEY_KEY, key_file, MAX_KEY_FILE_BYTES)?;
     let key = PrivateKeyDer::from_pem_slice(key_pem.expose_secret().as_bytes())
         .map_err(|_| invalid(KEY_KEY, &shown(key_file), "not a PEM private key"))?;
     CertifiedKey::from_der(chain, key, provider).map_err(|e| {
