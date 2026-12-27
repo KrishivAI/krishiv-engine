@@ -322,6 +322,7 @@ fn find(rows: &SchemaRef, column: &Column) -> Result<usize, FlussError> {
 }
 
 /// The error for a value that is not one of the table's type. The library's words can have the value.
+#[expect(clippy::needless_pass_by_value, reason = "passed to `map_err`")]
 fn bad_value(error: ArrowError) -> FlussError {
     FlussError::Client {
         reason: "a value does not fit the type of the table's column",

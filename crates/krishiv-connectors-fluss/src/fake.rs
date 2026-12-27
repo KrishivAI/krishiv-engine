@@ -38,8 +38,6 @@ use crate::schema::{Columns, Compression};
 
 /// The version of a table's schema until a test adds another.
 pub(crate) const SCHEMA: i32 = 1;
-/// The code of an error that a client tries again.
-pub(crate) const NOT_LEADER: i32 = crate::error::NOT_LEADER;
 /// A time later than any row.
 const FUTURE: i64 = 1_000_000;
 

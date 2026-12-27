@@ -64,7 +64,12 @@ fn hash(bytes: &[u8]) -> u32 {
         mix(hash, i32::from(byte.cast_signed()).cast_unsigned())
     });
     // A key is never as long as 4 GiB; Fluss's lengths have 32 bits too.
-    finish(hash ^ bytes.len() as u32)
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Fluss takes the length of a key in 32 bits"
+    )]
+    let length = bytes.len() as u32;
+    finish(hash ^ length)
 }
 
 /// The second hash, never negative.
@@ -77,10 +82,10 @@ fn spread(hash: u32) -> i32 {
 
 fn put_varint(mut value: u64, out: &mut Vec<u8>) {
     while value > 0x7f {
-        out.push((value & 0x7f) as u8 | 0x80);
+        out.push(value.to_le_bytes()[0] | 0x80);
         value >>= 7;
     }
-    out.push(value as u8);
+    out.push(value.to_le_bytes()[0]);
 }
 
 fn put_int(value: i32, out: &mut Vec<u8>) {
@@ -127,7 +132,12 @@ fn time(array: &dyn Array, unit: TimeUnit, row: usize) -> Result<i32, FlussError
 fn instant(array: &dyn Array, unit: TimeUnit, row: usize) -> Result<(i64, i32), FlussError> {
     let split = |value: i64, per_milli: i64, nanos: i64| {
         let rest = value.rem_euclid(per_milli) * nanos;
-        (value.div_euclid(per_milli), rest as i32)
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the nanoseconds of one millisecond are under 1,000,000"
+        )]
+        let nanos = rest as i32;
+        (value.div_euclid(per_milli), nanos)
     };
     Ok(match unit {
         TimeUnit::Second => {
@@ -283,12 +293,14 @@ mod tests {
 
     use super::*;
 
+    #[expect(clippy::needless_pass_by_value, reason = "tests pass a new array")]
     fn key(array: ArrayRef) -> Vec<u8> {
         let mut out = Vec::new();
         put_key(&array, 0, &mut out).unwrap();
         out
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "tests pass a new array")]
     fn name(array: ArrayRef) -> String {
         partition_text(&array, 0).unwrap()
     }
@@ -382,7 +394,7 @@ mod tests {
         let millis = 1_698_235_273_182;
         let short = key(Arc::new(TimestampMillisecondArray::from(vec![millis])));
         let mut expected = Vec::new();
-        put_varint(millis as u64, &mut expected);
+        put_varint(millis.cast_unsigned(), &mut expected);
         assert_eq!(short, expected);
         let long = key(Arc::new(TimestampMicrosecondArray::from(vec![
             millis * 1_000,

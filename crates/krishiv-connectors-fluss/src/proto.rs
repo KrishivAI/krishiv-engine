@@ -9,6 +9,10 @@ use bytes::Bytes;
 /// The number of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i16)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "`ApiVersions` is the Fluss protocol's name of the call"
+)]
 pub(crate) enum Api {
     ApiVersions = 1000,
     TableInfo = 1007,

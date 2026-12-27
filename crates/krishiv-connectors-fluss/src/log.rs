@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The batches of a table's log: a fixed header and one Arrow record batch without its schema.
 
+use std::sync::Arc;
+
 use arrow_array::RecordBatch;
 use arrow_buffer::Buffer;
 use arrow_ipc::reader::read_record_batch;
@@ -149,7 +151,7 @@ impl LogBatch {
         read_record_batch(
             &body,
             batch,
-            schema.clone(),
+            Arc::clone(schema),
             &std::collections::HashMap::new(),
             Some(projection),
             &message.version(),
@@ -240,6 +242,7 @@ pub(crate) fn encode(
     Ok(out.freeze())
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "passed to `map_err`")]
 fn encoding(error: impl ToString) -> FlussError {
     FlussError::Client {
         reason: "the rows cannot be written in the format of the table's log",
