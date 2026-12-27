@@ -31,7 +31,7 @@ use krishiv_common::config::{
     CONNECT_SESSION_MAINTENANCE_INTERVAL, Config, ConfigValue, SERVER_SHUTDOWN_TIMEOUT,
 };
 use krishiv_common::error::KrishivError;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
@@ -77,7 +77,8 @@ pub struct ConnectServerConfig {
     /// Open connections (`krishiv.connect.maxConnections`, 1024); past it
     /// the accept loop waits for one to close.
     pub max_connections: usize,
-    /// A new connection that sends no first byte for this long is closed
+    /// A new connection that has not finished its handshake (TLS, if any,
+    /// then the first 24 bytes, the length of the HTTP/2 client preface) within this long is closed
     /// (`krishiv.connect.handshakeTimeout`, 10 s; zero: no deadline).
     pub handshake_timeout: Duration,
     /// How often idle sessions are swept
@@ -500,15 +501,22 @@ async fn abandon_loop(manager: Arc<SessionManager>, every: Duration, timeout: Du
     }
 }
 
+/// The length of the HTTP/2 client connection preface (RFC 9113 §3.4),
+/// which every client sends before it waits for anything.
+const PREFACE_LEN: usize = 24;
+
 /// The accepted connections of `listener`, at most `max` open at once. A
-/// connection that sends nothing within `handshake` (zero: no deadline) is
-/// closed before it is handed to the server, so a silent socket holds a
-/// slot for at most that long (threat model T-D6). The deadline covers the
-/// first byte only: a client that sends one byte and stalls keeps its slot
-/// until the established-connection idle timeout exists (T011a). Accepting runs on a task of its own, aborted when the
-/// stream is dropped; each new connection waits for its first byte on a
-/// task of its own, so one slow client delays no other. With `tls`, the
-/// whole TLS handshake must also finish within `handshake`.
+/// connection is handed to the server only once it has sent
+/// [`PREFACE_LEN`] bytes (the length of the HTTP/2 client preface; a
+/// shorter HTTP/1.x request is not answered), after the TLS handshake with
+/// `tls`. All of that must finish within `handshake` (zero: no deadline), or
+/// the connection is closed, so a socket that sends nothing or stalls part
+/// way holds a slot for at most that long (threat model T-D6). The server
+/// checks the bytes themselves; from there on its keepalive, when on, covers
+/// an HTTP/2 connection and its header read timeout (30 s) an HTTP/1.1 request.
+/// Accepting runs on a task of its own, aborted when the stream is dropped;
+/// each new connection does its handshake on a task of its own, so one slow
+/// client delays no other.
 fn capped(
     listener: TcpListener,
     max: usize,
@@ -559,13 +567,7 @@ async fn accept_loop(
         let lingering = lingering.clone();
         tokio::spawn(async move {
             let opened = async {
-                let mut first = [0_u8; 1];
-                match stream.peek(&mut first).await {
-                    Ok(n) if n > 0 => {}
-                    // Closed or failed.
-                    _ => return None,
-                }
-                Some(match tls {
+                let (mut inner, leaf) = match tls {
                     None => (Conn::Plain(stream), None),
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(tls) => {
@@ -582,7 +584,17 @@ async fn accept_loop(
                             return None;
                         }
                     },
-                })
+                };
+                let mut preface = [0_u8; PREFACE_LEN];
+                match &mut inner {
+                    Conn::Plain(s) => s.read_exact(&mut preface).await,
+                    Conn::Tls(s) => s.read_exact(&mut preface).await,
+                    // Only a dropped stream is `Gone`.
+                    Conn::Gone => return None,
+                }
+                // Closed or failed.
+                .ok()?;
+                Some((inner, leaf, preface))
             };
             // A zero deadline means none (as `0s` for the session idle
             // timeout).
@@ -591,11 +603,13 @@ async fn accept_loop(
             } else {
                 tokio::time::timeout(handshake, opened).await
             };
-            // Silent, closed, failed or a failed handshake: drop it and its permit.
-            if let Ok(Some((inner, leaf))) = opened {
+            // Stalled, closed, failed or a failed handshake: drop it and its permit.
+            if let Ok(Some((inner, leaf, preface))) = opened {
                 let _ = sender
                     .send(Ok(CappedStream {
                         inner,
+                        preface,
+                        replayed: 0,
                         info: PeerInfo {
                             remote: Some(remote),
                             leaf,
@@ -657,6 +671,10 @@ enum Conn {
 #[derive(Debug)]
 pub struct CappedStream {
     inner: Conn,
+    /// The bytes read to finish the handshake; reads return them first.
+    preface: [u8; PREFACE_LEN],
+    /// How many of `preface` reads have returned.
+    replayed: usize,
     info: PeerInfo,
     /// Taken by the lingering close.
     held: Option<Held>,
@@ -795,6 +813,13 @@ impl AsyncRead for CappedStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        let rest = self.preface.get(self.replayed..).unwrap_or_default();
+        if !rest.is_empty() {
+            let n = rest.len().min(buf.remaining());
+            buf.put_slice(rest.get(..n).unwrap_or_default());
+            self.replayed += n;
+            return Poll::Ready(Ok(()));
+        }
         conn!(self, s => s.poll_read(cx, buf))
     }
 }

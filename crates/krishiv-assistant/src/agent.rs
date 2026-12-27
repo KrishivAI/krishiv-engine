@@ -15,7 +15,9 @@ use sarathi::agent::driver::{
     CallFailure, DenyAsks, Driver, DriverConfig, DriverError, Handle, ModelCaller, Received,
     SendContext, StopSignal, Tools,
 };
-use sarathi::agent::{Completion, Effect, Limits, ModelProfile, ToolDef, TurnEnd, Verdict};
+use sarathi::agent::{
+    Completion, Effect, Limits, MAX_STEPS_CEILING, ModelProfile, ToolDef, TurnEnd, Verdict,
+};
 use sarathi::protocol::{CallId, ErrorKind, Event, Op, Outcome, RawJson, SessionId, ToolOutput};
 use sarathi::session_log::{Body, RequestParts};
 use sarathi::tools::GateHost;
@@ -23,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 use crate::harness::HarnessTools;
 use crate::question::Question;
-use crate::read_tools::{ReadLimits, ReadTools, name_parts, quoted_name};
+use crate::read_tools::{ReadLimits, ReadTools};
 use crate::session_store::SessionStore;
 use crate::table_scope::TableScope;
 
@@ -169,9 +171,8 @@ impl<C: ModelCaller> BusinessAgentBuilder<C> {
         self.build(Some(id)).await
     }
 
-    async fn build(self, id: Option<SessionId>) -> Result<BusinessAgent<C>, KrishivError> {
+    async fn build(mut self, id: Option<SessionId>) -> Result<BusinessAgent<C>, KrishivError> {
         let scope = Arc::new(TableScope::new(&self.session, &self.tables).await?);
-        let prompt = prompt(&self.session, &self.tables)?;
         let desk = Arc::new(Desk {
             session: self.session,
             scope,
@@ -179,9 +180,11 @@ impl<C: ModelCaller> BusinessAgentBuilder<C> {
             host: self.host,
             current: RwLock::new(None),
         });
+        // Report the limit the driver enforces, not one it clamps.
+        self.limits.max_steps = self.limits.max_steps.clamp(1, MAX_STEPS_CEILING);
         let mut limits = Limits::with_max_steps(self.limits.max_steps);
         limits.max_cost_micros = Some(self.limits.max_cost_micros);
-        let config = DriverConfig::new(ModelProfile::native(), tools()?, prompt)
+        let config = DriverConfig::new(ModelProfile::native(), tools()?, PROMPT.to_owned())
             .with_limits(limits)
             .with_completion(Arc::new(HasEvidence(Arc::clone(&desk))));
         let tools = DeskTools(Arc::clone(&desk));
@@ -503,21 +506,6 @@ impl Seen {
             .map_or_else(|| "the model call failed".to_owned(), |(_, detail)| detail);
         KrishivAssistantFailed { reason }.into()
     }
-}
-
-fn prompt(session: &Session, tables: &[String]) -> Result<String, KrishivError> {
-    let mut prompt = PROMPT.to_owned();
-    if tables.is_empty() {
-        prompt.push_str("\nThe user named no tables: you may read metric views only.\n");
-    } else {
-        prompt.push_str("\nBesides metric views you may read these tables:\n");
-        for table in tables {
-            prompt.push_str("- ");
-            prompt.push_str(&quoted_name(&name_parts(session, table)?));
-            prompt.push('\n');
-        }
-    }
-    Ok(prompt)
 }
 
 fn tools() -> Result<Vec<ToolDef>, KrishivError> {

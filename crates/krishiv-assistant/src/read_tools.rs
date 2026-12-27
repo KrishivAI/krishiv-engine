@@ -322,7 +322,10 @@ impl ReadTools {
             }
             "sql_reference" => {
                 let args = Args::new(args, &["function"])?;
-                Ok(function_reference(args.text("function")?))
+                Ok(function_reference(
+                    args.text("function")?,
+                    self.limits.max_bytes,
+                ))
             }
             _ => Err(format!(
                 "{}\n",
@@ -456,13 +459,21 @@ impl ReadTools {
         if metrics || sample_rows == 0 {
             return Ok(out);
         }
+        // The description and the sample are one answer under one byte cap.
+        let room = self.limits.max_bytes.saturating_sub(out.len());
+        if room == 0 {
+            out.push_str("-- no sample rows: the description used the byte limit\n");
+            return Ok(out);
+        }
         let run = Run {
             limits: ReadLimits {
                 max_rows: sample_rows.min(self.limits.max_rows),
+                max_bytes: room,
                 ..self.limits
             },
             deadline,
-            // A stored table stops at the limit; a view may have to read everything first.
+            // A stored table stops at the limit, so its sample is not counted in the scan
+            // budget; a view may have to read everything first.
             gate: if matches!(kind.as_str(), "MANAGED" | "EXTERNAL") {
                 Gate::Off
             } else {
@@ -782,23 +793,32 @@ pub(crate) fn quoted_name(parts: &[String]) -> String {
 }
 
 /// The built-in functions whose name matches `filter`.
-fn function_reference(filter: Option<&str>) -> String {
+fn function_reference(filter: Option<&str>, max_bytes: usize) -> String {
     let filter = filter.unwrap_or_default().to_lowercase();
     let mut functions = krishiv_functions::registry::builtins().functions();
     functions.retain(|f| !f.name.starts_with("__") && name_matches(f.name, &filter));
     functions.sort_by_key(|f| f.name);
     let mut out = String::from("-- krishiv functions: name | kind | arity | deterministic\n");
+    let mut shown = 0;
     for f in &functions {
-        let _ = writeln!(
-            out,
-            "{} | {:?} | {} | {}",
+        let line = format!(
+            "{} | {:?} | {} | {}\n",
             f.name,
             f.kind,
             f.arity.expected(),
             f.deterministic
         );
+        if out.len() + line.len() > max_bytes {
+            break;
+        }
+        out.push_str(&line);
+        shown += 1;
     }
-    let _ = writeln!(out, "-- functions: {}", functions.len());
+    let _ = write!(out, "-- functions: {}", functions.len());
+    if shown < functions.len() {
+        let _ = write!(out, ", {shown} shown; narrow the list with `function`");
+    }
+    out.push('\n');
     out
 }
 

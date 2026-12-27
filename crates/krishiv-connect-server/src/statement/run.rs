@@ -13,7 +13,7 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use arrow_array::RecordBatch;
 use arrow_ipc::writer::StreamWriter;
@@ -29,7 +29,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::StatementInner;
 use super::model::{Column, ErrorBody, KeptSession, Manifest, State, SubmitRequest};
-use super::registry::{Record, Removal};
+use super::registry::{Record, Removal, query_id};
+use super::remote::Stored;
 use crate::auth::SessionOwner;
 use crate::execute::arrow::spark_batch;
 use crate::manager::StatementUse;
@@ -67,6 +68,8 @@ fn quote(name: &str) -> String {
 /// to a client, so the release leaves no tombstone (tombstones are for clients' ids). A kept one
 /// is only counted as in use.
 pub(super) struct StatementSession {
+    /// The caller's role.
+    role: Option<String>,
     inner: Arc<StatementInner>,
     owner: SessionOwner,
     id: String,
@@ -140,10 +143,20 @@ pub(super) async fn open_session(
     Ok(StatementSession {
         inner: Arc::clone(inner),
         owner: SessionOwner::of(caller),
+        role: caller.role.map(|r| r.as_str().to_owned()),
         id,
         session,
         kept: kept.map(|_| StatementUse::new(Arc::clone(&inner.manager), entry)),
     })
+}
+
+impl StatementSession {
+    /// The caller's role and the policy version, when both still mean the same after a restart:
+    /// `None` for a version the process counts itself (top bit set, `access_external`).
+    pub(super) fn durable_identity(&self) -> Option<(Option<String>, u64)> {
+        let version = self.session.access_policy_version();
+        (version >> 63 == 0).then(|| (self.role.clone(), version))
+    }
 }
 
 /// The sending half of a streamed statement's body.
@@ -228,11 +241,12 @@ async fn start(
         let text = format!("USE {target}");
         guarded(record, client, s.sql_boxed(&text)).await?;
     }
-    let mut options = QueryOptions::new().tags(request.tags.iter().cloned());
-    if session.kept.is_some() {
-        // A cancel ends this statement's queries only, not the kept session's others.
-        options = options.operation_id(record.operation_id());
-    }
+    // `system.queries.query_id` is the statement's id, so a caller finds its query's row, profile
+    // and events by the id it was given. The id is this statement's alone, so a cancel ends this
+    // statement's queries only, not a kept session's others.
+    let options = QueryOptions::new()
+        .operation_id(query_id(&record.id))
+        .tags(request.tags.iter().cloned());
     // The values are written into the text as literals (Spark Connect's parameterised
     // `SqlCommand`); the client's text never holds a value.
     let text = if matches!(request.args, SqlArgs::None) {
@@ -385,12 +399,20 @@ fn same_layout(a: &ArrowType, b: &ArrowType) -> bool {
 }
 
 /// Removes the kept results `removals` names (on the blocking pool; from a drop, as a task).
-fn remove_results(inner: &Arc<StatementInner>, removals: Vec<Removal>) {
+pub(super) fn remove_results(inner: &Arc<StatementInner>, removals: Vec<Removal>) {
     if removals.is_empty() {
         return;
     }
     let store = Arc::clone(&inner.store);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if let Some(remote) = inner.config.result_object_store.clone() {
+            let ids: Vec<String> = removals.iter().map(|(id, _)| id.clone()).collect();
+            drop(handle.spawn(async move {
+                for id in ids {
+                    remote.remove(&id).await;
+                }
+            }));
+        }
         drop(handle.spawn_blocking(move || {
             for (id, bytes) in removals {
                 store.remove(&id, bytes);
@@ -460,7 +482,14 @@ pub(super) async fn run_kept(
     request: SubmitRequest,
 ) {
     let finisher = Finisher::new(&inner, &record);
-    match Box::pin(kept(&inner, &record, session, &request)).await {
+    // Read before the session is given to the statement.
+    let durable = session.durable_identity();
+    let outcome = Box::pin(kept(&inner, &record, session, &request)).await;
+    let outcome = match outcome {
+        Ok((manifest, bytes)) => keep_remote(&inner, &record, durable, manifest, bytes).await,
+        Err(e) => Err(e),
+    };
+    match outcome {
         Ok((manifest, bytes)) => finisher.finish(State::Succeeded, None, Some(manifest), bytes),
         Err(e) => {
             let (state, error) = failure(&record, &e);
@@ -525,6 +554,39 @@ async fn kept(
         },
         bytes,
     ))
+}
+
+/// Uploads a finished result when `krishiv.statement.resultUrl` is set. A result the policy
+/// cannot vouch for after a restart is kept on local disk only. A failed upload fails the
+/// statement: `succeeded` never promises a result that is not there.
+async fn keep_remote(
+    inner: &Arc<StatementInner>,
+    record: &Record,
+    durable: Option<(Option<String>, u64)>,
+    manifest: Manifest,
+    bytes: u64,
+) -> Result<(Manifest, u64), KrishivError> {
+    let (Some(remote), Some((role, policy_version))) = (&inner.config.result_object_store, durable)
+    else {
+        return Ok((manifest, bytes));
+    };
+    let stored = Stored {
+        owner: record.owner.fingerprint(),
+        role,
+        policy_version,
+        created_at: record.created_at,
+        finished_at: SystemTime::now(),
+        manifest,
+    };
+    let dir = inner.store.statement_dir(&record.id);
+    match guarded(record, None, remote.publish(&record.id, &dir, &stored)).await {
+        Ok(()) => Ok((stored.manifest, bytes)),
+        Err(e) => {
+            remote.remove(&record.id).await;
+            remove_results(inner, vec![(record.id.clone(), bytes)]);
+            Err(e)
+        }
+    }
 }
 
 /// How a streamed statement began.

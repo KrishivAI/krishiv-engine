@@ -263,6 +263,11 @@ fn auth_conf(dir: &std::path::Path, tls: bool) -> (Vec<String>, Option<std::path
         "krishiv.auth.tokens.adbc.role=admin".to_owned(),
         // The confinement of server mode (ADR 0046 §3a): q1 reads the generated file there.
         format!("krishiv.io.local.allowedRoots={}", data_dir(dir).display()),
+        // The script creates a table; the default warehouse lies outside the allowed roots.
+        format!(
+            "spark.sql.warehouse.dir={}",
+            data_dir(dir).join("warehouse").display()
+        ),
     ];
     if !tls {
         return (conf, None);

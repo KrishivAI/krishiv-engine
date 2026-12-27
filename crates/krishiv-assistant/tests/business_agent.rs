@@ -379,13 +379,20 @@ async fn a_dropped_question_ends_and_the_next_one_works() {
 async fn a_conversation_goes_on_from_its_store() {
     let (dir, s) = user().await;
     let store = SessionStore::open(dir.path().join("assistant")).unwrap();
-    let (builder, _) = agent(&s, [query(COUNT), text("Fifty of them."), Step::Hang]);
+    let (builder, sent) = agent(&s, [query(COUNT), text("Fifty of them."), Step::Hang]);
     let mut first = builder.store(store.clone()).start().await.unwrap();
     let id = first.session();
     first.ask("How many?").await.unwrap();
     // The second question is cut short, as by a restart.
-    let cut = tokio::time::timeout(Duration::from_millis(300), first.ask("Dropped?")).await;
-    assert!(cut.is_err());
+    let called = async {
+        while sent.lock().unwrap().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        answer = first.ask("Dropped?") => panic!("{answer:?}"),
+        () = called => {}
+    }
     drop(first);
     store.release(id);
 

@@ -78,6 +78,21 @@ async fn a_new_directory_is_for_its_owner_alone_and_keeps_the_sessions() {
     );
 }
 
+#[test]
+fn a_directory_under_one_that_others_can_write_to_needs_the_sticky_bit() {
+    let dir = private_dir();
+    let parent = dir.path().join("shared");
+    let directory = parent.join("assistant");
+    fs::create_dir(&parent).unwrap();
+    fs::create_dir(&directory).unwrap();
+    set_mode(&directory, 0o700);
+    set_mode(&parent, 0o777);
+    let error = SessionStore::open(&directory).unwrap_err().to_string();
+    assert!(error.contains("replace"), "{error}");
+    set_mode(&parent, 0o1777);
+    SessionStore::open(&directory).unwrap();
+}
+
 #[tokio::test]
 async fn a_directory_others_can_read_keeps_the_sessions_out_of_their_sight() {
     let dir = tempfile::tempdir().unwrap();

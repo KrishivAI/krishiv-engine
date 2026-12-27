@@ -320,9 +320,17 @@ fn sources(plan: &Arc<LogicalPlan>) -> Result<Sources, KrishivError> {
 /// new kind of node is refused.
 fn check_node(node: &PlanNode, found: &mut Sources) -> Result<(), KrishivError> {
     match node {
-        PlanNode::Read(ReadSource::Table { name, options, .. }) => {
+        PlanNode::Read(ReadSource::Table {
+            name,
+            options,
+            time_travel,
+        }) => {
             if !options.is_empty() {
                 return Err(not_allowed("a table with read options"));
+            }
+            // A `TIMESTAMP AS OF` expression can read other tables.
+            if time_travel.is_some() {
+                return Err(not_allowed("a table at an earlier version"));
             }
             found.tables.insert(name.clone());
             Ok(())

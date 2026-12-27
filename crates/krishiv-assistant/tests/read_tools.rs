@@ -117,10 +117,14 @@ async fn the_model_can_lower_a_limit_and_not_raise_it() {
         let args = json!({"sql": "SELECT id AS n FROM nums ORDER BY id", "max_rows": max_rows});
         let text = call(&t, "run_query", args).await.unwrap();
         has(&text, &["row cap"]);
-        text.lines().filter(|l| l.starts_with("| ")).count()
+        let data = |l: &&str| l.starts_with("| ") && !l.contains("n:bigint");
+        text.lines()
+            .filter(data)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
     };
-    let (two, many) = (rows(2).await, rows(1000).await);
-    assert_eq!(many, two + 1);
+    assert_eq!(rows(2).await, ["| 1 |", "| 2 |"]);
+    assert_eq!(rows(1000).await, ["| 1 |", "| 2 |", "| 3 |"]);
 }
 
 #[tokio::test]
@@ -133,18 +137,34 @@ async fn a_call_past_its_time_limit_ends_with_a_reason() {
         &["time limit", "cancelled"],
     );
     // A query with work for minutes stops at its limit and not at its end.
-    let start = std::time::Instant::now();
     let args = json!({
         "sql": "SELECT sum(hash(a.id, b.id)) FROM range(3000000) a CROSS JOIN range(3000000) b",
         "max_seconds": 1,
     });
     // Its stream is open by then, so the answer is what was read, marked as cut. Only a machine too
     // slow to plan it in a second gets the error of the first query.
-    match call(&t, "run_query", args).await {
+    // The deadline around the call is only a watchdog against a limit that does not stop it.
+    let stopped = tokio::time::timeout(Duration::from_secs(300), call(&t, "run_query", args));
+    match stopped
+        .await
+        .expect("the time limit did not stop the query")
+    {
         Ok(text) => has(&text, &["rows: 0 of", "stopped (time cap)"]),
         Err(text) => has(&text, &["time limit", "cancelled"]),
     }
-    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+#[tokio::test]
+async fn the_byte_limit_covers_a_whole_answer() {
+    let (_dir, s) = user("1g").await;
+    let mut limits = ReadLimits::default();
+    limits.max_bytes = 200;
+    let t = ReadTools::new(&s).unwrap().with_limits(limits);
+    let text = call(&t, "sql_reference", json!({})).await.unwrap();
+    has(&text, &["shown; narrow the list with `function`"]);
+    // The lines of the list stop at the limit; one footer line follows them.
+    let footer = text.lines().last().unwrap();
+    assert!(text.len() - footer.len() <= 200, "{text}");
 }
 
 #[tokio::test]

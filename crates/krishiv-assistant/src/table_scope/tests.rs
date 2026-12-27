@@ -126,6 +126,17 @@ async fn a_table_with_read_options_is_refused() {
 }
 
 #[tokio::test]
+async fn a_table_at_an_earlier_version_is_refused() {
+    let (_dir, s, scope) = session().await;
+    for sql in [
+        "SELECT * FROM nums VERSION AS OF 1",
+        "SELECT * FROM nums TIMESTAMP AS OF (SELECT current_timestamp() FROM secret)",
+    ] {
+        assert_eq!(class(&scope, &s, sql).await, Some(NOT_ALLOWED), "{sql}");
+    }
+}
+
+#[tokio::test]
 async fn only_a_query_is_checked_as_one() {
     let (_dir, s, scope) = session().await;
     for sql in [
