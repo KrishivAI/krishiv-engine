@@ -17,8 +17,6 @@ deletes and an overwrite, iceberg-iceberg and iceberg-Parquet joins, aggregates.
 
 Known gaps, pinned by tests so a fix shows up as a failure to remove the marker:
 
-- Time travel (`VERSION AS OF`, `TIMESTAMP AS OF`) on an Iceberg table is refused in 0.3 (`docs/connectors/iceberg.md`);
-  `test_time_travel_is_refused_not_ignored` pins the refusal, a strict `xfail` the intended result.
 - Krishiv's data files embed an Arrow schema whose string columns are `string_view`. pyarrow cannot filter one by a
   string literal, nor merge it with a `string` column of a file PyIceberg wrote, so a PyIceberg row filter on a string
   column and a scan over files of both writers fail (`test_string_filter_reads_krishiv_written_rows`,
