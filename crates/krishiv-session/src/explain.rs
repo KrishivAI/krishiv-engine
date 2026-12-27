@@ -524,7 +524,7 @@ impl DataFrame {
             );
         }
         // Only when the cache is on for the query, so the plan text stays Spark's by default.
-        if let Some(note) = self.session.result_cache_note(&planned.analysis) {
+        if let Some(note) = self.session.result_cache_note(&planned.analysis).await {
             let _ = write!(text, "\n== Result Cache ==\n{note}\n");
         }
         // Only with a history that has advice for a table the query reads (P3-T025); read here, after

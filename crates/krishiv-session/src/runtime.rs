@@ -63,6 +63,8 @@ pub struct EngineRuntime {
     /// The spill directory, opened by the first query that spills.
     pub(crate) spill: Arc<Mutex<Option<SpillManager>>>,
     pub(crate) formats: Arc<FormatRegistry>,
+    /// The canonical folders of `krishiv.io.local.allowedRoots`; empty when the local store is not confined.
+    pub(crate) local_roots: Arc<[std::path::PathBuf]>,
     /// The worker-local index of the next query: unique across the
     /// runtime's sessions, so they share one runner.
     query_index: AtomicU64,
@@ -133,6 +135,40 @@ struct LiveSet {
     closed: HashSet<u64>,
 }
 
+impl LiveSet {
+    /// Picks the queries `pick` selects for a cancellation with `reason`: a query without a
+    /// context keeps the reason for [`EngineRuntime::attach`], the others are the caller's to
+    /// cancel once the lock is released (a cancel wakes the query's tasks).
+    fn pick(&mut self, reason: CancelReason, pick: &impl Fn(u64, &str) -> bool) -> Picked {
+        let mut out = Picked::default();
+        for l in self.queries.values_mut() {
+            if !pick(l.session, &l.id) {
+                continue;
+            }
+            match l.query.as_ref() {
+                None => {
+                    if l.pending.is_none() {
+                        l.pending = Some(reason);
+                        out.pending
+                            .push((l.session, QueryId::minted(l.id.to_string())));
+                    }
+                }
+                Some(q) => {
+                    if let Some(q) = q.upgrade() {
+                        out.running.push((
+                            q,
+                            l.session,
+                            Arc::clone(&l.session_id),
+                            Arc::clone(&l.id),
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// A query running on the runtime, from its `system.queries` row on.
 struct Live {
     /// The number of the session that runs it, and its id.
@@ -187,6 +223,15 @@ impl fmt::Debug for EngineRuntimeBuilder {
 
 /// A running query a cancel picked: its context, session number, session id and row id.
 type PickedQuery = (Arc<QueryContext>, u64, Arc<str>, Arc<str>);
+
+/// What [`LiveSet::pick`] selected.
+#[derive(Default)]
+struct Picked {
+    /// The queries that keep the reason until their context attaches.
+    pending: Vec<(u64, QueryId)>,
+    /// The running queries, still to cancel.
+    running: Vec<PickedQuery>,
+}
 
 impl EngineRuntimeBuilder {
     /// Sets a configuration entry. Runtime-owned keys (cluster scope, and
@@ -393,16 +438,16 @@ impl EngineRuntime {
             ),
         });
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
-        // With `krishiv.io.local.allowedRoots` set (server mode), listings never follow a link
-        // out of the roots (ADR 0046 §3a): the policy checks the paths as written, the store
-        // what a glob or directory read finds below them.
+        let local_roots: Arc<[std::path::PathBuf]> = crate::access::allowed_roots(&config)?.into();
+        // With `krishiv.io.local.allowedRoots` set (server mode), neither reads nor listings follow
+        // a link out of the roots (ADR 0046 §3a): the policy checks the paths as written, the store
+        // the file or directory it opens, and what a glob or directory read finds below it.
         #[cfg(unix)]
         {
-            let roots = crate::access::allowed_roots(&config)?;
-            let local = if roots.is_empty() {
+            let local = if local_roots.is_empty() {
                 krishiv_io::SettledLocalFileSystem::new()
             } else {
-                krishiv_io::SettledLocalFileSystem::confined(roots)
+                krishiv_io::SettledLocalFileSystem::confined(local_roots.to_vec())
             };
             let local = Arc::new(local);
             io.register_whole_listing_store(
@@ -411,12 +456,11 @@ impl EngineRuntime {
             );
             io.register_staging_sweeper(StoreId::new(crate::session::LOCAL_STORE), local);
         }
-        // Off Unix the roots are still read, so a bad one refuses startup as on Unix; the access
+        // Off Unix the roots are still read above, so a bad one refuses startup as on Unix; the access
         // policy checks every path against them, but a listing is not confined to them (the
         // confined store walks by device and inode).
         #[cfg(not(unix))]
         {
-            crate::access::allowed_roots(&config)?;
             io.register_store(
                 StoreId::new(crate::session::LOCAL_STORE),
                 Arc::new(krishiv_io::LocalDirsAsMissing::new(
@@ -485,6 +529,7 @@ impl EngineRuntime {
             metrics,
             spill: Arc::new(Mutex::new(None)),
             formats: Arc::new(FormatRegistry::with_defaults()),
+            local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
             draining: AtomicBool::new(false),
@@ -650,7 +695,9 @@ impl EngineRuntime {
 
     /// Attaches `query`, reserved as `index`, decided under the lock
     /// [`Self::cancel_where`] and [`Self::cancel_session`] take. A deadline
-    /// of `limit` from now applies when given.
+    /// of `limit` from now applies when given. A query cancelled before it
+    /// attaches ends with that reason, also when its session closed since; one
+    /// with no reason is refused on a closed session.
     pub(crate) fn attach(
         &self,
         index: u64,
@@ -662,7 +709,7 @@ impl EngineRuntime {
             let LiveSet { queries, closed } = &mut *live;
             match queries.get_mut(&index) {
                 None => Attached::Closed,
-                Some(l) if closed.contains(&l.session) => {
+                Some(l) if l.pending.is_none() && closed.contains(&l.session) => {
                     queries.remove(&index);
                     Attached::Closed
                 }
@@ -808,33 +855,20 @@ impl EngineRuntime {
         reason: CancelReason,
         pick: &impl Fn(u64, &str) -> bool,
     ) -> Vec<(u64, QueryId)> {
-        let mut pending = Vec::new();
-        let picked: Vec<PickedQuery> = {
-            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut out = Vec::new();
-            for l in live.queries.values_mut() {
-                if !pick(l.session, &l.id) {
-                    continue;
-                }
-                match l.query.as_ref() {
-                    None => {
-                        if l.pending.is_none() {
-                            l.pending = Some(reason);
-                            pending.push((l.session, QueryId::minted(l.id.to_string())));
-                        }
-                    }
-                    Some(q) => {
-                        if let Some(q) = q.upgrade() {
-                            out.push((q, l.session, Arc::clone(&l.session_id), Arc::clone(&l.id)));
-                        }
-                    }
-                }
-            }
-            out
-        };
+        let picked = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pick(reason, pick);
+        self.cancel_picked(reason, picked)
+    }
+
+    /// Cancels the running queries of `picked`; the ids of those it ended and of those that
+    /// keep `reason` for [`Self::attach`].
+    fn cancel_picked(&self, reason: CancelReason, picked: Picked) -> Vec<(u64, QueryId)> {
         // Cancelled outside the lock: a cancel wakes the query's tasks.
-        let mut ids = pending;
-        for (query, session, session_id, id) in picked {
+        let mut ids = picked.pending;
+        for (query, session, session_id, id) in picked.running {
             if cancel::apply(&query, reason, None, &self.history, &session_id, &id) {
                 ids.push((session, QueryId::minted(id.to_string())));
             }
@@ -874,14 +908,19 @@ impl EngineRuntime {
 
     /// Closes session `session`: cancels its running queries and the
     /// statements it is still analyzing with `reason` and refuses any query it
-    /// attaches later; the number of both it ended.
+    /// reserves later; the number of both it ended.
     pub(crate) fn cancel_session(&self, session: u64, reason: CancelReason) -> usize {
-        self.live
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .closed
-            .insert(session);
-        self.cancel_counted(reason, &|s, _| s == session).1
+        let pick = |s: u64, _: &str| s == session;
+        // The closed mark and the reasons under one lock: a query attaching between them would
+        // be refused as closed, without the reason it was ended for.
+        let picked = {
+            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+            live.closed.insert(session);
+            live.pick(reason, &pick)
+        };
+        let ids = self.cancel_picked(reason, picked);
+        let actions = self.actions.cancel_where(reason, &pick);
+        self.finish_cancel(reason, ids, actions).1
     }
 
     /// The queries each session is running now, counted in one pass.
@@ -1151,9 +1190,10 @@ mod tests {
 
     use super::*;
 
-    /// A query attached after its session closed is refused, and a
-    /// cancellation that arrives between a query's row and its context is
-    /// kept and applied when the context attaches.
+    /// A query reserved after its session closed is refused, and a
+    /// cancellation that arrives between a query's row and its context, a
+    /// close or a kill of its session included, is kept and applied when the
+    /// context attaches.
     #[test]
     fn closing_and_cancelling_are_never_lost_in_the_start_window() {
         let rt = EngineRuntime::builder().build().unwrap();
@@ -1179,7 +1219,7 @@ mod tests {
         );
         // The caller applies it (`Session::attach`).
         assert!(b.cancel_with(CancelReason::User.error("b", None)));
-        // Closing cancels the attached query and refuses a later attach.
+        // Closing cancels the attached query and the reserved one, and refuses a later one.
         let k = rt.reserve(7, "s7", "c");
         // `a`, and `c` (reserved: its reason waits); `b` already ended.
         assert_eq!(rt.cancel_session(7, CancelReason::ClientGone), 2);
@@ -1188,7 +1228,20 @@ mod tests {
             a.check_cancelled().unwrap_err().error_class().name(),
             "OPERATION_CANCELED"
         );
-        assert_eq!(rt.attach(k, &query(k), None), Attached::Closed);
+        assert_eq!(
+            rt.attach(k, &query(k), None),
+            Attached::Cancelled(CancelReason::ClientGone)
+        );
+        let late = rt.reserve(7, "s7", "late");
+        assert_eq!(rt.attach(late, &query(late), None), Attached::Closed);
+        // An administrator's kill in that window keeps its own reason, and the first one wins.
+        let killed = rt.reserve(9, "s9", "k");
+        assert_eq!(rt.cancel_session(9, CancelReason::Admin), 1);
+        assert_eq!(rt.cancel_session(9, CancelReason::ClientGone), 0);
+        assert_eq!(
+            rt.attach(killed, &query(killed), None),
+            Attached::Cancelled(CancelReason::Admin)
+        );
         // Other sessions are unaffected; a forgotten session's number is free.
         let m = rt.reserve(8, "s8", "d");
         let d = query(m);
