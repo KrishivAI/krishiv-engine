@@ -347,7 +347,7 @@ fn bad_bytes_are_refused() {
     refused(PreparedCommit::from_bytes(&sealed(longer)), "bytes follow");
     let operation = with_header(&bytes, |h| h["operation"] = json!("OPTIMIZE"));
     refused(PreparedCommit::from_bytes(&operation), "operation");
-    for (kind, selected) in [("removes", 0), ("removes", 1000), ("dv_updates", 0)] {
+    for (kind, selected) in [("removes", 0), ("removes", 1000), ("dvUpdates", 0)] {
         let selection = with_header(&bytes, |h| {
             h[kind][0]["selection"] = json!(vec![true; selected]);
         });

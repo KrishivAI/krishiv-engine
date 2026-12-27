@@ -587,11 +587,14 @@ fn the_file_source_names_itself_and_refuses_what_is_not_its_own() -> TestResult 
     Ok(())
 }
 
-/// A batch of Spark's sink log naming `paths`.
+/// A batch of Spark's sink log naming the store's relative `paths`, as a local sink writes
+/// them: absolute URIs, resolved against the working directory.
 fn sink_batch(paths: &[&str]) -> String {
-    let entries = paths
-        .iter()
-        .map(|path| format!("\n{{\"path\":\"{path}\",\"action\":\"add\"}}"));
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let entries = paths.iter().map(|path| {
+        let uri = format!("file://{}", cwd.join(path).display());
+        format!("\n{{\"path\":\"{uri}\",\"action\":\"add\"}}")
+    });
     format!("v1{}", entries.collect::<String>())
 }
 
@@ -601,19 +604,13 @@ fn a_sink_log_limits_the_stream_to_its_files() -> TestResult {
     let store = Arc::new(MemStore::default());
     store.put("w/out/part-0", 10, 1, 1);
     store.put("w/out/stray", 10, 2, 9);
-    store.put_text(
-        "w/out/_spark_metadata/0",
-        &sink_batch(&["file:///w/out/part-0"]),
-    );
+    store.put_text("w/out/_spark_metadata/0", &sink_batch(&["w/out/part-0"]));
     let mut run = Run::new(source_at(&store, &[], "w/out")?)?;
     assert_eq!(run.drain()?, vec![vec![1]]);
     // A file the sink commits later is read; one it does not is not.
     store.put("w/out/part-1", 10, 3, 2);
     store.put("w/out/stray-1", 10, 4, 9);
-    store.put_text(
-        "w/out/_spark_metadata/1",
-        &sink_batch(&["file:///w/out/part-1"]),
-    );
+    store.put_text("w/out/_spark_metadata/1", &sink_batch(&["w/out/part-1"]));
     assert_eq!(run.drain()?, vec![vec![2]]);
     Ok(())
 }
@@ -626,10 +623,7 @@ fn an_empty_sink_log_directory_reads_nothing() -> TestResult {
     store.put_text("w/out/_spark_metadata/", "");
     let mut run = Run::new(source_at(&store, &[], "w/out")?)?;
     assert!(run.drain()?.is_empty());
-    store.put_text(
-        "w/out/_spark_metadata/0",
-        &sink_batch(&["file:///w/out/part-0"]),
-    );
+    store.put_text("w/out/_spark_metadata/0", &sink_batch(&["w/out/part-0"]));
     assert_eq!(run.drain()?, vec![vec![1]]);
     Ok(())
 }
@@ -640,10 +634,7 @@ fn an_ignored_sink_log_leaves_every_file() -> TestResult {
     let store = Arc::new(MemStore::default());
     store.put("w/out/part-0", 10, 1, 1);
     store.put("w/out/stray", 10, 2, 9);
-    store.put_text(
-        "w/out/_spark_metadata/0",
-        &sink_batch(&["file:///w/out/part-0"]),
-    );
+    store.put_text("w/out/_spark_metadata/0", &sink_batch(&["w/out/part-0"]));
     let source = source_at(&store, &[], "w/out")?.with_sink_log_conf(true, 10);
     assert_eq!(Run::new(source)?.drain()?, vec![vec![1, 9]]);
     Ok(())
@@ -654,10 +645,7 @@ fn an_ignored_sink_log_leaves_every_file() -> TestResult {
 fn a_sink_log_refuses_clean_source() -> TestResult {
     let store = Arc::new(MemStore::default());
     store.put("w/out/part-0", 10, 1, 1);
-    store.put_text(
-        "w/out/_spark_metadata/0",
-        &sink_batch(&["file:///w/out/part-0"]),
-    );
+    store.put_text("w/out/_spark_metadata/0", &sink_batch(&["w/out/part-0"]));
     let source = source_at(&store, &[("cleanSource", "delete")], "w/out")?;
     let error = Run::new(source)?.drain().err().ok_or("no error")?;
     // The message does not carry the name of a legacy class.
