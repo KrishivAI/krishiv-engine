@@ -210,7 +210,7 @@ impl Source for PulsarScanSource {
                 let batch = match reader.next().await? {
                     SplitEvent::Data(batch) => batch.into_parts().0,
                     SplitEvent::Idle | SplitEvent::Watermark(_) => continue,
-                    SplitEvent::End => {
+                    SplitEvent::End | SplitEvent::SplitEnd => {
                         local.reader = None;
                         continue;
                     }
