@@ -129,6 +129,9 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
                 copy_data(script, &mut out);
             }
             b'E' => frame(&mut out, b'C', b"OK\0"),
+            // A server busy with a `COPY` answers nothing else, so the `Close` of a
+            // dropped statement waits until the `COPY` is over.
+            b'C' if copying && !script.ends => {}
             b'C' => frame(&mut out, b'3', &[]),
             b'S' => {
                 // A `COPY` that runs and does not end has no `ReadyForQuery` yet; the
