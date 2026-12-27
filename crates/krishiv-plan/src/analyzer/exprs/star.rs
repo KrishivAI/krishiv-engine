@@ -946,30 +946,9 @@ impl Resolver<'_> {
                 ops.push(FieldOp::With { name, value });
             }
         }
-        let dropped = ops
-            .iter()
-            .filter(|o| matches!(o, FieldOp::Drop { .. }))
-            .count();
-        if dropped == st.fields().len() {
-            // Every field goes: `struct<>`, which a struct update refuses
-            // but Spark's `EXCEPT` gives; as in the general case below a
-            // NULL struct becomes the (empty) struct, not NULL.
-            return Ok(Arc::new(
-                Expr::new(ExprNode::Function(FunctionCall {
-                    sql_operator: None,
-                    within_group: Vec::new(),
-                    name: "named_struct".to_owned(),
-                    qualifier: Vec::new(),
-                    args: Vec::new(),
-                    arg_names: Vec::new(),
-                    distinct: false,
-                    filter: None,
-                }))
-                .with_origin(origin),
-            ));
-        }
         // Spark rebuilds the struct from the kept fields (`CreateStruct`), so
-        // a NULL struct becomes a struct of NULL fields, not NULL.
+        // a NULL struct becomes a struct of NULL fields, not NULL (`struct<>`
+        // when every field goes).
         let mut args: Vec<Arc<Expr>> = Vec::new();
         for field in st.fields() {
             let name = field.name().to_owned();
