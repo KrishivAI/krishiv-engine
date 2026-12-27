@@ -237,6 +237,8 @@ message Node {
     StreamLookupJoinNode stream_lookup_join = 47;
     // feature: stream_window_v1
     StreamWindowNode stream_window = 48;
+    // feature: ivm_match_join_v1
+    StreamMatchJoinNode stream_match_join = 49;
   }
 }
 
@@ -422,6 +424,19 @@ message StreamDeltaJoinNode {
   repeated DeltaJoinInput inputs = 2;
   repeated bool null_safe = 3;
   Residual residual = 4;
+}
+
+// feature: ivm_match_join_v1
+// The outer, semi, anti or existence join of two change streams: exactly two
+// inputs, left first, each with as many keys as `null_safe` has entries. An
+// inner join is a StreamDeltaJoinNode.
+message StreamMatchJoinNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  repeated DeltaJoinInput inputs = 2;
+  JoinType join_type = 3;
+  repeated bool null_safe = 4;
+  Residual residual = 5;
 }
 
 // feature: ivm_v1
