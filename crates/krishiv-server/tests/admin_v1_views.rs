@@ -193,7 +193,10 @@ async fn a_query_of_someone_else_is_as_missing_as_an_unknown_one() {
     let (unknown, mut b) = f.get("bob:viewer", &format!("/queries/{}", qid(2))).await;
     assert_eq!(theirs, StatusCode::NOT_FOUND, "{a}");
     assert_eq!(theirs, unknown);
-    // The ids differ by the request alone.
+    // Each answer names its own request. Apart from that, they differ by the query id alone.
+    for body in [&mut a, &mut b] {
+        assert!(body["error"]["requestId"].take().is_string(), "{body}");
+    }
     a = serde_json::from_str(&a.to_string().replace(&qid(1), "ID")).unwrap();
     b = serde_json::from_str(&b.to_string().replace(&qid(2), "ID")).unwrap();
     assert_eq!(a, b);
