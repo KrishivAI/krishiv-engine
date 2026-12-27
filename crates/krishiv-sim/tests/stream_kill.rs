@@ -256,7 +256,7 @@ fn damage_newest_checkpoint(dir: &Path) -> u64 {
         .filter_map(|slot| {
             let bytes = std::fs::read(root.join(entry_path(slot))).unwrap();
             let entry = decode_entry(&bytes).unwrap();
-            (entry.kind == EntryKind::Checkpoint).then_some((slot, entry.header.epoch.unwrap()))
+            (entry.kind == EntryKind::Checkpoint).then(|| (slot, entry.header.epoch.unwrap()))
         })
         .max();
     let (slot, epoch) = newest.unwrap();
@@ -282,6 +282,28 @@ fn fall_backs(dir: &Path) -> Vec<(Option<u64>, u64)> {
             restore.fall_back.map(|f| (restore.restored_from, f.b_max))
         })
         .collect()
+}
+
+/// The path of the unreadable checkpoint still in the query's log, if any: only one that a start fell back past.
+fn skipped_entry(dir: &Path) -> Option<String> {
+    let root = dir.join("q");
+    let slots = names(&root.join("log"));
+    let mut damaged = slots
+        .iter()
+        .filter_map(|name| entry_slot(name))
+        .filter_map(|slot| {
+            let path = entry_path(slot);
+            let entry = decode_entry(&std::fs::read(root.join(&path)).unwrap()).unwrap();
+            (entry.body.is_err()).then(|| (path, entry.header.epoch.unwrap()))
+        });
+    let (path, epoch) = damaged.next()?;
+    assert!(damaged.next().is_none(), "more than one damaged entry");
+    let skipped = fall_backs(dir).iter().any(|(_, b_max)| *b_max == epoch);
+    assert!(
+        skipped,
+        "epoch {epoch}'s entry is damaged, but no start fell back past it"
+    );
+    Some(path)
 }
 
 /// Kills the query at `first` in epoch 2, damages that epoch's checkpoint, and runs it through `then` and to its end.

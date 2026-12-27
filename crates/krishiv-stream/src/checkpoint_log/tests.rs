@@ -71,6 +71,7 @@ fn restore() -> GenerationRestore {
 fn manifest_at(epoch: u64) -> Manifest {
     let mut m = sample();
     m.epoch = EpochId(epoch);
+    m.generation = 0;
     m
 }
 

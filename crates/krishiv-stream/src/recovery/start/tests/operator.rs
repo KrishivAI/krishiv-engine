@@ -131,13 +131,14 @@ async fn a_commit_marker_counts_for_the_rebuilt_epoch() {
 
 #[tokio::test]
 async fn the_start_after_it_is_a_fall_back() {
-    let (_, log) = ran_then_broken().await;
+    let (store, log) = ran_then_broken().await;
     fence_damaged(&log, &over(2, 5, None)).await.unwrap();
     assert!(start(&log, &failing(6), &Fake::default()).await.is_err());
     unchanged(&log, &[0, 1, 2, 3]).await;
     let s = start(&log, &previous(6), &Fake::default()).await.unwrap();
     assert_eq!((s.start_slot, s.start_header.rebuilt_slot), (4, Some(3)));
     // The first checkpoint above the fence ends that.
+    put_record(&store, 3, Some(1)).await;
     checkpoint_after(&log, 3).await;
     assert!(start(&log, &failing(6), &Fake::default()).await.is_ok());
 }

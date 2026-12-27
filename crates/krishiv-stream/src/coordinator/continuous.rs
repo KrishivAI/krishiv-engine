@@ -976,7 +976,10 @@ impl<'a> ContinuousLoop<'a> {
                 if self.core.source_committed(epoch).await?.is_none() {
                     return Ok(());
                 }
-                let _cancelled = self.core.release(epoch).await?;
+                // The checkpoint of a group that a stop closed was released when it became durable.
+                if self.core.holds_checkpoint(epoch) {
+                    let _cancelled = self.core.release(epoch).await?;
+                }
                 self.forget()?;
             }
         }

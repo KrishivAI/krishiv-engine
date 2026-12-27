@@ -132,6 +132,7 @@ impl CheckpointWriter for FakeWriter {
     ) -> Result<Manifest, KrishivError> {
         Ok(Manifest {
             epoch,
+            generation: acks.first().map_or(GEN, |a| a.generation),
             engine_version: acks_note(acks.len()),
             ..sample()
         })

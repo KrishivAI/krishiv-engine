@@ -45,7 +45,10 @@ pub(super) async fn operator(log: &CheckpointLog, token: u64, sealed: bool) {
 pub(super) fn refused_as<T>(r: Result<T, KrishivError>, condition: &str) {
     match r {
         Ok(_) => panic!("the start was accepted, expected {condition}"),
-        Err(e) => assert!(e.to_string().contains(condition), "{e}"),
+        Err(e) => {
+            let text = chain(&e);
+            assert!(text.contains(condition), "{text}");
+        }
     }
 }
 

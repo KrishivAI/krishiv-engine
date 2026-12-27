@@ -1795,6 +1795,10 @@ fn a_key_named_like_a_credential_is_on_the_allow_list() {
             "a number of calls one token may make in a minute, not a credential",
         ),
         (
+            "krishiv.stream.writerToken",
+            "a number that orders the starts of one query, not a credential",
+        ),
+        (
             "krishiv.write.idempotencyKey",
             "a caller-chosen job id that makes a retried write a no-op, not a credential",
         ),

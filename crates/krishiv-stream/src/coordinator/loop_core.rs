@@ -321,6 +321,11 @@ impl<'a> LoopCore<'a> {
         self.retention = retention;
     }
 
+    /// Whether this run wrote `epoch`'s checkpoint and has not released it yet.
+    pub(crate) fn holds_checkpoint(&self, epoch: EpochId) -> bool {
+        self.slots.contains_key(&epoch)
+    }
+
     /// R16 (b): `epoch`'s manifest is durable; deletes the manifests that left retention, oldest
     /// first, then releases the newest one deleted to every live source task. `None` on
     /// `Cancel` (read while a delete or a send runs, R12); a manifest whose delete was cut short
