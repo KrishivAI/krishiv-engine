@@ -31,3 +31,24 @@ pub use server::check_server_secrets;
 
 pub(crate) use decl::is_secrets_key;
 pub(crate) use scopes::{SecretScopes, SessionSecrets};
+
+use std::sync::Arc;
+
+impl crate::session::Session {
+    /// The I/O context of this session's principal (E15, E12).
+    pub(crate) fn scoped_io(&self) -> krishiv_io::IoContext {
+        let io = crate::parquet_keys::attach(self.state.io.context(), &self.state.runtime)
+            .with_principal(Arc::clone(&self.state.principal));
+        let scopes = &self.runtime().secrets;
+        if scopes.is_empty() {
+            return io;
+        }
+        io.with_refreshed_secrets(
+            Arc::new(SessionSecrets {
+                scopes: Arc::clone(scopes),
+                policy: Arc::clone(&self.state.policy),
+            }),
+            scopes.refresh(),
+        )
+    }
+}

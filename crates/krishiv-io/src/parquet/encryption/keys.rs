@@ -177,9 +177,14 @@ impl<K: Eq + Hash, V: Clone> Cache<K, V> {
     }
 
     fn get(&self, key: &K, lifetime: Duration) -> Option<V> {
-        let entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (at, value) = entries.get(key)?;
-        (at.elapsed() < lifetime).then(|| value.clone())
+        if at.elapsed() < lifetime {
+            return Some(value.clone());
+        }
+        // An expired key does not stay in memory until the next `put`.
+        entries.remove(key);
+        None
     }
 
     /// Keeps `value`, asked for at `at`. `limit` is the longest any entry lives.

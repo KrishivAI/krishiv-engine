@@ -1210,23 +1210,6 @@ impl Session {
         krishiv_io::CacheScope::Principal(self.state.principal.id())
     }
 
-    /// The I/O context of this session's principal (E15, E12).
-    pub(crate) fn scoped_io(&self) -> krishiv_io::IoContext {
-        let io = crate::parquet_keys::attach(self.state.io.context(), &self.state.runtime)
-            .with_principal(Arc::clone(&self.state.principal));
-        let scopes = &self.runtime().secrets;
-        if scopes.is_empty() {
-            return io;
-        }
-        io.with_refreshed_secrets(
-            Arc::new(crate::secrets::SessionSecrets {
-                scopes: Arc::clone(scopes),
-                policy: Arc::clone(&self.state.policy),
-            }),
-            scopes.refresh(),
-        )
-    }
-
     /// A store registry reading with this session's credential scope (E15).
     fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
         Arc::new(
