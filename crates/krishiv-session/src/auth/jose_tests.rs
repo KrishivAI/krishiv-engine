@@ -336,6 +336,59 @@ fn parse(kv: &[(&str, &str)]) -> Result<OidcConfig, String> {
     Ok(c)
 }
 
+/// A control plane's issuer may be a name (`iss = platform`), with its keys at `jwksUri`.
+#[test]
+fn a_named_issuer_needs_a_key_location() {
+    let with = |issuer: &str, more: &[(&str, &str)]| {
+        let mut kv = vec![
+            ("krishiv.auth.oidc.issuer", issuer),
+            ("krishiv.auth.oidc.audience", "krishiv"),
+        ];
+        kv.extend_from_slice(more);
+        parse(&kv)
+    };
+    let keys = (
+        "krishiv.auth.oidc.jwksUri",
+        "https://platform.example.test/api/v1/auth/keys",
+    );
+    let c = with("platform", &[keys]).expect("a name with a key location");
+    assert_eq!(c.discovery_uri(), None, "a name is never fetched");
+    let named = ClaimRules {
+        issuer: c.issuer.as_deref().expect("issuer"),
+        ..rules()
+    };
+    let mut token = good();
+    token["iss"] = json!("platform");
+    assert!(jose::check_claims(&claims(&token), &named, NOW).is_ok());
+    for other in ["Platform", "platform/", "https://platform", ISSUER] {
+        token["iss"] = json!(other);
+        assert_eq!(
+            jose::check_claims(&claims(&token), &named, NOW).unwrap_err(),
+            JoseError::Invalid("issuer"),
+            "{other}"
+        );
+    }
+
+    let e = with("platform", &[]).expect_err("no key location");
+    assert!(e.contains("krishiv.auth.oidc.jwksUri"), "{e}");
+    // The key location keeps its own rule, and anything that is not a name stays a location.
+    let http_keys = ("krishiv.auth.oidc.jwksUri", "http://platform.test/keys");
+    assert!(with("platform", &[http_keys]).is_err());
+    for bad in [
+        "http://platform.test",
+        "ftp://platform.test",
+        "https:/platform.test",
+        "https//platform.test",
+        "platform:8443",
+        "user@platform",
+        "plat form",
+        "plat\nform",
+        "plätform",
+    ] {
+        assert!(with(bad, &[keys]).is_err(), "{bad:?}");
+    }
+}
+
 #[test]
 fn oidc_settings() {
     let c = parse(&[
