@@ -50,6 +50,8 @@ fn rows(s: &Session, sql: &str) -> Result<Vec<(i32, f32)>, KrishivError> {
     Ok(batches
         .iter()
         .flat_map(|b| {
+            assert_eq!(b.column(0).null_count(), 0, "{sql}: NULL id");
+            assert_eq!(b.column(1).null_count(), 0, "{sql}: NULL _distance");
             let ids = b.column(0).as_primitive::<Int32Type>().values().to_vec();
             let distances = b.column(1).as_primitive::<Float32Type>().values().to_vec();
             ids.into_iter().zip(distances)
@@ -300,7 +302,7 @@ fn a_call_with_a_table_argument_is_krishivs_own_function() {
     };
     let want = [(1, 1.0), (3, 1.0)];
     let mut got =
-        scores("SELECT id, score FROM VECTOR_SEARCH(TABLE w, 'vector', array(2.0F, 2.0F))");
+        scores("SELECT id, score FROM VECTOR_SEARCH(TABLE(w), 'vector', array(2.0F, 2.0F))");
     got.sort_by_key(|r| r.0);
     assert_eq!(got.len(), want.len());
     for (g, w) in got.iter().zip(want) {
@@ -308,7 +310,7 @@ fn a_call_with_a_table_argument_is_krishivs_own_function() {
         assert!((g.1 - w.1).abs() < 1e-6, "{g:?}");
     }
     let named = scores(
-        "SELECT * FROM (SELECT id, score FROM vector_search(input => TABLE w, column => 'vector', \
+        "SELECT * FROM (SELECT id, score FROM vector_search(input => TABLE(w), column => 'vector', \
          query => array(2.0F, 2.0F), top_k => 1))",
     );
     assert_eq!(named.len(), 1);

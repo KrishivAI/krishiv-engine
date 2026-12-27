@@ -309,17 +309,23 @@ impl Session {
         }
         let plan = krishiv_sql::lower_identified(&v.query, self.next_source_id(), false, ids)
             .map_err(|e| e.error)?;
+        // A search call names its table in a string: the cycle check and the binding read the
+        // rewritten plan, so that a temporary view it names is one the view reads.
+        let reads = Arc::clone(plan.root());
+        #[cfg(feature = "lance")]
+        let reads =
+            crate::lance::rewrite_searches(&reads, &env.parser, &self.declared_catalogs().names())?;
         crate::catalog::check_view_cycle(
             &self.state.catalog,
             &key,
-            plan.root(),
+            &reads,
             env.analysis.conf.case_sensitive,
             self.session_qualifier(),
         )?;
         // Taken before the analysis: what the view's names mean is what they mean now.
         let binding = ViewBinding::capture(
             &self.state.catalog,
-            plan.root(),
+            &reads,
             env.analysis.conf.case_sensitive,
             env.sql_functions
                 .called_temporaries(plan.root(), self.state.profile),

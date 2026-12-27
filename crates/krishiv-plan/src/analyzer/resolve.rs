@@ -1323,7 +1323,10 @@ impl Resolver<'_> {
                 let source = self.b.scans.get(&name).copied();
                 // Bind checked every scan of a table; one it did not bind
                 // never reaches a plan.
-                if matches!(s.source, ReadSource::Table { .. }) && source.is_none() {
+                if matches!(s.source, ReadSource::Table { .. })
+                    && source.is_none()
+                    && !self.b.hidden_scans.contains(&name)
+                {
                     return Err(unsupported("a scan of an unchecked table", o));
                 }
                 if let Some(declared) = self.b.scan_declared.get(&name) {

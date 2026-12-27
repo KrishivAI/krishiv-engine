@@ -123,14 +123,17 @@ fn moved(action: &ChangeColumnAction) -> Result<Option<Position>, KrishivError> 
     })
 }
 
+/// Field paths, each with its new comment, or `None` to remove it.
+type ColumnComments = Vec<(Vec<String>, Option<String>)>;
+
 /// The comments of a `COMMENT ON COLUMN` or an `ALTER COLUMN` list; a column named twice is
 /// Spark's `NOT_SUPPORTED_CHANGE_SAME_COLUMN`.
 fn column_comments(
     columns: &[(ColumnName, Option<String>)],
     name: &TableName,
     case_sensitive: bool,
-) -> Result<Vec<(Vec<String>, Option<String>)>, KrishivError> {
-    let mut comments: Vec<(Vec<String>, Option<String>)> = Vec::with_capacity(columns.len());
+) -> Result<ColumnComments, KrishivError> {
+    let mut comments: ColumnComments = Vec::with_capacity(columns.len());
     for (column, comment) in columns {
         let path = path_of(column)?;
         let same = |seen: &[String]| {

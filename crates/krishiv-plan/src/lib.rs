@@ -176,6 +176,11 @@ pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
 /// resolves for an unqualified name only.
 pub const SHADOWING_TEMPORARY_NAMESPACE: &str = "\u{1}krishiv_shadowing";
 
+/// The name prefix of a session's hidden tables: the rows the engine stages for a command of its
+/// own. A statement's text cannot create one and a scan of one reads only the session's own
+/// temporary tables, so it is not a securable.
+pub const HIDDEN_TABLE_PREFIX: &str = "__krishiv_snapshot_";
+
 /// The first part of a four-part table name `[this, catalog, format, path]`: a temporary view's text
 /// wrote `format.path`, and the session put the view's catalog before it. The analyzer binds the
 /// table `catalog.format.path`, and where the catalog has none reads `format.path` as written, as files

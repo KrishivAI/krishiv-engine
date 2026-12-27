@@ -220,7 +220,7 @@ impl std::fmt::Debug for ViewKeeps {
 /// missing table, and creating a temporary table or view with such a
 /// name fails with `KRISHIV_RESERVED_TEMP_VIEW_NAME`, which names this
 /// prefix. [`SessionCatalog::names`] hides them.
-pub(crate) const HIDDEN_PREFIX: &str = "__krishiv_snapshot_";
+pub(crate) const HIDDEN_PREFIX: &str = krishiv_plan::HIDDEN_TABLE_PREFIX;
 
 /// Whether `name` is a hidden snapshot pin: it starts with
 /// [`HIDDEN_PREFIX`], in any letter case.

@@ -79,6 +79,9 @@ pub(super) struct Bindings {
     pub(super) descriptors: HashMap<String, Result<Vec<u8>, krishiv_common::error::KrishivError>>,
     /// Securables of already-resolved scans, by name parts.
     pub(super) scans: HashMap<Vec<String>, usize>,
+    /// Already-resolved scans of hidden tables ([`crate::HIDDEN_TABLE_PREFIX`]), which have no
+    /// securable.
+    pub(super) hidden_scans: HashSet<Vec<String>>,
     /// The declared `CHAR`/`VARCHAR` types of the columns of already-resolved scans (a DataFrame's stored
     /// plan), by name parts, then column name: the resolved plan holds the types, not the declarations.
     pub(super) scan_declared: HashMap<Vec<String>, HashMap<String, Arc<str>>>,
@@ -1425,6 +1428,10 @@ async fn load(
                 candidates.push((entry_catalog, ident));
             }
         }
+        // A scan the engine built over rows it staged itself: only the session's own temporary
+        // table answers it, and there is nothing to grant on it.
+        let hidden =
+            scan && matches!(parts, [bare] if bare.starts_with(crate::HIDDEN_TABLE_PREFIX));
         let mut temporary_only = temporary;
         if temporary {
             candidates.push((Arc::clone(&catalog), ident.clone()));
@@ -1440,12 +1447,14 @@ async fn load(
                 candidates.push((Arc::clone(&catalog), ident.clone()));
             }
         }
+        temporary_only |= hidden;
         let mut meta = None;
         for (catalog, ident) in candidates {
             // Asked as written, and folded the way a case-insensitive catalog
             // folds, so no spelling of a name dodges a rule on another (the
             // catalog's own identifier is asked below once the table is loaded).
-            for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
+            let asked = [securable_ident(&ident), securable_ident(&fold(&ident, cs))];
+            for first in asked.into_iter().filter(|_| !hidden) {
                 authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
             }
             let failed = |e: krishiv_common::error::KrishivError| {
@@ -1512,7 +1521,11 @@ async fn load(
             TableKind::Table => Securable::Table(securable_ident(&meta.ident)),
             TableKind::View => Securable::View(securable_ident(&meta.ident)),
         };
-        let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
+        let securable = if hidden {
+            None
+        } else {
+            Some(authorize(ctx, b, &mut checked, securable, origin).await?)
+        };
         if let Some(v) = meta.version {
             b.pins.entry(meta.ident.clone()).or_insert(v);
         }
@@ -1525,7 +1538,14 @@ async fn load(
             if !known || version != meta.version {
                 return Err(unsupported("a scan that does not match its table", origin));
             }
-            b.scans.insert(name.to_vec(), securable);
+            match securable {
+                Some(securable) => {
+                    b.scans.insert(name.to_vec(), securable);
+                }
+                None => {
+                    b.hidden_scans.insert(name.to_vec());
+                }
+            }
             let declared: HashMap<String, Arc<str>> = meta
                 .columns
                 .iter()
@@ -1543,7 +1563,7 @@ async fn load(
                 b.scan_comments.insert(name.to_vec(), comments);
             }
             validated.entry(name).or_default().push((version, columns));
-        } else {
+        } else if let Some(securable) = securable {
             b.tables.insert(
                 name.to_vec(),
                 BoundTable::Found {
