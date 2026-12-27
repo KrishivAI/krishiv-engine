@@ -148,6 +148,13 @@ async fn run(s: &Session, sql: &str) {
 /// A session with the tables `nums` (50 rows) and `secret`.
 async fn user() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
+    // The session store refuses a directory under one another user can write, and the umask decides
+    // the mode of a new temporary directory.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let runtime = EngineRuntime::builder()
         .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
         .config("krishiv.agent.gateBytes", "1g")

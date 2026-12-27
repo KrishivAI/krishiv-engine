@@ -117,7 +117,7 @@ async fn the_model_can_lower_a_limit_and_not_raise_it() {
         let args = json!({"sql": "SELECT id AS n FROM nums ORDER BY id", "max_rows": max_rows});
         let text = call(&t, "run_query", args).await.unwrap();
         has(&text, &["row cap"]);
-        let data = |l: &&str| l.starts_with("| ") && !l.contains("n:bigint");
+        let data = |l: &&str| l.starts_with("| ") && !l.contains("n:int");
         text.lines()
             .filter(data)
             .map(str::to_owned)
