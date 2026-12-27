@@ -310,7 +310,8 @@ impl Session {
                 data_time_us,
             });
         }
-        let (schema, rows) = mv_rows(df).await?;
+        // The rows are recorded as the sources' versions, so no cached relation may stand in.
+        let (schema, rows) = mv_rows(df.uncached()).await?;
         let count = rows.iter().map(|b| b.num_rows() as u64).sum();
 
         let source = crate::table_commands::delta_source(&location);
@@ -355,6 +356,8 @@ impl Session {
         let TableVersion::Delta { version } = version else {
             return Err(internal("a Delta commit reported another format's version"));
         };
+        // Right after the commit: the table changed even when a later step fails.
+        self.refresh_files();
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);

@@ -29,6 +29,12 @@ Paths are relative to this crate.
 - `src/embedded.rs` `EmbeddedSource` (the UI over one session of a host process: its own queries, operators and memory pools only, cancel through the session, the editor runs in the session itself, the catalog through a copy of it, Environment is its settings; refuses once the session is closed) and `EmbeddedUi::for_session` (loopback, one token, stops on drop and soon after the session closes). Behind `krishiv::ui` (the facade crate) and `krishiv.ui()` (Python); `UiSource::mode` tells the page which console it is
 - `src/metrics.rs` `router_with_metrics`, `router_with_metrics_auth` (with a token, `/metrics` needs `Authorization: Bearer <token>`, compared in constant time; a refusal is a JSON 401 and takes no snapshot; an empty token refuses everyone; a disabled `/metrics` stays a 404 for every caller) and `render` (feature `metrics-prometheus` only). `metrics_route` is the route alone, `metrics_route_guarded` the same behind a `Guard` (`Access::Metrics`, every role), merged into `krishiv server`'s admin router
 - `examples/console_capture.rs` runs TPC-H queries through an embedded runtime and serves the UI over it; the website's console captures (`site/capture-console.sh` in the docs repo) use it
+- `src/mcp_http/` (feature `mcp-http`, MCP-E2, design `0.4-mcp-http.md`) `/mcp` on the admin listener: `mod.rs` the route and its order of
+  checks before the body is read (throttle, Host on a loopback bind, bearer token, revocation, limits), `limits.rs` per-principal limits,
+  `tools.rs` `SessionTools` (a new session per call for the token's principal, query history per caller), `audit.rs` one `krishiv::audit`
+  record per call, `admin.rs` mint and revoke under `/api/admin/v1/mcp/` and the JWKS route. Every token problem answers the same 401 bytes.
+  A denied mint or revoke logs its own audit record; `McpRoutes::running()` counts the running calls, which a drain waits for.
+  Tests: `tests/mcp_http.rs`.
 - `src/tls.rs` (feature `tls`, P3-T002 design §3.5) `serve_capped_tls`: the admin listener over rustls (`tokio-rustls`), ALPN `http/1.1` (and `h2` with feature `admin-api`, for gRPC), each handshake on a task of its own within `HANDSHAKE_TIMEOUT` (10 s) holding a connection slot, the verified client leaf on `TlsCappedStream::peer_leaf`; `tests/tls.rs` (features `session` + `metrics-prometheus` + `tls`)
 - `tests/serve.rs` server tests
 - `tests/auth.rs` (features `session` + `metrics-prometheus`) the admin listener with configured tokens: per-role access, 401 / throttle 503, open probes

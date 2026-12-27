@@ -247,7 +247,6 @@ impl EngineRuntimeBuilder {
     /// Where materialized view definitions and refresh history are kept; without one they stay
     /// in memory and end with the process.
     #[cfg(feature = "delta")]
-    #[must_use]
     pub fn mv_store(mut self, store: Arc<dyn crate::mv::store::MvStore>) -> Self {
         self.mv_store = Some(store);
         self

@@ -314,24 +314,67 @@ fn a_refresh_after_a_source_overwrite_holds_only_the_new_rows() {
     let dir = tempfile::tempdir().unwrap();
     let session = Session::new().unwrap();
     let source = view_over_source(dir.path(), &session, "a");
-    let view = format!(
-        "SELECT a FROM delta.`{}` ORDER BY a",
-        dir.path().join("mv").display()
-    );
-    let values = || -> Vec<i32> {
-        sql(&session, &view)
-            .unwrap()
-            .iter()
-            .flat_map(|batch| {
-                let column = batch.column(0).as_primitive::<Int32Type>();
-                column.values().iter().copied()
-            })
-            .collect()
-    };
+    let view = view_table(dir.path());
+    let values = || ints(&session, &format!("SELECT a FROM {view} ORDER BY a"));
     assert_eq!(values(), [1]);
 
     // The overwrite replaces the row and keeps the row count: nothing to undo the old row with.
     sql(&session, &format!("INSERT OVERWRITE {source} VALUES (7)")).unwrap();
     assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
     assert_eq!(values(), [7]);
+}
+
+/// The view's table as [`view_over_source`] stores it.
+fn view_table(dir: &Path) -> String {
+    format!("delta.`{}`", dir.join("mv").display())
+}
+
+/// The first column of `query`'s rows.
+fn ints(session: &Session, query: &str) -> Vec<i32> {
+    sql(session, query)
+        .unwrap()
+        .iter()
+        .flat_map(|batch| {
+            let column = batch.column(0).as_primitive::<Int32Type>();
+            column.values().to_vec()
+        })
+        .collect()
+}
+
+#[test]
+fn a_refresh_reads_the_source_and_not_a_cached_relation() {
+    // A refresh drops cached file reads, so each kind starts from its own
+    // stale cache.
+    for refresh in ["", " FULL"] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new().unwrap();
+        let source = view_over_source(dir.path(), &session, "a");
+        let read = format!("SELECT a FROM {source}");
+        let _cached = block_on(session.sql(&read)).unwrap().cache();
+        assert_eq!(ints(&session, &read), [1]);
+
+        // Another session's write leaves this session's cached rows as they were.
+        let writer = Session::new().unwrap();
+        sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+        assert_eq!(ints(&session, &read), [1], "the cached relation is stale");
+
+        sql(&session, &format!("REFRESH MATERIALIZED VIEW v{refresh}")).unwrap();
+        let stored = format!("SELECT a FROM {} ORDER BY a", view_table(dir.path()));
+        assert_eq!(ints(&writer, &stored), [1, 2], "refresh{refresh}");
+    }
+}
+
+#[test]
+fn a_refresh_drops_cached_reads_of_the_view_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    let read = format!("SELECT a FROM {} ORDER BY a", view_table(dir.path()));
+    let _cached = block_on(session.sql(&read)).unwrap().cache();
+    assert_eq!(ints(&session, &read), [1]);
+
+    let writer = Session::new().unwrap();
+    sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap();
+    assert_eq!(ints(&session, &read), [1, 2]);
 }
