@@ -1092,10 +1092,10 @@ jobs:
         run: rustup show active-toolchain
       - uses: $/.github/actions/setup-uv
       - name: mcap CLI v0.4.0 (checksum pinned)
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download releases/mcap-cli/v0.4.0 -R foxglove/mcap -p mcap-linux-amd64 -D "$RUNNER_TEMP/mcap"
+          mkdir -p "$RUNNER_TEMP/mcap"
+          curl -fsSL -o "$RUNNER_TEMP/mcap/mcap-linux-amd64" \
+            https://github.com/foxglove/mcap/releases/download/releases%2Fmcap-cli%2Fv0.4.0/mcap-linux-amd64
           echo "3ace13bc8f0273c69742f25695f7f2df84aed57ddd7c36d5f9a59561dc719fb1  $RUNNER_TEMP/mcap/mcap-linux-amd64" | sha256sum -c -
           install -m 755 "$RUNNER_TEMP/mcap/mcap-linux-amd64" "$RUNNER_TEMP/mcap/mcap"
           echo "$RUNNER_TEMP/mcap" >> "$GITHUB_PATH"
