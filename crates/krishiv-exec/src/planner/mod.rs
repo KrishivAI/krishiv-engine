@@ -83,11 +83,12 @@ pub use rewrite_batch::{
     PartialProgress, RewriteBatch, RewriteCadence, RewriteCommit, RewriteOutcome, run_rewrite,
 };
 pub use row_level::{
-    CardinalityRule, DELETE_WHERE_OPTION, MERGE_ON_READ_OPTION, REWRITE_GROUP_OPTION,
-    REWRITE_SORT_ORDER_OPTION, REWRITE_STARTING_SEQUENCE_OPTION, REWRITE_WRITE_MAX_OPTION,
-    ROW_WRITE_COLUMN, RewriteGroup, RewriteKey, RewriteOrder, RewriteOrderRequest, RewriteStrategy,
-    RewriteTransform, RowIdScan, RowLevelCapabilities, RowLevelCounts, RowLevelOperation,
-    RowLevelProblem, RowLevelTable, RowLevelWrite, exact_pushdown,
+    CardinalityRule, DELETE_WHERE_OPTION, INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION,
+    REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_STARTING_SEQUENCE_OPTION,
+    REWRITE_WRITE_MAX_OPTION, ROW_WRITE_COLUMN, RewriteGroup, RewriteKey, RewriteOrder,
+    RewriteOrderRequest, RewriteStrategy, RewriteTransform, RowIdScan, RowLevelCapabilities,
+    RowLevelCounts, RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
+    exact_pushdown,
 };
 pub use table::{
     MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
