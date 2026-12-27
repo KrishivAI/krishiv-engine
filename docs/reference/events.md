@@ -64,8 +64,9 @@ describe the version it left; every entry of one table says the same.
 
 An Iceberg or Delta write commits inside its query, so its first end event has the outcome. A write of files (a file
 table or a path) commits after its query: its first end event says `pending`, and a second one, with a higher `seq`, says
-`committed`, or has the state `failed` and no `outcome`. The second event does not come when the write was dropped
-between the two steps or its row had left `system.queries` by then, so `pending` as the last word means "not known".
+`committed`, or has the state `failed` and no `outcome`. A write dropped between the two steps has the state `cancelled`
+in its second event. The second event does not come when its row had left `system.queries` by then, so `pending` as
+the last word means "not known".
 
 `outcome` is absent for a write that failed, for a write through a connector (`format(...)`) and for a statement that
 reports none, such as `DROP TABLE` or `CALL … expire_snapshots`. The create or replace of a Delta table has no
