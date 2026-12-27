@@ -117,7 +117,7 @@ pub(super) fn spark_file_path(file: &FileRef, roots: &PathRoots) -> String {
 }
 
 /// [`spark_file_path`] as Spark's `SparkPath.urlEncoded` prints it: a local file is `file:///dir/f`.
-pub(super) fn spark_file_uri(file: &FileRef, roots: &PathRoots) -> String {
+pub(crate) fn spark_file_uri(file: &FileRef, roots: &PathRoots) -> String {
     let path = spark_file_path(file, roots);
     match path.strip_prefix("file:/") {
         Some(rest) if !rest.starts_with('/') => format!("file:///{rest}"),

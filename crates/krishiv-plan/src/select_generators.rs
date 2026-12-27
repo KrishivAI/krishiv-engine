@@ -27,7 +27,8 @@ struct Call {
     listed: bool,
 }
 
-/// The generator a select item is, looking through `AS name` / `AS (a, b)`. With
+/// The generator a select item is, looking through `AS name` / `AS (a, b)` and the metadata given
+/// with the alias, which Spark drops from generator output (`AliasedGenerator`, 4.2.0). With
 /// `builtin_qualifiers` (Spark 4.2 on) a call qualified `builtin` / `system.builtin` is one too.
 fn generator_call(item: &Expr, builtin_qualifiers: bool) -> Option<Call> {
     let (inner, names, aliased, listed) = match &item.node {
@@ -35,6 +36,10 @@ fn generator_call(item: &Expr, builtin_qualifiers: bool) -> Option<Call> {
         ExprNode::MultiAlias { expr, names } => (expr.as_ref(), names.clone(), false, true),
         _ => (item, Vec::new(), false, false),
     };
+    let mut inner = inner;
+    while let ExprNode::WithMetadata { expr, .. } = &inner.node {
+        inner = expr;
+    }
     let ExprNode::Function(call) = &inner.node else {
         return None;
     };

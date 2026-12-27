@@ -61,3 +61,17 @@ fn a_frame_without_files_has_none() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_file_no_reader_can_open_is_still_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let a = write(&s, dir.path(), "a", 1);
+    // Without Krishiv's commit log the directory is a plain one: every data file in it is read.
+    std::fs::remove_dir_all(std::path::Path::new(&a).join("_krishiv_log")).unwrap();
+    std::fs::write(std::path::Path::new(&a).join("z.parquet"), b"not parquet").unwrap();
+    let ddl = format!("CREATE TABLE t (id INT) USING parquet LOCATION '{a}'");
+    block_on(sql(&s, &ddl).collect()).unwrap();
+    let files = block_on(sql(&s, "SELECT id FROM t").input_files()).unwrap();
+    assert_eq!(files.len(), 2, "{files:?}");
+}

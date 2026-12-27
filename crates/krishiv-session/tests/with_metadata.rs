@@ -87,3 +87,41 @@ fn an_unknown_column_and_bad_json_are_refused() {
     let error = parse_metadata("[1]").unwrap_err();
     assert_eq!(error.error_class().name(), "INVALID_JSON_DATA_TYPE");
 }
+
+/// Spark 4.2.0 lifts the generator whatever metadata its alias carries, and drops the metadata
+/// (`AliasedGenerator` keeps the names only).
+#[test]
+fn a_generator_alias_with_metadata_is_lifted_and_the_metadata_dropped() {
+    let session = Session::new().unwrap();
+    let items = krishiv_session::functions::expr("array(1, 2)").unwrap();
+    let named = krishiv_session::functions::explode(items)
+        .alias_with_metadata("item", parse_metadata(UNIT).unwrap());
+    let out = frame(&session).select([col("id"), named]);
+    assert_eq!(metadata_of(&out), [None, None]);
+    assert_eq!(block_on(out.schema()).unwrap().field(1).name(), "item");
+    let batches = block_on(out.collect()).unwrap();
+    assert_eq!(
+        batches
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        6
+    );
+}
+
+#[test]
+fn a_temporary_view_keeps_the_metadata() {
+    let session = Session::new().unwrap();
+    let df = frame(&session)
+        .with_metadata("id", parse_metadata(UNIT).unwrap())
+        .select([
+            col("id"),
+            col("id").alias_with_metadata("a.b`c", parse_metadata(r#"{"comment":"c"}"#).unwrap()),
+        ]);
+    block_on(df.create_or_replace_temp_view("v")).unwrap();
+    block_on(df.create_or_replace_global_temp_view("g")).unwrap();
+    let kept = [Some(UNIT.to_owned()), Some(r#"{"comment":"c"}"#.to_owned())];
+    for name in ["v", "global_temp.g"] {
+        assert_eq!(metadata_of(&session.table(name)), kept, "{name}");
+    }
+}

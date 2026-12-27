@@ -3,9 +3,12 @@
 //! so that it reads the frame's private fields and keeps `dataframe.rs` under the file-size limit
 //! (`cargo xtask file-size`).
 
+use std::sync::Arc;
+
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::TableColumn;
-use krishiv_plan::{PlanNode, ReadSource};
+use krishiv_plan::analyzer::{AnalyzedPlan, TableColumn};
+use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource};
+use krishiv_types::Metadata;
 
 use super::DataFrame;
 use crate::catalog::TempTable;
@@ -204,7 +207,7 @@ impl DataFrame {
             global,
         )?;
         let table = TempTable::View {
-            plan: expanded,
+            plan: keep_metadata(expanded, &analysis.analyzed),
             columns,
             pins,
             text: None,
@@ -228,4 +231,43 @@ impl DataFrame {
         self.session.state.cache.forget_view(view, case_sensitive);
         Ok(())
     }
+}
+
+/// `plan` with each output column's field metadata written back onto it: the analyzed plan a
+/// view stores has none (`WithMetadata` is erased when it is resolved).
+///
+/// A commented `CHAR(n)` / `VARCHAR(n)` column is left alone, since given metadata replaces the
+/// declared type, and so is a repeated name, which `WithColumns` cannot address.
+fn keep_metadata(plan: Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> Arc<LogicalPlan> {
+    let output = &analyzed.output;
+    let columns: Vec<_> = output
+        .iter()
+        .zip(&analyzed.output_metadata)
+        .zip(&analyzed.output_declared)
+        .filter(|((column, metadata), declared)| {
+            let only_comment = metadata.as_map().keys().all(|k| k == Metadata::COMMENT);
+            !metadata.is_empty()
+                && !(only_comment && declared.is_some())
+                && output
+                    .iter()
+                    .filter(|other| other.name.eq_ignore_ascii_case(&column.name))
+                    .count()
+                    == 1
+        })
+        .map(|((column, metadata), _)| {
+            let quoted = format!("`{}`", column.name.replace('`', "``"));
+            let value = ExprNode::WithMetadata {
+                expr: Arc::new(crate::functions::col(&quoted).expr),
+                metadata: metadata.clone(),
+            };
+            (column.name.clone(), Arc::new(Expr::new(value)))
+        })
+        .collect();
+    if columns.is_empty() {
+        return plan;
+    }
+    Arc::new(LogicalPlan::new(PlanNode::WithColumns {
+        input: plan,
+        columns,
+    }))
 }

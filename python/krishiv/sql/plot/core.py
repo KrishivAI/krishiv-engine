@@ -20,7 +20,7 @@
 
 import math
 
-from typing import Any, TYPE_CHECKING, List, Optional, Union, Sequence
+from typing import Any, TYPE_CHECKING, List, Optional, Tuple, Union, Sequence
 from types import ModuleType
 from krishiv._udf._host import PySparkImportError
 from krishiv._udf.loose_version import LooseVersion
@@ -533,14 +533,16 @@ class PySparkPlotAccessor:
 class PySparkKdePlotBase:
     @staticmethod
     def get_ind(sdf: "DataFrame", ind: Optional[Union[Sequence[float], int]]) -> Sequence[float]:
-        def calc_min_max() -> "Row":
+        def calc_min_max() -> Tuple[float, float]:
             if len(sdf.columns) > 1:
                 min_col = F.least(*map(F.min, sdf))  # type: ignore
                 max_col = F.greatest(*map(F.max, sdf))  # type: ignore
             else:
                 min_col = F.min(sdf.columns[-1])
                 max_col = F.max(sdf.columns[-1])
-            return sdf.select(min_col, max_col).first()  # type: ignore
+            row = sdf.select(min_col, max_col).first()  # type: ignore
+            # A decimal column's bounds are ``Decimal``s, which do not multiply with a float.
+            return float(row[0]), float(row[1])  # type: ignore
 
         if ind is None:
             min_val, max_val = calc_min_max()

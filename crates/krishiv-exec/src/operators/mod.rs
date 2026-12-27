@@ -27,7 +27,7 @@
 
 mod expand;
 mod expr;
-mod file_scan;
+pub(crate) mod file_scan;
 mod file_write;
 mod filter;
 mod generate;
