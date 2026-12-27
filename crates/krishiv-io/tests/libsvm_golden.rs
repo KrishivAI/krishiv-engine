@@ -13,6 +13,7 @@ use arrow_array::types::{Float64Type, Int8Type, Int32Type};
 use arrow_array::{Array, ArrayRef, Float64Array, RecordBatch, StructArray};
 use arrow_schema::{DataType as ArrowType, Schema};
 use krishiv_common::config::Config;
+use krishiv_common::error::{KrishivError, LegacyErrorTemp3014};
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{
     ByteRange, FileFormat, FileRef, FileWriter, FormatOptions, IoConfig, IoContext, IoScheduler,
@@ -367,4 +368,15 @@ async fn writes_match_spark() {
             .collect();
         assert_eq!(text.lines().collect::<Vec<_>>(), want, "{name}");
     }
+}
+
+#[tokio::test]
+async fn inferring_the_size_of_a_file_without_rows_fails() {
+    let env = Env::new();
+    let file = env.file(&serde_json::json!(["# no rows", ""])).await;
+    let o = options(&serde_json::json!({ "options": {} })).unwrap();
+    let error = env.read(file, &o).await.unwrap_err();
+    // Spark leaves the class name of a legacy error out of the message.
+    let expected = KrishivError::from(LegacyErrorTemp3014 {}).to_string();
+    assert_eq!(error, expected);
 }
