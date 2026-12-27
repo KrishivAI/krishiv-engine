@@ -12,7 +12,8 @@ reported twice or break the build.
 
 A target whose `required-features` are not all on by its package's default
 features is not built by a default workspace build, so it is neither planned
-nor reported missing.
+nor reported missing. A target in `EXCLUDED` is never planned, whatever its
+features.
 """
 
 import json
@@ -20,6 +21,10 @@ import os
 import subprocess
 import sys
 from collections import Counter
+
+# SlateDB reads run background tasks that an instruction count does not measure
+# well; `state_get` numbers come from a quiet box.
+EXCLUDED = {"state_get"}
 
 
 def default_features(features: dict[str, list[str]]) -> set[str]:
@@ -35,14 +40,14 @@ def default_features(features: dict[str, list[str]]) -> set[str]:
 
 
 def built_benches(packages: list[dict]) -> set[str]:
-    """Bench targets a default-feature build compiles, from `cargo metadata`."""
+    """Bench targets to measure that a default-feature build compiles, from `cargo metadata`."""
     names: set[str] = set()
     for package in packages:
         on = default_features(package["features"])
         for target in package["targets"]:
             if "bench" in target["kind"] and set(target.get("required-features", [])) <= on:
                 names.add(target["name"])
-    return names
+    return names - EXCLUDED
 
 
 def bench_targets() -> set[str]:

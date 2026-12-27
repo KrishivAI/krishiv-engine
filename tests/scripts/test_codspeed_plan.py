@@ -53,3 +53,14 @@ def test_required_features_that_default_turns_on_do_not_drop_a_bench():
         ],
     }
     assert planner.built_benches([package]) == {"plain", "direct", "indirect"}
+
+
+def test_an_excluded_bench_is_not_planned_even_with_its_features_on():
+    package = {
+        "features": {"default": ["slatedb"], "slatedb": []},
+        "targets": [
+            {"name": "plain", "kind": ["bench"]},
+            {"name": "state_get", "kind": ["bench"], "required-features": ["slatedb"]},
+        ],
+    }
+    assert planner.built_benches([package]) == {"plain"}
