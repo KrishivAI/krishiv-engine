@@ -18,6 +18,7 @@ mod dpp;
 mod eager_correlated;
 mod eager_null_filter;
 mod group_code;
+mod ivm_arrangements;
 mod ivm_classify;
 mod ivm_rewrite;
 mod ivm_temporal;
