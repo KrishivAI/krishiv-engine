@@ -288,3 +288,24 @@ async fn each_refusal_leaves_one_audit_record() {
     assert!(scope.check_table(&s, "secret").await.is_err());
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn a_description_gives_no_sample_a_query_would_be_refused() {
+    let (_dir, s, _) = session().await;
+    run(&s, "CREATE VIEW leaky AS SELECT leak() AS value").await;
+    let scope = TableScope::new(&s, &["leaky".to_owned()]).await.unwrap();
+    let tools = crate::read_tools::ReadTools::new(&s).unwrap().for_question(
+        Arc::new(scope),
+        Arc::new(crate::question::Question::new(u64::MAX)),
+    );
+    let args = serde_json::json!({"table": "leaky"});
+    let out = tools
+        .call("describe_table", args.as_object().unwrap())
+        .await
+        .unwrap();
+    let (_, sample) = out.split_once("-- no sample rows:\n").expect(&out);
+    assert!(
+        sample.contains("KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED"),
+        "{out}"
+    );
+}

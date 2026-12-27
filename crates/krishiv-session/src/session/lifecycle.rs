@@ -595,6 +595,8 @@ impl Session {
     /// Nor does the user token of the session's latest request ([`Self::set_inbound_credential`]): a
     /// `delegated` catalog refuses the copy until its caller sets one, as for [`Self::clone_session`].
     ///
+    /// The copy of a session that runs built-ins only also runs built-ins only.
+    ///
     /// The caller must not run other statements on this session during the copy: like
     /// [`Self::clone_session`] it is not atomic, and a statement that runs at the same time may be in
     /// the copy only in part.
@@ -664,7 +666,7 @@ impl Session {
         if read_only && !(state.mode.reads_only() && state.hides_history) {
             parts.policy = Arc::new(crate::ReadOnlyPolicy::for_copy(parts.policy));
             parts.hides_history = true;
-            parts.mode = SessionMode::ReadOnly;
+            parts.mode = self.read_only_mode();
             parts.managed = None;
         }
         let python_runtime = if read_only {
