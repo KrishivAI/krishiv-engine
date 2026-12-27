@@ -43,7 +43,6 @@ pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
 /// The object-store prefix finished results are also kept under.
 pub static STATEMENT_RESULT_URL: ConfigEntry = ConfigEntry {
     key: "krishiv.statement.resultUrl",
-    group: ConfigGroup::General,
     value_type: ValueType::String,
     default: None,
     doc: "An object-store prefix (`s3://bucket/results`, `gs://`, `abfss://`) the statement API \
@@ -54,6 +53,7 @@ pub static STATEMENT_RESULT_URL: ConfigEntry = ConfigEntry {
           results do not survive a restart.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
