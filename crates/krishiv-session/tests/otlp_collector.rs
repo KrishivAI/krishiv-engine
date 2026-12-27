@@ -210,18 +210,37 @@ fn the_default_config_sends_no_statement_text() {
         span.in_scope(|| tracing::warn!("warning about event_marker"));
     });
     tracing.flush().expect("flush");
-    let body = wait_for(&seen, |path, body| {
-        (path == "/v1/traces").then(|| body.to_vec())
+    let (body, request) = wait_for(&seen, |path, body| {
+        (path == "/v1/traces")
+            .then(|| ExportTraceServiceRequest::decode(body).ok())
+            .flatten()
+            .map(|request| (body.to_vec(), request))
     });
+    let span = request
+        .resource_spans
+        .iter()
+        .flat_map(|r| &r.scope_spans)
+        .flat_map(|s| &s.spans)
+        .find(|s| s.name == "private.span")
+        .expect("the span");
+    let value = |key: &str| {
+        span.attributes
+            .iter()
+            .find(|a| a.key == key)
+            .and_then(|a| a.value.as_ref()?.value.clone())
+    };
+    assert!(matches!(value("db.query.summary"), Some(Value::StringValue(v)) if v == "SELECT"));
+    assert!(value("db.query.text").is_none());
+    let status = span.status.as_ref().expect("an error status");
+    assert_eq!(
+        status.code,
+        opentelemetry_proto::tonic::trace::v1::status::StatusCode::Error as i32
+    );
+    assert_eq!(status.message, "");
+    assert!(span.events.is_empty(), "the warning event was kept");
+    // Nor anywhere else in the request.
     let body = String::from_utf8_lossy(&body);
-    assert!(body.contains("private.span"));
-    assert!(body.contains("db.query.summary"));
-    for gone in [
-        "db.query.text",
-        "text_marker",
-        "status_marker",
-        "event_marker",
-    ] {
+    for gone in ["text_marker", "status_marker", "event_marker"] {
         assert!(!body.contains(gone), "{gone} left the process");
     }
 }

@@ -278,10 +278,9 @@ fn the_finished_event_names_the_plan_shape_without_its_literals() {
         shape_of("SELECT id AS n FROM range(0, 99) WHERE id > 7"),
         Some(one.clone())
     );
-    assert_ne!(
-        shape_of("SELECT id AS a FROM range(0, 10) WHERE id < 3"),
-        Some(one)
-    );
+    let other =
+        shape_of("SELECT id AS a FROM range(0, 10) WHERE id < 3").expect("a query has a plan");
+    assert_ne!(other, one);
 }
 
 #[test]

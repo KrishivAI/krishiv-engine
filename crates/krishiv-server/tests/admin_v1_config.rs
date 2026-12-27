@@ -888,7 +888,11 @@ async fn set_log_level_needs_manage_one_scope_and_structured_logs() {
     }
     // No subscriber writes raised records yet, so a raise would do nothing: refused.
     let (status, body) = f.call("a:admin", "PUT", "/logLevels", Some(one)).await;
-    assert!(!status.is_success(), "{body}");
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert_eq!(
+        body["error"]["errorClass"], "KRISHIV_UNSUPPORTED_FEATURE",
+        "{body}"
+    );
     assert!(body.to_string().contains("KRISHIV_LOG=json"), "{body}");
 
     let levels = krishiv_session::log_levels::table();

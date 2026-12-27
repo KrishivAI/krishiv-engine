@@ -1299,11 +1299,19 @@ impl DataFrame {
             Ok((owned, held)) => {
                 lease = held;
                 let analyzed = owned.as_ref().unwrap_or(&a.analyzed);
-                if reads {
+                let planned = if reads {
                     self.session.physical_read(analyzed, &a.env).await
                 } else {
                     self.session.physical(analyzed, &a.env).await
+                };
+                // Planning a substituted plan records its shape; the query's shape is the one
+                // as analyzed, so a cached and an uncached run fall in one group.
+                if owned.is_some() && !a.env.command_rows {
+                    a.env
+                        .planning
+                        .set_shape(krishiv_plan::plan_shape_hash(&a.analyzed.plan));
                 }
+                planned
             }
             Err(error) => Err(error),
         };

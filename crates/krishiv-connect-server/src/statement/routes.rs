@@ -934,10 +934,16 @@ fn release_session(
     observed: &str,
 ) -> Response {
     let draining = inner.draining.load(Ordering::Acquire);
-    if let Err(e) = inner.manager.get_kept(caller, id, observed) {
+    let entry = match inner.manager.get_kept(caller, id, observed) {
+        Ok(entry) => entry,
+        Err(e) => return session_refusal(&e, draining),
+    };
+    // It ended since the lookup: say how, and end nothing made under the id since.
+    if !inner.manager.release_observed(caller, id, &entry)
+        && let Err(e) = inner.manager.get_kept(caller, id, observed)
+    {
         return session_refusal(&e, draining);
     }
-    inner.manager.release(caller, id, false);
     StatusCode::NO_CONTENT.into_response()
 }
 

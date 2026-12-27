@@ -986,6 +986,7 @@ impl QueryLog {
         ms: i64,
         text: Option<&str>,
         class: Option<&'static str>,
+        client: Option<RemoteParent>,
     ) -> QueryRow {
         let (text, truncated) = match text {
             None => (None, false),
@@ -994,7 +995,6 @@ impl QueryLog {
                 (Some(shown), cut)
             }
         };
-        let client = self.trace();
         QueryRow {
             id,
             session_id: self.session_id.clone(),
@@ -1047,7 +1047,7 @@ impl QueryLog {
     /// A running row named `id` (tests of the history).
     #[cfg(test)]
     pub(crate) fn snapshot_row_for_tests(&self, id: &str) -> QueryRow {
-        self.row(TextPolicy::default(), id.to_owned(), 0, None, None)
+        self.row(TextPolicy::default(), id.to_owned(), 0, None, None, None)
     }
 
     /// The rows this session's queries `id` wrote ([`QueryHistory::rows_written`]).
@@ -1064,7 +1064,7 @@ impl QueryLog {
     /// Records a query that started now under a minted id and returns it.
     #[cfg(test)]
     pub(crate) fn begin(&self, text: Option<&str>, class: Option<&'static str>) -> String {
-        self.record(TextPolicy::default(), text, class, None)
+        self.record(TextPolicy::default(), text, class, None, None)
     }
 
     /// Records a query that started now, named `operation` when the caller
@@ -1080,13 +1080,14 @@ impl QueryLog {
         text: Option<&str>,
         class: Option<&'static str>,
         operation: Option<&crate::QueryId>,
+        trace: Option<RemoteParent>,
     ) -> Result<String, KrishivError> {
         let Some(operation) = operation else {
-            return Ok(self.record(policy, text, class, None));
+            return Ok(self.record(policy, text, class, None, trace));
         };
         let id = operation.as_str().to_owned();
         self.history
-            .push_given(self.row(policy, id.clone(), now_ms(), text, class))?;
+            .push_given(self.row(policy, id.clone(), now_ms(), text, class, trace))?;
         Ok(id)
     }
 
@@ -1098,11 +1099,12 @@ impl QueryLog {
         text: Option<&str>,
         class: Option<&'static str>,
         operation: Option<&crate::QueryId>,
+        trace: Option<RemoteParent>,
     ) -> String {
         let ms = now_ms();
         let id = operation.map_or_else(|| self.history.mint(ms), |o| o.as_str().to_owned());
         self.history
-            .push(self.row(policy, id.clone(), ms, text, class));
+            .push(self.row(policy, id.clone(), ms, text, class, trace));
         id
     }
 
@@ -1203,8 +1205,9 @@ impl QueryLog {
         class: Option<&'static str>,
         operation: Option<&crate::QueryId>,
         shape: Option<u128>,
+        trace: Option<RemoteParent>,
     ) -> String {
-        let id = self.record(policy, text, class, operation);
+        let id = self.record(policy, text, class, operation, trace);
         self.history.update(&self.session_id, &id, |row| {
             row.result_cache_hit = true;
             row.plan_shape = shape;
@@ -1234,8 +1237,9 @@ impl QueryLog {
         class: Option<&'static str>,
         error: &KrishivError,
         operation: Option<&crate::QueryId>,
+        trace: Option<RemoteParent>,
     ) -> String {
-        let id = self.record(policy, text, class, operation);
+        let id = self.record(policy, text, class, operation, trace);
         let class = error.error_class().name();
         let state = outcome_state(class);
         self.finish(

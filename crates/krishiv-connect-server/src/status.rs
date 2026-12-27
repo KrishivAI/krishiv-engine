@@ -424,6 +424,21 @@ pub(crate) fn details_with_trace_id(details: &[u8], trace_id: &str) -> Option<Ve
     Some(status.encode_to_vec())
 }
 
+/// The `ErrorInfo` metadata of an encoded `google.rpc.Status`; `None` when it holds none.
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "decodes this server's own flat status messages, never a client's bytes"
+)]
+pub(crate) fn error_info_metadata(details: &[u8]) -> Option<BTreeMap<String, String>> {
+    let status = RpcStatus::decode(details).ok()?;
+    let any = status
+        .details
+        .iter()
+        .find(|any| any.type_url == ERROR_INFO_TYPE)?;
+    Some(ErrorInfo::decode(any.value.as_slice()).ok()?.metadata)
+}
+
 /// The `Any` type URL of [`ErrorInfo`].
 const ERROR_INFO_TYPE: &str = "type.googleapis.com/google.rpc.ErrorInfo";
 

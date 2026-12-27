@@ -32,7 +32,8 @@ In `system.queries` and `system.sessions`, `delegated_by` names the service that
 agent or token it acted for them with, as the platform named it. Both are null when the principal connected directly.
 
 `client_trace_id` and `client_span_id` in `system.queries` are the trace and span of the `traceparent` header the
-client sent with the request; `trace_id` is the engine's own. Both are null when the client sent none.
+client sent with the request, or else of the trace set for its session; `trace_id` holds the same trace id. All three
+are null when there is neither.
 
 ## `system.capabilities`
 

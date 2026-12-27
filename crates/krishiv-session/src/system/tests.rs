@@ -241,6 +241,7 @@ fn a_replayed_query_is_a_finished_row() {
         Some("READ"),
         None,
         None,
+        None,
     );
     let row = &log.snapshot(false)[0];
     assert_eq!(row.id, id);
@@ -257,9 +258,11 @@ fn an_error_is_masked_by_the_policy_the_query_started_under() {
         mask: true,
         ..TextPolicy::default()
     };
-    let id = log.begin_as(mask, Some("SELECT 'a'"), None, None).unwrap();
+    let id = log
+        .begin_as(mask, Some("SELECT 'a'"), None, None, None)
+        .unwrap();
     // Another statement of the session runs under `keep` before this one fails.
-    let _ = log.begin_as(TextPolicy::default(), Some("SELECT 'b'"), None, None);
+    let _ = log.begin_as(TextPolicy::default(), Some("SELECT 'b'"), None, None, None);
     log.note_error(
         &id,
         &KrishivError::from(InternalError {

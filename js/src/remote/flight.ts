@@ -67,6 +67,9 @@ function frame(chunks: { header: Uint8Array; body: Uint8Array }): Uint8Array[] {
   return chunks.body.length === 0 ? [head] : [head, chunks.body];
 }
 
+/** The hosts a token file may be sent to without TLS. */
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1"]);
+
 /** Flight SQL over gRPC. One session (cookie) per `Backend`. */
 export class RemoteBackend implements Backend {
   private cookie: string | undefined;
@@ -81,7 +84,11 @@ export class RemoteBackend implements Backend {
     this.client ??= new grpc.Client(
       this.opts.host.includes(":") ? `[${this.opts.host}]:${this.opts.port}` : `${this.opts.host}:${this.opts.port}`,
       this.opts.tls ? grpc.credentials.createSsl() : grpc.credentials.createInsecure(),
-      { "grpc.max_receive_message_length": this.opts.maxReceiveBytes ?? 256 * 1024 * 1024 },
+      {
+        "grpc.max_receive_message_length": this.opts.maxReceiveBytes ?? 256 * 1024 * 1024,
+        // grpc-js sends a plaintext call to `http_proxy`: a loopback call would leave this machine.
+        ...(!this.opts.tls && LOOPBACK.has(this.opts.host) ? { "grpc.enable_http_proxy": 0 } : {}),
+      },
     );
     return { w: this.w, client: this.client };
   }
@@ -95,6 +102,11 @@ export class RemoteBackend implements Backend {
     if (Object.keys(this.opts.headers ?? {}).some((k) => k.toLowerCase() === "authorization")) return undefined;
     const path = this.opts.tokenFile ?? process.env.KRISHIV_TOKEN_FILE;
     if (!path) return undefined;
+    if (!this.opts.tls && !LOOPBACK.has(this.opts.host)) {
+      throw new KrishivError(
+        `use a krishivs:// URL: ${this.opts.host} is not a loopback address, and a token file is not sent in clear text`,
+      );
+    }
     let token: string;
     try {
       token = readFileSync(path, "utf8").trim();
@@ -102,6 +114,10 @@ export class RemoteBackend implements Backend {
       throw new KrishivError(`cannot read the token file ${path}`, { cause: e });
     }
     if (!token) throw new KrishivError(`the token file ${path} is empty`);
+    // The message never holds the content: it is a secret.
+    if (!/^[\x21-\x7e]+$/.test(token)) {
+      throw new KrishivError(`the token file ${path} does not hold one token of printable ASCII`);
+    }
     return token;
   }
 

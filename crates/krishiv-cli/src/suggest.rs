@@ -19,7 +19,11 @@ pub(crate) fn closest_key(key: &str) -> Option<String> {
     if !known.contains(namespace)
         && let Some(best) = nearest(namespace, known)
     {
-        return Some(format!("{best}{}", key.get(namespace.len()..)?));
+        let corrected = format!("{best}{}", key.get(namespace.len()..)?);
+        // The keys under `AUTH` carry a name the user chose; any other must be registered.
+        if best == AUTH || REGISTRY.iter().any(|e| e.key == corrected) {
+            return Some(corrected);
+        }
     }
     nearest(key, REGISTRY.iter().map(|e| e.key)).map(str::to_owned)
 }
@@ -77,5 +81,7 @@ mod tests {
             Some("krishiv.connect.port")
         );
         assert_eq!(closest_key("krishiv.nothing.like.this"), None);
+        // A corrected namespace never yields a key that is not registered.
+        assert_eq!(closest_key("krishiv.connct.prot"), None);
     }
 }

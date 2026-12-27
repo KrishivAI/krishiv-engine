@@ -1195,10 +1195,14 @@ impl Session {
         error: &KrishivError,
     ) -> String {
         let policy = crate::system::TextPolicy::from_config(&self.state.conf.snapshot());
-        let id = self
-            .state
-            .queries
-            .record_refused(policy, text, class, error, self.operation_id());
+        let id = self.state.queries.record_refused(
+            policy,
+            text,
+            class,
+            error,
+            self.operation_id(),
+            self.trace_now(),
+        );
         self.state.queries.add_request_tags(&id, &self.request_tags);
         super::ran::refused_in_script_statement(&id);
         id
@@ -1251,7 +1255,13 @@ mod tests {
         let id = s
             .state
             .queries
-            .begin_as(crate::system::TextPolicy::default(), Some("q"), None, None)
+            .begin_as(
+                crate::system::TextPolicy::default(),
+                Some("q"),
+                None,
+                None,
+                None,
+            )
             .unwrap();
         let runtime = &s.state.runtime;
         let index = runtime.reserve(s.state.number, s.state.queries.session_id(), &id);
@@ -1286,7 +1296,13 @@ mod tests {
             let begin = |name: &str| {
                 s.state
                     .queries
-                    .begin_as(crate::system::TextPolicy::default(), Some(name), None, None)
+                    .begin_as(
+                        crate::system::TextPolicy::default(),
+                        Some(name),
+                        None,
+                        None,
+                        None,
+                    )
                     .unwrap()
             };
             let reserve = |id: &str| {

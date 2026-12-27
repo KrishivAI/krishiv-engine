@@ -279,7 +279,7 @@ impl Drop for StatementUse {
         self.entry
             .last_access
             .store(self.manager.now_ms(), Ordering::Relaxed);
-        self.entry.statements.fetch_sub(1, Ordering::Relaxed);
+        self.entry.statements.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -1108,6 +1108,31 @@ impl SessionManager {
         Some(self.close_released(&key, &entry, false))
     }
 
+    /// [`Self::release`] without reconnect, only while `entry` is still the session of this id:
+    /// compared and removed under one lock, so a session made under the id after the caller
+    /// looked `entry` up is never ended. `false` if it was not.
+    pub(crate) fn release_observed(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        entry: &Arc<SessionEntry>,
+    ) -> bool {
+        let key = Self::key(caller, session_id);
+        {
+            let mut inner = self.lock();
+            let same = inner
+                .live
+                .get(&key)
+                .is_some_and(|live| Arc::ptr_eq(live, entry));
+            if !same || Self::remove_locked(&mut inner, &key).is_none() {
+                return false;
+            }
+            inner.closed.insert(key.clone(), self.limits.tombstones);
+        }
+        self.close_released(&key, entry, false);
+        true
+    }
+
     /// Whether `owner` has the live session `session_id` (P3-T101 §2 H5). Not an
     /// access: unlike [`Self::get_if_present`] it does not stamp the session, so a
     /// caller that polls (Flight SQL's sweep) keeps no session from the idle
@@ -1146,6 +1171,34 @@ impl SessionManager {
             entry
         };
         Some(self.close_released(&key, &entry, true))
+    }
+
+    /// Removes `owner`'s session `session_id` again when its first statement was refused after
+    /// the session was made for it: only while the map still holds `entry`, no other statement or
+    /// operation uses it and no answer named it. No tombstone: no client was told of it.
+    pub(crate) fn release_unused(
+        &self,
+        owner: &SessionOwner,
+        session_id: &str,
+        entry: &Arc<SessionEntry>,
+    ) {
+        let key = Key {
+            owner: owner.clone(),
+            session_id: session_id.to_owned(),
+        };
+        {
+            let mut inner = self.lock();
+            let unused = inner.live.get(&key).is_some_and(|live| {
+                Arc::ptr_eq(live, entry)
+                    && live.statements.load(Ordering::Acquire) == 1
+                    && !live.statement_answered()
+                    && live.operations.is_empty()
+            });
+            if !unused || Self::remove_locked(&mut inner, &key).is_none() {
+                return;
+            }
+        }
+        self.close_released(&key, entry, true);
     }
 
     /// Closes `entry`, which left the map as `key`, and tombstones the operations
@@ -1301,13 +1354,15 @@ impl SessionManager {
                 .live
                 .iter()
                 .filter(|(_, e)| {
-                    e.last_access
-                        .load(Ordering::Relaxed)
-                        .saturating_add(timeout)
-                        <= now
+                    // The statement count first: once it reads zero (`Acquire`, paired with
+                    // `StatementUse::drop`), the access time that statement stored is visible.
+                    e.statements.load(Ordering::Acquire) == 0
+                        && e.last_access
+                            .load(Ordering::Relaxed)
+                            .saturating_add(timeout)
+                            <= now
                         && e.session.running_queries() == 0
                         && e.operations.is_empty()
-                        && e.statements.load(Ordering::Relaxed) == 0
                 })
                 .map(|(k, _)| k.clone())
                 .collect();

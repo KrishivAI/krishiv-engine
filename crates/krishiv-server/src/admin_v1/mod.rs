@@ -22,6 +22,7 @@ pub(crate) mod rest;
 mod session_admin;
 #[cfg(feature = "session")]
 mod session_admin_config;
+#[cfg(feature = "session")]
 mod session_admin_diagnostics;
 #[cfg(feature = "session")]
 mod session_admin_load;

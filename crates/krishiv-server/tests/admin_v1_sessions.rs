@@ -742,8 +742,16 @@ async fn a_diagnostic_bundle_holds_no_literal_and_is_its_owners_or_a_monitors() 
     assert_eq!(own["profile_absent"], "krishiv.history.path is not set");
 
     let (status, body) = f.call("bob:viewer", "GET", &path, None).await;
-    assert!(!status.is_success(), "{body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        body["error"]["errorClass"], "INVALID_HANDLE.OPERATION_NOT_FOUND",
+        "{body}"
+    );
     assert!(body.get("bundle").is_none(), "{body}");
+    let unused = format!("/queries/{}/diagnostics", qid(99));
+    let (status, missing) = f.call("bob:viewer", "GET", &unused, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    assert_eq!(missing["error"]["errorClass"], body["error"]["errorClass"]);
 
     let (status, body) = f.call("carol:operator", "GET", &path, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");

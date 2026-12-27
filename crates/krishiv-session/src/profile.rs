@@ -303,6 +303,12 @@ impl DataFrame {
                 let (substituted, _lease) = df.cache_substituted(&a)?;
                 let analyzed = substituted.as_ref().unwrap_or(&a.analyzed);
                 let (verbose, physical) = df.verbose_of(&a, analyzed).await?;
+                // A trace planning records no shape; the run's is the query's as analyzed.
+                if !a.env.command_rows {
+                    a.env
+                        .planning
+                        .set_shape(krishiv_plan::plan_shape_hash(&a.analyzed.plan));
+                }
                 let (_, mut profile) = df.run_profiled_plan(&a, &physical, false).await?;
                 profile.planning = Some(verbose.planning_value());
                 Ok(profile)

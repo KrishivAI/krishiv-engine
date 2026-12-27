@@ -2499,24 +2499,28 @@ async fn a_kept_session_keeps_its_temporary_view_between_statements() {
 async fn a_kept_session_survives_a_cancelled_statement() {
     let api = api();
     let observed = open_kept(&api).await;
-    let a = submit(
-        &api,
-        OPERATOR,
-        json!({"statement": SLOW, "session_id": KEPT,
-               "server_side_session_id": observed, "wait_timeout": 0}),
-    )
-    .await;
-    let id = a.json()["statement_id"].as_str().expect("id").to_owned();
-    let c = call(
-        &api,
-        "POST",
-        &format!("{BASE}/{id}/cancel"),
-        Some(OPERATOR),
-        None,
-        None,
-    )
-    .await;
+    let slow = json!({"statement": SLOW, "session_id": KEPT,
+                      "server_side_session_id": observed, "wait_timeout": 0});
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let a = submit(&api, OPERATOR, slow.clone()).await;
+        ids.push(a.json()["statement_id"].as_str().expect("id").to_owned());
+    }
+    let cancel = |id: &str| format!("{BASE}/{id}/cancel");
+    let c = call(&api, "POST", &cancel(&ids[0]), Some(OPERATOR), None, None).await;
     assert_eq!(c.status, StatusCode::OK);
+    let c = c.json();
+    assert_eq!(c["state"], "cancelled", "{c}");
+    assert_eq!(c["error"]["error_class"], "OPERATION_CANCELED", "{c}");
+    // The other statement of the session is not touched.
+    let other = format!("{BASE}/{}", ids[1]);
+    let other = call(&api, "GET", &other, Some(OPERATOR), None, None)
+        .await
+        .json();
+    let state = other["state"].as_str().expect("state");
+    assert!(matches!(state, "pending" | "running"), "{other}");
+    let c = call(&api, "POST", &cancel(&ids[1]), Some(OPERATOR), None, None).await;
+    assert_eq!(c.json()["state"], "cancelled");
     let after = kept(&api, OPERATOR, "SELECT count(*) FROM v", Some(&observed))
         .await
         .json();

@@ -141,6 +141,25 @@ describe("remote session", () => {
     }
   });
 
+  it("sends a token file only where it stays private, and only one token", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "krishiv-token-"));
+    const file = join(dir, "token");
+    try {
+      writeFileSync(file, "good\n");
+      const away = await Session.builder().remote("krishiv://example.invalid:1").tokenFile(file).getOrCreate();
+      await expect(away.sql("SELECT 1").collect()).rejects.toThrow(/not a loopback address/);
+      await away.close();
+      writeFileSync(file, "secret1\nsecret2\n");
+      const s = await Session.builder().remote(`krishiv://127.0.0.1:${port}`).tokenFile(file).getOrCreate();
+      const err = await s.sql("SELECT 1").collect().catch((e) => e);
+      expect(err.message).toMatch(/does not hold one token/);
+      expect(err.message).not.toMatch(/secret/);
+      await s.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("maps a refused token and an engine error to KrishivError", async () => {
     const bad = await Session.builder().remote(`krishiv://127.0.0.1:${port}`).token("nope").getOrCreate();
     await expect(bad.sql("SELECT 1").collect()).rejects.toThrow(/bad token/);
