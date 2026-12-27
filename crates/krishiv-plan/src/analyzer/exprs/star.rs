@@ -920,49 +920,9 @@ impl Resolver<'_> {
                 ops.push(FieldOp::With { name, value });
             }
         }
-        let dropped = ops
-            .iter()
-            .filter(|o| matches!(o, FieldOp::Drop { .. }))
-            .count();
-        if dropped == st.fields().len() {
-            // Every field goes: `struct<>`, which a struct update refuses
-            // but Spark's `EXCEPT` gives (null stays null).
-            let call = |name: &str, args: Vec<Arc<Expr>>| {
-                Arc::new(
-                    Expr::new(ExprNode::Function(FunctionCall {
-                        sql_operator: None,
-                        within_group: Vec::new(),
-                        name: name.to_owned(),
-                        qualifier: Vec::new(),
-                        args,
-                        arg_names: Vec::new(),
-                        distinct: false,
-                        filter: None,
-                    }))
-                    .with_origin(origin),
-                )
-            };
-            let null = Arc::new(
-                Expr::new(ExprNode::Cast {
-                    expr: Arc::new(
-                        Expr::new(ExprNode::Literal(Literal::Null(None))).with_origin(origin),
-                    ),
-                    to: DataType::Struct(StructType::new([])),
-                    mode: CastMode::Default,
-                })
-                .with_origin(origin),
-            );
-            return Ok(call(
-                "when",
-                vec![
-                    call("isnull", vec![Arc::clone(base)]),
-                    null,
-                    call("named_struct", vec![]),
-                ],
-            ));
-        }
         // Spark rebuilds the struct from the kept fields (`CreateStruct`), so
-        // a NULL struct becomes a struct of NULL fields, not NULL.
+        // a NULL struct becomes a struct of NULL fields, not NULL (`struct<>`
+        // when every field goes).
         let mut args: Vec<Arc<Expr>> = Vec::new();
         for field in st.fields() {
             let name = field.name().to_owned();
