@@ -1115,10 +1115,26 @@ fn a_three_part_jobs_name_under_system_reads_the_named_catalog() {
     assert_eq!(strings(&s, "SHOW SCHEMAS IN system", 0), ["jobs"]);
     assert!(strings(&s, "SHOW SCHEMAS IN system LIKE 'x*'", 0).is_empty());
     // Only `jobs`: the rest of the named catalog stays out of `system`.
-    assert!(run(&s, "SELECT * FROM system.billing.usage").is_err());
-    assert!(run(&s, "SELECT * FROM system.jobs.none").is_err());
+    assert_eq!(
+        run(&s, "SELECT * FROM system.billing.usage")
+            .expect_err("system.billing.usage")
+            .error_class()
+            .name(),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    assert_eq!(
+        run(&s, "SELECT * FROM system.jobs.none")
+            .expect_err("system.jobs.none")
+            .error_class()
+            .name(),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
     // Two-part names stay this compute's own.
-    assert!(schema_of(&s, "SELECT * FROM system.memory").is_ok());
+    assert!(
+        schema_of(&s, "SELECT * FROM system.memory")
+            .unwrap()
+            .starts_with(&["worker_id", "path", "parent", "kind", "query_id"].map(String::from))
+    );
 }
 
 #[test]
@@ -1145,7 +1161,13 @@ fn system_jobs_is_read_only() {
 fn system_jobs_is_absent_without_the_setting_or_the_catalog_s_visibility() {
     let plain = runtime(DeclMode::Server, &LAKE);
     let s = session_as(&plain, None, Role::Operator);
-    assert!(run(&s, "SELECT * FROM system.jobs.runs").is_err());
+    assert_eq!(
+        run(&s, "SELECT * FROM system.jobs.runs")
+            .expect_err("system.jobs.runs")
+            .error_class()
+            .name(),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
     assert!(
         run(&s, "SHOW SCHEMAS IN system")
             .unwrap()
@@ -1155,8 +1177,17 @@ fn system_jobs_is_absent_without_the_setting_or_the_catalog_s_visibility() {
 
     let rt = records_runtime(&[("krishiv.catalog.lake.tenants", "acme")]);
     let hidden = session_as(&rt, Some("other"), Role::Operator);
-    assert!(run(&hidden, "SELECT * FROM system.jobs.runs").is_err());
+    assert_eq!(
+        run(&hidden, "SELECT * FROM system.jobs.runs")
+            .expect_err("system.jobs.runs")
+            .error_class()
+            .name(),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
     assert!(strings(&hidden, "SHOW SCHEMAS IN system", 0).is_empty());
     let seen = session_as(&rt, Some("acme"), Role::Operator);
-    assert!(schema_of(&seen, "SELECT * FROM system.jobs.runs").is_ok());
+    assert_eq!(
+        schema_of(&seen, "SELECT * FROM system.jobs.runs").unwrap(),
+        ["x"]
+    );
 }
