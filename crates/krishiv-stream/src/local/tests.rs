@@ -12,6 +12,7 @@ use krishiv_exec::{
     TokioExecutor, WorkloadClass,
 };
 use krishiv_memory::{MemoryConfig, SystemClock, TreePool};
+use krishiv_state::StateNamespace;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceEntry, WatermarkId};
 

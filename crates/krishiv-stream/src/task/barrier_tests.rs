@@ -23,7 +23,7 @@ use krishiv_types::stream::{EpochContext, EpochId, TaskId, WatermarkView};
 use super::tests::{batch, pool, query, schema, values};
 use super::{BarrierStep, EpochContexts, FrameStep, Stage, StepInput, WatermarkFrom};
 use crate::context::StreamTaskContext;
-use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::source::ReadUnit;
 use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId};
 
@@ -222,11 +222,13 @@ impl StreamStateOp for Recorder {
     }
     fn prefetch<'a>(
         &'a self,
-        _input: &'a Batch,
+        _input: u32,
+        _batch: &'a Batch,
+        _budget: usize,
         _local: &'a mut LocalState,
-    ) -> BoxFuture<'a, Result<()>> {
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
         self.note("prefetch");
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Ok(PrefetchStep::Ready) })
     }
     fn process(&self, input: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
         let s = local.downcast_mut::<RecorderState>().unwrap();
@@ -752,10 +754,12 @@ impl StreamStateOp for Closer {
     }
     fn prefetch<'a>(
         &'a self,
-        _input: &'a Batch,
+        _input: u32,
+        _batch: &'a Batch,
+        _budget: usize,
         _local: &'a mut LocalState,
-    ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async { Ok(()) })
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+        Box::pin(async { Ok(PrefetchStep::Ready) })
     }
     fn process(
         &self,

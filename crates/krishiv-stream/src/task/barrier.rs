@@ -25,6 +25,10 @@
 //!   rows after the last barrier. After a barrier (or before any epoch) there is nothing to
 //!   cover, so `End` goes out with no ack.
 //!
+//! **Slices.** A stateful stage's `prefetch` that returns [`PrefetchStep::More`] is repeated, after
+//! `process` consumed the slice, with the same batch. The slice's output goes through the later
+//! stages first; no other batch or control frame reaches the stage in between.
+//!
 //! **Memory.** A stateless `NeedMemory { bytes }` is reserved through the stage's memory
 //! consumer and parked as its grant credit (the operator's retry `try_grow` takes it), as the
 //! pipeline driver does; `FlushOutput::NeedMemory` the same way without aborting a query (no
@@ -56,7 +60,10 @@ use super::run::{FrameStep, SourcePositions, StepInput, cancellable};
 use super::source::{WATERMARK_RUN, yield_once};
 use crate::ack::BarrierAck;
 use crate::context::StreamTaskContext;
-use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+
+/// The state one `prefetch` may pin: a batch whose state is larger runs in slices.
+const PREFETCH_BYTES: usize = 1 << 20;
 
 /// One operator of a task's chain.
 #[derive(Clone)]
@@ -106,7 +113,8 @@ enum Slot {
 struct Pending {
     input: u32,
     batch: Batch,
-    prefetched: bool,
+    /// What the last `prefetch` said, until `process` has consumed its slice.
+    prefetched: Option<PrefetchStep>,
 }
 
 enum Drain {
@@ -346,7 +354,7 @@ impl BarrierStep {
                     self.pending[0] = Some(Pending {
                         input,
                         batch,
-                        prefetched: false,
+                        prefetched: None,
                     });
                 }
             }
@@ -416,7 +424,7 @@ impl BarrierStep {
             *next = Some(Pending {
                 input: 0,
                 batch,
-                prefetched: false,
+                prefetched: None,
             });
             return None;
         }
@@ -448,9 +456,9 @@ impl BarrierStep {
                 let local = local
                     .as_mut()
                     .ok_or_else(|| internal("stateful operator state missing".to_owned()))?;
-                if !p.prefetched {
-                    op.prefetch(&p.batch, local).await?;
-                    p.prefetched = true;
+                if p.prefetched.is_none() {
+                    let step = op.prefetch(p.input, &p.batch, PREFETCH_BYTES, local);
+                    p.prefetched = Some(step.await?);
                 }
                 let out = op.process(p.input, &p.batch, local)?;
                 if let OperatorOutput::NeedMemory { bytes } = out {
@@ -464,7 +472,13 @@ impl BarrierStep {
             }
         };
         match out {
-            OperatorOutput::NeedMoreInput(b) => Ok(b),
+            OperatorOutput::NeedMoreInput(b) => {
+                // The slice is consumed; the batch stays pending while it has more of them.
+                if p.prefetched.take() == Some(PrefetchStep::More) {
+                    self.pending[s] = Some(p);
+                }
+                Ok(b)
+            }
             OperatorOutput::HaveMoreOutput(b) => {
                 self.pending[s] = Some(p);
                 Ok(Some(b))

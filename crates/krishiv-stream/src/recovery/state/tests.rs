@@ -126,7 +126,14 @@ async fn append(log: &TestLog, m: &Manifest) {
         }
     };
     // The first epoch of the run whose `start` is the head.
-    let bytes = encode_record(&record(m.epoch.0), &RecordHeader::new(slot, None), W).unwrap();
+    // Its only source is the one `.restore` gives an id.
+    let mut record = record(m.epoch.0);
+    record.sources.retain(|s| s.id == SourceId(0));
+    record.start_offsets.retain(|s, _| s.source == SourceId(0));
+    if let Some(ends) = &mut record.end_offsets {
+        ends.retain(|s, _| s.source == SourceId(0));
+    }
+    let bytes = encode_record(&record, &RecordHeader::new(slot, None), W).unwrap();
     log.root.create(&record_path(m.epoch), bytes).await.unwrap();
     let header = EntryHeader::checkpoint(&head, None, m.generation, m.epoch);
     let body = EntryBody::Checkpoint(Box::new(m.clone()));
@@ -406,8 +413,8 @@ async fn a_first_start_assigns_ids_and_no_snapshots() {
     assert_eq!(assigned.next_operator_id, 1);
     assert_eq!((assigned.partitions, assigned.partitions_kept), (3, None));
     assert!(assigned.backend.is_some());
-    assert_eq!(budget.reserved(), 1);
-    drop(assigned.claim);
+    // State in memory claims nothing; `durable` checks the claim of an assignment.
+    assert!(assigned.claim.is_none());
     assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
 }
 
@@ -426,7 +433,7 @@ async fn a_restart_assigns_the_checkpoints_snapshots_and_partitions() {
 
     let checks = starting(&state, plan(5), &budget, &pool);
     let started = start(&log, &config(&state), &checks).await.unwrap();
-    let mut assigned = checks.assign(&started).unwrap();
+    let assigned = checks.assign(&started).unwrap();
     assert_eq!(assigned.operators[0].restore, snapshots);
     assert_eq!(assigned.next_operator_id, 1);
     let kept = PartitionsKept {
@@ -437,10 +444,8 @@ async fn a_restart_assigns_the_checkpoints_snapshots_and_partitions() {
         (assigned.partitions, assigned.partitions_kept),
         (2, Some(kept))
     );
-    // A claim given back serves the next start of the same run.
-    checks.give_back(assigned.claim.take());
-    assert_eq!(budget.reserved(), 1);
-    assert!(checks.assign(&started).unwrap().claim.is_some());
+    assert!(assigned.claim.is_none());
+    assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
 }
 
 #[test]
@@ -614,6 +619,27 @@ mod durable {
         let open = checks.open(&started).await.unwrap();
         assert_eq!(rows(&open, 1).await, expected(4, 1));
         drop(open.close().await);
+    }
+
+    /// The claim moves into the assignment; given back, it serves the next start of the same run.
+    #[tokio::test]
+    async fn an_assignment_holds_the_claim_until_it_is_given_back() {
+        let (_, state) = durable();
+        let (budget, pool) = (InstanceBudget::new(3), pool(1024 * MIB));
+        let checks = starting(&state, plan(3), &budget, &pool);
+        let started = start(&log().await.log, &config(&state), &checks)
+            .await
+            .unwrap();
+        let mut assigned = checks.assign(&started).unwrap();
+        assert!(assigned.claim.is_some());
+        assert_eq!(budget.reserved(), 3);
+        checks.give_back(assigned.claim.take());
+        assert_eq!(budget.reserved(), 3);
+        let again = checks.assign(&started).unwrap();
+        assert!(again.claim.is_some());
+        assert_eq!(budget.reserved(), 3);
+        drop(again);
+        assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
 
     /// A fall-back to a checkpoint of another size never holds two claims.

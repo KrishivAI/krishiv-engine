@@ -398,7 +398,7 @@ async fn metadata_is_created_once_and_kept() {
 
 #[tokio::test]
 async fn metadata_missing_beside_epochs_is_refused_and_not_made() {
-    for file in ["epochs/0.json", "log/0.json"] {
+    for file in ["epochs/0.json", &entry_path(0)] {
         let (store, log) = log();
         put_raw(&store, file, b"x").await;
         let err = log.open_metadata(metadata(1)).await.unwrap_err();

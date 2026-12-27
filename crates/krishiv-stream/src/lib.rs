@@ -10,12 +10,15 @@
 #![forbid(unsafe_code)]
 
 pub mod ack;
+pub mod aggregate;
 pub mod checkpoint_file;
 pub mod checkpoint_log;
 pub mod checkpoint_root;
+mod columns;
 pub mod context;
 pub mod coordinator;
 pub mod generation;
+pub mod join;
 pub mod local;
 pub mod log_entry;
 pub mod log_view;
@@ -44,7 +47,7 @@ pub use checkpoint_file::WriterId;
 pub use checkpoint_log::CheckpointLog;
 pub use context::StreamTaskContext;
 pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
-pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
+pub use operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 pub use released::ReleasedThrough;
 pub use sink::{
     Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,

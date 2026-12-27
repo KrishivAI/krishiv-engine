@@ -840,6 +840,19 @@ named_debug!(Scan, Pipe);
 /// # Errors
 /// `INTERNAL_ERROR` if the executor's runtimes cannot be started.
 pub fn standalone_task_context() -> Result<Arc<TaskContext>> {
+    task_context_within(None)
+}
+
+/// [`standalone_task_context`] of a query that may hold at most `limit` bytes, for tests of what an
+/// operator does when its memory runs out.
+///
+/// # Errors
+/// `INTERNAL_ERROR` if the executor's runtimes cannot be started.
+pub fn limited_task_context(limit: usize) -> Result<Arc<TaskContext>> {
+    task_context_within(Some(limit))
+}
+
+fn task_context_within(limit: Option<usize>) -> Result<Arc<TaskContext>> {
     use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};
 
     use crate::context::{ExecConfig, OperatorId, QueryContext, QueryId};
@@ -851,7 +864,7 @@ pub fn standalone_task_context() -> Result<Arc<TaskContext>> {
         QueryId(1),
         WorkloadClass::Batch,
         ExecConfig::default(),
-        root.child("standalone", None),
+        root.child("standalone", limit),
     );
     Ok(Arc::new(TaskContext::new(
         query,

@@ -309,6 +309,11 @@ impl AggTable {
                 .sum::<usize>()
     }
 
+    /// The group of each row of the batch last [`apply`](Self::apply)ed.
+    pub(crate) fn last_ids(&self) -> &[u32] {
+        &self.ids
+    }
+
     /// Folds a prepared batch in. Call after reserving
     /// [`projected`](Self::projected) bytes.
     pub(crate) fn apply(&mut self, p: &Prepared) -> Result<()> {

@@ -1305,7 +1305,8 @@ fn ids(sources: &[SourceEntry]) -> Vec<(u32, &str)> {
 /// first record keeps them; a removed source is reported and its id not given again.
 #[tokio::test]
 async fn a_start_gives_source_ids_once_and_reads_them_back() {
-    let (_, log) = log();
+    let (store, log) = log();
+    put_raw(&store, "metadata", b"{}".to_vec()).await;
     let fake = Fake::default();
     let s = start(&log, &named(&["a", "b"]), &fake).await.unwrap();
     assert_eq!(ids(&s.sources), [(0, "a"), (1, "b")]);
@@ -1345,7 +1346,7 @@ async fn a_checkpoint_whose_source_ids_are_not_known_is_refused() {
     let (store, log) = ran(&[1]).await;
     put_raw(&store, "epochs/1.json", b"x".to_vec()).await;
     let r = start(&log, &config(), &Fake::default()).await;
-    let e = r.unwrap_err().to_string();
+    let e = chain(&r.unwrap_err());
     assert!(e.contains("`epochs/1.json` cannot be read"), "{e}");
 }
 
@@ -1408,7 +1409,8 @@ async fn another_source_count_is_refused_only_with_an_epoch_record() {
     let s = start(&log, &unnamed(1), &Fake::default()).await.unwrap();
     assert_eq!(ids(&s.sources), [(0, "")]);
 
-    let (_, log) = self::log();
+    let (store, log) = self::log();
+    put_raw(&store, "metadata", b"{}".to_vec()).await;
     let s = start(&log, &unnamed(1), &Fake::default()).await.unwrap();
     assert_eq!(s.sources.len(), 1);
     let s = start(&log, &unnamed(2), &Fake::default()).await.unwrap();
