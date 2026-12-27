@@ -81,8 +81,8 @@ pub(crate) use instantiate::{
     sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
-    ExchangeInput, SpillScopes, TaskSpec, WorkerContext, exchange_schemas, instantiate,
-    instantiate_task, planned_exchange_schemas,
+    ExchangeInput, PlanSchemas, SpillScopes, TaskSpec, WorkerContext, exchange_schemas,
+    instantiate, instantiate_task, plan_schemas, planned_exchange_schemas,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -132,6 +132,13 @@ pub struct ExchangeId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SharedId(pub u64);
 
+/// The build-match bitmap of a split nested-loop join (design P2-T052b,
+/// 2026-11-06), numbered by the fragmenter: each task of the join's local
+/// stage publishes one, and the stage emitting the build rows reads their
+/// OR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MarksId(pub u64);
+
 /// A subplan run once per query instantiation and read in full by each
 /// [`PhysNode::SharedRead`]: a CTE body several references would otherwise
 /// compute separately.
@@ -163,6 +170,8 @@ pub enum ValueId {
     Subquery(SubqueryId),
     /// The rows of a broadcast exchange.
     Broadcast(ExchangeId),
+    /// The build rows a split nested-loop join matched.
+    Marks(MarksId),
 }
 
 impl fmt::Display for ValueId {
@@ -171,6 +180,7 @@ impl fmt::Display for ValueId {
             Self::Filter(id) => write!(f, "runtime filter {id}"),
             Self::Subquery(id) => write!(f, "subquery #{}", id.0),
             Self::Broadcast(id) => write!(f, "broadcast exchange #{}", id.0),
+            Self::Marks(id) => write!(f, "nested-loop marks #{}", id.0),
         }
     }
 }
@@ -745,6 +755,8 @@ pub enum PhysNode {
     },
     /// Moves rows between partitions.
     Exchange(ExchangePlan),
+    /// The build rows of a split nested-loop join ([`UnmatchedBuildPlan`]).
+    UnmatchedBuild(UnmatchedBuildPlan),
     /// The rows a task reads from the exchange `id`, written by the tasks
     /// of another stage: a leaf of a plan fragment, where the fragmenter
     /// cut the plan (design P2-T176 §2.1). Which reduce partitions a task
@@ -1169,6 +1181,64 @@ pub struct NestedLoopPlan {
     pub join_type: JoinType,
     /// The join condition.
     pub residual: Option<Residual>,
+    /// The local half of a split join (design P2-T052b, 2026-11-06): the
+    /// build rows are not emitted here; once every probe row met them, the
+    /// task publishes which ones matched as this value, and a
+    /// [`PhysNode::UnmatchedBuild`] in a later stage emits them. `None`
+    /// emits them here (one task, or one worker). Set only by the
+    /// fragmenter, on a join that returns build rows over a broadcast.
+    pub marks: Option<MarksId>,
+    /// The probe input's columns, as the planner typed them, of a join that
+    /// returns build rows: what a split of the join pads its build rows
+    /// with ([`PlanSchemas::nested_loop_probes`]). `None` for other joins
+    /// and in plans written without it.
+    pub probe_schema: Option<SchemaRef>,
+}
+
+/// The second half of a split nested-loop join (design P2-T052b,
+/// 2026-11-06): the build rows the join returns, read again from its
+/// broadcast exchange in exchange order and chosen by the OR of the
+/// bitmaps every task of the join's local stage published (task data,
+/// [`TaskSpec::marks`](crate::physical::TaskSpec::marks)). Never matched
+/// for right outer, full outer and right anti, matched for right semi;
+/// padded with NULL probe columns for the outer joins. A leaf: the
+/// exchange is cut once, for the join.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnmatchedBuildPlan {
+    /// The bitmap.
+    pub marks: MarksId,
+    /// The join's type: right outer, full outer, right semi or right anti.
+    pub join_type: JoinType,
+    /// The join's broadcast build exchange.
+    pub exchange: ExchangeId,
+    /// The join's probe columns (the NULL padding of the outer joins).
+    pub probe_schema: SchemaRef,
+    /// The exchange's columns.
+    pub build_schema: SchemaRef,
+}
+
+impl UnmatchedBuildPlan {
+    /// Its output columns: the join's.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a join type that returns no build rows.
+    pub fn schema(&self) -> crate::error::Result<SchemaRef> {
+        if !self.join_type.builds_preserved() {
+            return Err(crate::error::internal(format!(
+                "the build rows of a nested-loop {:?} join, which returns none",
+                self.join_type
+            )));
+        }
+        crate::join::NestedLoopJoin::try_new(crate::join::NestedLoopSpec {
+            join_type: self.join_type,
+            probe_schema: Arc::clone(&self.probe_schema),
+            build_schema: Arc::clone(&self.build_schema),
+            filter: None,
+            spill: None,
+            publish: None,
+        })
+        .map(|j| j.schema())
+    }
 }
 
 /// What a [`PhysNode::WriteFiles`] writes: the file format and its options
