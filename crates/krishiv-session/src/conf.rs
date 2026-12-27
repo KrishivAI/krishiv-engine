@@ -834,7 +834,7 @@ impl RuntimeConf {
         // A no-paths session refuses with its own class and names its mode, as every other refusal
         // of it does; the mode is kept here, so the class holds after the session has ended.
         let e: KrishivError = match mode {
-            crate::session::SessionMode::NoPaths => crate::access::mode_not_allowed(
+            mode if mode.no_paths() => crate::access::mode_not_allowed(
                 *mode,
                 format!("a statement of class {}", class.name()),
             ),
