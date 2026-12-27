@@ -94,7 +94,8 @@ async fn json_and_wkb_go_from_lance_to_the_engine_and_back() {
     let text = |t: &str| Some(t.to_owned());
     let whole = [
         (None, None),
-        (text("1.50"), None),
+        // Stored as a 64-bit float, as every Lance writer does.
+        (text("1.5"), None),
         (text("[true]"), Some(first.clone())),
         (text(object), Some(first.clone())),
     ];

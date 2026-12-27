@@ -416,12 +416,16 @@ impl LanceReads {
         let table = self.open(source).await?;
         let older = !matches!(self.wanted(source)?.read.at, LanceRef::Latest);
         let columns = fields_columns(table.schema())?;
-        // A row-level statement scans all the hidden columns after the table's own; any other
-        // extra column is a changed table.
+        // After the table's own columns a scan may name hidden ones, in any order (a row-level
+        // statement names all); any other extra column is a changed table.
         let hidden = table.hidden_columns();
         let own = scanned.fields().len().min(columns.len());
         let (own, rest) = scanned.fields().split_at(own);
-        let scanned = if rest.iter().map(|f| &**f).eq(hidden.iter()) {
+        let is_hidden = |f: &arrow_schema::Field| {
+            let mut all = hidden.iter();
+            all.any(|h| h.name() == f.name() && h.data_type() == f.data_type())
+        };
+        let scanned = if rest.iter().all(|f| is_hidden(f)) {
             Arc::new(arrow_schema::Schema::new(own.to_vec()))
         } else {
             Arc::clone(scanned)

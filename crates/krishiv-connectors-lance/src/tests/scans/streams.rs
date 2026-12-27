@@ -93,13 +93,12 @@ async fn replay(
 #[tokio::test]
 async fn a_blob_over_the_block_bound_needs_a_memory_consumer() {
     let dir = tempfile::tempdir().unwrap();
-    let marked = Field::new("data", DataType::LargeBinary, true)
-        .with_metadata([("lance-encoding:blob".to_owned(), "true".to_owned())].into());
-    let value = [7_u8; 200];
-    let blobs: a59::LargeBinaryArray = [Some(&value[..])].into_iter().collect();
-    let schema = Arc::new(Schema::new(vec![marked]));
-    let row = RecordBatch::try_new(schema, vec![Arc::new(blobs)]).unwrap();
-    write_as(dir.path(), row, LanceFileVersion::V2_1).await;
+    let mut blobs = BlobArrayBuilder::new(1);
+    blobs.push_bytes([7_u8; 200]).unwrap();
+    let field = blob_field_with_options("data", true, BlobFieldOptions::default());
+    let schema = Arc::new(Schema::new(vec![field]));
+    let row = RecordBatch::try_new(schema, vec![blobs.finish().unwrap()]).unwrap();
+    write_as(dir.path(), row, LanceFileVersion::V2_2).await;
 
     let options = from(LanceStreamStart::Snapshot);
     let stream = source(dir.path(), options).await;
