@@ -14,6 +14,7 @@
 //! planned, and scans them as a [`FileTable`] whose footers give the
 //! optimizer its statistics.
 
+use self::streaming_leaves::streaming_leaves;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,8 +28,8 @@ use krishiv_common::error::{
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, ScanId, SplitFileRef, TaskSpec, assign_batch_splits,
-    assign_file_splits, plan_file_partitions,
+    PhysicalPlan, ScanId, SplitFileRef, TaskSpec, assign_batch_splits, assign_file_splits,
+    plan_file_partitions,
 };
 use krishiv_exec::planner::{FileTable, MemoryTable, TableProvider, TableProviderResolver};
 use krishiv_io::IoContext;
@@ -59,6 +60,7 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+mod streaming_leaves;
 pub(crate) use session_catalog::key_of;
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
@@ -647,12 +649,12 @@ impl QueryCatalog {
 
     /// Whether any scan of `plan` reads a Delta table: every tree
     /// ([`PhysicalPlan::roots`]) and every node's inputs and subquery plans
-    /// ([`PhysNode::children`]), not only the streaming pipeline.
+    /// ([`krishiv_exec::physical::PhysNode::children`]), not only the streaming pipeline.
     #[cfg(feature = "delta")]
     fn reads_delta(&self, plan: &PhysicalPlan) -> bool {
-        let mut stack: Vec<&PhysNode> = plan.roots().collect();
+        let mut stack: Vec<&krishiv_exec::physical::PhysNode> = plan.roots().collect();
         while let Some(node) = stack.pop() {
-            if let PhysNode::Scan(scan) = node {
+            if let krishiv_exec::physical::PhysNode::Scan(scan) = node {
                 let delta = match &scan.scan.source {
                     ReadSource::Table { name, .. } => self.loaded_for(name).is_some_and(
                         |t| matches!(&*t, TempTable::Files { source, .. } if crate::delta::is_delta(source)),
@@ -957,79 +959,6 @@ async fn run_on<T: Send + 'static>(
             message: format!("reading file footers ended without a result: {e}"),
         })),
     }
-}
-
-/// The scans of the streaming pipeline of `root`: those a task splits.
-/// Joins contribute only their probe side and nodes only their streaming
-/// input; subquery plans and join builds read whole (no entry), so tasks
-/// join probe shares against full builds and evaluate subqueries over full
-/// inputs.
-fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>, bool) {
-    #[derive(Default)]
-    struct Leaves<'a> {
-        scans: Vec<&'a krishiv_exec::physical::ScanNode>,
-        range: bool,
-    }
-    fn go<'a>(node: &'a PhysNode, out: &mut Leaves<'a>) {
-        match node {
-            PhysNode::Scan(scan) => out.scans.push(scan),
-            PhysNode::OneRow
-            | PhysNode::SharedRead { .. }
-            | PhysNode::LoopRef { .. }
-            | PhysNode::ExchangeSource { .. }
-            | PhysNode::StreamExchangeSource { .. }
-            // An incremental plan's stream nodes run in krishiv-stream, never as split batch tasks (batch
-            // instantiation refuses them), so they add no split leaves.
-            | PhysNode::StreamDeltaScan(_)
-            | PhysNode::StreamDeltaJoin(_)
-            | PhysNode::StreamIncAggregate(_)
-            | PhysNode::StreamDistinct(_)
-            | PhysNode::StreamRecomputeGroups(_) => {}
-            PhysNode::UnionLoop {
-                anchor, recursive, ..
-            } => {
-                go(anchor, out);
-                go(recursive, out);
-            }
-            PhysNode::Range(_) => out.range = true,
-            PhysNode::Filter { input, .. }
-            | PhysNode::Project { input, .. }
-            | PhysNode::ReplicateRows { input, .. }
-            | PhysNode::Sample { input, .. }
-            | PhysNode::CollectMetrics { input, .. }
-            | PhysNode::Generate { input, .. }
-            | PhysNode::Expand { input, .. }
-            | PhysNode::Limit { input, .. }
-            | PhysNode::Tail { input, .. }
-            | PhysNode::Sort { input, .. }
-            | PhysNode::TopN { input, .. }
-            | PhysNode::LateFetch { input, .. }
-            | PhysNode::Window { input, .. }
-            | PhysNode::WindowGroupLimit { input, .. }
-            | PhysNode::Aggregate { input, .. }
-            | PhysNode::PythonEval { input, .. }
-            | PhysNode::PythonMap { input, .. }
-            | PhysNode::PythonGroupMap { input, .. }
-            | PhysNode::PythonCoGroupMap { input, .. }
-            | PhysNode::PythonUdtf { input, .. }
-            | PhysNode::PythonAggregate { input, .. }
-            | PhysNode::WriteFiles { input, .. }
-            | PhysNode::TableWrite { input, .. } => go(input, out),
-            PhysNode::Exchange(e) => go(&e.input, out),
-            PhysNode::StreamExchange(e) => go(&e.input, out),
-            PhysNode::HashJoin(join) => go(&join.probe, out),
-            PhysNode::SortMergeJoin(join) => go(&join.probe, out),
-            PhysNode::NestedLoopJoin(join) => go(&join.probe, out),
-            PhysNode::Union { inputs } => {
-                for input in inputs {
-                    go(input, out);
-                }
-            }
-        }
-    }
-    let mut out = Leaves::default();
-    go(root, &mut out);
-    (out.scans, out.range)
 }
 
 /// The table `name`: the one this query already loaded, so every spelling
