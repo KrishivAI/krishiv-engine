@@ -20,7 +20,7 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krishiv_exec::Result;
 use krishiv_exec::physical::StreamDeltaScanPlan;
-use krishiv_exec::planner::TableVersion;
+use krishiv_plan::TableVersion;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 

@@ -47,7 +47,7 @@ use krishiv_types::stream::{EpochId, QueryId};
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    LAST_COMMIT, NO_TTL, Table, arrow_error, concat, corrupt, internal, own_group,
+    LAST_COMMIT, NO_TTL, Table, arrow_error, concat, corrupt, internal, own_group, weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -125,7 +125,7 @@ struct Evaluated {
     /// Per output row: the representative, the values and the weight.
     rows: Vec<(Vec<u8>, Values, i64)>,
     /// Per changed group: its state key and its new state, `None` to delete it.
-    writes: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    writes: Vec<(Bytes, Option<Bytes>)>,
     range_guard_groups: u64,
 }
 
@@ -352,7 +352,7 @@ impl StreamIncAggregate {
     async fn load(
         &self,
         task: &mut IncAggregateTask,
-        keys: &[Vec<u8>],
+        keys: &[Bytes],
         raw_groups: &[u16],
     ) -> Result<Vec<Option<GroupState>>> {
         let mut states: Vec<Option<GroupState>> = Vec::with_capacity(keys.len());
@@ -423,7 +423,7 @@ impl StreamIncAggregate {
     fn fold(
         &self,
         touched: &BTreeMap<Vec<u8>, Touched>,
-        keys: &[Vec<u8>],
+        keys: &[Bytes],
         states: Vec<Option<GroupState>>,
         group_by: &[ArrayRef],
         variants: Option<&KeyVariants>,
@@ -492,7 +492,7 @@ impl StreamIncAggregate {
                 after
                     .encode(&self.calls, &mut value)
                     .map_err(|e| self.state_error(e, group.raw_group))?;
-                Some(value)
+                Some(Bytes::from(value))
             } else {
                 None
             };
@@ -610,24 +610,23 @@ impl StreamIncAggregate {
         let growth: usize = result
             .writes
             .iter()
-            .map(|(key, value)| Overlay::entry_bytes(key, value.as_deref().unwrap_or_default()))
+            .map(|(key, value)| Overlay::entry_bytes(key, value.as_ref().unwrap_or(&Bytes::new())))
             .chain(
                 variant_weights
                     .iter()
-                    .map(|(key, _)| Overlay::entry_bytes(key, &[0; 9])),
+                    .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(*weight))),
             )
             .sum();
         task.memory.try_grow(growth)?;
         for (key, value) in result.writes {
-            let key = Bytes::from(key);
             match value {
-                Some(value) => task.agg.overlay.put(key, Bytes::from(value)),
+                Some(value) => task.agg.overlay.put(key, value),
                 None => task.agg.overlay.delete(key),
             }
         }
         if let Some(table) = &mut task.keys {
             for (key, weight) in variant_weights {
-                table.set_weight(Bytes::from(key), weight);
+                table.set_weight(key, weight);
             }
         }
         task.range_guard_groups += result.range_guard_groups;

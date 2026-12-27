@@ -3375,7 +3375,7 @@ fn malformed_stream_nodes_are_refused_at_encode() {
 /// refuses what the decoder calls corrupt.
 #[test]
 fn match_joins_survive_the_codec_or_are_refused() {
-    use krishiv_exec::join::JoinType;
+    use krishiv_exec::JoinType;
     assert_eq!(Feature::IvmMatchJoinV1.kind(), FeatureKind::Semantic);
     for t in [
         JoinType::LeftOuter,

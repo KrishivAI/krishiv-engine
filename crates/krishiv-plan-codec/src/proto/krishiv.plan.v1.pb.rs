@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -307,6 +307,9 @@ pub mod node {
         /// feature: stream_window_v1
         #[prost(message, tag = "48")]
         StreamWindow(super::StreamWindowNode),
+        /// feature: ivm_match_join_v1
+        #[prost(message, tag = "49")]
+        StreamMatchJoin(super::StreamMatchJoinNode),
     }
 }
 /// feature: table_write
@@ -532,6 +535,24 @@ pub struct StreamDeltaJoinNode {
     #[prost(bool, repeated, tag = "3")]
     pub null_safe: ::prost::alloc::vec::Vec<bool>,
     #[prost(message, optional, tag = "4")]
+    pub residual: ::core::option::Option<Residual>,
+}
+/// feature: ivm_match_join_v1
+/// The outer, semi, anti or existence join of two change streams: exactly two
+/// inputs, left first, each with as many keys as `null_safe` has entries. An
+/// inner join is a StreamDeltaJoinNode.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamMatchJoinNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub inputs: ::prost::alloc::vec::Vec<DeltaJoinInput>,
+    #[prost(enumeration = "JoinType", tag = "3")]
+    pub join_type: i32,
+    #[prost(bool, repeated, tag = "4")]
+    pub null_safe: ::prost::alloc::vec::Vec<bool>,
+    #[prost(message, optional, tag = "5")]
     pub residual: ::core::option::Option<Residual>,
 }
 /// feature: ivm_v1

@@ -10,16 +10,16 @@
 use std::slice;
 use std::sync::Arc;
 
-use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, RecordBatch, new_null_array};
+use arrow_array::{ArrayRef, BooleanArray, Int64Array, RecordBatch, new_null_array};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use futures::future::BoxFuture;
+use krishiv_exec::JoinType;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::ivm::arrangement::{Arrangement, JoinedRow, joined_columns};
 use krishiv_exec::ivm::match_count::{
     CandidatePairs, Keep, MatchCounts, candidate_pairs, key_matches,
 };
 use krishiv_exec::ivm::weighted::PreparedDelta;
-use krishiv_exec::join::JoinType;
 use krishiv_exec::physical::StreamMatchJoinPlan;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_state::StateNamespace;

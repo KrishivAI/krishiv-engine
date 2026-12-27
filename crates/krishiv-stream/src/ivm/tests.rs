@@ -11,10 +11,10 @@ use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
+use krishiv_exec::JoinType;
 use krishiv_exec::TokioClock;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
-use krishiv_exec::join::JoinType;
 use krishiv_exec::physical::{
     AggregatePlan, DeltaJoinInput, RangeNode, Residual, StreamAggregatePlan, StreamDistinctPlan,
     StreamMatchJoinPlan,

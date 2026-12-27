@@ -27,6 +27,8 @@ krishiv-exec = { path = "../krishiv-exec" }
 # The key group of an empty key (`StreamLimit`, a `StreamTopN` without partition columns).
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-memory = { path = "../krishiv-memory" }
+# `TableVersion`, the version bounds of a delta scan (0.4 M1).
+krishiv-plan = { path = "../krishiv-plan" }
 # The plan features a manifest records and a restore checks (ADR 0040, E22).
 krishiv-plan-codec = { path = "../krishiv-plan-codec" }
 # No SlateDB backend yet (krishiv-state `slatedb` feature): the stream runtime opens `Memory` state only.
@@ -44,6 +46,5 @@ uuid = { workspace = true, features = ["v4"] }
 [dev-dependencies]
 arrow-array.workspace = true
 async-trait.workspace = true
-krishiv-plan = { path = "../krishiv-plan" }
 proptest = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

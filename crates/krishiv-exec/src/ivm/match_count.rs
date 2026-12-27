@@ -275,7 +275,7 @@ impl MatchCounts {
             let (key, norm_len) = candidates
                 .owners
                 .get(owner)
-                .ok_or_else(|| internal("a candidate pair without its row"))?;
+                .ok_or_else(|| internal("a candidate pair without its row".to_string()))?;
             let (_, _, count) = rows.entry(key).or_insert((*norm_len, 0, 0));
             *count = count
                 .checked_add(pair.weight)
@@ -308,9 +308,9 @@ impl MatchCounts {
                 .checked_sub(shown(old_weight, old_count))
                 .ok_or_else(|| side.weight_overflow())?;
             if change != 0 {
-                let row = key
-                    .get(norm_len..)
-                    .ok_or_else(|| internal("a state key shorter than its norm prefix"))?;
+                let row = key.get(norm_len..).ok_or_else(|| {
+                    internal("a state key shorter than its norm prefix".to_string())
+                })?;
                 out.push(alone(row, change));
             }
             if new_count != old_count {

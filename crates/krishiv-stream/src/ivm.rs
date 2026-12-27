@@ -36,7 +36,7 @@ use crate::recompute::lower::recompute_spec;
 mod tests;
 
 /// What the incremental operators of one task share.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct IvmEnv<'a> {
     /// How expressions are evaluated: a join's residual condition.
     pub expr: &'a ExprEnv,
