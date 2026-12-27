@@ -182,7 +182,7 @@ fn files_are_pending_until_their_commit_is_known() {
 
 #[test]
 fn a_file_backed_table_takes_the_directory_written() {
-    let target = Wrote::of_request("spark_catalog.`a.b`.t");
+    let target = Wrote::of_request("`spark_catalog`.`a.b`.`t`");
     let mut row = uses(&[(table("spark_catalog", "t"), Privilege::Modify)]);
     let mut writes = row.writes.to_vec();
     writes[0].location = None;
