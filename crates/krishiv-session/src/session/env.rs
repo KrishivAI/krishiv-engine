@@ -4,10 +4,11 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 23] = [
+pub(super) const PARSER_KEYS: [&str; 24] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
+    "spark.sql.ansi.relationPrecedence",
     "spark.sql.legacy.setopsPrecedence.enabled",
     "spark.sql.parser.escapedStringLiterals",
     "spark.sql.legacy.bangEqualsNot",
@@ -74,18 +75,11 @@ pub(super) fn attach_analysis(e: AnalysisError, text: Option<&RedactedSql>) -> K
     }
 }
 
-/// The parser options `config` sets, with the grammar of `profile`: from Spark 4.3 on, its type grammar
-/// ([`ParserOptions::spark_4_3`]) and its query and command grammar ([`ParserOptions::spark_4_3_grammar`]).
+/// The parser options `config` sets, with the grammar of `profile`
+/// ([`ParserOptions::for_release`]).
 pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
     let values = conf_values(config, &PARSER_KEYS);
-    let spark_4_3 = profile >= SparkProfile::V4_3;
-    ParserOptions {
-        spark_4_3,
-        spark_4_3_grammar: spark_4_3,
-        spark_3_5_grammar: profile < SparkProfile::V4_0,
-        qualified_temp_functions: profile >= SparkProfile::V4_2,
-        ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
-    }
+    ParserOptions::from_conf(|k| values.get(k).map(String::as_str)).for_release(profile.code())
 }
 
 /// The values of `keys` that are set or have a default.
@@ -164,6 +158,8 @@ pub(crate) struct QueryEnv {
     /// policy ([`Self::set_quiet_denials`]), so a trial's `Usage` check before a Python UDTF's `analyze`
     /// tells the policy nothing either.
     pub(crate) udtfs: Arc<crate::python_udfs::SessionTableFunctions>,
+    /// In a session limited to built-in functions, the first other function the query named.
+    pub(crate) refused: Option<Arc<super::builtins_only::RefusedFunction>>,
     /// Why this query's spill directory could not be set up, if it could not (PY-078): the query
     /// then reports its memory error as that failure. Shared by the clones of one statement's env.
     pub(crate) spill_failure: Arc<std::sync::Mutex<Option<KrishivError>>>,
@@ -271,7 +267,8 @@ impl QueryEnv {
             Arc::clone(policy)
         };
         let udtfs = Arc::new(self.udtfs.with_policy(&self.analysis.policy));
-        self.analysis.table_functions = Arc::clone(&udtfs) as _;
+        self.analysis.table_functions =
+            super::builtins_only::table_functions(self.refused.as_ref(), Arc::clone(&udtfs) as _);
         self.udtfs = udtfs;
     }
 }
@@ -329,6 +326,13 @@ pub(crate) fn read_files(
 }
 
 impl Session {
+    /// The version of the access policy this session runs under.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn access_policy_version(&self) -> u64 {
+        self.state.policy.version().0
+    }
+
     /// What a query's plans are instantiated with in this process: the
     /// query's tables, its UDFs, and its spill scope under the session's
     /// spill directory (created at instantiation). Writes build their sink

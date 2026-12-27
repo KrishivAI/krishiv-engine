@@ -20,6 +20,10 @@ mod format;
 mod health;
 mod highlight;
 mod history;
+#[cfg(feature = "mcp-http")]
+mod mcp_auth;
+#[cfg(feature = "mcp-http")]
+mod mcp_http;
 mod pipe;
 mod repl;
 #[cfg(feature = "server")]
@@ -27,6 +31,8 @@ mod server;
 mod sql;
 #[cfg(feature = "server")]
 mod stderr_report;
+#[cfg(feature = "server")]
+mod tls_watch;
 #[cfg(feature = "ui")]
 mod ui;
 
@@ -115,6 +121,9 @@ enum Command {
     /// exit 0 when it answers 200, else 1.
     #[cfg(feature = "server")]
     Health(health::HealthArgs),
+    /// The key, tokens and revocations of a server's own MCP token issuer (`krishiv.mcp.issuer.*`).
+    #[cfg(feature = "mcp-http")]
+    Auth(mcp_auth::AuthArgs),
     /// Open stored query profiles in the web UI with no server and no engine (`krishiv.history.path` stores).
     #[cfg(feature = "ui")]
     Ui(ui::UiArgs),
@@ -149,6 +158,8 @@ fn main() -> std::process::ExitCode {
         return code;
     }
     krishiv::register_build_features(&bundle::feature_states());
+    #[cfg(any(feature = "catalog-sql", feature = "python-function-catalog"))]
+    register_catalog_format();
     #[cfg(feature = "telemetry-logs")]
     install_logs_from_env();
     #[cfg(feature = "mimalloc")]
@@ -156,6 +167,18 @@ fn main() -> std::process::ExitCode {
     warn_invalid_kernel_target_cap();
     run();
     std::process::ExitCode::SUCCESS
+}
+
+/// The SQLite catalog file as a `format` row of `system.capabilities`: the session does not link the
+/// catalog crate, so the binary that does reports it. Older files are upgraded when opened.
+#[cfg(any(feature = "catalog-sql", feature = "python-function-catalog"))]
+fn register_catalog_format() {
+    let version = krishiv_catalogs::sqlite::FORMAT_VERSION;
+    krishiv_session::register_format(
+        "catalog_sqlite",
+        &version.to_string(),
+        &format!("reads=1-{version}"),
+    );
 }
 
 /// `KRISHIV_KERNEL_TARGET` naming no kernel target is ignored by the kernels: say so, so a typo
@@ -223,6 +246,8 @@ fn run() {
         Command::Doctor(args) => std::process::exit(doctor::run(&args)),
         #[cfg(feature = "server")]
         Command::Health(args) => std::process::exit(health::run(&args)),
+        #[cfg(feature = "mcp-http")]
+        Command::Auth(args) => std::process::exit(mcp_auth::run(&args)),
         #[cfg(feature = "ui")]
         Command::Ui(args) => std::process::exit(ui::run(&args)),
     }

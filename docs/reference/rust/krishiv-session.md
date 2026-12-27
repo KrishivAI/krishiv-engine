@@ -76,6 +76,7 @@ access policy.
   strict, fuzzed parser (`jose.rs`), signatures checked on aws-lc-rs with the algorithm pinned
   by construction (no `none`, no HMAC), keys from a cached JWK set fetched on a thread of its
   own, the role from the groups claim through the role lists.
+- `McpAuth` (feature `oidc`): the sign-in of the MCP HTTP endpoint, which takes short-lived signed tokens only.
 - [`ServerAuth`]: the chain (throttle, client certificate, bearer token), its failure log record (target `krishiv::auth`, never the
   credential) and its failure counters.
 
@@ -1251,6 +1252,30 @@ pub use program::ConfirmedProgram;
 
 ```rust
 pub use program::ProgramRoles;
+```
+
+#### Re-export `Revoke`
+
+```rust
+pub use revocations::Revoke;
+```
+
+#### Re-export `RevokeError`
+
+```rust
+pub use revocations::RevokeError;
+```
+
+#### Re-export `RevokedEntry`
+
+```rust
+pub use revocations::RevokedEntry;
+```
+
+#### Re-export `RevokedKind`
+
+```rust
+pub use revocations::RevokedKind;
 ```
 
 #### Re-export `RolePolicy`
@@ -5816,6 +5841,37 @@ holds a NUL.
 pub fn python_udf_call(def: &crate::PythonUdfDef, version: u32, args: impl IntoIterator<Item = crate::Column>) -> Result<crate::Column, krishiv_common::error::KrishivError> { /* ... */ }
 ```
 
+#### Function `python_udf_call_named`
+
+[`python_udf_call`] with an optional name per argument, as Python's
+`f(col("a"), b=col("b"))`: positional arguments (`None`) come first.
+
+```
+fn example() -> Result<(), krishiv_common::error::KrishivError> {
+    use krishiv_plan::PythonEvalType;
+    use krishiv_session::PythonUdfDef;
+    use krishiv_session::functions::{col, python_udf_call_named};
+    let def = PythonUdfDef {
+        name: "f".to_owned(),
+        eval_type: PythonEvalType::ArrowBatched,
+        return_type: krishiv_types::DataType::Long,
+        deterministic: true,
+        thread_safe: true,
+    };
+    let args = [(None, col("a")), (Some("b".to_owned()), col("b"))];
+    let c = python_udf_call_named(&def, 0x8000_0001, args)?;
+    Ok(())
+}
+```
+
+# Errors
+As [`python_udf_call`]. Analysis refuses names the UDF kind or the Spark
+version does not take.
+
+```rust
+pub fn python_udf_call_named(def: &crate::PythonUdfDef, version: u32, args: impl IntoIterator<Item = (Option<String>, crate::Column)>) -> Result<crate::Column, krishiv_common::error::KrishivError> { /* ... */ }
+```
+
 #### Function `sum`
 
 **Attributes:**
@@ -5933,6 +5989,23 @@ let c = count_distinct([col("a"), col("b")]);
 
 ```rust
 pub fn count_distinct(cols: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
+```
+
+#### Function `call_distinct_function`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+A `DISTINCT` call of the aggregate `name`, `name(DISTINCT args)` (PySpark's `sum_distinct` and the like).
+
+```
+use krishiv_session::functions::{call_distinct_function, col};
+let c = call_distinct_function("sum", [col("n")]);
+```
+
+```rust
+pub fn call_distinct_function(name: &str, args: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
 ```
 
 #### Function `coalesce`
@@ -11076,8 +11149,9 @@ pub fn escape_text(s: &str) -> String { /* ... */ }
 #### Function `render_error`
 
 Renders an engine error as one JSON object: the error class, SQLSTATE,
-single-line message, and the SQL span as `position` plus `query_id`
-when known. Never echoes secrets: pass the redacted SQL text.
+single-line message, the messages of its causes as `caused_by` (nearest
+first, absent without one, in the form a client may see), and the SQL span as `position` plus
+`query_id` when known. Never echoes secrets: pass the redacted SQL text.
 
 ```rust
 pub fn render_error(error: &krishiv_common::error::KrishivError, source: Option<&ErrorSource<'_>>, query_id: Option<&str>) -> String { /* ... */ }
@@ -11368,6 +11442,12 @@ pub use system::capabilities;
 
 ```rust
 pub use system::register_build_features;
+```
+
+### Re-export `register_format`
+
+```rust
+pub use system::register_format;
 ```
 
 ### Re-export `register_surface`
@@ -11893,4 +11973,10 @@ pub use udfs::SessionFunctions;
 
 ```rust
 pub use window::WindowSpec;
+```
+
+### Re-export `WorkGuard`
+
+```rust
+pub use work_clock::WorkGuard;
 ```

@@ -298,6 +298,7 @@ impl Session {
         let script = matches!(statement, Statement::Script(_));
         if !command {
             let df = self.run_statement(statement, env, query, redacted).await?;
+            let df = df.freeze_temp_reads()?;
             df.with_statement(redacted, class.name());
             return Ok(Ran::Frame(df, false));
         }

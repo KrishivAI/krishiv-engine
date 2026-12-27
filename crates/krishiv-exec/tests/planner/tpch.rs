@@ -52,6 +52,8 @@ pub(crate) struct Tpch {
     pub(crate) ctx: AnalysisContext,
     pub(crate) tables: Arc<MemoryTables>,
     pub(crate) config: Arc<Config>,
+    /// The file tables behind `tables`, in the order they were given.
+    pub(crate) files: Vec<Arc<FileTable>>,
 }
 
 pub(crate) fn parquet_tables(dir: &Path, rt: &tokio::runtime::Runtime) -> Tpch {
@@ -133,6 +135,7 @@ pub(crate) fn parquet_files_io(
     };
     let mut catalog = MemoryCatalog::new("spark_catalog");
     let mut tables = MemoryTables::new();
+    let mut file_tables = Vec::new();
     for (t, paths) in sources {
         let files: Vec<FileRef> = paths
             .iter()
@@ -177,7 +180,9 @@ pub(crate) fn parquet_files_io(
                 12,
             ))
             .unwrap();
-        tables = tables.with_table(&["spark_catalog", "default", t], Arc::new(table));
+        let table = Arc::new(table);
+        file_tables.push(Arc::clone(&table));
+        tables = tables.with_table(&["spark_catalog", "default", t], table);
     }
     let conf = ResolutionConf {
         ansi,
@@ -187,6 +192,7 @@ pub(crate) fn parquet_files_io(
         ctx: context(catalog, conf),
         tables: Arc::new(tables),
         config: Arc::new(config),
+        files: file_tables,
     };
     (tables, io)
 }
