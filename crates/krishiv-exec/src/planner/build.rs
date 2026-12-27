@@ -391,8 +391,14 @@ impl<'a> Planner<'a> {
                     );
                     let below_plan = below;
                     let below = self.plan(below)?;
-                    let window =
-                        self.window_relation(below, exprs, partition_by, order_by, limit)?;
+                    let window = self.window_relation(
+                        below_plan,
+                        below,
+                        exprs,
+                        partition_by,
+                        order_by,
+                        limit,
+                    )?;
                     let window = self.annotate_window(below_plan, window)?;
                     return self.filter(window, predicate);
                 }
@@ -625,7 +631,8 @@ impl<'a> Planner<'a> {
                 order_by,
             } => {
                 let planned = self.plan(input)?;
-                let window = self.window_relation(planned, exprs, partition_by, order_by, None)?;
+                let window =
+                    self.window_relation(input, planned, exprs, partition_by, order_by, None)?;
                 self.annotate_window(input, window)
             }
             PlanNode::UnionLoop {

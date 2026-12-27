@@ -177,7 +177,11 @@ impl Sink for TransferSink {
                 let snapshot = match builder {
                     None => FilterSnapshot::Disabled(DisabledReason::ProducerFailed),
                     Some(b) => {
+                        let built = b.heap_bytes();
                         let keys = b.finish();
+                        // The builder is consumed: give its bytes back before
+                        // reserving the filter's.
+                        all.held.shrink(built);
                         // Beside what the builders held: a finished filter may be the larger one.
                         let keys = if all.held.try_grow(keys.heap_bytes()).is_ok() {
                             keys

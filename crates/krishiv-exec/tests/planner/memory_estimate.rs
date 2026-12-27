@@ -271,3 +271,17 @@ fn a_filter_over_a_window_keeps_its_estimate() {
     );
     assert!(m.min_bytes <= m.peak_bytes && m.peak_bytes > 0, "{m:?}");
 }
+
+#[test]
+fn the_sort_under_a_window_carries_an_estimate() {
+    let plan = env(30.0)
+        .plan_with(
+            "SELECT sum(b) OVER (PARTITION BY a ORDER BY b) FROM dim",
+            Config::new(),
+        )
+        .unwrap();
+    let window = find(plan.explain(), "Window").unwrap();
+    let sort = find(window, "Sort").unwrap_or_else(|| panic!("no Sort in {plan}"));
+    let held = sort.facts.as_ref().and_then(|f| f.memory);
+    assert!(held.is_some_and(|m| m.peak_bytes > 0), "{plan}");
+}

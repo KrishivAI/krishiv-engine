@@ -188,13 +188,13 @@ impl Session {
         Ok((optimized, physical))
     }
 
-    /// What `env`'s memory estimates are for: the target it asked for, else this process with
-    /// the session's effective memory limit (design 4.3).
+    /// What `env`'s memory estimates are for: the target it asked for, else the session's task
+    /// slots with its effective memory limit (design 4.3).
     pub(crate) fn memory_target(&self, env: &QueryEnv) -> MemoryTarget {
         env.memory_target.unwrap_or_else(|| {
             let limit = self.state.memory.effective_limit();
             MemoryTarget::new(
-                MemoryTarget::this_process().drivers,
+                self.state.runtime.executor.parallelism(),
                 limit.and_then(|l| u64::try_from(l).ok()),
             )
         })
