@@ -525,6 +525,11 @@ impl DirectoryWrite {
     /// success path (a failed task fails the write before the commit), so an
     /// append into many files skips the commit-time listing. Callers that
     /// ran tasks pass the highest attempt they started.
+    ///
+    /// # Errors
+    /// Writing the empty file, deleting orphans, listing the files to replace,
+    /// publishing, or removing replaced files fails, or a logged overwrite's commit
+    /// is refused.
     pub async fn commit_with_attempts(
         self,
         io: &IoContext,

@@ -53,6 +53,10 @@ impl crate::Session {
     /// reference is `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`, as in [`Self::substitute_variables`]:
     /// a caller that parses the text itself (a Connect expression string) has no later
     /// substitution to raise it.
+    ///
+    /// # Errors
+    /// The returned function fails with `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE` on
+    /// a circular reference.
     #[cfg(feature = "unstable-ir")]
     pub fn variable_substituter(
         &self,

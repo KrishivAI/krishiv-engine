@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the session manager and its limits.
+
 use std::sync::Arc;
 use std::time::Duration;
 

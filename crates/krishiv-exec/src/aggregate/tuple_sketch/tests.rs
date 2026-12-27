@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the tuple sketch accumulator.
+
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, BinaryArray, BinaryViewArray, Float64Array, Int32Array, Int64Array};

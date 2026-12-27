@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of result encoding.
+
 use std::sync::Arc;
 
 use arrow_array::builder::{ListBuilder, MapBuilder, StringViewBuilder};

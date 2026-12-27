@@ -462,6 +462,9 @@ impl DateTimePattern {
     /// `s` as a local date-time (`TIMESTAMP_NTZ`). A zone or offset in `s`
     /// is ignored when `allow_zone`, else the string does not match. An
     /// unresolvable zone id does not match either.
+    ///
+    /// # Errors
+    /// None at present: a string that does not match is `Ok(None)`.
     pub fn parse_local(&self, s: &str, allow_zone: bool) -> Result<Option<i64>, KrishivError> {
         if let Some(l) = &self.legacy {
             return l.parse_local(s, allow_zone);
@@ -576,6 +579,9 @@ impl DateTimePattern {
     /// `s` as a date (days since the epoch), as Spark's CSV and JSON
     /// readers parse dates: time and zone fields are read but ignored. An
     /// unresolvable zone id does not match either.
+    ///
+    /// # Errors
+    /// None at present: a string that does not match is `Ok(None)`.
     pub fn parse_date(&self, s: &str) -> Result<Option<i32>, KrishivError> {
         if let Some(l) = &self.legacy {
             return l.parse_date(s);

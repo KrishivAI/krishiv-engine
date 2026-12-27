@@ -138,6 +138,10 @@ pub fn spark_string_to_date(s: &str) -> Option<i32> {
 /// `today` (days since the epoch in the session zone), as in Spark. A zone
 /// id the database cannot resolve reads as no timestamp, as in Spark's
 /// lenient readers.
+///
+/// # Errors
+/// None at present: an unmatched string or unresolvable zone is
+/// `Ok(None)`.
 pub fn spark_string_to_timestamp(
     s: &str,
     session: &dyn TimeZoneRules,
