@@ -83,7 +83,7 @@ fn serve(mut stream: std::net::TcpStream, store: &Requests, answer: &str) {
 }
 
 /// A collector that answers every POST with a 307 to `target`.
-fn redirecting_collector(target: String) -> (String, Requests) {
+fn redirecting_collector(target: &str) -> (String, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
     let seen = Requests::default();
@@ -383,7 +383,7 @@ fn two_pushers_are_two_series() {
 #[test]
 fn a_redirect_is_not_followed() {
     let (target, redirected) = collector();
-    let (url, seen) = redirecting_collector(target);
+    let (url, seen) = redirecting_collector(&target);
     let mut config = OtlpConfig::new(&url);
     config.headers.push(("x-api-key".into(), "k".into()));
 
