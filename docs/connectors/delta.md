@@ -47,6 +47,7 @@ spark.conf.unset("krishiv.write.idempotencyKey")
 ```
 
 A write whose key is already recorded in the table's commits succeeds and writes nothing. The key is scoped to the table, lasts as long as
-the commit that holds it, and applies to every write while it stays set. `UPDATE`, `DELETE` and `MERGE` refuse a key set on the session.
+the commit that holds it, and applies to every write while it stays set. `UPDATE`, `DELETE` and `MERGE` take the session's key too:
+a repeated statement changes nothing and reports zero rows.
 
 See also [Iceberg and Delta tables, and catalogs](../guides/lakehouse-tables.md).

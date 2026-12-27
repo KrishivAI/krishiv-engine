@@ -1736,6 +1736,32 @@ mod merge {
         assert_eq!(files.commits.load(Ordering::Relaxed), 0);
     }
 
+    /// E34: a table whose commit records a key gets the session's key in a MERGE's request.
+    #[test]
+    fn a_session_idempotency_key_reaches_a_merge_of_a_keyed_table() {
+        let files = Files::new();
+        files.idempotent.store(true, Ordering::Relaxed);
+        let (session, _) = session(&files);
+        session
+            .conf()
+            .set("krishiv.write.idempotencyKey", "job-1")
+            .unwrap();
+        try_merge(
+            &session,
+            statement(
+                SOURCE,
+                vec![clause(
+                    ClauseKind::Matched,
+                    None,
+                    ClauseAction::Update(vec![set("s", "src.s")]),
+                )],
+            ),
+        )
+        .unwrap();
+        let keys = files.keys.lock().unwrap().clone();
+        assert_eq!(keys, vec![Some("job-1".to_owned())]);
+    }
+
     /// The class of the refusal of `clauses` over the test table (no table classes of its own,
     /// so the session's own ones), with nothing committed.
     fn refused_class(clauses: Vec<MergeClause>) -> krishiv_common::error::ErrorClass {
