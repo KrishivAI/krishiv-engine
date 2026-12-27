@@ -71,7 +71,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
   feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
-  of a start that restores nothing) and `open` -> `OpenState`; the checkpoint's partition count wins on a restart.
+  of a start that restores nothing) and `open` -> `OpenState`; the checkpoint's partition count wins on a restart. `StateStart::assign` -> `StateAssignment`
+  (operator ids, the snapshots each restores, the claim) is for operators that open their own state; `give_back` returns the claim.
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
   is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
   and writes their markers; at-least-once sinks left out; a damaged marker counts as absent and is not rewritten), the
@@ -96,13 +97,16 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   read at a query's start and the refusals there; `ttl/tests/model.rs`: the property test against a reference model.
 - `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `rate_per_second.rs` is `rate` (offset: whole seconds and the creation time; `with_clock` for tests), `memory.rs` the in-process memory source, `socket.rs` is Spark's `socket` source (tests only), `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read).
 - `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections and filters to a source and
-  stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::tasks`.
+  stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then`
+  puts a `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); `LoweredQuery::tasks` refuses
+  state in more than one task or partition.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
   `CoordinatorIo` and `CheckpointStore` (its sink commits go through the start's `SinkLedger`), `LocalCancel` stops it;
-  epoch-batched and triggered profiles only.
-- `query.rs` (+ `query/tests.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the unmarked groups
+  epoch-batched and triggered profiles only. Its manifests name the plan's operators; an ack with other state is refused.
+- `query.rs` (+ `query/tests.rs`, `query/tests/stateful.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the unmarked groups
   committed again (`SinkLedger::open`), the replay (`plan_replay`), new epochs, `.end`. The session's only entry; `Stateless` is the
-  `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
+  `RunState` (`StartChecks` and the state assignment) of a query without state, `StateStart` that of one with state.
+  Refuses continuous triggers and fall-back.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
   seam: `FrameInput::next` yields `(input index, frame)` and `barrier_cut`; `FrameStep::accept` then `next_output`

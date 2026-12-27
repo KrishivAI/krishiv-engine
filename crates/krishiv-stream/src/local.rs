@@ -5,8 +5,8 @@
 //! exactly-once sink. [`LocalQuery::start`] opens every task's sink writer before it returns, so a
 //! sink that cannot open fails the start and not the first epoch.
 //!
-//! Stateless chains over one source only: an ack with state or watermarks is refused, since this
-//! writer would leave them out of the manifest.
+//! Chains over one source only: the state a task acks goes into the manifest, and an ack with
+//! watermarks is refused, since this writer would leave them out.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,6 +21,7 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::StreamFrame;
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::Clock;
+use krishiv_state::{StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
     EpochId, EpochRecord, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
 };
@@ -33,6 +34,7 @@ use crate::coordinator::io::{
 };
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::manifest::{ENGINE_VERSION, Manifest, SinkManifest};
+use crate::plan_check::StoredOperator;
 use crate::record::{decode_record, record_path};
 use crate::recovery::SinkLedger;
 use crate::sink::{
@@ -89,6 +91,8 @@ pub struct ManifestFacts {
     pub key_group_ranges: u32,
     /// The next stateful operator id of the checkpoint.
     pub next_operator_id: u32,
+    /// The operators that keep state, by id.
+    pub operators: BTreeMap<StateOperatorId, StoredOperator>,
     /// The plan features a reader needs.
     pub plan_features: BTreeSet<String>,
 }
@@ -351,13 +355,19 @@ impl std::fmt::Debug for LocalIo {
 
 impl Drop for LocalIo {
     fn drop(&mut self) {
-        for handle in &self.handles {
-            handle.abort();
-        }
+        self.abort_tasks();
     }
 }
 
 impl LocalIo {
+    /// Stops every task where it is. Each still reports that it closed, once its operators and its
+    /// sink writer are dropped.
+    pub fn abort_tasks(&self) {
+        for handle in &self.handles {
+            handle.abort();
+        }
+    }
+
     /// A handle that cancels the run.
     #[must_use]
     pub fn canceller(&self) -> LocalCancel {
@@ -718,15 +728,11 @@ impl BatchSinkHook for LocalWriter {
 
 /// Refuses what a manifest made here would lose.
 fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
-    let lost = if !ack.state.is_empty() {
-        "state"
-    } else if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
-        "watermarks"
-    } else {
+    if ack.watermarks.is_empty() && ack.split_watermarks.is_empty() {
         return Ok(());
-    };
+    }
     Err(internal(format!(
-        "streaming task {:?} acked epoch {} with {lost}, which a local run does not checkpoint",
+        "streaming task {:?} acked epoch {} with watermarks, which a local run does not checkpoint",
         ack.task, ack.epoch.0
     )))
 }
@@ -738,8 +744,22 @@ impl CheckpointWriter for LocalWriter {
         acks: &[&BarrierAck],
         ended_splits: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
+        let mut snapshots: BTreeMap<StateOperatorId, Vec<StateSnapshot>> = BTreeMap::new();
         for ack in acks {
             check_ack(ack)?;
+            for snapshot in &ack.state {
+                let operator = snapshot.namespace.operator;
+                if !self.facts.operators.contains_key(&operator) {
+                    return Err(internal(format!(
+                        "streaming task {:?} acked epoch {} with state of operator {}, which the plan does not have",
+                        ack.task, ack.epoch.0, operator.0
+                    )));
+                }
+                snapshots
+                    .entry(operator)
+                    .or_default()
+                    .push(snapshot.clone());
+            }
         }
         let mut state = lock(&self.state);
         if !state.records.contains_key(&epoch) {
@@ -781,7 +801,7 @@ impl CheckpointWriter for LocalWriter {
             generation: self.facts.generation,
             epoch,
             source_offsets: state.offsets.clone(),
-            state: BTreeMap::new(),
+            state: snapshots,
             watermarks: BTreeMap::new(),
             split_watermarks: BTreeMap::new(),
             ended_splits: ended,
@@ -791,7 +811,7 @@ impl CheckpointWriter for LocalWriter {
             cleaned_through: BTreeMap::new(),
             staged_cleanup_floor: self.ledger.staged_cleanup_floor(),
             sinks,
-            operators: BTreeMap::new(),
+            operators: self.facts.operators.clone(),
             next_operator_id: self.facts.next_operator_id,
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: self.facts.plan_features.clone(),

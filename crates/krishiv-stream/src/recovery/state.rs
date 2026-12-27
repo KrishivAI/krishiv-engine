@@ -391,16 +391,8 @@ impl StateStart {
         Ok(openings)
     }
 
-    /// Opens the state of a start that passed its checks: from its restored manifest, or empty.
-    /// The claim moves into the [`OpenState`].
-    ///
-    /// # Errors
-    /// The backend's error, after the instances already opened were closed. The claim stays here,
-    /// so a retry on this start cannot lose its place to another query. Opens cut short by the
-    /// error end in the background: until they do, the process may hold up to 16 instances more
-    /// than it counts once the claim is given back. After [`OpenState::close`] the count is exact.
-    pub async fn open(&self, started: &Started) -> Result<OpenState, KrishivError> {
-        let manifest = started.restored.as_ref();
+    /// The ids of the plan's operators under a start, and its partition count, claimed.
+    fn assigned(&self, manifest: Option<&Manifest>) -> Result<Assigned, KrishivError> {
         let partitions = self.partitions(manifest);
         // The checks claimed this already, unless the caller skipped them.
         self.claim(partitions)?;
@@ -420,16 +412,102 @@ impl StateStart {
                 (id, false)
             });
         }
+        Ok(Assigned {
+            ids,
+            next,
+            partitions,
+        })
+    }
+
+    /// What the run must say when a restart kept the checkpoint's partition count.
+    fn partitions_kept(&self, partitions: u32) -> Option<PartitionsKept> {
+        (partitions != self.plan.partitions).then_some(PartitionsKept {
+            configured: self.plan.partitions,
+            checkpointed: partitions,
+        })
+    }
+
+    /// Assigns the state of a start that passed its checks to the plan's operators, which open it
+    /// themselves ([`StreamStateOp::local_state`](crate::operator::StreamStateOp::local_state)):
+    /// each one's id, and the snapshots it restores. Nothing is opened here.
+    ///
+    /// The claim moves into the [`StateAssignment`], which must live until the operators closed
+    /// their state.
+    ///
+    /// # Errors
+    /// When the instances do not fit the process's budget, when the restored manifest lacks a
+    /// snapshot of a restored operator, or when the query has used every operator id.
+    pub fn assign(&self, started: &Started) -> Result<StateAssignment, KrishivError> {
+        let manifest = started.restored.as_ref();
+        let Assigned {
+            ids,
+            next,
+            partitions,
+        } = self.assigned(manifest)?;
+        let mut operators: Vec<AssignedState> = ids
+            .iter()
+            .zip(&self.plan.operators)
+            .map(|((id, _), descriptor)| AssignedState {
+                id: *id,
+                descriptor: descriptor.clone(),
+                restore: Vec::new(),
+            })
+            .collect();
+        let backend = self.state.backend();
+        let mut claim = None;
+        if backend.is_some() {
+            for opening in self.openings(&ids, partitions, manifest)? {
+                if let Some(from) = opening.from
+                    && let Some(op) = operators.iter_mut().find(|op| op.id == opening.ns.operator)
+                {
+                    op.restore.push(from.clone());
+                }
+            }
+            claim = self
+                .claim
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+        }
+        Ok(StateAssignment {
+            operators,
+            next_operator_id: next,
+            partitions,
+            partitions_kept: self.partitions_kept(partitions),
+            backend,
+            claim,
+        })
+    }
+
+    /// Takes back the claim of an assignment whose run ended, for an in-run retry on this start.
+    pub fn give_back(&self, claim: Option<StateClaim>) {
+        if claim.is_some() {
+            *self.claim.lock().unwrap_or_else(PoisonError::into_inner) = claim;
+        }
+    }
+
+    /// Opens the state of a start that passed its checks: from its restored manifest, or empty.
+    /// The claim moves into the [`OpenState`].
+    ///
+    /// # Errors
+    /// The backend's error, after the instances already opened were closed. The claim stays here,
+    /// so a retry on this start cannot lose its place to another query. Opens cut short by the
+    /// error end in the background: until they do, the process may hold up to 16 instances more
+    /// than it counts once the claim is given back. After [`OpenState::close`] the count is exact.
+    pub async fn open(&self, started: &Started) -> Result<OpenState, KrishivError> {
+        let manifest = started.restored.as_ref();
+        let Assigned {
+            ids,
+            next,
+            partitions,
+        } = self.assigned(manifest)?;
 
         let mut state = OpenState {
             handles: BTreeMap::new(),
             operators: ids.iter().map(|(id, _)| *id).collect(),
             next_operator_id: next,
             partitions,
-            partitions_kept: (partitions != self.plan.partitions).then_some(PartitionsKept {
-                configured: self.plan.partitions,
-                checkpointed: partitions,
-            }),
+            partitions_kept: self.partitions_kept(partitions),
             claim: None,
         };
         if let Some(backend) = self.state.backend() {
@@ -465,6 +543,57 @@ impl StateStart {
             }
         }
         Ok(state)
+    }
+}
+
+/// The operators' ids of a start (`true`: restored), the next free one and the partition count.
+struct Assigned {
+    ids: Vec<(StateOperatorId, bool)>,
+    next: u32,
+    partitions: u32,
+}
+
+/// The state of one operator of the plan under a start ([`StateStart::assign`]).
+#[derive(Clone, Debug)]
+pub struct AssignedState {
+    /// Its id, the restored one or a new one.
+    pub id: StateOperatorId,
+    /// What it keeps.
+    pub descriptor: OperatorDescriptor,
+    /// Its snapshots in the restored manifest, one per state and partition; empty when it starts
+    /// with no state.
+    pub restore: Vec<StateSnapshot>,
+}
+
+/// The state of a start for operators that open their own.
+#[derive(Debug)]
+pub struct StateAssignment {
+    /// The plan's operators, the one nearest the sink first.
+    pub operators: Vec<AssignedState>,
+    /// The next id to give, for the manifest.
+    pub next_operator_id: u32,
+    /// The partition count the run uses: the checkpoint's, else the plan's.
+    pub partitions: u32,
+    /// Set when the checkpoint's partition count won over the configured one.
+    pub partitions_kept: Option<PartitionsKept>,
+    /// Where the state lives; `None` for a query that keeps none.
+    pub backend: Option<Arc<dyn StateBackend>>,
+    /// The instances and memory the state may use. Held until the operators closed their state.
+    pub claim: Option<StateClaim>,
+}
+
+impl StateAssignment {
+    /// The assignment of a query that keeps no state.
+    #[must_use]
+    pub fn stateless() -> Self {
+        Self {
+            operators: Vec::new(),
+            next_operator_id: 0,
+            partitions: 1,
+            partitions_kept: None,
+            backend: None,
+            claim: None,
+        }
     }
 }
 

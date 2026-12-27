@@ -18,6 +18,7 @@ use krishiv_types::stream::{EpochContext, EpochId, SourceId, WatermarkView};
 use super::*;
 use crate::coordinator::run::EpochOutcome;
 use crate::local::tests::{Setup, new_loop, runtime, sink_id};
+use crate::recovery::StateAssignment;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
@@ -150,12 +151,14 @@ fn task_run() -> TaskRun {
 /// What the first stage makes of one row `1, 2, 3` of the source `a, b, c`.
 fn selected(columns: Vec<usize>) -> Batch {
     let query = lowered(leaf(), abc(), columns).unwrap();
-    assert_eq!(query.operators.len(), 1);
+    assert_eq!(query.stages.len(), 1);
     let row = [1, 2, 3].map(|v| Arc::new(Int64Array::from(vec![v])) as _);
     let row = RecordBatch::try_new(ints(&["a", "b", "c"]), row.to_vec()).unwrap();
     let run = task_run();
     let ctx = TaskContext::for_stream(run.query, run.executor, OperatorId(1), "StreamSource");
-    let select = &query.operators[0];
+    let StagePlan::Stateless(select) = &query.stages[0] else {
+        panic!("the source stage keeps no state");
+    };
     let mut local = select.local_state(&ctx).unwrap();
     let out = match select.execute(&Batch::new(row), &mut local).unwrap() {
         OperatorOutput::NeedMoreInput(Some(out)) => out,
@@ -222,7 +225,9 @@ fn another_node_is_refused_by_name() {
 async fn every_task_runs_the_chain_on_the_epochs_clock() {
     let setup = Setup::new();
     let query = lowered(filter_and_project(), setup.source, vec![0]).unwrap();
-    let tasks = query.tasks(&task_run(), 2);
+    let tasks = query
+        .tasks(&task_run(), 2, &StateAssignment::stateless())
+        .unwrap();
     assert_eq!(tasks.len(), 2);
     for (partition, task) in (0..).zip(&tasks) {
         let id = TaskId {
@@ -261,7 +266,7 @@ async fn a_filter_and_a_projection_run_from_source_to_sink() {
     let tables = MemoryTables::new();
     let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
     let run = task_run();
-    let tasks = query.tasks(&run, 2);
+    let tasks = query.tasks(&run, 2, &StateAssignment::stateless()).unwrap();
     let io = (setup.start_tasks(Arc::new(sink), tasks, run.query, run.executor)).unwrap();
     let mut epochs = new_loop(&io);
     for (epoch, micros, values) in [(0, 10, [0, 1, 2, 3]), (1, 20, [4, 1, 0, 5])] {

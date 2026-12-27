@@ -391,6 +391,58 @@ async fn a_first_stateful_operator_uses_the_configured_partition_count() {
     assert_eq!(rows(&open, 1).await, vec![None; 5]);
 }
 
+/// The first start of a query: its operators get ids, and nothing is restored.
+#[tokio::test]
+async fn a_first_start_assigns_ids_and_no_snapshots() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let log = log().await;
+    let checks = starting(&state, plan(3), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    let assigned = checks.assign(&started).unwrap();
+    assert_eq!(assigned.operators.len(), 1);
+    assert_eq!(assigned.operators[0].id.0, 0);
+    assert!(assigned.operators[0].restore.is_empty());
+    assert_eq!(assigned.next_operator_id, 1);
+    assert_eq!((assigned.partitions, assigned.partitions_kept), (3, None));
+    assert!(assigned.backend.is_some());
+    assert_eq!(budget.reserved(), 1);
+    drop(assigned.claim);
+    assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+}
+
+/// A restart gives each operator its snapshots and keeps the checkpoint's partition count.
+#[tokio::test]
+async fn a_restart_assigns_the_checkpoints_snapshots_and_partitions() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let log = log().await;
+    let checks = starting(&state, plan(2), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    let mut open = checks.open(&started).await.unwrap();
+    let snapshots = commit(&mut open, 1).await;
+    append(&log, &manifest(1, started.generation, 2, snapshots.clone())).await;
+    drop(open.close().await);
+
+    let checks = starting(&state, plan(5), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    let mut assigned = checks.assign(&started).unwrap();
+    assert_eq!(assigned.operators[0].restore, snapshots);
+    assert_eq!(assigned.next_operator_id, 1);
+    let kept = PartitionsKept {
+        configured: 5,
+        checkpointed: 2,
+    };
+    assert_eq!(
+        (assigned.partitions, assigned.partitions_kept),
+        (2, Some(kept))
+    );
+    // A claim given back serves the next start of the same run.
+    checks.give_back(assigned.claim.take());
+    assert_eq!(budget.reserved(), 1);
+    assert!(checks.assign(&started).unwrap().claim.is_some());
+}
+
 #[test]
 fn a_manifest_without_a_partitions_snapshot_is_refused_by_name() {
     let state = QueryState::memory();

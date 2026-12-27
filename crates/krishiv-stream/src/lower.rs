@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! From a physical plan to the tasks of a stateless streaming query (0.4 DS-2 design §2): the
-//! source it reads and the operators each source task runs between the source and the sink.
+//! From a physical plan to the tasks of a streaming query (0.4 DS-2 design §2): the source it reads
+//! and the stages each source task runs between the source and the sink.
 //!
 //! Every task runs the same chain. Which splits a task reads is the coordinator's choice per epoch,
-//! so the number of tasks is the caller's and does not follow the number of splits.
+//! so the number of tasks is the caller's and does not follow the number of splits. A chain with a
+//! [`StatefulStage`] runs as one task that owns every key group: nothing sends a row to the task of
+//! its key yet.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,12 +19,17 @@ use krishiv_exec::physical::{
 use krishiv_exec::{
     Executor, LocalState, Operator, OperatorId, OperatorOutput, QueryContext, TaskContext,
 };
+use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{QueryId, TaskId};
 
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::local::LocalTask;
+use crate::operator::StreamStateOp;
+use crate::plan_check::OperatorDescriptor;
+use crate::recovery::StateAssignment;
 use crate::source::StreamSource;
 use crate::task::{EpochContexts, Stage};
 
@@ -35,21 +42,72 @@ pub struct SourceBinding {
     pub columns: Vec<usize>,
 }
 
-/// A stateless streaming query, ready to be cut into tasks.
+/// What a stage that keeps state is built from, once the run's start has read the checkpoint.
+#[derive(Debug, Clone)]
+pub struct StageState {
+    /// The operator's id, the one its snapshots are filed under.
+    pub operator: StateOperatorId,
+    /// Where its state lives.
+    pub backend: Arc<dyn StateBackend>,
+    /// The snapshots it goes on from; empty when it starts without state.
+    pub restore: Vec<StateSnapshot>,
+}
+
+/// Makes a stage's operator, which opens its own state from what it is given.
+pub type StageFactory =
+    Arc<dyn Fn(StageState) -> Result<Arc<dyn StreamStateOp>, KrishivError> + Send + Sync>;
+
+/// A stage that keeps state.
+#[derive(Clone)]
+pub struct StatefulStage {
+    /// The operator's name in metrics and errors.
+    pub name: &'static str,
+    /// Its kind and state schemas, which a restart checks against the checkpoint's.
+    pub descriptor: OperatorDescriptor,
+    /// Makes the operator, once per run.
+    pub build: StageFactory,
+}
+
+impl fmt::Debug for StatefulStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatefulStage")
+            .field("name", &self.name)
+            .field("descriptor", &self.descriptor)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One stage of the chain, before a run gives it its state.
+#[derive(Clone)]
+enum StagePlan {
+    Stateless(Arc<dyn Operator>),
+    Stateful(StatefulStage),
+}
+
+impl StagePlan {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Stateless(op) => op.name(),
+            Self::Stateful(stage) => stage.name,
+        }
+    }
+}
+
+/// A streaming query, ready to be cut into tasks.
 #[derive(Clone)]
 pub struct LoweredQuery {
     source: Arc<dyn StreamSource>,
     /// Source side first; never empty.
-    operators: Vec<Arc<dyn Operator>>,
+    stages: Vec<StagePlan>,
     schema: SchemaRef,
 }
 
 impl fmt::Debug for LoweredQuery {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<_> = self.operators.iter().map(|o| o.name()).collect();
+        let names: Vec<_> = self.stages.iter().map(StagePlan::name).collect();
         f.debug_struct("LoweredQuery")
             .field("source", &self.source)
-            .field("operators", &names)
+            .field("stages", &names)
             .finish_non_exhaustive()
     }
 }
@@ -113,11 +171,11 @@ pub fn lower(
         })
     })?;
     let schema = (chain.operators.last()).map_or_else(|| select.schema(), |last| last.schema());
-    let mut operators: Vec<Arc<dyn Operator>> = vec![Arc::new(select)];
-    operators.extend(chain.operators);
+    let mut stages = vec![StagePlan::Stateless(Arc::new(select))];
+    stages.extend(chain.operators.into_iter().map(StagePlan::Stateless));
     Ok(LoweredQuery {
         source,
-        operators,
+        stages,
         schema,
     })
 }
@@ -135,48 +193,115 @@ impl LoweredQuery {
         &self.schema
     }
 
-    /// The query's tasks: partitions `0..count` of fragment 0.
+    /// The query with `stage` between its last stage and the sink, which then gets rows of `schema`.
     #[must_use]
-    pub fn tasks(&self, run: &TaskRun, count: u32) -> Vec<LocalTask> {
-        (0..count)
-            .map(|partition| {
-                let task = TaskId {
-                    fragment: 0,
-                    partition,
-                };
-                self.task(run, task)
+    pub fn then(mut self, stage: StatefulStage, schema: SchemaRef) -> Self {
+        self.stages.push(StagePlan::Stateful(stage));
+        self.schema = schema;
+        self
+    }
+
+    /// The operators that keep state, the one nearest the sink first: the order of
+    /// [`StatePlan::operators`](crate::recovery::StatePlan).
+    #[must_use]
+    pub fn stateful(&self) -> Vec<OperatorDescriptor> {
+        (self.stages.iter().rev())
+            .filter_map(|stage| match stage {
+                StagePlan::Stateless(_) => None,
+                StagePlan::Stateful(stage) => Some(stage.descriptor.clone()),
             })
             .collect()
     }
 
-    fn task(&self, run: &TaskRun, task: TaskId) -> LocalTask {
-        let context = |op, name| {
+    /// The query's tasks: partitions `0..count` of fragment 0, whose stateful stages go on from what
+    /// `state` gave them.
+    ///
+    /// # Errors
+    /// Those of a stage's factory; `UNSUPPORTED_FEATURE` for a query with state in more than one
+    /// task or over more than one state partition; `INTERNAL_ERROR` when `state` is not of this
+    /// query.
+    pub fn tasks(
+        &self,
+        run: &TaskRun,
+        count: u32,
+        state: &StateAssignment,
+    ) -> Result<Vec<LocalTask>, KrishivError> {
+        let stages = self.build(state)?;
+        let stateful = !state.operators.is_empty();
+        if stateful && (count != 1 || state.partitions != 1) {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "a streaming query with state in {count} tasks and {} state partitions",
+                    state.partitions
+                ),
+            }
+            .into());
+        }
+        // A task without state owns no key group; the one task with state owns them all.
+        let key_groups = if stateful { 0..KEY_GROUPS } else { 0..0 };
+        let task = |partition| {
+            let task = TaskId {
+                fragment: 0,
+                partition,
+            };
             let (query, executor) = (Arc::clone(&run.query), Arc::clone(&run.executor));
-            TaskContext::for_stream(query, executor, OperatorId(op), name)
+            let exec = TaskContext::for_stream(query, executor, OperatorId(0), "StreamTask");
+            LocalTask {
+                ctx: StreamTaskContext {
+                    query: run.query_id,
+                    task,
+                    generation: run.generation,
+                    writer: run.writer,
+                    conf: Arc::clone(&run.conf),
+                    key_groups: key_groups.clone(),
+                    exec: Arc::new(exec),
+                    released: run.released.clone(),
+                },
+                stages: stages.clone(),
+                contexts: self.contexts(run.clone()),
+            }
         };
-        LocalTask {
-            ctx: StreamTaskContext {
-                query: run.query_id,
-                task,
-                generation: run.generation,
-                writer: run.writer,
-                conf: Arc::clone(&run.conf),
-                // No stage keeps state, so the task owns no key group.
-                key_groups: 0..0,
-                exec: Arc::new(context(0, "StreamTask")),
-                released: run.released.clone(),
-            },
-            stages: (self.operators.iter())
-                .map(|op| Stage::Stateless(Arc::clone(op)))
-                .collect(),
-            contexts: self.contexts(run.clone()),
+        Ok((0..count).map(task).collect())
+    }
+
+    /// The stages, source side first, each stateful one built from its entry in `state`, whose
+    /// operators are listed from the sink.
+    fn build(&self, state: &StateAssignment) -> Result<Vec<Stage>, KrishivError> {
+        let other = || InternalError {
+            message: format!(
+                "{} operators were given state in a streaming query that keeps it in {}",
+                state.operators.len(),
+                self.stateful().len()
+            ),
+        };
+        let mut assigned = state.operators.iter().rev();
+        let mut stages = Vec::with_capacity(self.stages.len());
+        for stage in &self.stages {
+            stages.push(match stage {
+                StagePlan::Stateless(op) => Stage::Stateless(Arc::clone(op)),
+                StagePlan::Stateful(stage) => {
+                    let given = assigned.next().filter(|a| a.descriptor == stage.descriptor);
+                    let (Some(given), Some(backend)) = (given, &state.backend) else {
+                        return Err(other().into());
+                    };
+                    Stage::Stateful((stage.build)(StageState {
+                        operator: given.id,
+                        backend: Arc::clone(backend),
+                        restore: given.restore.clone(),
+                    })?)
+                }
+            });
+        }
+        match assigned.next() {
+            Some(_) => Err(other().into()),
+            None => Ok(stages),
         }
     }
 
     /// Each stage's context for one epoch, whose batch time is the clock of the stage's
     /// expressions. Operator 0 is the task itself.
     fn contexts(&self, run: TaskRun) -> EpochContexts {
-        let names: Vec<&'static str> = self.operators.iter().map(|o| o.name()).collect();
+        let names: Vec<&'static str> = self.stages.iter().map(StagePlan::name).collect();
         Box::new(move |epoch, stage| {
             let name = names.get(stage).copied();
             let op = u32::try_from(stage).ok().and_then(|s| s.checked_add(1));
