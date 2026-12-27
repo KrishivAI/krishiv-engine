@@ -17,6 +17,12 @@ from prefect_krishiv.target import DEFAULT_PORT, Target
 _DOCS = "https://github.com/KrishivAI/krishiv-engine/blob/main/docs/guides/prefect.md"
 
 
+def _use(name: str) -> str:
+    """The ``USE`` of a schema. One part is a namespace even when a catalog has its name."""
+    keyword = "USE" if "." in name else "USE NAMESPACE"
+    return f"{keyword} {_quote(name)}"
+
+
 def _quote(schema: str) -> str:
     return ".".join("`" + part.replace("`", "``") + "`" for part in schema.split("."))
 
@@ -81,7 +87,7 @@ class KrishivConnector(DatabaseBlock):
         with self.credentials.get_client() as connection:
             if self.database:
                 with connection.cursor() as cursor:
-                    cursor.execute(f"USE {_quote(self.database)}")
+                    cursor.execute(_use(self.database))
                     cursor.fetch_arrow_table()
             yield connection
 

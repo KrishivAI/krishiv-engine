@@ -47,6 +47,8 @@ krishiv-client = { workspace = true, features = ["commands"], optional = true }
 rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"], optional = true }
 getrandom = { workspace = true, optional = true }
+# `krishiv auth` asks the admin API over HTTPS (feature `mcp-http`).
+reqwest = { workspace = true, features = ["blocking", "rustls"], optional = true }
 jiff = { workspace = true, features = ["std"], optional = true }
 mimalloc = { workspace = true, optional = true }
 
@@ -80,6 +82,8 @@ connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.
 flight-sql = ["krishiv/flight-sql", "server", "dep:krishiv-flight-sql"]
 mcp = ["krishiv/mcp", "dep:krishiv-mcp"]
+# MCP over HTTP: `/mcp` on the admin listener of `krishiv server` (`krishiv.mcp.http.enabled`), and `krishiv auth`.
+mcp-http = ["mcp", "server", "krishiv-server/mcp-http", "dep:reqwest"]
 collations-icu = ["krishiv/collations-icu"]
 # `krishiv server`: Spark Connect (gRPC) and the admin server (healthz, readyz, metrics).
 server = [
