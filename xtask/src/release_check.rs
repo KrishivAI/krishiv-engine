@@ -132,6 +132,35 @@ pub(crate) fn js_versions(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The pure-Python packages that ship in lockstep with the engine: each one's `[project] version` and its exact
+/// `krishiv[dbapi]==` pin follow the workspace version.
+pub(crate) const PY_VERSION_FILES: &[&str] = &["integrations/krishiv-sqlalchemy/pyproject.toml"];
+
+/// The byte ranges of those two version numbers in such a `pyproject.toml`.
+pub(crate) fn python_version_spans(text: &str) -> Vec<(usize, usize)> {
+    const PIN: &str = "\"krishiv[dbapi]==";
+    let mut spans = Vec::new();
+    let mut in_project = false;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('[') {
+            in_project = line.trim() == "[project]";
+        }
+        if in_project {
+            if let Some((lo, hi)) = crate::release_bump::version_value(line) {
+                spans.push((start + lo, start + hi));
+            } else if let Some(at) = line.find(PIN) {
+                let lo = at + PIN.len();
+                if let Some(len) = line[lo..].find('"') {
+                    spans.push((start + lo, start + lo + len));
+                }
+            }
+        }
+        start += line.len();
+    }
+    spans
+}
+
 /// The npm scope of every package (the `@krishiv` scope belongs to someone else): the platform packages are
 /// `@krishivai/engine-<platform>`, one per `js/npm/<platform>`.
 pub(crate) const NPM_SCOPE: &str = "@krishivai";
@@ -396,6 +425,22 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
             r.check(
                 !found.is_empty() && found.iter().all(|v| *v == current),
                 format!("{f} version is the workspace's {current} (found {found:?})"),
+            );
+        }
+    }
+
+    for f in PY_VERSION_FILES {
+        if root.join(f).is_file() {
+            let text = read(f)?;
+            let found: Vec<&str> = python_version_spans(&text)
+                .into_iter()
+                .map(|(lo, hi)| &text[lo..hi])
+                .collect();
+            r.check(
+                found.len() == 2 && found.iter().all(|v| *v == current),
+                format!(
+                    "{f} version and krishiv pin are the workspace's {current} (found {found:?})"
+                ),
             );
         }
     }

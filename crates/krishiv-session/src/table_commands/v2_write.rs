@@ -36,4 +36,6 @@ pub(crate) enum V2Mode {
     CreateOrReplace,
     /// Append the rows to the existing table.
     Append,
+    /// Replace the partitions the rows fall in (Delta tables only).
+    OverwritePartitions,
 }

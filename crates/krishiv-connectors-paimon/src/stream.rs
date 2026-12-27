@@ -681,7 +681,7 @@ impl PaimonStreamSource {
 
 impl StreamSource for PaimonStreamSource {
     fn id(&self) -> SourceId {
-        self.id.clone()
+        self.id
     }
 
     fn schema(&self) -> SchemaRef {

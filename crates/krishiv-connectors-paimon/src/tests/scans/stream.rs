@@ -54,10 +54,12 @@ async fn between(
         for unit in units.await? {
             let mut reader = source.reader(unit).await?;
             loop {
-                match reader.next().await? {
-                    SplitEvent::Data(batch) => batches.push(batch),
-                    SplitEvent::End => break,
-                    other => panic!("{other:?}"),
+                let event = reader.next().await?;
+                if let SplitEvent::Data(batch) = event {
+                    batches.push(batch);
+                } else {
+                    assert!(matches!(event, SplitEvent::End), "{event:?}");
+                    break;
                 }
             }
         }
