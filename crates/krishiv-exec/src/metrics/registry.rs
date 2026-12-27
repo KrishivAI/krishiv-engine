@@ -664,9 +664,9 @@ pub enum Status {
     Failed,
     /// The query was cancelled.
     Cancelled,
-    /// The query was denied (`KRISHIV_INSUFFICIENT_PERMISSIONS`). Reserved:
-    /// access-policy denials fail before execution, so nothing folds this
-    /// yet.
+    /// The query was denied while it ran (`KRISHIV_INSUFFICIENT_PERMISSIONS`):
+    /// a read met a local path outside the allowed roots. An access policy's
+    /// denials fail before execution and fold nothing.
     Denied,
 }
 

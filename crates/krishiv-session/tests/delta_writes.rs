@@ -691,6 +691,26 @@ fn a_new_table_round_trips() {
     );
 }
 
+/// delta-spark runs REPLACE WHERE on a Delta table; the engine does not yet, so it refuses with an
+/// engine class (never Spark's `UNSUPPORTED_FEATURE.TABLE_OPERATION`, which would claim Spark refuses).
+#[test]
+fn replace_where_into_a_delta_table_is_an_engine_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE rw (id BIGINT, v STRING) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    let e = run(
+        &s,
+        "INSERT INTO rw REPLACE WHERE id = 1 SELECT CAST(1 AS BIGINT), 'x'",
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+}
+
 /// An `INSERT` whose rows read a file table (a frame analyzed afresh by each action) writes into
 /// the Delta table it opened: the target is opened in the analysis that is planned. An append of
 /// no rows commits nothing.
@@ -1263,6 +1283,31 @@ fn a_keyed_save_as_table_creation_is_retried_once() {
         query(&s, "SELECT a FROM keyed_t ORDER BY a"),
         serde_json::json!([[1], [2]])
     );
+}
+
+/// The `path` a table was created with names it again; another `path` is another table's.
+#[test]
+fn a_second_save_as_table_with_the_same_path_appends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let append = |value: i32, dir: &str| {
+        block_on(
+            block_on(s.sql(&format!("SELECT CAST({value} AS INT) AS a")))
+                .unwrap()
+                .write()
+                .format("delta")
+                .mode("append")
+                .option("path", tmp.path().join(dir).to_string_lossy().as_ref())
+                .save_as_table("pathed_t"),
+        )
+    };
+    append(1, "t").unwrap();
+    append(2, "t").unwrap();
+    let rows = || query(&s, "SELECT a FROM pathed_t ORDER BY a");
+    assert_eq!(rows(), serde_json::json!([[1], [2]]));
+    let e = append(3, "other").unwrap_err();
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1160");
+    assert_eq!(rows(), serde_json::json!([[1], [2]]));
 }
 
 #[test]

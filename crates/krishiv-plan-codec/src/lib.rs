@@ -81,6 +81,7 @@ mod decode_tail;
 mod decode_udt;
 mod decode_variant;
 mod encode;
+mod encode_agg;
 mod encode_filter;
 mod encode_sketch;
 mod encode_stream;
