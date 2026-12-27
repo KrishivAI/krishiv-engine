@@ -352,7 +352,7 @@ impl SparkConnectService for ConnectService {
         // Held until the response is built; before the session is touched, so that a waiting
         // request neither creates a session nor keeps one from being released.
         let tenant = caller.principal.tenant.as_deref();
-        let _slot = self.analyses.admit(tenant, principal_id(&caller)).await;
+        let _slot = self.analyses.admit(tenant, principal_id(&caller)).await?;
         let entry = self
             .session_for_work(
                 &caller,
