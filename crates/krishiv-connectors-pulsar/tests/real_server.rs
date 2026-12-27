@@ -2,7 +2,6 @@
 //! A Pulsar broker in a container: `tests/scripts/pulsar_server.sh` starts it and runs these tests.
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
 )]
