@@ -1,0 +1,1104 @@
+{
+ "generator": "tests/scripts/gen_from_schema_goldens.py",
+ "cases": [
+  {
+   "id": "json_struct",
+   "input": "{\"a\":1,\"b\":\"x\"}",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]))",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "json_struct_column_arg",
+   "input": "{\"a\":1,\"b\":\"x\"}",
+   "expr": "F.from_json(F.col(\"s\"), T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]))",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "json_struct_options",
+   "input": "{\"a\":\"01/02/2024\"}",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(\"a\", T.DateType())]), {\"dateFormat\": \"dd/MM/yyyy\"})",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a:date>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":\"2024-02-01\"}}"
+    },
+    "4.0.0": {
+     "type": "struct<a:date>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":\"2024-02-01\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:date>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":\"2024-02-01\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:date>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":\"2024-02-01\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:date>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":\"2024-02-01\"}}"
+    }
+   }
+  },
+  {
+   "id": "json_struct_failfast",
+   "input": "nope",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]), {\"mode\": \"FAILFAST\"})",
+   "spark": {
+    "3.5.9": {
+     "error": "Py4JJavaError",
+     "sqlState": null
+    },
+    "4.0.0": {
+     "error": "Py4JJavaError",
+     "sqlState": null
+    },
+    "4.1.0": {
+     "error": "Py4JJavaError",
+     "sqlState": null
+    },
+    "4.2.0": {
+     "error": "Py4JJavaError",
+     "sqlState": null
+    },
+    "4.3.0": {
+     "error": "Py4JJavaError",
+     "sqlState": null
+    }
+   }
+  },
+  {
+   "id": "json_struct_malformed",
+   "input": "nope",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]))",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null,\"b\":null}}"
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null,\"b\":null}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null,\"b\":null}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null,\"b\":null}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null,\"b\":null}}"
+    }
+   }
+  },
+  {
+   "id": "json_array_of_struct",
+   "input": "[{\"a\":1,\"b\":\"x\"},{\"a\":2}]",
+   "expr": "F.from_json(\"s\", T.ArrayType(T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())])))",
+   "spark": {
+    "3.5.9": {
+     "type": "array<struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":null}]}"
+    },
+    "4.0.0": {
+     "type": "array<struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":null}]}"
+    },
+    "4.1.0": {
+     "type": "array<struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":null}]}"
+    },
+    "4.2.0": {
+     "type": "array<struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":null}]}"
+    },
+    "4.3.0": {
+     "type": "array<struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":null}]}"
+    }
+   }
+  },
+  {
+   "id": "json_array_of_int",
+   "input": "[1,2,null]",
+   "expr": "F.from_json(\"s\", T.ArrayType(T.IntegerType()))",
+   "spark": {
+    "3.5.9": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,2,null]}"
+    },
+    "4.0.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,2,null]}"
+    },
+    "4.1.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,2,null]}"
+    },
+    "4.2.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,2,null]}"
+    },
+    "4.3.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,2,null]}"
+    }
+   }
+  },
+  {
+   "id": "json_array_not_null_element",
+   "input": "[1,null]",
+   "expr": "F.from_json(\"s\", T.ArrayType(T.IntegerType(), False))",
+   "spark": {
+    "3.5.9": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,null]}"
+    },
+    "4.0.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,null]}"
+    },
+    "4.1.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,null]}"
+    },
+    "4.2.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,null]}"
+    },
+    "4.3.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1,null]}"
+    }
+   }
+  },
+  {
+   "id": "json_map",
+   "input": "{\"k\":1,\"l\":null}",
+   "expr": "F.from_json(\"s\", T.MapType(T.StringType(), T.IntegerType()))",
+   "spark": {
+    "3.5.9": {
+     "type": "map<string,int>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":1,\"l\":null}}"
+    },
+    "4.0.0": {
+     "type": "map<string,int>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":1,\"l\":null}}"
+    },
+    "4.1.0": {
+     "type": "map<string,int>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":1,\"l\":null}}"
+    },
+    "4.2.0": {
+     "type": "map<string,int>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":1,\"l\":null}}"
+    },
+    "4.3.0": {
+     "type": "map<string,int>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":1,\"l\":null}}"
+    }
+   }
+  },
+  {
+   "id": "json_map_of_struct",
+   "input": "{\"k\":{\"a\":1,\"b\":\"x\"}}",
+   "expr": "F.from_json(\"s\", T.MapType(T.StringType(), T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())])))",
+   "spark": {
+    "3.5.9": {
+     "type": "map<string,struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":{\"a\":1,\"b\":\"x\"}}}"
+    },
+    "4.0.0": {
+     "type": "map<string,struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":{\"a\":1,\"b\":\"x\"}}}"
+    },
+    "4.1.0": {
+     "type": "map<string,struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":{\"a\":1,\"b\":\"x\"}}}"
+    },
+    "4.2.0": {
+     "type": "map<string,struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":{\"a\":1,\"b\":\"x\"}}}"
+    },
+    "4.3.0": {
+     "type": "map<string,struct<a:int,b:string>>",
+     "nullable": true,
+     "row": "{\"r\":{\"k\":{\"a\":1,\"b\":\"x\"}}}"
+    }
+   }
+  },
+  {
+   "id": "json_nested",
+   "input": "{\"n\":{\"xs\":[{\"a\":1,\"b\":\"x\"}],\"m\":{\"k\":[1]}}}",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(\"n\", T.StructType([T.StructField(\"xs\", T.ArrayType(T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]))), T.StructField(\"m\", T.MapType(T.StringType(), T.ArrayType(T.LongType())))]))]))",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<n:struct<xs:array<struct<a:int,b:string>>,m:map<string,array<bigint>>>>",
+     "nullable": true,
+     "row": "{\"r\":{\"n\":{\"xs\":[{\"a\":1,\"b\":\"x\"}],\"m\":{\"k\":[1]}}}}"
+    },
+    "4.0.0": {
+     "type": "struct<n:struct<xs:array<struct<a:int,b:string>>,m:map<string,array<bigint>>>>",
+     "nullable": true,
+     "row": "{\"r\":{\"n\":{\"xs\":[{\"a\":1,\"b\":\"x\"}],\"m\":{\"k\":[1]}}}}"
+    },
+    "4.1.0": {
+     "type": "struct<n:struct<xs:array<struct<a:int,b:string>>,m:map<string,array<bigint>>>>",
+     "nullable": true,
+     "row": "{\"r\":{\"n\":{\"xs\":[{\"a\":1,\"b\":\"x\"}],\"m\":{\"k\":[1]}}}}"
+    },
+    "4.2.0": {
+     "type": "struct<n:struct<xs:array<struct<a:int,b:string>>,m:map<string,array<bigint>>>>",
+     "nullable": true,
+     "row": "{\"r\":{\"n\":{\"xs\":[{\"a\":1,\"b\":\"x\"}],\"m\":{\"k\":[1]}}}}"
+    },
+    "4.3.0": {
+     "type": "struct<n:struct<xs:array<struct<a:int,b:string>>,m:map<string,array<bigint>>>>",
+     "nullable": true,
+     "row": "{\"r\":{\"n\":{\"xs\":[{\"a\":1,\"b\":\"x\"}],\"m\":{\"k\":[1]}}}}"
+    }
+   }
+  },
+  {
+   "id": "json_not_nullable_field",
+   "input": "{}",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType(), False)]))",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null}}"
+    },
+    "4.0.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":null}}"
+    }
+   }
+  },
+  {
+   "id": "json_quoted_names",
+   "input": "{\"a b\":1,\"x.y\":2,\"q`r\":3}",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(n, T.IntegerType()) for n in [\"a b\", \"x.y\", \"q`r\"]]))",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a b:int,x.y:int,q`r:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a b\":1,\"x.y\":2,\"q`r\":3}}"
+    },
+    "4.0.0": {
+     "type": "struct<a b:int,x.y:int,q`r:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a b\":1,\"x.y\":2,\"q`r\":3}}"
+    },
+    "4.1.0": {
+     "type": "struct<a b:int,x.y:int,q`r:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a b\":1,\"x.y\":2,\"q`r\":3}}"
+    },
+    "4.2.0": {
+     "type": "struct<a b:int,x.y:int,q`r:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a b\":1,\"x.y\":2,\"q`r\":3}}"
+    },
+    "4.3.0": {
+     "type": "struct<a b:int,x.y:int,q`r:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a b\":1,\"x.y\":2,\"q`r\":3}}"
+    }
+   }
+  },
+  {
+   "id": "json_primitive_types",
+   "input": "{\"d\":\"1.50\",\"t\":\"2024-01-02T03:04:05Z\",\"n\":\"2024-01-02T03:04:05\",\"b\":\"aGk=\"}",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(\"d\", T.DecimalType(10, 2)), T.StructField(\"t\", T.TimestampType()), T.StructField(\"n\", T.TimestampNTZType()), T.StructField(\"b\", T.BinaryType())]))",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<d:decimal(10,2),t:timestamp,n:timestamp_ntz,b:binary>",
+     "nullable": true,
+     "row": "{\"r\":{\"d\":1.50,\"t\":\"2024-01-02T03:04:05.000Z\",\"n\":\"2024-01-02T03:04:05.000\",\"b\":\"aGk=\"}}"
+    },
+    "4.0.0": {
+     "type": "struct<d:decimal(10,2),t:timestamp,n:timestamp_ntz,b:binary>",
+     "nullable": true,
+     "row": "{\"r\":{\"d\":1.50,\"t\":\"2024-01-02T03:04:05.000Z\",\"n\":\"2024-01-02T03:04:05.000\",\"b\":\"aGk=\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<d:decimal(10,2),t:timestamp,n:timestamp_ntz,b:binary>",
+     "nullable": true,
+     "row": "{\"r\":{\"d\":1.50,\"t\":\"2024-01-02T03:04:05.000Z\",\"n\":\"2024-01-02T03:04:05.000\",\"b\":\"aGk=\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<d:decimal(10,2),t:timestamp,n:timestamp_ntz,b:binary>",
+     "nullable": true,
+     "row": "{\"r\":{\"d\":1.50,\"t\":\"2024-01-02T03:04:05.000Z\",\"n\":\"2024-01-02T03:04:05.000\",\"b\":\"aGk=\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<d:decimal(10,2),t:timestamp,n:timestamp_ntz,b:binary>",
+     "nullable": true,
+     "row": "{\"r\":{\"d\":1.50,\"t\":\"2024-01-02T03:04:05.000Z\",\"n\":\"2024-01-02T03:04:05.000\",\"b\":\"aGk=\"}}"
+    }
+   }
+  },
+  {
+   "id": "json_field_metadata",
+   "input": "{\"a\":1,\"b\":\"x\"}",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType(), True, {\"comment\": \"c\"})]))",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.0.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    }
+   }
+  },
+  {
+   "id": "json_empty_struct",
+   "input": "{\"a\":1,\"b\":\"x\"}",
+   "expr": "F.from_json(\"s\", T.StructType([]))",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<>",
+     "nullable": true,
+     "row": "{\"r\":{}}"
+    },
+    "4.0.0": {
+     "type": "struct<>",
+     "nullable": true,
+     "row": "{\"r\":{}}"
+    },
+    "4.1.0": {
+     "type": "struct<>",
+     "nullable": true,
+     "row": "{\"r\":{}}"
+    },
+    "4.2.0": {
+     "type": "struct<>",
+     "nullable": true,
+     "row": "{\"r\":{}}"
+    },
+    "4.3.0": {
+     "type": "struct<>",
+     "nullable": true,
+     "row": "{\"r\":{}}"
+    }
+   }
+  },
+  {
+   "id": "json_atomic_schema",
+   "input": "1",
+   "expr": "F.from_json(\"s\", T.IntegerType())",
+   "spark": {
+    "3.5.9": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_SCHEMA",
+     "sqlState": "42K09"
+    },
+    "4.0.0": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_SCHEMA",
+     "sqlState": "42K09"
+    },
+    "4.1.0": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_SCHEMA",
+     "sqlState": "42K09"
+    },
+    "4.2.0": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_SCHEMA",
+     "sqlState": "42K09"
+    },
+    "4.3.0": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_SCHEMA",
+     "sqlState": "42K09"
+    }
+   }
+  },
+  {
+   "id": "json_map_int_key",
+   "input": "{\"1\":2}",
+   "expr": "F.from_json(\"s\", T.MapType(T.IntegerType(), T.IntegerType()))",
+   "spark": {
+    "3.5.9": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_MAP_KEY_TYPE",
+     "sqlState": "42K09"
+    },
+    "4.0.0": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_MAP_KEY_TYPE",
+     "sqlState": "42K09"
+    },
+    "4.1.0": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_MAP_KEY_TYPE",
+     "sqlState": "42K09"
+    },
+    "4.2.0": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_MAP_KEY_TYPE",
+     "sqlState": "42K09"
+    },
+    "4.3.0": {
+     "error": "DATATYPE_MISMATCH.INVALID_JSON_MAP_KEY_TYPE",
+     "sqlState": "42K09"
+    }
+   }
+  },
+  {
+   "id": "json_text_of_struct",
+   "input": "{\"a\":1,\"b\":\"x\"}",
+   "expr": "F.from_json(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]).json())",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "json_text_of_array",
+   "input": "[1]",
+   "expr": "F.from_json(\"s\", T.ArrayType(T.IntegerType()).json())",
+   "spark": {
+    "3.5.9": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1]}"
+    },
+    "4.0.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1]}"
+    },
+    "4.1.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1]}"
+    },
+    "4.2.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1]}"
+    },
+    "4.3.0": {
+     "type": "array<int>",
+     "nullable": true,
+     "row": "{\"r\":[1]}"
+    }
+   }
+  },
+  {
+   "id": "json_text_lit_column",
+   "input": "{\"a\":1,\"b\":\"x\"}",
+   "expr": "F.from_json(\"s\", F.lit(T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]).json()))",
+   "spark": {
+    "3.5.9": {
+     "error": "PARSE_SYNTAX_ERROR",
+     "sqlState": "42601"
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "json_text_invalid",
+   "input": "{\"a\":1,\"b\":\"x\"}",
+   "expr": "F.from_json(\"s\", '{\"type\":\"struct\"')",
+   "spark": {
+    "3.5.9": {
+     "error": "INVALID_SCHEMA.PARSE_ERROR",
+     "sqlState": "42K07"
+    },
+    "4.0.0": {
+     "error": "PARSE_SYNTAX_ERROR",
+     "sqlState": "42601"
+    },
+    "4.1.0": {
+     "error": "PARSE_SYNTAX_ERROR",
+     "sqlState": "42601"
+    },
+    "4.2.0": {
+     "error": "PARSE_SYNTAX_ERROR",
+     "sqlState": "42601"
+    },
+    "4.3.0": {
+     "error": "PARSE_SYNTAX_ERROR",
+     "sqlState": "42601"
+    }
+   }
+  },
+  {
+   "id": "json_int_schema_arg",
+   "input": "{\"a\":1,\"b\":\"x\"}",
+   "expr": "F.from_json(\"s\", 3)",
+   "spark": {
+    "3.5.9": {
+     "error": "Py4JError",
+     "sqlState": null
+    },
+    "4.0.0": {
+     "error": "Py4JError",
+     "sqlState": null
+    },
+    "4.1.0": {
+     "error": "Py4JError",
+     "sqlState": null
+    },
+    "4.2.0": {
+     "error": "Py4JError",
+     "sqlState": null
+    },
+    "4.3.0": {
+     "error": "Py4JError",
+     "sqlState": null
+    }
+   }
+  },
+  {
+   "id": "csv_struct",
+   "input": "1,x",
+   "expr": "F.from_csv(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]))",
+   "spark": {
+    "3.5.9": {
+     "error": "NOT_COLUMN_OR_STR",
+     "sqlState": null
+    },
+    "4.0.0": {
+     "error": "NOT_COLUMN_OR_STR",
+     "sqlState": null
+    },
+    "4.1.0": {
+     "error": "NOT_COLUMN_OR_STR",
+     "sqlState": null
+    },
+    "4.2.0": {
+     "error": "NOT_EXPECTED_TYPE",
+     "sqlState": "42K09"
+    },
+    "4.3.0": {
+     "error": "NOT_EXPECTED_TYPE",
+     "sqlState": "42K09"
+    }
+   }
+  },
+  {
+   "id": "csv_array",
+   "input": "1,2",
+   "expr": "F.from_csv(\"s\", T.ArrayType(T.IntegerType()))",
+   "spark": {
+    "3.5.9": {
+     "error": "NOT_COLUMN_OR_STR",
+     "sqlState": null
+    },
+    "4.0.0": {
+     "error": "NOT_COLUMN_OR_STR",
+     "sqlState": null
+    },
+    "4.1.0": {
+     "error": "NOT_COLUMN_OR_STR",
+     "sqlState": null
+    },
+    "4.2.0": {
+     "error": "NOT_EXPECTED_TYPE",
+     "sqlState": "42K09"
+    },
+    "4.3.0": {
+     "error": "NOT_EXPECTED_TYPE",
+     "sqlState": "42K09"
+    }
+   }
+  },
+  {
+   "id": "csv_json_text",
+   "input": "1,x",
+   "expr": "F.from_csv(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]).json())",
+   "spark": {
+    "3.5.9": {
+     "error": "PARSE_SYNTAX_ERROR",
+     "sqlState": "42601"
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "csv_ddl_text",
+   "input": "1,x",
+   "expr": "F.from_csv(\"s\", \"a int, b string\")",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "csv_simple_string",
+   "input": "1,x",
+   "expr": "F.from_csv(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]).simpleString())",
+   "spark": {
+    "3.5.9": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "xml_struct",
+   "input": "<r><a>1</a><b>x</b></r>",
+   "expr": "F.from_xml(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]))",
+   "spark": {
+    "3.5.9": {
+     "error": "AttributeError",
+     "sqlState": null
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "xml_array",
+   "input": "<r><a>1</a><b>x</b></r>",
+   "expr": "F.from_xml(\"s\", T.ArrayType(T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())])))",
+   "spark": {
+    "3.5.9": {
+     "error": "AttributeError",
+     "sqlState": null
+    },
+    "4.0.0": {
+     "error": "NOT_COLUMN_OR_STR_OR_STRUCT",
+     "sqlState": null
+    },
+    "4.1.0": {
+     "error": "NOT_COLUMN_OR_STR_OR_STRUCT",
+     "sqlState": null
+    },
+    "4.2.0": {
+     "error": "NOT_EXPECTED_TYPE",
+     "sqlState": "42K09"
+    },
+    "4.3.0": {
+     "error": "NOT_EXPECTED_TYPE",
+     "sqlState": "42K09"
+    }
+   }
+  },
+  {
+   "id": "xml_map",
+   "input": "<r><a>1</a><b>x</b></r>",
+   "expr": "F.from_xml(\"s\", T.MapType(T.StringType(), T.StringType()))",
+   "spark": {
+    "3.5.9": {
+     "error": "AttributeError",
+     "sqlState": null
+    },
+    "4.0.0": {
+     "error": "NOT_COLUMN_OR_STR_OR_STRUCT",
+     "sqlState": null
+    },
+    "4.1.0": {
+     "error": "NOT_COLUMN_OR_STR_OR_STRUCT",
+     "sqlState": null
+    },
+    "4.2.0": {
+     "error": "NOT_EXPECTED_TYPE",
+     "sqlState": "42K09"
+    },
+    "4.3.0": {
+     "error": "NOT_EXPECTED_TYPE",
+     "sqlState": "42K09"
+    }
+   }
+  },
+  {
+   "id": "xml_json_text",
+   "input": "<r><a>1</a><b>x</b></r>",
+   "expr": "F.from_xml(\"s\", T.StructType([T.StructField(\"a\", T.IntegerType()), T.StructField(\"b\", T.StringType())]).json())",
+   "spark": {
+    "3.5.9": {
+     "error": "AttributeError",
+     "sqlState": null
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "xml_ddl_text",
+   "input": "<r><a>1</a><b>x</b></r>",
+   "expr": "F.from_xml(\"s\", \"a int, b string\")",
+   "spark": {
+    "3.5.9": {
+     "error": "AttributeError",
+     "sqlState": null
+    },
+    "4.0.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int,b:string>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1,\"b\":\"x\"}}"
+    }
+   }
+  },
+  {
+   "id": "sql_from_json_json_schema",
+   "input": "{\"a\":1,\"b\":\"x\"}",
+   "sql": "select from_json(s, '{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}') as r from t",
+   "spark": {
+    "3.5.9": {
+     "error": "PARSE_SYNTAX_ERROR",
+     "sqlState": "42601"
+    },
+    "4.0.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    }
+   }
+  },
+  {
+   "id": "sql_from_csv_json_schema",
+   "input": "1",
+   "sql": "select from_csv(s, '{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}') as r from t",
+   "spark": {
+    "3.5.9": {
+     "error": "PARSE_SYNTAX_ERROR",
+     "sqlState": "42601"
+    },
+    "4.0.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    }
+   }
+  },
+  {
+   "id": "sql_from_xml_json_schema",
+   "input": "<r><a>1</a><b>x</b></r>",
+   "sql": "select from_xml(s, '{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}') as r from t",
+   "spark": {
+    "3.5.9": {
+     "error": "UNRESOLVED_ROUTINE",
+     "sqlState": "42883"
+    },
+    "4.0.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.1.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.2.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    },
+    "4.3.0": {
+     "type": "struct<a:int>",
+     "nullable": true,
+     "row": "{\"r\":{\"a\":1}}"
+    }
+   }
+  }
+ ]
+}

@@ -54,7 +54,7 @@ use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use futures::task::noop_waker_ref;
-use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
+use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable, KrishivUnsupportedFeature};
 use krishiv_memory::{Reservation, SpillScope};
 use krishiv_plan::PythonEvalType;
 use krishiv_types::DataType;
@@ -107,6 +107,23 @@ pub struct UdfCallSpec {
     /// The Arrow type a call's result must have: the return type's client
     /// form (decimals on `Decimal128`, strings and binaries as views).
     pub return_arrow: ArrowType,
+}
+
+/// Refuses a VARIANT, at any depth, as the input of a Python function: the
+/// function would get its raw bytes, not a `VariantVal`, and give a wrong
+/// result with no error. Every [`UdfRuntime`] calls it for each column it
+/// hands to Python.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a type that is or holds a variant.
+pub fn refuse_variant_input(input: &ArrowType) -> std::result::Result<(), KrishivError> {
+    if krishiv_types::arrow::holds_variant(input) {
+        return Err(KrishivUnsupportedFeature {
+            feature: "a VARIANT input to a Python function (pass `to_json(v)` instead)".to_owned(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// Resolves the Python UDFs a plan names on the worker that runs it.
