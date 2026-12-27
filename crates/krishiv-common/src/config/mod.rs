@@ -40,6 +40,7 @@ mod scan_instance;
 mod spark_defaults;
 mod spark_empty_text;
 mod spark_errors;
+mod streaming;
 #[cfg(test)]
 mod text_charsets_tests;
 #[cfg(test)]
@@ -61,6 +62,7 @@ pub use spark_defaults::{
     CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
 };
 pub use spark_empty_text::{EmptyRefusal, spark_empty_text};
+pub use streaming::HONOURED_STREAMING_CONFS;
 
 /// Spark's `TIME` gate, `spark.sql.timeType.enabled` (default off): the
 /// analyzer and the CSV / JSON sources read it under this one name.
@@ -639,6 +641,13 @@ impl Config {
                     }
                     legacy::Verdict::Unknown => {}
                 }
+            }
+            if streaming::HONOURED_STREAMING_CONFS
+                .binary_search(&key)
+                .is_ok()
+            {
+                self.unregistered.insert(key.to_owned(), value.to_owned());
+                return Ok(None);
             }
             // One warning per key: re-setting a key already seen stays silent.
             if self
