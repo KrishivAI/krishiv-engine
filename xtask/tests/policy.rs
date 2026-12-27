@@ -394,10 +394,10 @@ fn ci_policy_wiring() {
             && !shard.contains("stage $select --lib"),
         "the scoped run builds its whole selection in one stage"
     );
-    // The `hack` cache is saved by the nightly run (the job no longer runs on a pull request).
+    // The `hack` cache is saved on main only, by one shard (the job no longer runs on a pull request).
     assert!(
         job(&ci, "hack-shard").contains(
-            "          save-if: ${{ github.event_name == 'schedule' && matrix.shard == 1 }}\n"
+            "          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}\n"
         ),
         "hack-shard never saves its cache"
     );
@@ -406,27 +406,20 @@ fn ci_policy_wiring() {
             .contains("      matrix: ${{ fromJSON(needs.changes.outputs.wheel-legs) }}\n"),
         "the wheel legs come from `changes`"
     );
-    // Tier 3: nightly and release branches only (a skipped required check passes).
-    for name in ["hack-shard", "msrv"] {
+    // Tier 3: nightly, release branches and pushes to main only (a skipped required check passes).
+    for name in ["hack-shard", "msrv", "release-dry-run"] {
         let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
-            "{name} runs nightly only"
+            "{name} runs on neither a pull request nor the merge queue"
         );
     }
-    // release-dry-run (owner 2026-12-19) also runs in the merge queue, and on a pull request only when a manifest,
-    // the lock file, the publish script or the workflow changed (`changes.manifests`).
-    assert!(
-        job(&ci, "release-dry-run").lines().any(|line| line
-            == "    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.manifests == 'true')"),
-        "release-dry-run runs nightly, in the merge queue, and on a pull request that changes manifests"
-    );
-    // The fuzz build also runs on a pull request and in the merge queue when fuzz/ or a crate it links changes
-    // (nightly 48755805950: it broke on main unseen); the `docs-rust` check follows the same path filter.
+    // The fuzz build also runs on a pull request that changes unsafe or SIMD paths and fuzz/ or a crate it links;
+    // the `docs-rust` check follows its own path filter.
     assert!(
         job(&ci, "fuzz-build").lines().any(|line| line
-            == "    if: needs.changes.outputs.rust == 'true' && (needs.changes.outputs.fuzz == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))"),
-        "fuzz-build runs nightly, or when its paths change"
+            == "    if: needs.changes.outputs.rust == 'true' && ((github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true' && needs.changes.outputs.fuzz == 'true') || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))"),
+        "fuzz-build runs nightly, or on a pull request when its paths change"
     );
     assert!(
         job(&ci, "docs-rust").lines().any(|line| line
@@ -588,6 +581,28 @@ fn ci_policy_wiring() {
             "{name} must run in the merge queue"
         );
     }
+    // Shorter queue runs (owner 2026-12-27): the image and npm builds do not decide a merge, so they run on
+    // every push to main instead, and `test` no longer waits for them.
+    assert!(
+        job(&ci, "test").contains("    needs: [changes, test-shard, test-extra]\n"),
+        "test waits for the shards only"
+    );
+    let pushed = read(".github/workflows/main-push.yml");
+    for name in ["docker", "js-packages"] {
+        assert!(
+            !ci.contains(&format!("\n  {name}:\n")),
+            "{name} does not run in ci.yml"
+        );
+        assert!(
+            pushed.contains(&format!("\n  {name}:\n")),
+            "{name} runs on a push to main"
+        );
+    }
+    // GitHub refuses to start a run whose called workflow asks for more than the caller job grants.
+    assert!(
+        job(&pushed, "js-packages").contains("      id-token: write\n"),
+        "js-packages grants what the npm release job asks for"
+    );
     let wheels_if = job(&ci, "wheels")
         .lines()
         .find(|l| l.starts_with("    if: "))
@@ -652,12 +667,18 @@ fn ci_policy_wiring() {
         ) && read(".github/scripts/budgets-measurement.sh").contains("event=${EVENT:-pull_request}"),
         "the budgets gate passes a queue entry whose base cannot find a merge_group measurement"
     );
-    for name in ["budgets-measure", "budgets", "gates-ready"] {
-        assert!(
+    // Nothing is measured or judged in the merge queue; `gates-ready` still runs there.
+    for (name, queued) in [
+        ("budgets-measure", false),
+        ("budgets", false),
+        ("gates-ready", true),
+    ] {
+        assert_eq!(
             job(&ci, name)
                 .lines()
                 .any(|l| l.starts_with("    if: ") && l.contains("merge_group")),
-            "{name} runs in the merge queue"
+            queued,
+            "{name} in the merge queue"
         );
     }
     let coverage_job = read(".github/workflows/coverage.yml");
@@ -757,9 +778,9 @@ fn ci_policy_wiring() {
     }
     assert!(
         ci.contains(
-            "if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.rust == 'true'"
+            "if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'"
         ),
-        "budgets-measure is for pull requests and the merge queue (CI split, tier C)"
+        "budgets-measure is for pull requests (CI split, tier C)"
     );
     // Main measurement: every commit, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
@@ -1383,6 +1404,8 @@ const PUBLISH_MARKERS: [&str; 11] = [
 /// publishing (no token), crates.io with the `crates-io` environment's token. Nothing publishes on
 /// push, merge, tag or schedule; release-plz stays a dry run; exactly the crates listed in
 /// `.github/scripts/publish-crates.txt` are publishable.
+/// npm (owner 2026-12-07, RR-12) is the one path a `v*` tag may start: `npm-release.sh`, sent only by the npm
+/// workflow's `release` job, which waits for the owner's approval in the `npm` environment (trusted publishing).
 /// Local ruff, ty and Python runs leave these beside the scripts; they are untracked and hold no code.
 fn is_tool_cache(path: &std::path::Path) -> bool {
     path.components().any(|c| {
@@ -1455,13 +1478,39 @@ fn release_publishing_is_manual_and_gated() {
     assert_eq!(
         publishers,
         [
+            "npm-release.sh",
             "publish-crates.yml",
             "publish-docker.yml",
+            "publish-operator.yml",
             "publish-pypi.yml",
             "publish-release-assets.yml",
             "publish-testpypi.yml"
         ],
-        "only the five gated publishing workflows may publish"
+        "only the six gated publishing workflows and the npm release script may publish"
+    );
+
+    let npm = read(".github/workflows/publish-js.yml");
+    let release = job(&npm, "release");
+    assert_eq!(
+        npm.matches("npm-release.sh npm-in send").count(),
+        1,
+        "one step sends to npm"
+    );
+    for needed in [
+        "npm-release.sh npm-in send",
+        "    environment: npm\n",
+        "github.event_name != 'pull_request' && !inputs.dry_run",
+        "contains(github.workflow_ref, '.github/workflows/publish-js.yml@')",
+        "    needs: [plan, smoke-linux-x64-gnu, smoke-linux-x64-musl, smoke-linux-arm64-gnu, smoke-darwin-arm64]\n",
+    ] {
+        assert!(
+            release.contains(needed),
+            "the npm release job has `{needed}`"
+        );
+    }
+    assert!(
+        !npm.contains("secrets."),
+        "npm: trusted publishing, no token"
     );
 
     for (file, env) in [
@@ -1644,6 +1693,52 @@ fn release_publishing_is_manual_and_gated() {
         "publish-docker.yml: every pushing job declares the ghcr environment; the run token is the only credential"
     );
 
+    // The operator's image and charts: the same gates as the server's image.
+    let operator = read(".github/workflows/publish-operator.yml");
+    let triggers: Vec<&str> = operator
+        .lines()
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch:"],
+        "publish-operator.yml must run on manual dispatch only"
+    );
+    assert!(
+        job(&operator, "ci").contains("startsWith(github.ref, 'refs/tags/v')")
+            && !operator.contains("refs/heads/main"),
+        "publish-operator.yml: only a v* tag may publish"
+    );
+    assert!(
+        job(&operator, "ci").contains("    uses: $/.github/workflows/ci.yml\n"),
+        "publish-operator.yml: the `ci` job must call ci.yml on this ref"
+    );
+    for (name, needs) in [
+        ("build-amd64", "ci"),
+        ("build-arm64", "ci"),
+        ("publish", "[build-amd64, build-arm64]"),
+    ] {
+        let body = job(&operator, name);
+        assert!(
+            body.contains(&format!("    needs: {needs}\n"))
+                && body.contains("    environment:\n      name: ghcr\n")
+                && body.contains("      packages: write\n"),
+            "publish-operator.yml: {name} needs `{needs}`, declares the ghcr environment and may push"
+        );
+    }
+    assert!(
+        operator
+            .lines()
+            .filter(|l| l.trim() == "packages: write")
+            .count()
+            == 3
+            && !operator.contains("secrets."),
+        "publish-operator.yml: only the two builds and `publish` may push; the run token is the only credential"
+    );
+
     // The CLI binaries on the GitHub Release (owner 2026-11-23): manual dispatch, a `v*` tag only, the `release`
     // environment, after ci.yml, no secret.
     let assets = read(".github/workflows/publish-release-assets.yml");
@@ -1753,9 +1848,10 @@ fn release_publishing_is_manual_and_gated() {
     // because krishiv-session depends on it (owner 2026-11-17); P3-T101 adds krishiv-flight-sql
     // (krishiv-cli depends on it); P3-T067 PR-58b adds krishiv-connectors-iceberg and
     // krishiv-arrow-bridge (krishiv-catalogs' declared-table reads depend on them); R1 (G5/G6)
-    // adds krishiv-access-proto (krishiv-server's external access provider depends on it); the
-    // connector SDK goes out as experimental, 0.0.x with no semver promise (owner 2026-12-21).
-    assert_eq!(listed.len(), 31, "the release publishes 31 crates");
+    // adds krishiv-access-proto (krishiv-server's external access provider depends on it); ADR 0050
+    // adds krishiv-jose (krishiv-session's token verifier depends on it); the connector SDK goes out
+    // as experimental, 0.0.x with no semver promise (owner 2026-12-21).
+    assert_eq!(listed.len(), 32, "the release publishes 32 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));
@@ -2053,5 +2149,18 @@ fn only_the_agreed_jobs_run_on_celesto() {
         on_celesto.push(name);
     }
     on_celesto.sort_unstable();
-    assert_eq!(on_celesto, ["fmt", "layering", "machete", "text-lint"]);
+    assert_eq!(
+        on_celesto,
+        [
+            "deny",
+            "fmt",
+            "gates-ready",
+            "hack",
+            "layering",
+            "machete",
+            "test",
+            "text-lint",
+            "wheels-ok"
+        ]
+    );
 }

@@ -9,7 +9,8 @@ use krishiv_common::config::{
     IO_PARQUET_VARIANT_FIELD_STATISTICS, IO_PARQUET_VARIANT_SHRED, IO_TEXT_COMPRESSION_SUFFIXES,
     IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
     LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS, LEGACY_TIME_PARSER_POLICY,
-    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, VARIANT_PUSH_INTO_SCAN, ValueType, lookup,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, SPARK_DOC_ROOT, Scope, VARIANT_PUSH_INTO_SCAN,
+    ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -171,8 +172,29 @@ const UNSUPPORTED_CHAR_VARCHAR_SWITCHES: &[(&str, &str)] = &[
 pub(crate) fn check_pairs(pairs: &[(String, String)]) -> Result<(), KrishivError> {
     pairs.iter().try_for_each(|(k, v)| {
         refuse_unsupported_switch(k, v)?;
-        check_time_zone(k, v)
+        check_time_zone(k, v)?;
+        check_progress_interval(k, v)
     })
+}
+
+/// `INVALID_CONF_VALUE.REQUIREMENT` for a progress interval between zero and one second
+/// (EN-B2: sampling every query that often costs more than the samples are worth).
+fn check_progress_interval(key: &str, value: &str) -> Result<(), KrishivError> {
+    let entry = &krishiv_common::config::EVENTS_PROGRESS_INTERVAL;
+    if key != entry.key {
+        return Ok(());
+    }
+    match entry.parse(key, value)?.as_duration() {
+        Some(d) if !d.is_zero() && d < std::time::Duration::from_secs(1) => {
+            Err(InvalidConfValueRequirement {
+                conf_name: key.to_owned(),
+                conf_value: value.to_owned(),
+                conf_requirement: "The value must be 0 or at least 1s.".to_owned(),
+            }
+            .into())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `INVALID_CONF_VALUE.TIME_ZONE` when `key` is a time zone setting (its
@@ -596,7 +618,7 @@ pub(crate) fn is_modifiable(key: &str, profile: SparkProfile) -> bool {
 /// `CANNOT_MODIFY_CONFIG` for a core Spark key, else `CANNOT_MODIFY_STATIC_CONFIG`.
 fn cannot_modify(key: &str) -> KrishivError {
     let quoted = format!("\"{key}\"");
-    if lookup(key).is_none() && krishiv_common::config::is_spark_core_key(key) {
+    if krishiv_common::config::is_spark_core_key(key) {
         CannotModifyConfig {
             key: quoted,
             docroot: SPARK_DOC_ROOT.to_owned(),
@@ -606,9 +628,6 @@ fn cannot_modify(key: &str) -> KrishivError {
         CannotModifyStaticConfig { key: quoted }.into()
     }
 }
-
-/// Spark's `DOCROOT` in error messages.
-const SPARK_DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
 
 /// What Spark's `spark.conf.get(key)` answers for a key ([`RuntimeConf::get_as_spark`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -836,7 +855,7 @@ impl RuntimeConf {
         // A no-paths session refuses with its own class and names its mode, as every other refusal
         // of it does; the mode is kept here, so the class holds after the session has ended.
         let e: KrishivError = match mode {
-            crate::session::SessionMode::NoPaths => crate::access::mode_not_allowed(
+            mode if mode.no_paths() => crate::access::mode_not_allowed(
                 *mode,
                 format!("a statement of class {}", class.name()),
             ),
