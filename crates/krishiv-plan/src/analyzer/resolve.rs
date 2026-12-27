@@ -287,6 +287,10 @@ pub(super) struct Resolver<'a> {
     /// The queries (by address, each with its representative) of the views whose text runs in an ANSI mode of its own,
     /// each with that mode: a resolved one is pinned to it ([`super::view_modes`]).
     pub(super) view_mode_roots: HashMap<usize, bool>,
+    /// The resolved texts pinned so far, by address: an enclosing text leaves them as they are.
+    pinned_views: HashMap<usize, Arc<LogicalPlan>>,
+    /// The session's ANSI mode, which `ctx` may not have while a view's text is resolved.
+    session_ansi: bool,
     /// The scope of every relation under a view text with a default collation (by
     /// address, the innermost text's), computed once before representatives are chosen: equal
     /// relations under different defaults are never one representative, so never one resolution.
@@ -391,6 +395,8 @@ pub(super) fn resolve(
         view_nodes: HashSet::new(),
         view_scope_nodes: HashMap::new(),
         view_mode_roots: HashMap::new(),
+        pinned_views: HashMap::new(),
+        session_ansi: ctx.conf.ansi,
         view_scopes: None,
         default_collation: ctx.conf.default_collation,
         timestamp_ntz: ctx.conf.timestamp_ntz,
@@ -877,8 +883,15 @@ impl Resolver<'_> {
                 Err(e) => return Err(e),
             };
             if let Some(&ansi) = self.view_mode_roots.get(&key.0) {
-                // The caller's mode is this context's: a text of the other one is run in its own.
-                r.plan = super::view_modes::pin(&r.plan, ansi, ansi != self.ctx.conf.ansi)?;
+                // `other` is against the session's mode, which the query runs in.
+                r.plan = super::view_modes::pin(
+                    &r.plan,
+                    ansi,
+                    ansi != self.session_ansi,
+                    &self.pinned_views,
+                )?;
+                self.pinned_views
+                    .insert(addr(&*r.plan), Arc::clone(&r.plan));
             }
             if self.next_id > lo {
                 r.ids = hull(r.ids, Some((lo, self.next_id - 1)));

@@ -23,7 +23,7 @@ use krishiv_plan::analyzer::{
 use super::*;
 use crate::view_schema::ReadProjection;
 
-/// How deep views of metastores may nest (`spark.sql.view.maxNestedViewDepth`, whose default this is).
+/// How deep catalog views may nest (`spark.sql.view.maxNestedViewDepth`, whose default this is).
 const MAX_NESTED_VIEWS: usize = 100;
 
 /// The name a Hive metastore has as a catalog in the views it holds, whatever its name is here.
@@ -282,11 +282,15 @@ impl Expander<'_> {
         ident: &TableIdent,
         view: &Arc<StoredView>,
     ) -> Result<Arc<LogicalPlan>, KrishivError> {
-        let key = format!("catalog view {ident}");
-        if view.metastore.is_some()
-            && (self.path.contains(&key) || self.path.len() >= MAX_NESTED_VIEWS)
+        let mut key = format!("catalog view {ident}");
+        if !self.case_sensitive {
+            // A cycle may spell the view another way each time round.
+            key = key.to_lowercase();
+        }
+        if self.path.len() >= MAX_NESTED_VIEWS
+            || (view.metastore.is_some() && self.path.contains(&key))
         {
-            // Spark reads a cycle until the depth is reached.
+            // Spark reads a metastore view's cycle until the depth is reached.
             return Err(ViewExceedMaxNestedDepth {
                 view_name: ident.to_string(),
                 max_nested_depth: MAX_NESTED_VIEWS.to_string(),

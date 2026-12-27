@@ -503,7 +503,13 @@ async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> 
     let native = native_schema(meta.root_data_type());
     let mut arrow = Schema::new(spark_fields(native.fields())?);
     // Hive before 2.0 wrote no column names: Spark reads such a file by position.
-    if !arrow.fields().is_empty() && arrow.fields().iter().all(|f| f.name().starts_with("_col")) {
+    if !arrow.fields().is_empty()
+        && arrow.fields().iter().all(|f| {
+            f.name()
+                .strip_prefix("_col")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    {
         arrow
             .metadata
             .insert(BY_POSITION_KEY.to_owned(), "true".to_owned());

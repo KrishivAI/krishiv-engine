@@ -42,7 +42,7 @@ const MODELESS_AGGREGATES: [&str; 18] = [
 ];
 
 /// `plan`, the resolved text of a view, run in ANSI mode `ansi`; `other` when that is not the query's mode. The texts
-/// of views in it are pinned already.
+/// of views in it with a mode of their own are pinned already, by address in `pinned`, and are not entered.
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for what has no mode of its own, with `other` only.
@@ -50,47 +50,64 @@ pub(super) fn pin(
     plan: &Arc<LogicalPlan>,
     ansi: bool,
     other: bool,
+    pinned: &HashMap<usize, Arc<LogicalPlan>>,
 ) -> Result<Arc<LogicalPlan>, AnalysisError> {
     Pins {
         ansi,
         other,
+        pinned,
+        plans: HashMap::new(),
         done: HashMap::new(),
     }
     .plan(plan)
 }
 
-struct Pins {
+struct Pins<'a> {
     ansi: bool,
     other: bool,
+    /// The texts of views pinned to their own mode, by address.
+    pinned: &'a HashMap<usize, Arc<LogicalPlan>>,
+    /// The relations rewritten, by address; the original is kept so that its address stays its own.
+    plans: HashMap<usize, (Arc<LogicalPlan>, Arc<LogicalPlan>)>,
     /// The expressions pinned, by address; the original is kept so that its address stays its own.
     done: HashMap<usize, (Arc<Expr>, Arc<Expr>)>,
 }
 
-impl Pins {
+impl Pins<'_> {
     fn plan(&mut self, plan: &Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
-        Arc::clone(plan).transform_up(&mut |p| {
-            let origin = p.origin;
-            match &p.node {
-                PlanNode::AsOfJoin { .. } if self.other => {
-                    Err(self.refused("an AS OF join", origin))
+        let key = addr(&**plan);
+        if self.pinned.contains_key(&key) {
+            return Ok(Arc::clone(plan));
+        }
+        if let Some((_, out)) = self.plans.get(&key) {
+            return Ok(Arc::clone(out));
+        }
+        let p = Arc::clone(plan).map_children(|c| self.plan(&c))?;
+        let out = self.node(p)?;
+        self.plans.insert(key, (Arc::clone(plan), Arc::clone(&out)));
+        Ok(out)
+    }
+
+    fn node(&mut self, p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
+        let origin = p.origin;
+        match &p.node {
+            PlanNode::AsOfJoin { .. } if self.other => Err(self.refused("an AS OF join", origin)),
+            // These take a value, not an expression to run.
+            PlanNode::Limit { .. }
+            | PlanNode::Offset { .. }
+            | PlanNode::Tail { .. }
+            | PlanNode::Sample { .. }
+            | PlanNode::Range { .. }
+            | PlanNode::TableFunction { .. }
+            | PlanNode::InlineTable { .. } => p.map_expressions(|e| {
+                let pinned = self.expr(&e)?;
+                if self.other && !Arc::ptr_eq(&pinned, &e) {
+                    return Err(self.refused("a computed argument of a relation", e.origin));
                 }
-                // These take a value, not an expression to run.
-                PlanNode::Limit { .. }
-                | PlanNode::Offset { .. }
-                | PlanNode::Tail { .. }
-                | PlanNode::Sample { .. }
-                | PlanNode::Range { .. }
-                | PlanNode::TableFunction { .. }
-                | PlanNode::InlineTable { .. } => p.map_expressions(|e| {
-                    let pinned = self.expr(&e)?;
-                    if self.other && !Arc::ptr_eq(&pinned, &e) {
-                        return Err(self.refused("a computed argument of a relation", e.origin));
-                    }
-                    Ok(e)
-                }),
-                _ => p.map_expressions(|e| self.expr(&e)),
-            }
-        })
+                Ok(e)
+            }),
+            _ => p.map_expressions(|e| self.expr(&e)),
+        }
     }
 
     fn refused(&self, what: &str, origin: Origin) -> AnalysisError {
