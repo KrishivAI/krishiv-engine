@@ -23,7 +23,7 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `CREATE TABLE ... USING iceberg`, `REPLACE`, a writer's create, replace or overwrite | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write; a `DELETE` whose condition selects whole data files removes them without rewriting; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
-| `MERGE INTO` | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `MERGE INTO` | yes, with `option.write = true`: copy-on-write, and an append when it has only `WHEN NOT MATCHED` clauses; duplicate source rows are treated as Spark treats them (`MERGE_CARDINALITY_VIOLATION`). A table with `write.merge.mode = merge-on-read` and a format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, a `MERGE` with only `WHEN NOT MATCHED` clauses too, until `MERGE` writes deletion vectors and row lineage |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
 | Views the catalog stores: read, `SHOW VIEWS`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW TBLPROPERTIES` | yes, see "Views" below |
 | `DROP VIEW [IF EXISTS]` of a catalog view | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
@@ -57,4 +57,5 @@ renaming a view into another catalog, and a view that reads itself. A view Krish
 `KRISHIV_ICEBERG_VIEW_COMMIT_FAILED` and changed nothing. With `KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN` the catalog
 did not say whether the change was made: look at the view before running the statement again.
 
-**Limits.** To write an Iceberg table use Spark, or write Delta or Parquet from Krishiv.
+**Limits.** Krishiv does not create Iceberg tables or replace part of one: use Spark for the forms the table above
+marks as refused.

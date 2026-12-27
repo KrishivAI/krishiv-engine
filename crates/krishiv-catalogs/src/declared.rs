@@ -355,9 +355,8 @@ fn created_entry<'a>(
     }
     match parameter("uuid") {
         Some(held) if held.eq_ignore_ascii_case(uuid) => CreatedEntry::Ours,
-        Some(_) => CreatedEntry::Theirs,
         None if previous.is_some() => CreatedEntry::Unprovable,
-        None => CreatedEntry::Theirs,
+        Some(_) | None => CreatedEntry::Theirs,
     }
 }
 

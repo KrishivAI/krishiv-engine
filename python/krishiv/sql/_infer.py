@@ -45,6 +45,7 @@ from krishiv.sql.types import (
     StructType,
     TimestampNTZType,
     TimestampType,
+    TimeType,
 )
 
 # Keyed by exact type, as PySpark does: a subclass (a ``bool`` is an ``int`` to Python)
@@ -62,6 +63,7 @@ _ATOMIC: dict[type, Callable[[], DataType]] = {
     datetime.date: DateType,
     datetime.datetime: TimestampType,
     datetime.timedelta: DayTimeIntervalType,
+    datetime.time: TimeType,
 }
 
 # ``array.array`` typecodes, as ``pyspark.sql.types._array_type_mappings``.
@@ -89,8 +91,6 @@ def infer_type(value: Any, timestamp_ntz: bool = False) -> DataType:
     when the session prefers ``TIMESTAMP_NTZ``, else ``timestamp``."""
     if type(value) is datetime.datetime and value.tzinfo is None and timestamp_ntz:
         return TimestampNTZType()
-    if type(value) is datetime.time:
-        raise PySparkValueError(errorClass="UNSUPPORTED_TIME_TYPE", sqlState="0A000")
     if isinstance(value, array.array):
         code = _ARRAY_CODES.get(value.typecode)
         if code is None:
