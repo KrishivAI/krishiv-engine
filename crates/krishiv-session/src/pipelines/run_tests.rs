@@ -12,8 +12,8 @@ use super::{RefreshJob, RefreshKind, Refresher, run_with};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, view};
 use crate::pipelines::{
-    Decision, DeployRequest, LifecycleState, MemberSpec, PipelineKey, PipelineRun, RunEvent,
-    RunRequest, RunStatus, RunTrigger,
+    Decision, DeployRequest, LifecycleState, MemberSpec, OwnerIdentity, PipelineKey, PipelineRun,
+    RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
 };
 
 /// Records each job as `(member, kind, user)`. A member in `fails` fails; with a gate, each job says it began and then
@@ -768,7 +768,14 @@ async fn aged_out_refreshed_def_is_history_expired() {
 async fn transfer(f: &Fixture, key: &PipelineKey, to: &str) {
     let id = f.session.pipelines().status(key).await.unwrap().pipeline_id;
     let store = &f.session.state.runtime.catalog_store;
-    store.change_pipelines(|catalog| catalog.transfer_for_test(&id, to));
+    let admin = OwnerIdentity::of(&f.session.state.principal).unwrap();
+    let heir = OwnerIdentity {
+        name: to.to_owned(),
+        ..admin.clone()
+    };
+    store
+        .change_pipelines(|catalog| catalog.transfer(&id, heir, &admin, 0))
+        .unwrap();
 }
 
 #[tokio::test]
@@ -790,6 +797,38 @@ async fn admin_cannot_resume_after_transfer() {
     assert!(!resumed.awaiting_owner);
     start(&admin, everything(&key), &recorder).await.unwrap();
     assert_eq!(recorder.jobs.lock().unwrap()[0].2, "heir");
+}
+
+#[tokio::test]
+async fn owner_transfer_admin_only() {
+    let f = Fixture::new().await;
+    // `ALTER PIPELINE` names a pipeline by its name, so this one is keyed by it.
+    let mut request = f.request("p", vec![mv("base", "SELECT k, v FROM src")]);
+    request.key = PipelineKey::Name("daily".to_owned());
+    request.surface = Surface::Api;
+    deploy(&f.session, request.clone()).await;
+    let key = request.key;
+    let text = "ALTER PIPELINE daily OWNER TO heir";
+    let plain = f.as_user("plain", &[("cluster", Privilege::Manage)]);
+    fails_with(plain.sql(text).await, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert!(
+        !f.session
+            .pipelines()
+            .status(&key)
+            .await
+            .unwrap()
+            .awaiting_owner
+    );
+
+    f.sql(text).await;
+    let status = f.session.pipelines().status(&key).await.unwrap();
+    assert!(status.awaiting_owner);
+    assert_eq!(status.state, LifecycleState::Stopped);
+    let heir = f.as_user("heir", &[]);
+    assert_eq!(
+        heir.pipelines().resume(&key).await.unwrap().state,
+        LifecycleState::Active
+    );
 }
 
 #[tokio::test]

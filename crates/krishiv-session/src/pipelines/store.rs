@@ -167,15 +167,6 @@ impl PipelineCatalog {
         self.runs.get(pipeline_id).map_or(&[], Vec::as_slice)
     }
 
-    /// What an owner transfer writes.
-    #[cfg(test)]
-    pub(crate) fn transfer_for_test(&mut self, pipeline_id: &str, to: &str) {
-        let row = self.rows.get_mut(pipeline_id).unwrap();
-        row.owner.name = to.into();
-        row.awaiting_owner = Some(row.owner.clone());
-        row.state = PipelineState::Stopped;
-    }
-
     /// Drops one version, as the cap on kept versions does.
     #[cfg(test)]
     pub(crate) fn forget_version_for_test(&mut self, pipeline_id: &str, version: u64) {
