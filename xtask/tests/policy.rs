@@ -394,10 +394,10 @@ fn ci_policy_wiring() {
             && !shard.contains("stage $select --lib"),
         "the scoped run builds its whole selection in one stage"
     );
-    // The `hack` cache is saved by the nightly run (the job no longer runs on a pull request).
+    // The `hack` cache is saved on main only, by one shard (the job no longer runs on a pull request).
     assert!(
         job(&ci, "hack-shard").contains(
-            "          save-if: ${{ github.event_name == 'schedule' && matrix.shard == 1 }}\n"
+            "          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}\n"
         ),
         "hack-shard never saves its cache"
     );
@@ -588,6 +588,23 @@ fn ci_policy_wiring() {
             "{name} must run in the merge queue"
         );
     }
+    // The image and npm builds run on every queue entry, and `test`, a required check, waits for both.
+    assert!(
+        job(&ci, "test")
+            .contains("    needs: [changes, test-shard, test-extra, docker, js-packages]\n"),
+        "test waits for docker and js-packages"
+    );
+    for name in ["docker", "js-packages"] {
+        assert!(
+            job(&ci, name).contains("    if: github.event_name == 'merge_group'\n"),
+            "{name} runs in the merge queue"
+        );
+    }
+    // GitHub refuses to start a run whose called workflow asks for more than the caller job grants.
+    assert!(
+        job(&ci, "js-packages").contains("      id-token: write\n"),
+        "js-packages grants what the npm release job asks for"
+    );
     let wheels_if = job(&ci, "wheels")
         .lines()
         .find(|l| l.starts_with("    if: "))
@@ -1383,6 +1400,8 @@ const PUBLISH_MARKERS: [&str; 11] = [
 /// publishing (no token), crates.io with the `crates-io` environment's token. Nothing publishes on
 /// push, merge, tag or schedule; release-plz stays a dry run; exactly the crates listed in
 /// `.github/scripts/publish-crates.txt` are publishable.
+/// npm (owner 2026-12-07, RR-12) is the one path a `v*` tag may start: `npm-release.sh`, sent only by the npm
+/// workflow's `release` job, which waits for the owner's approval in the `npm` environment (trusted publishing).
 /// Local ruff, ty and Python runs leave these beside the scripts; they are untracked and hold no code.
 fn is_tool_cache(path: &std::path::Path) -> bool {
     path.components().any(|c| {
@@ -1455,13 +1474,39 @@ fn release_publishing_is_manual_and_gated() {
     assert_eq!(
         publishers,
         [
+            "npm-release.sh",
             "publish-crates.yml",
             "publish-docker.yml",
+            "publish-operator.yml",
             "publish-pypi.yml",
             "publish-release-assets.yml",
             "publish-testpypi.yml"
         ],
-        "only the five gated publishing workflows may publish"
+        "only the six gated publishing workflows and the npm release script may publish"
+    );
+
+    let npm = read(".github/workflows/publish-js.yml");
+    let release = job(&npm, "release");
+    assert_eq!(
+        npm.matches("npm-release.sh npm-in send").count(),
+        1,
+        "one step sends to npm"
+    );
+    for needed in [
+        "npm-release.sh npm-in send",
+        "    environment: npm\n",
+        "github.event_name != 'pull_request' && !inputs.dry_run",
+        "contains(github.workflow_ref, '.github/workflows/publish-js.yml@')",
+        "    needs: [plan, smoke-linux-x64-gnu, smoke-linux-x64-musl, smoke-linux-arm64-gnu, smoke-darwin-arm64]\n",
+    ] {
+        assert!(
+            release.contains(needed),
+            "the npm release job has `{needed}`"
+        );
+    }
+    assert!(
+        !npm.contains("secrets."),
+        "npm: trusted publishing, no token"
     );
 
     for (file, env) in [
@@ -1642,6 +1687,52 @@ fn release_publishing_is_manual_and_gated() {
         docker.matches("environment:\n      name: ghcr\n").count() == 3
             && !docker.contains("secrets."),
         "publish-docker.yml: every pushing job declares the ghcr environment; the run token is the only credential"
+    );
+
+    // The operator's image and charts: the same gates as the server's image.
+    let operator = read(".github/workflows/publish-operator.yml");
+    let triggers: Vec<&str> = operator
+        .lines()
+        .skip_while(|l| *l != "on:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch:"],
+        "publish-operator.yml must run on manual dispatch only"
+    );
+    assert!(
+        job(&operator, "ci").contains("startsWith(github.ref, 'refs/tags/v')")
+            && !operator.contains("refs/heads/main"),
+        "publish-operator.yml: only a v* tag may publish"
+    );
+    assert!(
+        job(&operator, "ci").contains("    uses: $/.github/workflows/ci.yml\n"),
+        "publish-operator.yml: the `ci` job must call ci.yml on this ref"
+    );
+    for (name, needs) in [
+        ("build-amd64", "ci"),
+        ("build-arm64", "ci"),
+        ("publish", "[build-amd64, build-arm64]"),
+    ] {
+        let body = job(&operator, name);
+        assert!(
+            body.contains(&format!("    needs: {needs}\n"))
+                && body.contains("    environment:\n      name: ghcr\n")
+                && body.contains("      packages: write\n"),
+            "publish-operator.yml: {name} needs `{needs}`, declares the ghcr environment and may push"
+        );
+    }
+    assert!(
+        operator
+            .lines()
+            .filter(|l| l.trim() == "packages: write")
+            .count()
+            == 3
+            && !operator.contains("secrets."),
+        "publish-operator.yml: only the two builds and `publish` may push; the run token is the only credential"
     );
 
     // The CLI binaries on the GitHub Release (owner 2026-11-23): manual dispatch, a `v*` tag only, the `release`
