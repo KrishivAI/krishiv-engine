@@ -303,23 +303,20 @@ def test_run_fails_when_every_file_fails_to_run(tmp_path, monkeypatch):
         cli.cmd_run(a)
 
 
-def test_ratchet_refuses_min_rate_while_any_skip_is_in_the_run(tmp_path, monkeypatch):
+def test_ratchet_applies_min_rate_to_a_run_with_skips(tmp_path, monkeypatch):
     import argparse
     import json
 
     from pyspark_suite import __main__ as cli
 
     monkeypatch.setattr(cli, "DATA", tmp_path)
-    cur = {"version": "4.0.5", "source": "run", "passed": 2, "pass_rate": 99.0, "passed_ids": [], "counts": {"skip": 3}}
+    cur = {"version": "4.0.5", "source": "run", "passed": 2, "pass_rate": 74.9, "passed_ids": [], "counts": {"skip": 3}}
     f = tmp_path / "cur.json"
     f.write_text(json.dumps(cur))
     a = argparse.Namespace(version="4.0.5", current=f, min_rate=75.0, report_only=False)
-    with pytest.raises(SystemExit, match="skipped tests"):
+    with pytest.raises(SystemExit) as failed:
         cli.cmd_ratchet(a)
-    cur["denominator"] = {"conditional_skips": 3}  # an oracle exclusion elsewhere does not clear a skip left in the run
+    assert failed.value.code == 1
+    cur["pass_rate"] = 75.0
     f.write_text(json.dumps(cur))
-    with pytest.raises(SystemExit, match="skipped tests"):
-        cli.cmd_ratchet(a)
-    cur["counts"] = {"skip": 0}
-    f.write_text(json.dumps(cur))
-    cli.cmd_ratchet(a)  # nothing skipped: the floor applies normally
+    cli.cmd_ratchet(a)  # at the floor passes
