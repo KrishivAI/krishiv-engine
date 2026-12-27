@@ -114,8 +114,16 @@ struct FakeIo {
     /// Every `read_units` range, as (from, to) bytes.
     ranges: Mutex<Vec<(u8, u8)>>,
     sent: Mutex<Vec<(TaskId, SourceControl)>>,
+    /// Every `source_committed` call.
+    told: Mutex<Vec<(SourceId, EpochId, Offsets)>>,
+    told_fails: AtomicBool,
+    destructive: AtomicBool,
     writer: FakeWriter,
     hook: Option<FakeHook>,
+    /// Every limit `latest_offset` was asked with (S4 §3.1).
+    limits: Mutex<Vec<ReadLimit>>,
+    /// `AvailableNow` targets asked (S4 §3.2).
+    prepared: AtomicUsize,
 }
 
 /// A `foreachBatch` fake. A call with an event set sends it, then runs until its actions are
@@ -225,11 +233,16 @@ impl FakeIo {
             generation: AtomicU32::new(GEN),
             ranges: Mutex::new(Vec::new()),
             sent: Mutex::new(Vec::new()),
+            told: Mutex::new(Vec::new()),
+            told_fails: AtomicBool::new(false),
+            destructive: AtomicBool::new(false),
             writer: FakeWriter {
                 commits: AtomicUsize::new(0),
                 cancel_on_commit: Mutex::new(None),
             },
             hook: None,
+            limits: Mutex::new(Vec::new()),
+            prepared: AtomicUsize::new(0),
         }
     }
 
@@ -309,13 +322,58 @@ impl CoordinatorIo for FakeIo {
         &'a self,
         _source: SourceId,
         start: &'a Offsets,
-        _limit: &'a ReadLimit,
+        limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        if let Ok(mut limits) = self.limits.lock() {
+            limits.push(limit.clone());
+        }
         let end = self.end.load(Ordering::SeqCst);
         if self.hang_latest.load(Ordering::SeqCst) {
             return Box::pin(std::future::pending());
         }
         Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), off(end))).collect()) })
+    }
+
+    fn supports_available_now(&self, _source: SourceId) -> bool {
+        true
+    }
+
+    /// The targets: the end now.
+    fn prepare_available_now<'a>(
+        &'a self,
+        _source: SourceId,
+        start: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        self.prepared.fetch_add(1, Ordering::SeqCst);
+        let end = self.end.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), off(end))).collect()) })
+    }
+
+    /// `MaxRows(n)` moves at most `n` from the start, never past `until` or the end.
+    fn latest_offset_until<'a>(
+        &'a self,
+        _source: SourceId,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+        until: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        let end = self.end.load(Ordering::SeqCst);
+        let step = match limit {
+            ReadLimit::MaxRows(n) => u8::try_from(*n).unwrap_or(u8::MAX),
+            _ => u8::MAX,
+        };
+        Box::pin(async move {
+            Ok(start
+                .iter()
+                .map(|(s, from)| {
+                    let to = from.bytes[0]
+                        .saturating_add(step)
+                        .min(end)
+                        .min(until.get(s).map_or(end, |u| u.bytes[0]));
+                    (s.clone(), off(to))
+                })
+                .collect())
+        })
     }
 
     fn splits(&self, _source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
@@ -349,6 +407,30 @@ impl CoordinatorIo for FakeIo {
         Ok(units.last().map_or_else(|| off(0), |(_, o)| o.clone()))
     }
 
+    fn source_committed<'a>(
+        &'a self,
+        source: SourceId,
+        epoch: EpochId,
+        offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            if let Ok(mut told) = self.told.lock() {
+                told.push((source, epoch, offsets.clone()));
+            }
+            if self.told_fails.load(Ordering::SeqCst) {
+                return Err(InternalError {
+                    message: "cleanup failed".to_owned(),
+                }
+                .into());
+            }
+            Ok(())
+        })
+    }
+
+    fn committed_is_destructive(&self, _source: SourceId) -> bool {
+        self.destructive.load(Ordering::SeqCst)
+    }
+
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
         self.hook.as_ref().map(|h| h as &dyn BatchSinkHook)
     }
@@ -375,6 +457,8 @@ fn config(writer: WriterId) -> LoopConfig {
         close_timeout: Duration::from_secs(10),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
+        destructive_hold_back: false,
+        released: crate::ReleasedThrough::default(),
     }
 }
 
@@ -1033,6 +1117,33 @@ async fn a_manifest_leaving_retention_is_deleted_then_released_to_every_task() {
     assert_eq!(run.retention().oldest_retained(), Some(EpochId(1)));
 }
 
+/// 0.4 durable-state note, D3: the cell the stateful tasks read rises with each `Release`, and a
+/// run that found manifests starts it just before the oldest.
+#[tokio::test]
+async fn the_released_cell_rises_with_each_release_and_starts_before_the_oldest_manifest() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, []));
+    let released = run.core.config.released.clone();
+    next_epoch(&mut run, &io, 0).await;
+    next_epoch(&mut run, &io, 1).await;
+    assert_eq!(released.get(), None);
+    next_epoch(&mut run, &io, 2).await;
+    assert_eq!(released.get(), Some(EpochId(0)));
+    next_epoch(&mut run, &io, 3).await;
+    assert_eq!(released.get(), Some(EpochId(1)));
+
+    let found = [
+        (EpochId(7), ManifestState::Usable),
+        (EpochId(8), ManifestState::Usable),
+    ];
+    let run = new_loop(&io, &store).with_retention(Retention::new(2, found));
+    assert_eq!(run.core.config.released.get(), Some(EpochId(6)));
+    let run = new_loop(&io, &store)
+        .with_retention(Retention::new(2, [(EpochId(0), ManifestState::Usable)]));
+    assert_eq!(run.core.config.released.get(), None);
+}
+
 /// R16 (b): a failed delete releases nothing past it; it is tried again with the next durable
 /// manifest, and the release then names the newest deleted.
 #[tokio::test]
@@ -1308,6 +1419,7 @@ fn resumed<'a>(
         durable,
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
+        ..Resume::default()
     });
     match run {
         Ok(run) => run,
@@ -1446,12 +1558,14 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         durable: Some(EpochId(3)),
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
+        ..Resume::default()
     });
     let Err(e) = missing else {
         panic!("a missing durable record is refused");
     };
     assert!(message(&e).contains("durable epoch 3"), "{}", message(&e));
     let ahead = EpochRecord {
+        profile: krishiv_types::stream::ProfileKind::EpochBatched,
         context: krishiv_types::stream::EpochContext {
             epoch: EpochId(2),
             batch_timestamp_us: 0,
@@ -1472,6 +1586,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         durable: None,
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
+        ..Resume::default()
     });
     let Err(e) = past else {
         panic!("a record past the next epoch is refused");
@@ -1483,12 +1598,14 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
     );
     let no_ends = new_loop(&io, &store).resume(Resume {
         records: vec![EpochRecord {
+            profile: krishiv_types::stream::ProfileKind::EpochBatched,
             end_offsets: None,
             ..ahead
         }],
         durable: None,
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
+        ..Resume::default()
     });
     let Err(e) = no_ends else {
         panic!("a record without ends is refused");
@@ -1601,5 +1718,127 @@ async fn an_epoch_waits_for_the_aligned_tasks_acks() {
     assert_eq!(
         store.get(&Manifest::path(EpochId(0))),
         Some(b"manifest 0 of 3 acks".to_vec())
+    );
+}
+
+mod bound;
+mod driven;
+mod groups;
+
+/// The calls so far: each manifest's epoch and the position it gives for the split.
+fn told(io: &FakeIo) -> Vec<(u64, Option<SourceOffset>)> {
+    io.told
+        .lock()
+        .map(|t| {
+            t.iter()
+                .map(|(_, epoch, at)| (epoch.0, at.get(&split()).cloned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// S0 §6.1: each committed epoch's own positions, after its marker.
+#[tokio::test]
+async fn a_source_is_told_each_committed_epochs_positions() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    for n in 0..3 {
+        next_epoch(&mut run, &io, n).await;
+    }
+    assert_eq!(
+        told(&io),
+        [(0, Some(off(1))), (1, Some(off(2))), (2, Some(off(3)))]
+    );
+}
+
+/// The call comes after the marker is durable, and its error fails the query.
+#[tokio::test]
+async fn the_marker_is_durable_when_a_source_is_told() {
+    let io = FakeIo::new(1);
+    io.told_fails.store(true, Ordering::SeqCst);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    let Err(e) = run.run_epoch(0, &[]).await else {
+        panic!("the source's error fails the query");
+    };
+    assert!(message(&e).contains("cleanup failed"));
+    assert_eq!(told(&io).len(), 1);
+    assert!(store.get(&marker_path(EpochId(0))).is_some());
+}
+
+/// S0 §5.4 step 3a (iv): a destructive source stays one manifest behind, only when a restart may
+/// fall back.
+#[tokio::test]
+async fn a_destructive_source_is_told_the_manifest_before() {
+    for (hold_back, expected) in [
+        (true, vec![(0, Some(off(1))), (1, Some(off(2)))]),
+        (
+            false,
+            vec![(0, Some(off(1))), (1, Some(off(2))), (2, Some(off(3)))],
+        ),
+    ] {
+        let io = FakeIo::new(1);
+        io.destructive.store(true, Ordering::SeqCst);
+        let store = MemoryCheckpointStore::new();
+        let cfg = LoopConfig {
+            destructive_hold_back: hold_back,
+            ..config(WriterId([7; 16]))
+        };
+        let mut run = new_loop_with(&io, &store, cfg);
+        for n in 0..3 {
+            next_epoch(&mut run, &io, n).await;
+        }
+        assert_eq!(told(&io), expected, "hold back: {hold_back}");
+    }
+}
+
+/// With a commit every second epoch, only an epoch with a marker is told.
+#[tokio::test]
+async fn a_source_is_told_once_per_commit_group() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let cfg = LoopConfig {
+        commit_every: 2,
+        ..config(WriterId([7; 16]))
+    };
+    let mut run = new_loop_with(&io, &store, cfg);
+    for n in 0..4 {
+        next_epoch(&mut run, &io, n).await;
+    }
+    let told = told(&io);
+    assert_eq!(told, [(1, Some(off(2))), (3, Some(off(4)))]);
+    for (epoch, _) in told {
+        assert!(store.get(&marker_path(EpochId(epoch))).is_some());
+    }
+}
+
+/// The attempt before may have ended between the marker and the call: a restart repeats it once.
+#[tokio::test]
+async fn a_restart_tells_the_last_committed_epoch_again() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    for n in 0..2 {
+        next_epoch(&mut run, &io, n).await;
+    }
+    drop(run);
+    let again = FakeIo::new(1);
+    let at = |n: u8| Offsets::from([(split(), off(n))]);
+    let mut run = new_loop(&again, &store)
+        .resume(Resume {
+            records: stored_records(&store, 10),
+            durable: Some(EpochId(1)),
+            committed: Some(EpochId(1)),
+            manifests: BTreeMap::from([(EpochId(0), at(1)), (EpochId(1), at(2))]),
+            ..Resume::default()
+        })
+        .unwrap_or_else(|e| panic!("resume: {}", message(&e)));
+    for n in 2..4 {
+        next_epoch(&mut run, &again, n).await;
+    }
+    assert_eq!(
+        told(&again),
+        [(1, Some(off(2))), (2, Some(off(3))), (3, Some(off(4)))]
     );
 }
