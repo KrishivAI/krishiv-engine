@@ -47,9 +47,8 @@ use crate::operator::{Operator, Source};
 use crate::operators::{FilterPushdown, Limit, Project, ProjectItem, ScanPushdowns, SortKey, TopN};
 use crate::physical::{
     LoopLimits, PhysNode, ProjectItemPlan, ScanFilter, ScanId, ScanNode, ScanRuntimeFilter,
-    SharedId, SharedPlan, StreamSourcePlan, SubqueryId, SubqueryPlan, SubqueryValueKind, ValueId,
-    Values, expand_op, filter_op, generate_op, project_op, replicate_op, scan_filter, sort_op,
-    top_n_op,
+    SharedId, SharedPlan, SubqueryId, SubqueryPlan, SubqueryValueKind, ValueId, Values, expand_op,
+    filter_op, generate_op, project_op, replicate_op, scan_filter, sort_op, top_n_op,
 };
 use crate::values::{LocalValues, ValueService};
 
