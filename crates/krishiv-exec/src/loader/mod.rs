@@ -115,31 +115,36 @@ impl OrderSettings {
     /// `KRISHIV_ML_LOADER.INVALID_ARGUMENT` for a zero, or for lanes that do
     /// not divide the batch size.
     pub fn check(&self) -> Result<()> {
-        let refuse = |argument: &str, reason: String| {
-            Err(KrishivMlLoaderInvalidArgument {
+        match self.problem() {
+            None => Ok(()),
+            Some((argument, reason)) => Err(KrishivMlLoaderInvalidArgument {
                 argument: argument.to_owned(),
                 reason,
             }
-            .into())
-        };
+            .into()),
+        }
+    }
+
+    /// The setting no order exists for, and why.
+    fn problem(&self) -> Option<(&'static str, String)> {
         if self.global_batch == 0 {
-            return refuse("batch_size", "it must be at least 1".to_owned());
+            return Some(("batch_size", "it must be at least 1".to_owned()));
         }
         if self.lanes == 0 {
-            return refuse("lanes", "it must be at least 1".to_owned());
+            return Some(("lanes", "it must be at least 1".to_owned()));
         }
         if self.window_units == 0 {
-            return refuse("window_units", "it must be at least 1".to_owned());
+            return Some(("window_units", "it must be at least 1".to_owned()));
         }
         if !self.global_batch.is_multiple_of(u64::from(self.lanes)) {
-            return refuse(
+            return Some((
                 "lanes",
                 format!(
                     "{} lanes do not divide the batch size {}",
                     self.lanes, self.global_batch
                 ),
-            );
+            ));
         }
-        Ok(())
+        None
     }
 }

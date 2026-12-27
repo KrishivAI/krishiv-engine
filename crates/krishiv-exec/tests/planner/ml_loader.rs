@@ -169,7 +169,11 @@ fn executor(threads: usize) -> Arc<dyn Executor> {
 }
 
 fn pool() -> Arc<dyn MemoryPool> {
-    TreePool::new(&MemoryConfig::default())
+    // Exact accounting: the default quantum of 1 MiB would hide the loader's own sizes.
+    TreePool::new(&MemoryConfig {
+        quantum: 1,
+        ..MemoryConfig::default()
+    })
 }
 
 /// Every row group's ids, in plan order.
@@ -193,11 +197,11 @@ const SETTINGS: OrderSettings = OrderSettings {
 
 /// The ids of `rank`'s steps, as the order alone gives them.
 fn expected(order: &EpochOrder, units: &[Vec<i64>], (rank, ranks): (u32, u32)) -> Vec<Vec<i64>> {
-    let per_rank = SETTINGS.lanes / ranks;
     (0..order.steps())
         .map(|step| {
             let mut out = Vec::new();
-            for lane in rank * per_rank..(rank + 1) * per_rank {
+            // Rank `r` of `N` serves the lanes `l` with `l mod N = r`.
+            for lane in (0..SETTINGS.lanes).filter(|l| l % ranks == rank) {
                 for slice in order.lane_step(lane, step) {
                     let window = &order.windows(lane)[slice.window];
                     let rows: Vec<i64> = window

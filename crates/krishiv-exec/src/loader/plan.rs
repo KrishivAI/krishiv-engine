@@ -326,7 +326,9 @@ impl LoaderPlan {
                 other => return Err(invalid(format!("it has the unknown epoch end `{other}`"))),
             },
         };
-        order.check()?;
+        if let Some((setting, reason)) = order.problem() {
+            return Err(invalid(format!("its {setting} is not usable: {reason}")));
+        }
 
         let settings = body
             .object("settings")?

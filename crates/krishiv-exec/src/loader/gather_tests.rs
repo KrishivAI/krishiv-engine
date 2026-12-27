@@ -138,6 +138,7 @@ fn pool(limit: Option<usize>) -> Arc<dyn MemoryPool> {
         limit,
         spill_scratch_reserve: 0,
         resident_guard: false,
+        quantum: 1,
         ..MemoryConfig::default()
     })
 }

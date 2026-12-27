@@ -112,6 +112,9 @@ fn check_function(f: &ResolvedFunction) -> Result<()> {
         FunctionId::Builtin(b) => match builtin_mark(*b) {
             Mark::Pure => true,
             Mark::Numeric => types().all(|t| t.is_some_and(|t| is_number(&t))),
+            Mark::Text => types().all(|t| {
+                t.is_some_and(|t| matches!(t, DataType::String | DataType::Binary | DataType::Null))
+            }),
             Mark::Refused => false,
         },
         FunctionId::Registry { name, .. } => {
@@ -147,6 +150,8 @@ enum Mark {
     Pure,
     /// Reads its arguments only when they are all numbers.
     Numeric,
+    /// Reads its arguments only when they are all strings or binary.
+    Text,
     Refused,
 }
 
@@ -177,6 +182,7 @@ const fn builtin_mark(b: Builtin) -> Mark {
         | Builtin::NotILikeAny
         | Builtin::NotILikeAll
         | Builtin::When => Mark::Pure,
+        Builtin::Concat => Mark::Text,
         Builtin::Add
         | Builtin::Subtract
         | Builtin::Multiply

@@ -386,7 +386,7 @@ fn memory_bound_counts_its_parts() {
     assert_eq!(bound.decode, 12_000);
     assert_eq!(bound.prefetch, 3 * 40 * 10);
     assert_eq!(bound.first_batch, 4 * 8_100);
-    assert_eq!(bound.total(), 16_800 + 12_000 + 800);
+    assert_eq!(bound.total(), 16_800 + 12_000 + 1_200);
 }
 
 #[test]

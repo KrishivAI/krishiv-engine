@@ -34,9 +34,23 @@ fn every_operator_is_decided() {
             .count()
     };
     assert_eq!(
-        (of(Mark::Pure), of(Mark::Numeric), of(Mark::Refused)),
-        (25, 7, 15)
+        (
+            of(Mark::Pure),
+            of(Mark::Numeric),
+            of(Mark::Text),
+            of(Mark::Refused)
+        ),
+        (25, 7, 1, 14)
     );
+}
+
+#[test]
+fn concat_is_taken_over_strings_and_binary_only() {
+    let concat = |t| check_function(&call(FunctionId::Builtin(Builtin::Concat), t));
+    assert!(concat(DataType::String).is_ok());
+    assert!(concat(DataType::Binary).is_ok());
+    assert!(concat(DataType::Long).is_err());
+    assert!(concat(DataType::Timestamp).is_err());
 }
 
 #[test]
