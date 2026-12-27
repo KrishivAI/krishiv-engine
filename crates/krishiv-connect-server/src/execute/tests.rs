@@ -724,3 +724,16 @@ async fn reserve_holds_budget_bytes_until_the_permit_drops() {
     drop(all);
     assert_eq!(budget.available(), 100);
 }
+
+#[test]
+fn a_refused_thread_has_its_own_class_and_keeps_the_reason() {
+    let e = super::thread_refused(&std::io::Error::other("no more threads"));
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivThreadStartFailed
+    );
+    assert!(
+        e.cause()
+            .is_some_and(|c| c.to_string().contains("no more threads"))
+    );
+}
