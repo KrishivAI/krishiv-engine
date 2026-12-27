@@ -70,7 +70,8 @@ pub static STREAM_LATE_ROWS: ConfigEntry = ConfigEntry {
           the table `<target>__late` beside the query's target, with the columns `_epoch`, \
           `_operator` and `_watermark_us` added. `auto` is `side_output` for pipelines and \
           incremental views and `drop` for Spark-API (`writeStream`) queries, which keep \
-          Spark's behaviour unless this is set.",
+          Spark's behaviour unless this is set. No streaming operator reads this key yet, so \
+          setting it has no effect.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",

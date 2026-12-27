@@ -14,6 +14,7 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType as D, Field, Fields, IntervalUnit, TimeUnit};
+use krishiv_common::error::ErrorClass;
 use krishiv_kernels::hash::routing::{
     ENTRY_INIT, LIST_INIT, MAP_INIT, NULL_HASH, STRUCT_INIT, fold_column, hash_columns,
     key_group_version, routable, xxh64,
@@ -321,6 +322,64 @@ fn a_fixed_size_list_hashes_as_a_list() {
     );
 }
 
+/// The children are hashed 1,024 at a time: where a chunk ends, inside a row or between two, does not count.
+#[test]
+fn rows_over_the_chunk_borders_hash_as_the_model() {
+    let lens = [1_023_i64, 1, 1, 1_024, 0, 3_000, 5, 1_019, 1_025, 2];
+    let row = |r: usize, len: i64| {
+        (0..len)
+            .map(|i| (i % 7 != 3).then_some(i * 31 + r as i64))
+            .collect::<Vec<_>>()
+    };
+    let mut lists: IntLists = Vec::new();
+    let mut entries: Maps = Vec::new();
+    for (r, &len) in lens.iter().enumerate() {
+        let items = row(r, len);
+        entries.push(Some(
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (format!("k{i}"), *v))
+                .collect(),
+        ));
+        lists.push(Some(items));
+        if r % 3 == 1 {
+            lists.push(None);
+            entries.push(None);
+        }
+    }
+    let of_lists = model_keys(&list_values(&lists));
+    let of_maps = model_keys(&map_values(&entries));
+    let (l, big, m) = (list(&lists, 5), large_list(&lists), map(&entries));
+    assert_eq!(h_of(&l), of_lists);
+    assert_eq!(h_of(&big), of_lists);
+    assert_eq!(h_of(&m), of_maps);
+    let n = lists.len() - 3;
+    assert_eq!(h_of(&l.slice(2, n)), of_lists[2..2 + n]);
+    assert_eq!(h_of(&big.slice(2, n)), of_lists[2..2 + n]);
+    assert_eq!(h_of(&m.slice(2, n)), of_maps[2..2 + n]);
+
+    // Fixed-size lists: 700 items a row put a border inside most rows, 1,500 make each row longer than a chunk.
+    for (size, items) in [(700_i32, 700_usize), (1_500, 1_500)] {
+        let rows: IntLists = (0..6)
+            .map(|r| (r != 2).then(|| row(r, i64::from(size))))
+            .collect();
+        let values: Int64Array = rows
+            .iter()
+            .flat_map(|r| r.clone().unwrap_or_else(|| vec![Some(9); items]))
+            .collect();
+        let fixed = ok(FixedSizeListArray::try_new(
+            item(&D::Int64),
+            size,
+            Arc::new(values),
+            nulls(&rows.iter().map(Option::is_some).collect::<Vec<_>>()),
+        ));
+        let want = model_keys(&list_values(&rows));
+        assert_eq!(h_of(&fixed), want);
+        assert_eq!(h_of(&fixed.slice(1, 4)), want[1..5]);
+    }
+}
+
 /// The carriers of the leaves do not count, nor do the fields' names.
 #[test]
 fn leaf_carriers_and_names_do_not_count() {
@@ -417,13 +476,19 @@ fn variant_and_spatial_values_are_refused() {
     )));
     let mut out = Vec::new();
     for column in [spatial, arrow_array::new_null_array(&variant(), 1)] {
-        assert!(hash_columns(&[column.as_ref()], &mut out).is_err());
+        assert_eq!(
+            hash_columns(&[column.as_ref()], &mut out).map_err(|e| e.error_class()),
+            Err(ErrorClass::KrishivUnsupportedFeature)
+        );
         let nested = ok(StructArray::try_new(
             Fields::from(vec![Field::new("a", column.data_type().clone(), true)]),
             vec![column],
             None,
         ));
-        assert!(hash_columns(&[&nested], &mut out).is_err());
+        assert_eq!(
+            hash_columns(&[&nested], &mut out).map_err(|e| e.error_class()),
+            Err(ErrorClass::KrishivUnsupportedFeature)
+        );
     }
 }
 

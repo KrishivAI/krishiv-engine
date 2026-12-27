@@ -247,6 +247,29 @@ async fn newer_runs_win_and_many_runs_merge() -> Result<()> {
     Ok(())
 }
 
+/// With memory for a few runs at once, fewer than a full merge reads, the runs still merge.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_runs_merge_in_little_memory() -> Result<()> {
+    let disk = Disk::new(Some(512 << 10), u64::MAX);
+    let be = MemoryBackend::new();
+    let mut o = Overlay::with_spill(open(&be, "o", None).await, Some(disk.overlay(1)));
+    let value = |round: u32, n: u32| Bytes::from(format!("{round}-{n}-").repeat(200));
+    for round in 0..100 {
+        for n in 0..50 {
+            o.put(key(n), value(round, n));
+        }
+        o.delete(key(round % 50));
+        o.flush().await?;
+        assert!(o.spill_runs() < 32, "round {round}: {}", o.spill_runs());
+    }
+    assert_eq!(disk.files(), o.spill_runs(), "merged runs are deleted");
+    for n in 0..50 {
+        let want = (n != 49).then(|| value(99, n));
+        assert_eq!(o.get(&key(n)).await?, want, "key {n}");
+    }
+    Ok(())
+}
+
 /// A spill that fails (its work dropped, no disk left, no memory) keeps the writes in memory,
 /// readable; the flush can be repeated.
 #[tokio::test(flavor = "multi_thread")]

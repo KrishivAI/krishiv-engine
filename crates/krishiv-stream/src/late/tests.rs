@@ -128,7 +128,8 @@ fn a_time_zone_free_timestamp_is_filtered_too() {
     )
     .unwrap();
     assert_eq!(out.dropped, 2);
-    assert_eq!(out.kept.num_rows(), 1);
+    let want: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![3]));
+    assert_eq!(out.kept.data().column(0), &want);
 }
 
 #[test]
@@ -145,7 +146,11 @@ fn a_window_is_late_by_its_end_and_a_null_window_is_kept() {
     )
     .unwrap();
     assert_eq!(out.dropped, 1);
-    assert_eq!(out.kept.num_rows(), 3);
+    let want: ArrayRef = Arc::new(window_struct(
+        &[Some(20 * SEC), Some(10 * SEC), None],
+        Some(NullBuffer::from(vec![true, false, true])),
+    ));
+    assert_eq!(out.kept.data().column(0), &want);
 }
 
 #[test]
