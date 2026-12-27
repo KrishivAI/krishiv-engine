@@ -24,6 +24,7 @@ df.write.format("libsvm").save("out")
 |---|---|---|---|---|
 | `codec` | string | unset | — | Alias of `compression`. |
 | `compression` | string | unset | — | Write codec: none, uncompressed, bzip2, deflate, gzip, lz4 or snappy. |
+| `krishiv.io.text.compressionSuffixes` | `exact`, `anyCase`, `extended` | `extended` | `krishiv.io.text.compressionSuffixes` | The session's `krishiv.io.text.compressionSuffixes` (from its Spark profile): which file suffixes name a compression codec. |
 | `numFeatures` | integer -2147483648 to 2147483647 | unset | — | Size of the feature vectors; computed from the data when not positive. |
 | `vectorType` | string | unset | — | Vector layout of `features`: sparse (default) or dense. |
 
