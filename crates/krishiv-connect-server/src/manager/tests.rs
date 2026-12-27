@@ -13,6 +13,8 @@ const ID: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d10";
 const ID2: &str = "1d6a3c1e-77b2-4c55-8d0f-0a6c2e9b4f21";
 const ID3: &str = "2b1c6e0a-0f3d-4f7e-9a51-7c6d5e4f3a21";
 const ID4: &str = "4c2d7f1b-1a4e-4b8f-8b62-8d7e6f5a4b32";
+const ID5: &str = "5d3e8a2c-2b5f-4c9a-9c73-9e8f7a6b5c43";
+const ID6: &str = "6e4f9b3d-3c6a-4dab-8d84-af9a8b7c6d54";
 
 fn user(name: &str) -> Authenticated {
     Authenticated::new(
@@ -704,12 +706,12 @@ async fn a_data_only_caller_gets_a_data_only_session_whatever_the_factory_does()
         assert!(cloned.session().is_data_only(), "clone, {transport:?}");
     }
     // A clone does not rest on its source being data-only.
-    let bob_made = m.get_or_create(&bob(), ID, None, "u").expect("create");
+    let bob_made = m.get_or_create(&bob(), ID5, None, "u").expect("create");
     assert!(!bob_made.session().is_data_only(), "not asked for");
     let mut limited = bob();
     limited.data_only = true;
     let cloned = m
-        .clone_session(&store, &limited, &bob_made, ID2)
+        .clone_session(&store, &limited, &bob_made, ID6)
         .await
         .expect("clone");
     assert!(cloned.session().is_data_only());
