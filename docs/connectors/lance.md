@@ -57,6 +57,24 @@ The session setting `krishiv.lance.metadataCache.maxBytes` bounds the cache of m
 `_rowid`, `_rowaddr`, `_fragid`, `_row_created_at_version` and `_row_last_updated_at_version` can be read by name. `SELECT *` leaves them
 out. The conditions of `UPDATE`, `DELETE` and `MERGE` can use them.
 
+## Indexes
+
+`SHOW INDEXES` lists the indexes of a table, whichever tool built them, and how many fragments and rows each one covers:
+
+```sql
+SHOW INDEXES FROM t;
+ALTER TABLE t DROP INDEX name_idx;
+ALTER TABLE t OPTIMIZE INDEX name_idx;
+ALTER TABLE t CREATE INDEX name_idx USING btree (name);
+```
+
+- `DROP INDEX` commits a new version without the index. Older versions keep it.
+- **Krishiv cannot build Lance indexes yet.** `CREATE INDEX` checks the method, the columns and the options, then fails with
+  `UNSUPPORTED_FEATURE.TABLE_OPERATION`. So does `OPTIMIZE INDEX` when the index leaves fragments uncovered; when it covers them all, there
+  is nothing to do and the statement succeeds. Build indexes with another Lance tool.
+- Methods: `btree`, `zonemap`, `fts`, `ivf_flat`, `ivf_sq`, `ivf_pq`, `ivf_rq`, `ivf_hnsw_flat`, `ivf_hnsw_sq` and `ivf_hnsw_pq`.
+- Filters do not use `btree` and `zonemap` indexes to skip data.
+
 ## Types
 
 - Fixed-size vectors are read as arrays and blobs as `BINARY`.
