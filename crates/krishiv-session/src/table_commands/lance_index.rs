@@ -99,7 +99,7 @@ mod lance {
     use super::super::lance_alter::is_lance_table;
     use super::*;
     use crate::analyze::command_schema::CommandColumn;
-    use crate::functions::{col, from_json, lit};
+    use crate::functions::{coalesce, col, from_json, lit};
 
     /// A result column and the type its text is cast to; `None` stands for `array<string>`.
     type Typed = (CommandColumn, Option<DataType>);
@@ -281,6 +281,10 @@ mod lance {
             let frame = self.ordered_frame(&names, &[], rows).await?;
             let typed = frame.select(columns.iter().map(|(c, to)| {
                 match to {
+                    // A cast from text is nullable; a column declared non-nullable has no nulls to fill.
+                    Some(to) if !c.nullable && *to != DataType::String => {
+                        coalesce([col(c.name).cast(to.clone()), lit(0i64)])
+                    }
                     Some(to) => col(c.name).cast(to.clone()),
                     None => from_json(col(c.name), lit("array<string>"), None),
                 }
@@ -383,6 +387,8 @@ mod lance {
                 block_on(async { s.typed_rows(LISTED, vec![row]).await?.collect().await }).unwrap();
             let batch = rows.iter().find(|b| b.num_rows() == 1).unwrap();
             let fields = batch.column(1).as_list::<i32>().value(0);
+            // The engine's text arrays can be any of Arrow's string layouts.
+            let fields = arrow_cast::cast(&fields, &arrow_schema::DataType::Utf8).unwrap();
             let fields: Vec<_> = fields.as_string::<i32>().iter().flatten().collect();
             assert_eq!(fields, ["id", "a \"b\""]);
             assert_eq!(batch.column(4).as_primitive::<Int64Type>().value(0), 3);

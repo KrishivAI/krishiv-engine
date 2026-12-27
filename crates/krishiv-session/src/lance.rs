@@ -33,6 +33,7 @@ mod vector_search;
 pub(crate) use reads::{LanceCache, LanceReads};
 #[cfg(feature = "lance")]
 pub(crate) use vector_search::lower_sql_calls;
+#[cfg(feature = "lance")]
 pub(crate) use vector_search::rewrite_calls as rewrite_searches;
 
 /// The data source name of Lance tables.
