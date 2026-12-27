@@ -46,6 +46,12 @@ fn oracle() -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
+/// Bytes as the oracle writes them.
+fn binary(bytes: &[u8]) -> Value {
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    serde_json::json!({ "binary": hex })
+}
+
 fn cell(column: &dyn Array, row: usize) -> Value {
     if column.is_null(row) {
         return Value::Null;
@@ -57,6 +63,8 @@ fn cell(column: &dyn Array, row: usize) -> Value {
         ArrowType::Float64 => Value::from(column.as_primitive::<Float64Type>().value(row)),
         ArrowType::Utf8 => Value::from(column.as_string::<i32>().value(row)),
         ArrowType::Utf8View => Value::from(column.as_string_view().value(row)),
+        ArrowType::Binary => binary(column.as_binary::<i32>().value(row)),
+        ArrowType::BinaryView => binary(column.as_binary_view().value(row)),
         ArrowType::Struct(fields) => {
             let columns = column.as_struct().columns();
             Value::Object(

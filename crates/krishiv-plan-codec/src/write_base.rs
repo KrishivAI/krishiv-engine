@@ -158,10 +158,10 @@ pub(crate) fn decode_conflict(
     r: &pb::RowLevelWriteRequest,
     expr: impl FnOnce(u32) -> Result<Arc<Expr>>,
 ) -> Result<(Option<Arc<Expr>>, Vec<BoundColumn>)> {
-    if r.conflict_filter.is_some() == r.conflict_columns.is_empty() {
-        return Err(corrupt(
-            "a conflict filter and its columns, one without the other",
-        ));
+    match (r.conflict_filter.is_some(), r.conflict_columns.is_empty()) {
+        (true, true) => return Err(corrupt("a conflict filter without its columns")),
+        (false, false) => return Err(corrupt("conflict columns without their filter")),
+        _ => {}
     }
     Ok((
         r.conflict_filter.map(expr).transpose()?,
