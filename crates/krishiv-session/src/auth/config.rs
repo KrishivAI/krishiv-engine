@@ -24,6 +24,7 @@
 //! krishiv.auth.oidc.*                  (OIDC access tokens; see `oidc_config.rs`)
 //! krishiv.auth.principals.<name>.*     (rights by principal name; see `principals.rs`)
 //! krishiv.auth.impersonation.*         (end users' roles, signed assertions; see `impersonation.rs`)
+//! krishiv.auth.revocation.file         = /path  (keeps the revoked tokens and principals over a restart)
 //! ```
 //!
 //! A static token names its own role. A certificate principal gets its role from the
@@ -35,6 +36,7 @@
 //! setting never leaves a server open.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use krishiv_common::error::KrishivError;
@@ -121,6 +123,9 @@ pub struct AuthConfig {
     pub principals: PrincipalTable,
     /// Trusted impersonation (P3-T061 §4).
     pub impersonation: ImpersonationConfig,
+    /// `krishiv.auth.revocation.file`: keeps the revoked tokens and principals over a restart. Without it the list is
+    /// in memory only. One running server holds the file.
+    pub revocation_file: Option<PathBuf>,
 }
 
 /// `krishiv.auth.roles.{viewer,operator,admin}`: principal names by role.
@@ -185,6 +190,7 @@ impl AuthConfig {
         let mut oidc = OidcConfig::default();
         let mut principals = PrincipalTable::default();
         let mut impersonation = ImpersonationConfig::default();
+        let mut revocation_file = None;
         let mut role_lists: BTreeMap<Role, (String, String)> = BTreeMap::new();
         for (key, raw) in settings {
             if key == SPARK_TOKEN_KEY {
@@ -253,6 +259,7 @@ impl AuthConfig {
                 }
                 "failureThrottle.window" => throttle.window = bounded_duration(key, raw)?,
                 "failureThrottle.blockFor" => throttle.block_for = bounded_duration(key, raw)?,
+                "revocation.file" => revocation_file = Some(PathBuf::from(non_empty(key, raw)?)),
                 _ => return Err(unknown(key)),
             }
         }
@@ -342,6 +349,7 @@ impl AuthConfig {
             oidc,
             principals,
             impersonation,
+            revocation_file,
         })
     }
 
