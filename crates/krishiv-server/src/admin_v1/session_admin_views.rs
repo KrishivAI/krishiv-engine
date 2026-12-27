@@ -5,7 +5,9 @@
 //! The operators and hints of a run are the run's own. A stored plan is kept by query id alone, and a
 //! client may reuse an id, so a plan is given only when it can be no other run's.
 
-use krishiv_session::{HintInfo, OperatorInfo, PartitionAdviceInfo, Privilege, QueryDetail};
+use krishiv_session::{
+    HintInfo, OperatorInfo, PartitionAdviceInfo, Privilege, QueryDetail, QueryId,
+};
 use serde_json::Value;
 
 use super::page::Page;
@@ -142,7 +144,9 @@ impl SessionAdmin {
         let who = Who::of(call);
         let id = &request.query_id;
         let visible = |d: &QueryDetail| who.monitor || d.query.is_owned_by(&who.principal);
-        let runs = self.runtime().query_details(id);
+        // Runs are filed under the canonical form of an id, however the caller wrote it.
+        let key = QueryId::parse(id).map_or_else(|_| id.clone(), |q| q.to_string());
+        let runs = self.runtime().query_details(&key);
         let Some(run) = runs
             .into_iter()
             .rev()
@@ -163,13 +167,16 @@ impl SessionAdmin {
         };
         // Read after the plan: a run has a stored plan only once it is listed, so a session whose
         // plan was just read under this id is in the list now.
-        let others: Vec<QueryDetail> = self
-            .runtime()
-            .query_details(id)
+        let now = self.runtime().query_details(&key);
+        // The profile store has one profile an id: a later run's may be the one just read.
+        let rerun = now
+            .iter()
+            .any(|d| d.query.submitted_ms > run.query.submitted_ms);
+        let others: Vec<QueryDetail> = now
             .into_iter()
             .filter(|d| d.query.session_id != run.query.session_id)
             .collect();
-        if !others.is_empty() {
+        if rerun || !others.is_empty() {
             plan.clear();
         }
         let now_ms = std::time::SystemTime::now()
@@ -193,6 +200,7 @@ impl SessionAdmin {
             plan_pending: ended
                 && just_ended
                 && plan.is_empty()
+                && !rerun
                 && others.is_empty()
                 && !operators.is_empty()
                 && self.runtime().keeps_profile_history(),

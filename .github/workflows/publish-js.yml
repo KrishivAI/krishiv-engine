@@ -68,7 +68,7 @@ env:
   CARGO_INCREMENTAL: 0
   KRISHIV_GIT_SHA: ${{ github.sha }}
   # The tag of a release build, empty otherwise: `GetVersion` calls any other build a development build.
-  KRISHIV_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+  KRISHIV_RELEASE_TAG: ${{ inputs.ref || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
   # `@krishivai/krishiv` itself: build the TypeScript, then pack it with the platform packages as optionalDependencies.

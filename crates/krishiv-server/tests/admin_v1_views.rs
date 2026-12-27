@@ -290,6 +290,7 @@ async fn partition_advice_is_listed_by_table_and_rank() {
     let (_, other) = f
         .get("olga:operator", "/partitionAdvice?table=no_such_table")
         .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
     assert_eq!(len(&other["advice"]), 0, "{other}");
 }
 
@@ -298,7 +299,18 @@ async fn the_capabilities_name_the_console_views() {
     let f = fixture(None);
     let (status, v) = f.get("ann:viewer", "/capabilities").await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    let text = v.to_string();
+    let console: Vec<(&str, &str)> = v["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .filter(|c| c["kind"] == "console")
+        .map(|c| {
+            (
+                c["name"].as_str().unwrap_or_default(),
+                c["value"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
     for view in [
         "query.plan",
         "query.operators",
@@ -306,6 +318,9 @@ async fn the_capabilities_name_the_console_views() {
         "advice.partition",
         "sessions.kill",
     ] {
-        assert!(text.contains(view), "{view} is missing: {text}");
+        assert!(
+            console.iter().any(|(name, _)| *name == view),
+            "{view} is missing: {v}"
+        );
     }
 }

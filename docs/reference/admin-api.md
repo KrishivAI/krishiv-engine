@@ -36,7 +36,8 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 not. It knows the queries of `ListQueries`: one that only the kept history still has, for example after a restart, is not
 found. Literals in the query text are masked, and a plan node has a name and children but no expressions. The plan needs
 `krishiv.history.path`; `planPending` says that it is still being written. When several sessions used the same query id,
-`sessionId` picks the run, and no plan is given (`planWithheld`).
+`sessionId` picks the run. The plan is then omitted, as it is for an earlier run whose id was used again; `planWithheld`
+is true only when you can see the other session's run.
 
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
 `crates/krishiv-server/admin-v1/` of the repository. The API revision that a server speaks is in its
