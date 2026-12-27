@@ -1129,6 +1129,66 @@ fn a_retried_update_and_delete_with_the_same_idempotency_key_apply_once() {
     );
 }
 
+/// E34: a retried `MERGE` under the same key commits once and reports zero rows. The source has two
+/// rows for key 2, both inserted by the first run: run again without the key, both match one
+/// another's rows and the statement fails, so the retry must stop before it joins.
+#[test]
+fn a_retried_merge_with_the_same_idempotency_key_applies_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("k");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE k (id INT, v INT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    run(&s, "INSERT INTO k VALUES (1, 10)").unwrap();
+    let merge = "MERGE INTO k t \
+                 USING (SELECT * FROM VALUES (1, 1), (2, 5), (2, 6) AS s(id, v)) src ON t.id = src.id \
+                 WHEN MATCHED THEN UPDATE SET v = t.v + src.v \
+                 WHEN NOT MATCHED THEN INSERT (id, v) VALUES (src.id, src.v)";
+    let all = "SELECT id, v FROM k ORDER BY id, v";
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "merge-1")
+        .unwrap();
+    // num_affected_rows, num_updated_rows, num_deleted_rows, num_inserted_rows
+    assert_eq!(query(&s, merge), serde_json::json!([[3, 1, 0, 2]]));
+    assert!(
+        last_commit(&dir)
+            .iter()
+            .any(|a| a["txn"]["appId"] == "krishiv.idempotency:merge-1")
+    );
+    let after_first = versions(&dir);
+    let merged = serde_json::json!([[1, 11], [2, 5], [2, 6]]);
+    assert_eq!(query(&s, all), merged);
+
+    assert_eq!(query(&s, merge), serde_json::json!([[0, 0, 0, 0]]));
+    assert_eq!(versions(&dir), after_first, "the retry committed nothing");
+    assert_eq!(query(&s, all), merged);
+
+    // Without the key the same statement fails: the lookup is what makes the retry succeed.
+    s.conf().unset("krishiv.write.idempotencyKey").unwrap();
+    let e = run(&s, merge).unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE",
+        "{e}"
+    );
+
+    // A new key applies again.
+    s.conf()
+        .set("krishiv.write.idempotencyKey", "merge-2")
+        .unwrap();
+    run(
+        &s,
+        "MERGE INTO k t USING (SELECT * FROM VALUES (1, 1) AS s(id, v)) src ON t.id = src.id \
+         WHEN MATCHED THEN UPDATE SET v = t.v + src.v",
+    )
+    .unwrap();
+    assert_eq!(query(&s, all), serde_json::json!([[1, 12], [2, 5], [2, 6]]));
+}
+
 /// E34: a keyed `save` whose key the table records succeeds under `errorifexists` and `overwrite`
 /// and writes nothing (as a directory write does); without the key the path still exists.
 #[test]
@@ -1434,4 +1494,181 @@ fn write_to_replaces_a_delta_table_in_place() {
         ErrorClass::UnsupportedFeatureTableOperation,
         "{e}"
     );
+}
+
+/// `writeTo(..).overwritePartitions()` against `OVERWRITE-PARTITIONS.json`
+/// (`gen_overwrite_partitions.py`).
+#[test]
+fn overwrite_partitions_matches_oracle() {
+    let oracle: Value = serde_json::from_slice(
+        &std::fs::read(fixtures().join("OVERWRITE-PARTITIONS.json")).unwrap(),
+    )
+    .unwrap();
+    let sorted = |rows: &Value| {
+        let mut r: Vec<String> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        r.sort();
+        r
+    };
+    let s = Session::new().unwrap();
+    let cases = [
+        ("partitioned", true, "SELECT 10 AS id, 'a' AS p"),
+        (
+            "partitioned_null_partition",
+            true,
+            "SELECT 30 AS id, CAST(NULL AS STRING) AS p",
+        ),
+        (
+            "partitioned_new_partition",
+            true,
+            "SELECT 40 AS id, 'z' AS p",
+        ),
+        (
+            "partitioned_empty",
+            true,
+            "SELECT 10 AS id, 'a' AS p WHERE false",
+        ),
+        ("unpartitioned", false, "SELECT 10 AS id, 'a' AS p"),
+        (
+            "unpartitioned_empty",
+            false,
+            "SELECT 10 AS id, 'a' AS p WHERE false",
+        ),
+        ("reordered_columns", true, "SELECT 'a' AS p, 10 AS id"),
+        ("conf_static", true, "SELECT 10 AS id, 'a' AS p"),
+        ("extra_column", true, "SELECT 10 AS id, 'a' AS p, 1 AS x"),
+        ("missing_column", true, "SELECT 'a' AS p"),
+        ("no_partition_column", true, "SELECT 10 AS id"),
+    ];
+    for (name, partitioned, frame) in cases {
+        let layout = if partitioned {
+            "PARTITIONED BY (p)"
+        } else {
+            ""
+        };
+        run(&s, "DROP TABLE IF EXISTS t").unwrap();
+        run(
+            &s,
+            &format!("CREATE TABLE t (id INT, p STRING) USING delta {layout}"),
+        )
+        .unwrap();
+        run(&s, "INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, NULL)").unwrap();
+        let mode = if name == "conf_static" {
+            "STATIC"
+        } else {
+            "DYNAMIC"
+        };
+        run(
+            &s,
+            &format!("SET spark.sql.sources.partitionOverwriteMode = {mode}"),
+        )
+        .unwrap();
+        let df = block_on(s.sql(frame)).unwrap();
+        let got = block_on(df.write_to_table("t").overwrite_partitions());
+        let want = &oracle[format!("delta.{name}")];
+        match want["error"]["condition"].as_str() {
+            Some(condition) => {
+                let e = got.expect_err(name);
+                assert_eq!(e.error_class().name(), condition, "{name}: {e}");
+            }
+            None => got.unwrap_or_else(|e| panic!("{name}: {e}")),
+        }
+        assert_eq!(
+            sorted(&query(&s, "SELECT id, p FROM t")),
+            sorted(&want["rows"]),
+            "{name}"
+        );
+    }
+    // A data column the frame lacks is written as NULL, and the writer option does not turn the
+    // dynamic overwrite into a static one.
+    let df = block_on(s.sql("SELECT 10 AS id, 'a' AS p")).unwrap();
+    run(&s, "DROP TABLE IF EXISTS t").unwrap();
+    run(
+        &s,
+        "CREATE TABLE t (id INT, x INT, p STRING) USING delta PARTITIONED BY (p)",
+    )
+    .unwrap();
+    block_on(df.write_to_table("t").overwrite_partitions()).unwrap();
+    assert_eq!(
+        sorted(&query(&s, "SELECT id, x, p FROM t")),
+        sorted(&oracle["delta.missing_data_column"]["rows"])
+    );
+    run(&s, "DROP TABLE IF EXISTS t").unwrap();
+    run(
+        &s,
+        "CREATE TABLE t (id INT, p STRING) USING delta PARTITIONED BY (p)",
+    )
+    .unwrap();
+    run(&s, "INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, NULL)").unwrap();
+    block_on(
+        df.write_to_table("t")
+            .option("partitionOverwriteMode", "static")
+            .overwrite_partitions(),
+    )
+    .unwrap();
+    assert_eq!(
+        sorted(&query(&s, "SELECT id, p FROM t")),
+        sorted(&oracle["delta.option_static"]["rows"])
+    );
+    run(
+        &s,
+        "CREATE OR REPLACE TEMP VIEW tv AS SELECT 1 AS id, 'a' AS p",
+    )
+    .unwrap();
+    // Both v2 writes refuse a temporary view alike (4.2.0).
+    for e in [
+        block_on(df.write_to_table("tv").overwrite_partitions()).unwrap_err(),
+        block_on(df.write_to_table("tv").append()).unwrap_err(),
+    ] {
+        assert_eq!(
+            e.error_class().name(),
+            oracle["temp_view"]["error"]["condition"].as_str().unwrap(),
+            "{e}"
+        );
+        assert_eq!(
+            e.to_string(),
+            oracle["temp_view"]["error"]["message"].as_str().unwrap()
+        );
+    }
+    run(
+        &s,
+        "CREATE OR REPLACE GLOBAL TEMP VIEW gv AS SELECT 1 AS id, 'a' AS p",
+    )
+    .unwrap();
+    let e = block_on(df.write_to_table("global_temp.gv").overwrite_partitions()).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "[VIEW_WRITE_NOT_ALLOWED] Cannot write into view global_temp.gv, please write into a table \
+         instead. SQLSTATE: 42809"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bypath").display().to_string();
+    run(
+        &s,
+        &format!("CREATE TABLE bypath (id INT, p STRING) USING delta PARTITIONED BY (p) LOCATION '{path}'"),
+    )
+    .unwrap();
+    run(&s, "INSERT INTO bypath VALUES (1, 'a'), (2, 'b')").unwrap();
+    block_on(
+        df.write_to_table(&format!("delta.`{path}`"))
+            .overwrite_partitions(),
+    )
+    .unwrap();
+    assert_eq!(
+        sorted(&query(&s, "SELECT id, p FROM bypath")),
+        sorted(&oracle["delta.by_path"]["rows"])
+    );
+    let e = block_on(df.write_to_table("nope").overwrite_partitions()).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    run(
+        &s,
+        "CREATE TABLE plain (id INT, p STRING) USING parquet PARTITIONED BY (p)",
+    )
+    .unwrap();
+    let e = block_on(df.write_to_table("plain").overwrite_partitions()).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp1012, "{e}");
 }

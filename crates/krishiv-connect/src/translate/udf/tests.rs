@@ -96,6 +96,43 @@ fn an_inline_call_is_the_function_the_host_names_over_its_arguments() {
 }
 
 #[test]
+fn an_inline_call_keeps_its_argument_names() {
+    let named = |key: &str, value: pb::Expression| {
+        expr(ExprType::NamedArgumentExpression(Box::new(
+            pb::NamedArgumentExpression {
+                key: key.to_owned(),
+                value: Some(Box::new(value)),
+            },
+        )))
+    };
+    let names = |args: Vec<pb::Expression>| {
+        let c = conf();
+        let mut host = Recording::default();
+        let e = Translator::with_udfs(&c, &mut host)
+            .expression(&call(inline(Some(Function::PythonUdf(python(101))), args)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let ExprNode::Function(f) = &e.node else {
+            panic!("a call: {e:?}");
+        };
+        let args: Vec<_> = f.args.iter().map(ToString::to_string).collect();
+        (f.arg_names.clone(), args)
+    };
+    assert_eq!(
+        names(vec![
+            attr("k"),
+            named("b", attr("v")),
+            named("a", attr("w"))
+        ]),
+        (
+            vec![None, Some("b".to_owned()), Some("a".to_owned())],
+            vec!["k".to_owned(), "v".to_owned(), "w".to_owned()]
+        )
+    );
+    // All by position: no names at all.
+    assert_eq!(names(vec![attr("k")]).0, Vec::<Option<String>>::new());
+}
+
+#[test]
 fn without_a_host_an_inline_udf_is_refused() {
     let e = fails(crate::translate::translate_expression(
         &call(inline(Some(Function::PythonUdf(python(101))), Vec::new())),
