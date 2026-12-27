@@ -7,7 +7,7 @@ use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 
 use super::encode::JsonEncoder;
-use super::tests::{encode, options};
+use super::tests::{encode, options, options_under};
 
 /// IOD-47: arrays, structs and maps write as Spark's `JacksonGenerator` does. Array elements and
 /// map values that are NULL write `null`; a NULL struct field is left out (written `null` under
@@ -163,4 +163,93 @@ fn nanosecond_timestamp_map_keys_are_refused_at_planning() {
             assert!(JsonEncoder::new(&Schema::new(vec![field]), &o).is_err());
         }
     }
+}
+
+/// `b`, `a`, an array, an empty array, a map and an array of structs, for the layout options.
+fn layout_batch() -> RecordBatch {
+    use arrow_array::builder::{Int32Builder, ListBuilder, MapBuilder, StringBuilder};
+    let mut list = ListBuilder::new(Int32Builder::new());
+    list.values().append_value(1);
+    list.values().append_null();
+    list.values().append_value(2);
+    list.append(true);
+    let mut empty = ListBuilder::new(Int32Builder::new());
+    empty.append(true);
+    let mut map = MapBuilder::new(None, StringBuilder::new(), Int32Builder::new());
+    for (k, v) in [("\u{ffff}", 1), ("\u{1f600}", 2), ("B", 3)] {
+        map.keys().append_value(k);
+        map.values().append_value(v);
+    }
+    map.append(true).unwrap();
+    let element = Arc::new(Field::new("y", DataType::Utf8, true));
+    let st = arrow_array::StructArray::from(vec![(
+        element,
+        Arc::new(arrow_array::StringArray::from(vec!["\u{fc}\u{2028}\u{7f}"]))
+            as arrow_array::ArrayRef,
+    )]);
+    let structs = arrow_array::ListArray::new(
+        Arc::new(Field::new("item", st.data_type().clone(), true)),
+        arrow_buffer::OffsetBuffer::from_lengths([1]),
+        Arc::new(st),
+        None,
+    );
+    let columns: Vec<(&str, arrow_array::ArrayRef)> = vec![
+        ("b", Arc::new(arrow_array::Int32Array::from(vec![1]))),
+        (
+            "a",
+            Arc::new(arrow_array::StringArray::from(vec!["\u{e9}"])),
+        ),
+        ("l", Arc::new(list.finish())),
+        ("e", Arc::new(empty.finish())),
+        ("m", Arc::new(map.finish())),
+        ("s", Arc::new(structs)),
+    ];
+    RecordBatch::try_from_iter(columns).unwrap()
+}
+
+fn layout_text(map: serde_json::Value) -> String {
+    String::from_utf8(encode(&layout_batch(), &options(&map)).unwrap()).unwrap()
+}
+
+/// `pretty` writes as Jackson's default pretty printer does: objects take a line per member,
+/// arrays stay on one line and add no indentation (Spark 3.5.9 to 4.2.0 runs).
+#[test]
+fn pretty_writes_as_jacksons_default_printer() {
+    assert_eq!(
+        layout_text(serde_json::json!({"pretty": "true"})),
+        "{\n  \"b\" : 1,\n  \"a\" : \"\u{e9}\",\n  \"l\" : [ 1, null, 2 ],\n  \"e\" : [ ],\n  \
+         \"m\" : {\n    \"\u{ffff}\" : 1,\n    \"\u{1f600}\" : 2,\n    \"B\" : 3\n  },\n  \
+         \"s\" : [ {\n    \"y\" : \"\u{fc}\u{2028}\u{7f}\"\n  } ]\n}\n"
+    );
+}
+
+/// `sortKeys` orders columns and map keys by UTF-16 code units (Spark 4.2.0 run).
+#[test]
+fn sort_keys_orders_by_utf16_units() {
+    assert_eq!(
+        layout_text(serde_json::json!({"sortKeys": "true"})),
+        "{\"a\":\"\u{e9}\",\"b\":1,\"e\":[],\"l\":[1,null,2],\
+         \"m\":{\"B\":3,\"\u{1f600}\":2,\"\u{ffff}\":1},\
+         \"s\":[{\"y\":\"\u{fc}\u{2028}\u{7f}\"}]}\n"
+    );
+}
+
+/// Before the 4.2 profile the session turns `sortKeys` off, as Spark ignores it there.
+#[test]
+fn sort_keys_is_ignored_when_the_session_says_so() {
+    let conf = serde_json::json!({"krishiv.io.json.sortKeys": "false"});
+    let o = options_under(&serde_json::json!({"sortKeys": "true"}), &conf);
+    let out = String::from_utf8(encode(&layout_batch(), &o).unwrap()).unwrap();
+    assert!(out.starts_with("{\"b\":1,\"a\":"), "{out}");
+}
+
+/// Every character past U+007F is written as `\uXXXX` per UTF-16 unit; U+007F stays.
+#[test]
+fn write_non_ascii_as_code_points() {
+    assert_eq!(
+        layout_text(serde_json::json!({"writeNonAsciiCharacterAsCodePoint": "true"})),
+        "{\"b\":1,\"a\":\"\\u00E9\",\"l\":[1,null,2],\"e\":[],\
+         \"m\":{\"\\uFFFF\":1,\"\\uD83D\\uDE00\":2,\"B\":3},\
+         \"s\":[{\"y\":\"\\u00FC\\u2028\u{7f}\"}]}\n"
+    );
 }

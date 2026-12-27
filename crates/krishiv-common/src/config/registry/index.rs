@@ -76,6 +76,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.blockingThreads", &IO_BLOCKING_THREADS),
     ("krishiv.io.cache.diskBytes", &IO_CACHE_DISK_BYTES),
     ("krishiv.io.footerReadBytes", &IO_FOOTER_READ_BYTES),
+    ("krishiv.io.json.sortKeys", &IO_JSON_SORT_KEYS),
     ("krishiv.io.json.surrogates", &IO_JSON_SURROGATES),
     ("krishiv.io.maxRequestBytes", &IO_MAX_REQUEST_BYTES),
     ("krishiv.ivm.lateRetraction", &IVM_LATE_RETRACTION),
