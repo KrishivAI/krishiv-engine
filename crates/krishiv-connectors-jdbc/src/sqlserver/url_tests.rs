@@ -130,3 +130,10 @@ fn debug_shows_neither_user_nor_password() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_query_timeout_option_is_the_writes_but_one_in_the_url_is_refused() {
+    let url = "jdbc:sqlserver://h;databaseName=d";
+    assert!(resolved(url, &[("queryTimeout", "30")]).is_ok());
+    assert!(resolved("jdbc:sqlserver://h;queryTimeout=30", &[]).is_err());
+}
