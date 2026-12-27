@@ -17,9 +17,10 @@ fn the_latest_rows_add_up_to_what_the_statements_used() {
         run(&s, "SELECT sum(id) FROM range(1000)").unwrap();
     }
     run(&s, "SELECT * FROM no_such_table").unwrap_err();
+    // The history keeps a statement's tokens with spaces between them, so a system table reads `system . name`.
     wait_for(
         &s,
-        "SELECT query_id FROM system.query_history WHERE statement_text NOT LIKE '%system.%'",
+        "SELECT query_id FROM system.query_history WHERE statement_text NOT LIKE '%system . %'",
         |rows| rows.len() == 4,
     );
     // Both tables take a statement's rows from one event, so they agree on every statement in both.
@@ -29,7 +30,7 @@ fn the_latest_rows_add_up_to_what_the_statements_used() {
          CAST(sum(u.wall_ns) <=> sum(h.wall_ns) AS STRING), CAST(sum(u.cpu_ns) <=> sum(h.cpu_ns) AS STRING), \
          CAST(sum(u.wall_ns) > 0 AS STRING)) \
          FROM system.usage u JOIN system.query_history h ON u.query_id = h.query_id \
-         WHERE u.is_latest AND h.statement_text NOT LIKE '%system.%'",
+         WHERE u.is_latest AND h.statement_text NOT LIKE '%system . %'",
     );
     assert_eq!(rows, ["4|4|true|true|true"]);
     assert_eq!(

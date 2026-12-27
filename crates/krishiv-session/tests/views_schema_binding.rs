@@ -827,7 +827,7 @@ fn a_function_created_before_the_table_changed_reads_the_view_as_it_is_now() {
             let e = err(&s, call);
             assert_eq!(
                 e.error_class().name(),
-                "UNRESOLVED_COLUMN",
+                "UNRESOLVED_COLUMN.WITH_SUGGESTION",
                 "{mode} {call}: {e}"
             );
         }
@@ -934,14 +934,9 @@ fn calling_a_function_stores_the_evolved_schema_of_the_view_in_its_body() {
 
     assert_eq!(rows(&s, "SELECT 1"), ["1"]);
     assert_eq!(columns(&s, "v"), old, "the function is not called");
-    block_on(async {
-        s.sql("SELECT pf()")
-            .await
-            .unwrap()
-            .schema_for_metadata()
-            .await
-    })
-    .unwrap();
+    // `s.sql` analyses its text to run it, and that stores the schema; a DataFrame of the call is only asked here.
+    let call = s.range(0, 1, 1, None).select_expr(["pf()"]).unwrap();
+    block_on(call.schema_for_metadata()).unwrap();
     assert_eq!(columns(&s, "v"), old, "a metadata analysis stores nothing");
     assert_eq!(rows(&s, "SELECT pf()"), ["x"]);
     assert_eq!(columns(&s, "v"), ["c1|string|~", "c2|double|~"]);
