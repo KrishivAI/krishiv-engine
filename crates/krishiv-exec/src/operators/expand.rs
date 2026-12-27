@@ -23,7 +23,7 @@ const TOGETHER_ROWS: usize = 1024;
 /// one copy of an input batch exists at a time, and the plain columns of
 /// each copy share the input's buffers.
 ///
-/// An unweighted input that expands to at most [`TOGETHER_ROWS`] rows is
+/// An unweighted input that expands to at most `TOGETHER_ROWS` rows is
 /// answered at once, the copies concatenated in projection order into one
 /// batch: a `VALUES` list is an expansion of one row, and Spark reads it as one
 /// local relation, so an error in a later row surfaces before any operator
