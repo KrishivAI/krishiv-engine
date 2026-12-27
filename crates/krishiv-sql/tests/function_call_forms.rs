@@ -2,6 +2,8 @@
 //! Lowering of the function-call forms: named arguments, qualified
 //! builtin names, `ILIKE`, and `LIKE|ILIKE ANY|SOME|ALL`.
 
+#![cfg(feature = "lower")]
+
 use std::sync::Arc;
 
 use krishiv_plan::{Expr, ExprNode, Plan, PlanNode, SourceId};

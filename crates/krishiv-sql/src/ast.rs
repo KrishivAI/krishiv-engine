@@ -277,7 +277,7 @@ impl Statement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessControl {
     /// The command, names as written.
-    pub command: krishiv_plan::analyzer::access_control::AccessCommand,
+    pub command: krishiv_common::access_control::AccessCommand,
     /// Source text.
     pub span: Span,
 }
