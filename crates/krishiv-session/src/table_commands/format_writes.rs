@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `df.write.format("paimon").save(path)` (feature `paimon`), as paimon-spark 2.1.1 does it on
-//! Spark 4.1 (a real run of its save modes): the table must exist, for a save by path never makes
-//! one; only `append` and `overwrite` are supported, and `overwrite` replaces the whole table,
-//! whatever `partitionOverwriteMode` says. The columns go in by position, with the types the table
-//! has: their names are not compared, a column after the table's last one is dropped, and
-//! `partitionBy` is not looked at (the table's own partitioning counts).
+//! `df.write.format(name).save(path)` for a registered table format: append and overwrite by
+//! position, and the options the format refuses.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,38 +16,19 @@ use krishiv_plan::{AttrId, BoundColumn, ReadSource, Scan};
 
 use crate::dataframe::{Analysis, DataFrame};
 use crate::functions::col;
-use crate::paimon::PAIMON;
 use crate::session::Session;
 use crate::store::StoreColumn;
+use crate::table_format::QueryFormat;
 use crate::table_root::unsupported;
 
 /// Refuses the options that a write cannot follow: those that name a snapshot to read, a branch,
 /// and the one that adds the query's new columns to the table.
-fn refuse_options(options: &BTreeMap<String, OptionValue>) -> Result<(), KrishivError> {
-    for (key, value) in options {
-        let key = key.to_ascii_lowercase();
-        let merges = key == "write.merge-schema"
-            && !value
-                .as_plain()
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"));
-        if key.starts_with("scan.") || key.starts_with("incremental-") || key == "branch" || merges
-        {
-            return Err(unsupported(&format!(
-                "the option {key} on a write to a Paimon table"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// The name of the table in the folder `path`, as errors show it: `` `paimon`.`/out/wh/t` ``.
-fn shown(path: &str) -> String {
+fn shown(format: &str, path: &str) -> String {
     let path = path.strip_prefix("file:").unwrap_or(path);
     let path = path.trim_end_matches('/').to_owned();
-    crate::call::quote_all(&[PAIMON.to_owned(), path])
+    crate::call::quote_all(&[format.to_owned(), path])
 }
 
-/// The scan that names a write's target.
 fn target_scan(source: ReadSource, columns: &[TableColumn]) -> Scan {
     let output = (0_u64..)
         .zip(columns)
@@ -74,6 +51,7 @@ fn target_scan(source: ReadSource, columns: &[TableColumn]) -> Scan {
 fn check_columns(
     given: &[BoundColumn],
     table: &[StoreColumn],
+    title: &str,
     shown: &str,
 ) -> Result<(), KrishivError> {
     if given.len() < table.len() {
@@ -94,7 +72,7 @@ fn check_columns(
     for (from, to) in given.iter().zip(table) {
         if !from.data_type.equals_ignore_nullability(&to.data_type) {
             return Err(unsupported(&format!(
-                "writing the column {} of type {} into the column {} of type {} of the Paimon \
+                "writing the column {} of type {} into the column {} of type {} of the {title} \
                  table {shown} (columns go in by position, without a cast)",
                 from.name,
                 from.data_type.sql(),
@@ -106,24 +84,32 @@ fn check_columns(
     Ok(())
 }
 
+fn not_registered(format: &str) -> KrishivError {
+    krishiv_common::error::InternalError {
+        message: format!("a write to the {format} table format, which is not registered"),
+    }
+    .into()
+}
+
 impl Session {
-    /// Writes the rows of `df` into the Paimon table in the folder `path`.
+    /// Writes the rows of `df` into the table of the registered format `format` in the folder
+    /// `path`.
     ///
     /// # Errors
     /// `PATH_NOT_FOUND` when there is no table at `path`, in any mode;
     /// `KRISHIV_UNSUPPORTED_FEATURE` for the modes `ignore` and `errorifexists` (the default), for
-    /// an option a write cannot follow and for a column of another type than the table's;
-    /// `INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS` for too few columns; the policy's
-    /// refusal; whatever the query or the write fails with.
-    pub(crate) async fn save_paimon(
+    /// an option the format's writes cannot follow and for a column of another type than the
+    /// table's; `INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS` for too few columns; the
+    /// policy's refusal; whatever the query or the write fails with.
+    pub(crate) async fn save_format(
         &self,
         df: &DataFrame,
+        format: &str,
         path: &str,
         mode: &str,
         options: &BTreeMap<String, OptionValue>,
     ) -> Result<(), KrishivError> {
         let mode = SaveMode::parse(mode)?;
-        refuse_options(options)?;
         let qualified = self.qualify_path(path)?;
         // Before the path is looked at, so that a refused caller learns nothing about it.
         self.authorize_qualified_root(
@@ -132,24 +118,40 @@ impl Session {
             krishiv_sql::StatementClass::Write,
         )
         .await?;
+        let a = df.action_analysis().await?;
+        let QueryFormat { name, title, reads } = a
+            .env
+            .catalog
+            .formats()
+            .get(format)
+            .ok_or_else(|| not_registered(format))?;
+        let (name, title, reads) = (*name, *title, Arc::clone(reads));
+        reads.check_write_options(options)?;
         let source = ReadSource::files(
-            PAIMON,
+            name,
             vec![OptionValue::from_user("path", &qualified)],
             options.clone(),
         );
-        let a = df.action_analysis().await?;
-        let table = a.env.catalog.paimon().target_columns(&source).await?;
+        let table: Vec<StoreColumn> = reads
+            .target_columns(&source)
+            .await?
+            .into_iter()
+            .map(|c| StoreColumn {
+                char_varchar: c.char_varchar,
+                ..StoreColumn::plain(c.name, c.data_type, c.nullable)
+            })
+            .collect();
         let mode = match mode {
             SaveMode::Append => WriteMode::Append,
             SaveMode::Overwrite => WriteMode::Truncate,
             SaveMode::Ignore | SaveMode::ErrorIfExists => {
-                return Err(unsupported(
-                    "saving to a Paimon table in a mode other than append and overwrite",
-                ));
+                return Err(unsupported(&format!(
+                    "saving to a {title} table in a mode other than append and overwrite"
+                )));
             }
         };
-        let shown = shown(&qualified);
-        check_columns(&a.analyzed.output, &table, &shown)?;
+        let shown = shown(name, &qualified);
+        check_columns(&a.analyzed.output, &table, title, &shown)?;
         let staged: Vec<String> = (0..a.analyzed.output.len())
             .map(|i| format!("__krishiv_c{i}"))
             .collect();
@@ -167,18 +169,18 @@ impl Session {
             .select(values)
             .action_analysis()
             .await?;
-        let columns = a.env.catalog.paimon().columns(&source).await?;
+        let columns = reads.columns(&source).await?;
         // Options that hold a secret are for the store, not for the writer.
         let options = options
             .iter()
             .filter_map(|(k, v)| Some((k.clone(), v.as_plain()?.to_owned())))
             .collect();
-        self.run_paimon_write(&a, target_scan(source, &columns), mode, options, shown)
+        self.run_format_write(&a, target_scan(source, &columns), mode, options, shown)
             .await
     }
 
     /// Runs the query `a` into the table `scan` reads, as one commit.
-    async fn run_paimon_write(
+    async fn run_format_write(
         &self,
         a: &Analysis,
         scan: Scan,

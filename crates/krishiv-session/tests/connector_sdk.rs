@@ -27,7 +27,7 @@ struct Range;
 #[derive(Debug)]
 struct RangeTable(i64);
 
-fn schema() -> SchemaRef {
+pub(crate) fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, false),
         Field::new("twice", DataType::Int64, false),
@@ -419,9 +419,9 @@ use krishiv_connector_sdk::{
 use std::sync::Mutex;
 
 #[derive(Default, Debug)]
-struct Journal {
-    rows: AtomicUsize,
-    events: Mutex<Vec<String>>,
+pub(crate) struct Journal {
+    pub(crate) rows: AtomicUsize,
+    pub(crate) events: Mutex<Vec<String>>,
     /// The column types of every batch a task writer was given.
     types: Mutex<Vec<String>>,
 }
@@ -429,7 +429,7 @@ struct Journal {
 struct Sink(Arc<Journal>, bool);
 
 #[derive(Debug)]
-struct SinkTable(Arc<Journal>, bool);
+pub(crate) struct SinkTable(pub(crate) Arc<Journal>, pub(crate) bool);
 
 impl Connector for Sink {
     fn name(&self) -> Cow<'_, str> {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The scans of Delta, Lance and Paimon tables: which reader provides one, and what a distributed
+//! The scans of Delta, Lance and registered-format tables: which reader provides one, and what a distributed
 //! stage refuses.
 
 use std::sync::Arc;
@@ -13,13 +13,12 @@ use krishiv_plan::analyzer::FileMetadata;
 use super::{QueryCatalog, unsupported};
 
 impl QueryCatalog {
-    /// The Paimon tables of this query.
-    #[cfg(feature = "paimon")]
-    pub(crate) fn paimon(&self) -> &crate::paimon::PaimonReads {
-        &self.scans.paimon
+    /// The registered formats' reads of this query.
+    pub(crate) fn formats(&self) -> &crate::table_format::QueryFormats {
+        &self.scans.formats
     }
 
-    /// The provider of the scan of `source` when it is a Delta, Lance or Paimon table; `None` for
+    /// The provider of the scan of `source` when it is a Delta or Lance table or one of a registered format; `None` for
     /// every other source.
     pub(super) fn lake_provider(
         &self,
@@ -32,7 +31,10 @@ impl QueryCatalog {
         if crate::lance::is_lance(source) {
             return Some(self.scans.lance.provider(source));
         }
-        crate::paimon::is_paimon(source).then(|| self.scans.paimon.provider(source))
+        self.scans
+            .formats
+            .of(source)
+            .map(|f| f.reads.provider(source))
     }
 
     /// Refuses a `plan` that reads such a table anywhere (a build side, a subquery or a shared
@@ -46,8 +48,10 @@ impl QueryCatalog {
         if self.reads(plan, crate::lance::is_lance) {
             return Err(unsupported("a Lance scan in a distributed stage"));
         }
-        if self.reads(plan, crate::paimon::is_paimon) {
-            return Err(unsupported("a Paimon scan in a distributed stage"));
+        if self.reads(plan, |source| self.scans.formats.of(source).is_some()) {
+            return Err(unsupported(
+                "a scan of a registered table format in a distributed stage",
+            ));
         }
         Ok(())
     }

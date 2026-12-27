@@ -11,7 +11,7 @@
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
 //! part 2). `UnityFactory` (`unity-session`), `HiveFactory` (`hive-session`) and `GlueFactory`
 //! (`glue-session`) build the other declared types, `LanceFactory` (`lance-namespace-session`) Lance
-//! Namespaces, and `PaimonFactory` (`paimon-session`) Paimon warehouse folders.
+//! Namespaces. Paimon warehouse folders are built by `krishiv-connectors-paimon`'s `PaimonFactory`.
 
 use std::sync::Arc;
 
@@ -354,10 +354,6 @@ mod lance;
 mod lance_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
-#[cfg(feature = "paimon-session")]
-mod paimon;
-#[cfg(all(test, unix, feature = "paimon-session"))]
-mod paimon_tests;
 #[cfg(feature = "sqlite")]
 mod sql;
 mod table;
@@ -377,8 +373,6 @@ pub use glue::GlueFactory;
 pub use hive::HiveFactory;
 #[cfg(feature = "lance-namespace-session")]
 pub use lance::LanceFactory;
-#[cfg(feature = "paimon-session")]
-pub use paimon::PaimonFactory;
 #[cfg(feature = "sqlite")]
 pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;

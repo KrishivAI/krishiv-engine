@@ -63,6 +63,8 @@ pub struct EngineRuntime {
     /// The spill directory, opened by the first query that spills.
     pub(crate) spill: Arc<Mutex<Option<SpillManager>>>,
     pub(crate) formats: Arc<FormatRegistry>,
+    /// The registered table formats ([`crate::table_format`]).
+    pub(crate) table_formats: crate::table_format::TableFormats,
     /// The worker-local index of the next query: unique across the
     /// runtime's sessions, so they share one runner.
     query_index: AtomicU64,
@@ -177,6 +179,7 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    table_formats: Vec<Arc<dyn crate::table_format::TableFormat>>,
 }
 
 impl fmt::Debug for EngineRuntimeBuilder {
@@ -223,6 +226,14 @@ impl EngineRuntimeBuilder {
         self
     }
 
+    /// Registers a table format that reads and writes `format(<name>)` for every session of
+    /// the runtime ([`crate::table_format`]). A later format of the same name replaces the
+    /// earlier one.
+    pub fn table_format(mut self, format: Arc<dyn crate::table_format::TableFormat>) -> Self {
+        self.table_formats.push(format);
+        self
+    }
+
     /// The runtime.
     ///
     /// # Errors
@@ -230,7 +241,14 @@ impl EngineRuntimeBuilder {
     /// cannot start; every startup refusal of a catalog declaration
     /// ([`Self::catalogs`]).
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
-        EngineRuntime::new(self.pairs, self.executor, false, self.catalogs, self.sinks)
+        EngineRuntime::new(
+            self.pairs,
+            self.executor,
+            false,
+            self.catalogs,
+            self.sinks,
+            self.table_formats,
+        )
     }
 
     /// Registers a consumer of the runtime's query events (P3 E9, [`crate::events`]): it gets every
@@ -298,6 +316,7 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            table_formats: Vec::new(),
         }
     }
 
@@ -346,8 +365,9 @@ impl EngineRuntime {
     pub(crate) fn private(
         pairs: Vec<(String, String)>,
         executor: Option<Arc<dyn Executor>>,
+        table_formats: Vec<Arc<dyn crate::table_format::TableFormat>>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::new(pairs, executor, true, None, Vec::new())
+        Self::new(pairs, executor, true, None, Vec::new(), table_formats)
     }
 
     fn new(
@@ -356,6 +376,7 @@ impl EngineRuntime {
         private: bool,
         catalogs: Option<crate::catalog_registry::CatalogSetup>,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        table_formats: Vec<Arc<dyn crate::table_format::TableFormat>>,
     ) -> Result<Arc<Self>, KrishivError> {
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
@@ -479,7 +500,11 @@ impl EngineRuntime {
         let admission = resource_groups
             .clone()
             .map(|g| g as Arc<dyn crate::admission::AdmissionController>);
+        let formats = Arc::new(FormatRegistry::with_defaults());
+        let table_formats =
+            crate::table_format::TableFormats::new(table_formats, &formats.names())?;
         let runtime = Self {
+            table_formats,
             pairs,
             config: Arc::new(config),
             runner: QueryRunner::new(Arc::clone(&executor)),
@@ -487,7 +512,7 @@ impl EngineRuntime {
             memory_tree,
             metrics,
             spill: Arc::new(Mutex::new(None)),
-            formats: Arc::new(FormatRegistry::with_defaults()),
+            formats,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
             draining: AtomicBool::new(false),

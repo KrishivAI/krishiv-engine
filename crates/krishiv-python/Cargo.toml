@@ -53,7 +53,7 @@ delta = ["krishiv-session/delta"]
 # Lance tables (experimental, never on by default).
 lance = ["krishiv-session/lance"]
 # Paimon tables (experimental, never on by default).
-paimon = ["krishiv-session/paimon"]
+paimon = ["dep:krishiv-connectors-paimon"]
 
 [dependencies]
 arrow-array = { workspace = true, features = ["ffi"] }
@@ -69,6 +69,7 @@ krishiv-memory = { path = "../krishiv-memory" }
 krishiv-plan = { path = "../krishiv-plan" }
 krishiv-mcp = { path = "../krishiv-mcp", optional = true }
 krishiv-server = { path = "../krishiv-server", features = ["session"], optional = true }
+krishiv-connectors-paimon = { path = "../krishiv-connectors-paimon", version = "=0.3.0", optional = true }
 krishiv-session = { path = "../krishiv-session", features = ["unstable-ir"] }
 krishiv-sql = { path = "../krishiv-sql" }
 krishiv-types = { path = "../krishiv-types" }

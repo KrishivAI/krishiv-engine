@@ -368,16 +368,16 @@ impl Session {
         u64::try_from(self.state.runtime.executor.parallelism().max(1)).unwrap_or(1)
     }
 
-    /// The Paimon tables of one query: opened with its I/O, stores and configuration.
-    pub(super) fn paimon_reads(
+    /// The registered table formats' reads of one query: with its I/O, stores and configuration.
+    pub(super) fn format_reads(
         &self,
         io: &krishiv_io::IoContext,
         paths: &Arc<dyn krishiv_exec::files::PathLocator>,
         stores: Arc<StoreRegistry>,
         config: &Arc<Config>,
-    ) -> Arc<crate::paimon::PaimonReads> {
-        Arc::new(crate::paimon::PaimonReads::new(
-            crate::paimon::PaimonInputs {
+    ) -> Arc<crate::table_format::QueryFormats> {
+        Arc::new(self.state.runtime.table_formats.for_query(
+            &crate::table_format::TableFormatInputs {
                 io: io.clone(),
                 paths: Arc::clone(paths),
                 stores,

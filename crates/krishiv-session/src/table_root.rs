@@ -3,29 +3,23 @@
 //! by path, its query-local key, and its columns as the analyzer takes them.
 
 use std::collections::BTreeMap;
-#[cfg(any(feature = "lance", feature = "paimon"))]
 use std::sync::Arc;
 
-#[cfg(any(feature = "lance", feature = "paimon"))]
 use futures::FutureExt as _;
-#[cfg(any(feature = "lance", feature = "paimon"))]
 use krishiv_common::config::Config;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::PathLocator;
 use krishiv_io::StoreId;
 use krishiv_plan::analyzer::TableColumn;
-#[cfg(any(feature = "lance", feature = "paimon"))]
 use krishiv_plan::analyzer::{AccessPolicy, AllowAll, Principal, Privilege, Securable, allowed};
 use krishiv_types::DataType;
 use url::Url;
 
-#[cfg(any(feature = "lance", feature = "paimon"))]
 use crate::access::PathPrefixPolicy;
 
 /// Whether a file outside a table's folder may be read, or changed when the second argument is set.
-#[cfg(any(feature = "lance", feature = "paimon"))]
-pub(crate) type Elsewhere = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
+pub type Elsewhere = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
 
 /// Which files outside a table's folder its metadata may lead to: in a server (`confine`) those
 /// `config`'s path settings allow a user's own path, else those `policy` allows `principal`, as if
@@ -35,7 +29,6 @@ pub(crate) type Elsewhere = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
 ///
 /// # Errors
 /// A path setting that is not valid.
-#[cfg(any(feature = "lance", feature = "paimon"))]
 pub(crate) fn elsewhere(
     config: &Config,
     confine: bool,
@@ -49,7 +42,6 @@ pub(crate) fn elsewhere(
 }
 
 /// The files `config`'s path settings allow.
-#[cfg(any(feature = "lance", feature = "paimon"))]
 fn by_settings(config: &Config) -> Result<Elsewhere, KrishivError> {
     let policy = PathPrefixPolicy::from_config(config, Arc::new(AllowAll))?;
     Ok(Arc::new(move |place: &str, _| {
@@ -58,7 +50,6 @@ fn by_settings(config: &Config) -> Result<Elsewhere, KrishivError> {
 }
 
 /// The files `policy` allows `principal` to read, or to change.
-#[cfg(any(feature = "lance", feature = "paimon"))]
 fn by_policy(policy: Arc<dyn AccessPolicy>, principal: Arc<Principal>) -> Elsewhere {
     Arc::new(move |place: &str, write| {
         let path = Securable::Path(OptionValue::Plain(place.to_owned()));
@@ -109,7 +100,7 @@ pub(crate) fn located(
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` when they differ.
-pub(crate) fn same_columns(
+pub fn same_columns(
     now: &[TableColumn],
     scanned: &arrow_schema::SchemaRef,
     changed: impl FnOnce() -> String,
@@ -129,9 +120,7 @@ pub(crate) fn same_columns(
 ///
 /// # Errors
 /// An Arrow type without a Spark type.
-pub(crate) fn fields_columns(
-    schema: &arrow_schema::SchemaRef,
-) -> Result<Vec<TableColumn>, KrishivError> {
+pub fn fields_columns(schema: &arrow_schema::SchemaRef) -> Result<Vec<TableColumn>, KrishivError> {
     schema
         .fields()
         .iter()
@@ -146,7 +135,8 @@ pub(crate) fn fields_columns(
         .collect()
 }
 
-pub(crate) fn unsupported(feature: &str) -> KrishivError {
+/// Spark's unsupported-feature refusal naming `feature`.
+pub fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
     }
@@ -163,7 +153,7 @@ pub(crate) fn internal(message: &str) -> KrishivError {
 /// The query-local key of the table at `root` read through `store`: two reads of one URL with
 /// different `fs.*` options reach it through different stores (endpoint, credentials), so each
 /// opens its own table.
-pub(crate) fn table_key(store: &StoreId, root: &Url) -> String {
+pub fn table_key(store: &StoreId, root: &Url) -> String {
     format!("{}\u{0}{}", store.key(), root.as_str())
 }
 
@@ -202,7 +192,7 @@ mod local_dir_path_tests {
     }
 }
 
-#[cfg(all(test, unix, any(feature = "lance", feature = "paimon")))]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Arc;
 

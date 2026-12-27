@@ -319,9 +319,9 @@ pub struct LoadedDeclared {
     /// The location of a Lance table: the session reads its columns and rows from there, since the
     /// catalog has no Lance reader. `table` is `None` then.
     pub lance: Option<String>,
-    /// The location of a Paimon table, which the session reads and writes with its own Paimon
-    /// connector. `table` is `None` then.
-    pub paimon: Option<String>,
+    /// The table belongs to a registered [`TableFormat`](crate::table_format::TableFormat):
+    /// the format's name and the folder of the table. Set by [`LoadedDeclared::format`].
+    pub format: Option<(String, String)>,
 }
 
 impl LoadedDeclared {
@@ -332,7 +332,7 @@ impl LoadedDeclared {
             meta,
             table,
             lance: None,
-            paimon: None,
+            format: None,
         }
     }
 
@@ -344,19 +344,19 @@ impl LoadedDeclared {
             meta,
             table: None,
             lance: Some(location),
-            paimon: None,
+            format: None,
         }
     }
 
-    /// The Paimon table at `location`, which the session reads and writes. The location already
-    /// passed the catalog's own location rules; `meta`'s columns are replaced by the table's.
+    /// A table of the registered format `name` in the folder `location`: the format reads its
+    /// columns and rows, as for a read by path.
     #[must_use]
-    pub fn paimon(meta: TableMeta, location: String) -> Self {
+    pub fn format(meta: TableMeta, name: &str, location: String) -> Self {
         Self {
             meta,
             table: None,
             lance: None,
-            paimon: Some(location),
+            format: Some((name.to_owned(), location)),
         }
     }
 }
@@ -945,8 +945,9 @@ pub(crate) struct QueryInputs {
     pub(crate) inputs: ScanInputs,
     /// The query's Lance tables, for a table a catalog marks as Lance ([`LoadedDeclared::lance`]).
     pub(crate) lance: Arc<crate::lance::LanceReads>,
-    /// The query's Paimon tables, for a table a catalog marks as Paimon ([`LoadedDeclared::paimon`]).
-    pub(crate) paimon: Arc<crate::paimon::PaimonReads>,
+    /// The query's reads of the registered formats, for a table a catalog marks as one of them
+    /// ([`LoadedDeclared::format`]).
+    pub(crate) formats: Arc<crate::table_format::QueryFormats>,
     /// Server mode: catalog-supplied locations are confined (ADR 0046 §3a).
     pub(crate) confine: bool,
     /// The query's tables are opened as write targets ([`DeclaredTable::open_for_write`]).
@@ -1075,12 +1076,17 @@ impl Catalog for DeclaredCatalog {
                     crate::lance::load_declared(&query.lance, &**paths, loaded.meta, &location)
                         .await?;
             }
-            if let (Some(location), Some(query), Some(paths)) =
-                (loaded.paimon.take(), self.2.inputs(), paths.as_ref())
+            if let (Some((format, location)), Some(query), Some(paths)) =
+                (loaded.format.take(), self.2.inputs(), paths.as_ref())
             {
-                loaded =
-                    crate::paimon::load_declared(&query.paimon, &**paths, loaded.meta, &location)
-                        .await?;
+                loaded = crate::declared_format::load(
+                    &query.formats,
+                    &**paths,
+                    loaded.meta,
+                    &format,
+                    &location,
+                )
+                .await?;
             }
             if let Some(table) = loaded.table {
                 self.2
@@ -1579,14 +1585,14 @@ impl DeclaredView {
         mut self,
         inputs: ScanInputs,
         lance: Arc<crate::lance::LanceReads>,
-        paimon: Arc<crate::paimon::PaimonReads>,
+        formats: Arc<crate::table_format::QueryFormats>,
         write: bool,
     ) -> Self {
         let confine = self.registry.mode() == DeclMode::Server;
         self.loads = Arc::new(DeclaredLoads::new(QueryInputs {
             inputs,
             lance,
-            paimon,
+            formats,
             confine,
             write,
         }));

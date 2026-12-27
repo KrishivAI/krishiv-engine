@@ -8,12 +8,18 @@ use std::sync::Arc;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
-use krishiv_session::catalog_registry::{CatalogFactory, CatalogSetup};
+use krishiv_session::catalog_registry::{CatalogDeps, CatalogFactory, CatalogSetup};
 use krishiv_session::{EngineRuntime, Session};
-use krishiv_store::egress::PrivateAddresses;
+use krishiv_store::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 
-use super::paimon::PaimonFactory;
-use super::tests::deps;
+use crate::{PaimonFactory, PaimonFormat};
+
+fn deps(mode: DeclMode, private: PrivateAddresses) -> CatalogDeps {
+    CatalogDeps::new(
+        mode,
+        EgressPolicy::new(private, Vec::new(), ProviderEndpoints::default()),
+    )
+}
 
 fn decl(uri: &str, extra: &[(&str, &str)]) -> CatalogDecl {
     let mut pairs = vec![
@@ -41,7 +47,11 @@ fn session(root: &Path, write: bool) -> Session {
             "krishiv.catalog.lake.option.write",
             if write { "true" } else { "false" },
         );
-    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let runtime = EngineRuntime::builder()
+        .catalogs(setup)
+        .table_format(Arc::new(PaimonFormat))
+        .build()
+        .unwrap();
     Session::builder().runtime(runtime).build().unwrap()
 }
 

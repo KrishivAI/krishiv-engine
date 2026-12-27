@@ -496,9 +496,9 @@ impl Session {
             if crate::lance::handles(&table.provider) {
                 return Err("it reads a Lance table");
             }
-            // Nor a Paimon table's latest snapshot.
-            if crate::paimon::handles(&table.provider) {
-                return Err("it reads a Paimon table");
+            // Nor what a registered format's table holds now.
+            if self.state.runtime.table_formats.has(&table.provider) {
+                return Err("it reads a table of a registered format");
             }
             tables.push(TableId {
                 namespace: table.namespace.clone(),

@@ -3,7 +3,7 @@
 //!
 //! The warehouse keeps no list of its own: databases and tables are the folders below `uri`, read again on every
 //! lookup. Names are used exactly as written, without case folding, because they are folder names. A table is handed
-//! to the session as a location ([`LoadedDeclared::paimon`]); the session reads its columns and rows with the
+//! to the session as a location ([`LoadedDeclared::format`]); the session reads its columns and rows with the
 //! query's own limits. With `option.write = true` the catalog has a write half.
 
 use std::collections::BTreeMap;
@@ -12,10 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow_schema::{Field, Schema as ArrowSchema};
 use krishiv_common::error::{
-    KrishivError, KrishivInvalidConfigValue, SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound,
-    TableOrViewAlreadyExists,
+    KrishivError, KrishivInvalidConfigValue, KrishivUnsupportedFeature, SchemaAlreadyExists,
+    SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
 };
-use krishiv_connectors_paimon::{NewPaimonTable, PaimonFiles, PaimonWarehouse};
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, CreateMode, FileMetadata, NameForm, NamespaceInfo, TableIdent, TableInfo, TableKind,
@@ -27,10 +26,38 @@ use krishiv_session::catalog_registry::{
     ScanInputs,
 };
 
-use super::{key_of, quoted, unsupported, writes};
+use crate::{NewPaimonTable, PaimonFiles, PaimonWarehouse};
 
 /// The field metadata key under which Spark, and the connector, keep a column's `CHAR(n)` or `VARCHAR(n)`.
 const CHAR_VARCHAR: &str = "__CHAR_VARCHAR_TYPE_STRING";
+
+/// The declaration key of `field`, as messages name it.
+fn key_of(decl: &CatalogDecl, field: &str) -> String {
+    format!("krishiv.catalog.{}.{field}", decl.name)
+}
+
+fn unsupported(feature: String) -> KrishivError {
+    KrishivUnsupportedFeature { feature }.into()
+}
+
+fn quoted(part: &str) -> String {
+    format!("`{}`", part.replace('`', "``"))
+}
+
+/// `option.write` of `decl`: `true` or `false` in any case, `false` when absent.
+fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
+    match decl.options.get("write").map(|v| v.trim()) {
+        None => Ok(false),
+        Some(v) if v.eq_ignore_ascii_case("true") => Ok(true),
+        Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
+        Some(v) => Err(KrishivInvalidConfigValue {
+            value: format!("'{v}'"),
+            key: format!("\"{}\"", key_of(decl, "option.write")),
+            reason: "expected true or false".to_owned(),
+        }
+        .into()),
+    }
+}
 
 /// Builds the declared catalogs of type `paimon`.
 #[derive(Debug, Default, Clone, Copy)]
@@ -304,8 +331,9 @@ impl CallerCatalog for DeclaredPaimon {
                     self.table(id)
                 )));
             }
-            Ok(Some(LoadedDeclared::paimon(
+            Ok(Some(LoadedDeclared::format(
                 self.meta(database, &id.name),
+                "paimon",
                 self.warehouse.table_location(database, &id.name),
             )))
         })

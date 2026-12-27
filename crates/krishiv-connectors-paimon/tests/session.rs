@@ -1,21 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Paimon tables read through the session (feature `paimon`): tables written by paimon-spark on
+//! Paimon tables read through a session with `PaimonFormat` registered: tables written by paimon-spark on
 //! Spark 4.1 (the connector's fixtures), by path in the `DataFrame` API and in SQL, at an older
 //! snapshot, what a read refuses, and saves by path as paimon-spark 2.1.1 does them.
 #![cfg(test)]
 
 use std::path::Path;
+use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_connectors_paimon::PaimonFormat;
 use krishiv_session::Session;
+
+fn session() -> Session {
+    Session::builder()
+        .table_format(Arc::new(PaimonFormat))
+        .build()
+        .unwrap()
+}
 
 /// The folder of the fixture table `name`; reading it writes nothing.
 fn table(name: &str) -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../krishiv-connectors-paimon/tests/fixtures/spark-4.1.db")
+        .join("tests/fixtures/spark-4.1.db")
         .join(name)
         .canonicalize()
         .unwrap()
@@ -46,7 +55,7 @@ fn rows(s: &Session, options: &[(&str, &str)]) -> Result<usize, KrishivError> {
 
 #[test]
 fn sql_reads_append_and_primary_key_tables() {
-    let s = Session::new().unwrap();
+    let s = session();
     let pk = table("pk");
     let app = table("app");
     let dv = table("dv");
@@ -74,7 +83,7 @@ fn sql_reads_append_and_primary_key_tables() {
 
 #[test]
 fn a_filter_in_the_query_gives_the_rows_a_filter_after_the_read_gives() {
-    let s = Session::new().unwrap();
+    let s = session();
     let app = table("app");
     let pushed = format!("SELECT count(*) FROM paimon.`{app}` WHERE id < 100");
     let after = format!("SELECT count_if(id < 100) FROM paimon.`{app}`");
@@ -84,14 +93,14 @@ fn a_filter_in_the_query_gives_the_rows_a_filter_after_the_read_gives() {
 
 #[test]
 fn an_option_names_an_older_snapshot() {
-    let s = Session::new().unwrap();
+    let s = session();
     assert_eq!(rows(&s, &[]).unwrap(), 1100);
     assert_eq!(rows(&s, &[("scan.snapshot-id", "1")]).unwrap(), 1000);
 }
 
 #[test]
 fn a_snapshot_the_table_lacks_and_two_at_once_are_errors() {
-    let s = Session::new().unwrap();
+    let s = session();
     for (options, class) in [
         (
             &[("scan.snapshot-id", "99")][..],
@@ -113,7 +122,7 @@ fn a_snapshot_the_table_lacks_and_two_at_once_are_errors() {
 
 #[test]
 fn a_schema_of_the_users_and_a_folder_without_a_table_are_refused() {
-    let s = Session::new().unwrap();
+    let s = session();
     let e = block_on(
         s.read()
             .format("paimon")
@@ -182,7 +191,7 @@ const NEW_ROW: &str = "SELECT 5000 AS k, 'new' AS v, 7L AS n";
 
 #[test]
 fn append_adds_rows_and_replaces_those_with_the_same_key() {
-    let s = Session::new().unwrap();
+    let s = session();
     let (_folder, path) = writable("pk");
     save(&s, NEW_ROW, &path, "append", &[]).unwrap();
     assert_eq!(keys(&s, &path), [1101, 719_450]);
@@ -194,7 +203,7 @@ fn append_adds_rows_and_replaces_those_with_the_same_key() {
 
 #[test]
 fn overwrite_replaces_the_whole_table_whatever_the_partition_mode() {
-    let s = Session::new().unwrap();
+    let s = session();
     let (_folder, path) = writable("app");
     let one = "SELECT 1, 'a', CAST(1 AS DECIMAL(12,2)), TIMESTAMP'2026-01-01 00:00:00', 0";
     let options = [("partitionOverwriteMode", "dynamic")];
@@ -207,7 +216,7 @@ fn overwrite_replaces_the_whole_table_whatever_the_partition_mode() {
 
 #[test]
 fn columns_go_in_by_position_and_a_trailing_one_is_dropped() {
-    let s = Session::new().unwrap();
+    let s = session();
     let (_folder, path) = writable("pk");
     save(
         &s,
@@ -223,7 +232,7 @@ fn columns_go_in_by_position_and_a_trailing_one_is_dropped() {
 
 #[test]
 fn rows_that_do_not_fit_the_table_are_refused_and_change_nothing() {
-    let s = Session::new().unwrap();
+    let s = session();
     let (_folder, path) = writable("pk");
     for (sql, class) in [
         // The key as BIGINT, the columns in another order, one column too few, no key.
@@ -251,7 +260,7 @@ fn rows_that_do_not_fit_the_table_are_refused_and_change_nothing() {
 
 #[test]
 fn a_save_makes_no_table_and_takes_two_modes_only() {
-    let s = Session::new().unwrap();
+    let s = session();
     let folder = tempfile::tempdir().unwrap();
     let missing = folder.path().canonicalize().unwrap().join("none");
     for mode in ["append", "overwrite", "ignore", "errorifexists"] {
@@ -274,7 +283,7 @@ fn a_save_makes_no_table_and_takes_two_modes_only() {
 
 #[test]
 fn options_a_write_cannot_follow_are_refused() {
-    let s = Session::new().unwrap();
+    let s = session();
     let (_folder, path) = writable("pk");
     for option in [
         ("scan.snapshot-id", "1"),
@@ -290,7 +299,7 @@ fn options_a_write_cannot_follow_are_refused() {
 
 #[test]
 fn a_write_repeated_with_its_idempotency_key_lands_once() {
-    let s = Session::new().unwrap();
+    let s = session();
     let (_folder, path) = writable("ev");
     let count = format!("SELECT count(*) FROM paimon.`{path}`");
     let options = [("krishiv.write.idempotencyKey", "job-1")];

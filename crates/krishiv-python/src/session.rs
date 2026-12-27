@@ -110,7 +110,16 @@ fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError>
     use krishiv_session::catalog_decl::DeclMode;
     use krishiv_session::catalog_registry::CatalogSetup;
 
-    let builder = Session::builder().source("krishiv-python");
+    #[cfg_attr(
+        not(feature = "paimon"),
+        expect(unused_mut, reason = "no format to add")
+    )]
+    let mut builder = Session::builder().source("krishiv-python");
+    #[cfg(feature = "paimon")]
+    {
+        builder =
+            builder.table_format(std::sync::Arc::new(krishiv_connectors_paimon::PaimonFormat));
+    }
     if !config.iter().any(|(k, _)| declares(k)) {
         return config
             .into_iter()
@@ -137,6 +146,11 @@ fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError>
         ));
     }
     let mut runtime = krishiv_session::EngineRuntime::builder();
+    #[cfg(feature = "paimon")]
+    {
+        runtime =
+            runtime.table_format(std::sync::Arc::new(krishiv_connectors_paimon::PaimonFormat));
+    }
     for (key, value) in config {
         if declares(&key) {
             setup = setup.setting(key, value);

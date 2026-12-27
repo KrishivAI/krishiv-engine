@@ -38,6 +38,11 @@ impl PyLocalConnectServer {
     fn new(py: Python<'_>, config: Option<Vec<(String, String)>>) -> PyResult<Self> {
         let pairs = config.unwrap_or_default();
         let mut builder = Session::builder();
+        #[cfg(feature = "paimon")]
+        {
+            builder =
+                builder.table_format(std::sync::Arc::new(krishiv_connectors_paimon::PaimonFormat));
+        }
         for (key, value) in pairs.clone() {
             builder = builder.config(key, value);
         }

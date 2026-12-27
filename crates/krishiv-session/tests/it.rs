@@ -676,6 +676,8 @@ mod system_streams;
 mod system_tables;
 #[path = "table_commands.rs"]
 mod table_commands;
+#[path = "table_format.rs"]
+mod table_format;
 #[path = "table_ref_options.rs"]
 mod table_ref_options;
 #[path = "tablesample.rs"]
@@ -831,8 +833,6 @@ mod xml_source_sql;
 mod distinct_map_order;
 #[path = "lance_disabled.rs"]
 mod lance_disabled;
-#[path = "paimon_disabled.rs"]
-mod paimon_disabled;
 #[path = "random_names_and_lengths.rs"]
 mod random_names_and_lengths;
 #[path = "schema_of_xml_time.rs"]

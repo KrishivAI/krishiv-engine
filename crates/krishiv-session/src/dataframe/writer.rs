@@ -230,18 +230,27 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
-        #[cfg(feature = "paimon")]
-        if !dry && crate::paimon::handles(&self.format) {
+        if !dry
+            && self
+                .df
+                .session
+                .state
+                .runtime
+                .table_formats
+                .has(&self.format)
+        {
             self.assert_not_bucketed("save")?;
             let df = self.df;
             let session = df.session.clone();
-            let (mode, options) = (self.mode, self.options);
+            let (format, mode, options) = (self.format, self.mode, self.options);
             let path = path.to_owned();
             drop(admitted);
             return session
-                .on_executor(
-                    async move { df.session.save_paimon(&df, &path, &mode, &options).await },
-                )
+                .on_executor(async move {
+                    df.session
+                        .save_format(&df, &format, &path, &mode, &options)
+                        .await
+                })
                 .await
                 .map(|()| Vec::new());
         }

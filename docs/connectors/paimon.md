@@ -4,9 +4,16 @@ description: "Apache Paimon tables: reading and writing them by path, declaring 
 
 # Apache Paimon
 
-Paimon support is in no release package yet. Build it from source: the Cargo feature `paimon` reads and writes tables by path, and
-`cargo install krishiv-cli --features catalog-paimon` also serves a declared `paimon` catalog. A build without the feature does not know
-the format (`DATA_SOURCE_NOT_FOUND`), and a server or session without the catalog refuses to start naming the type.
+Paimon support is in no release package: the Paimon connector is not published to crates.io, and the `krishiv` CLI and server ship
+without it in 0.4.0. Two builds from source include it:
+
+- the Python and Node packages, built with the Cargo feature `paimon`, read and write tables by path;
+- a Rust program that depends on `krishiv-connectors-paimon` from the Krishiv repository registers `PaimonFormat` on its session
+  (`Session::builder().table_format(..)`) for reads and writes by path, and `PaimonFactory` in its catalog registry for a declared
+  `paimon` catalog.
+
+A session without the format does not know it (`DATA_SOURCE_NOT_FOUND`), and one without the catalog factory refuses to start naming
+the type.
 
 ## Read a table
 
@@ -50,6 +57,9 @@ Structured Streaming does not read or write Paimon tables yet.
 Refused by name: a write to a branch, `write.merge-schema`, and a write to a table with `write-only` whose readers skip new rows until a compaction.
 
 ## Declare a warehouse
+
+A declared `paimon` catalog exists only in a Rust program that registers `krishiv_connectors_paimon::PaimonFactory`; the CLI, the server and the
+Python and Node packages do not.
 
 ```text
 krishiv.catalog.lake.type           = paimon

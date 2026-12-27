@@ -26,7 +26,7 @@ delta = ["krishiv-session/delta"]
 # Lance tables (experimental, never on by default).
 lance = ["krishiv-session/lance"]
 # Paimon tables (experimental, never on by default).
-paimon = ["krishiv-session/paimon"]
+paimon = ["dep:krishiv-connectors-paimon"]
 
 [dependencies]
 arrow-array.workspace = true
@@ -35,6 +35,7 @@ arrow-ipc.workspace = true
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["std"] }
 krishiv-common = { path = "../krishiv-common" }
+krishiv-connectors-paimon = { path = "../krishiv-connectors-paimon", version = "=0.3.0", optional = true }
 krishiv-session = { path = "../krishiv-session" }
 # An addon is always loaded with dlopen. With mimalloc's default initial-exec TLS the whole TLS block of the
 # addon must fit glibc's small static-TLS surplus (dlopen fails with "cannot allocate memory in static TLS

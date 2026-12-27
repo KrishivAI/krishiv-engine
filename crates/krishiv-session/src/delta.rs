@@ -102,9 +102,9 @@ mod disabled {
 #[cfg(not(feature = "delta"))]
 pub(crate) use disabled::{DeltaCache, DeltaReads};
 
-/// The query's file reads with Delta, Lance and Paimon read beside them: a `delta` source reads its
-/// table's schema from the log, a `lance` or `paimon`
-/// source from its table; every other source goes to the file reads unchanged.
+/// The query's file reads with Delta, Lance and the registered formats read beside them: a `delta`
+/// source reads its table's schema from the log, a `lance` source or one of a registered format
+/// from its table; every other source goes to the file reads unchanged.
 pub(crate) struct SessionFiles {
     pub(crate) files: Arc<FileReads>,
     #[cfg_attr(
@@ -116,12 +116,12 @@ pub(crate) struct SessionFiles {
     )]
     pub(crate) delta: Arc<DeltaReads>,
     pub(crate) lance: Arc<crate::lance::LanceReads>,
-    pub(crate) paimon: Arc<crate::paimon::PaimonReads>,
+    pub(crate) formats: Arc<crate::table_format::QueryFormats>,
 }
 
 impl FileSchemaResolver for SessionFiles {
     fn source_kind(&self, name: &str) -> SourceKind {
-        if handles(name) || crate::lance::handles(name) || crate::paimon::handles(name) {
+        if handles(name) || crate::lance::handles(name) || self.formats.get(name).is_some() {
             SourceKind::File
         } else {
             self.files.source_kind(name)
@@ -152,11 +152,10 @@ impl FileSchemaResolver for SessionFiles {
                 self.lance.columns(&source).await
             });
         }
-        if crate::paimon::handles(format) {
+        if let Some(registered) = self.formats.get(format) {
             return Box::pin(async move {
-                let source =
-                    ReadSource::files(crate::paimon::PAIMON, paths.to_vec(), options.clone());
-                self.paimon.columns(&source).await
+                let source = ReadSource::files(registered.name, paths.to_vec(), options.clone());
+                registered.reads.columns(&source).await
             });
         }
         self.files.infer(format, paths, options)
@@ -209,12 +208,10 @@ impl FileSchemaResolver for SessionFiles {
                 .into())
             });
         }
-        if crate::paimon::handles(format) {
+        if let Some(registered) = self.formats.get(format) {
+            let feature = format!("a user-specified schema on a {} read", registered.title);
             return Box::pin(async {
-                Err(krishiv_common::error::KrishivUnsupportedFeature {
-                    feature: "a user-specified schema on a Paimon read".to_owned(),
-                }
-                .into())
+                Err(krishiv_common::error::KrishivUnsupportedFeature { feature }.into())
             });
         }
         self.files.with_schema(format, paths, options, schema)
@@ -227,9 +224,9 @@ impl FileSchemaResolver for SessionFiles {
         if handles(format) {
             return true;
         }
-        // So do a Lance and a Paimon read.
+        // So do a Lance read and a registered format's.
         crate::lance::handles(format)
-            || crate::paimon::handles(format)
+            || self.formats.get(format).is_some()
             || self.files.keeps_nullability(format)
     }
 }

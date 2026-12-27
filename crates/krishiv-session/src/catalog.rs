@@ -325,8 +325,8 @@ pub(crate) struct FileScans {
     pub(crate) memory: Arc<dyn krishiv_memory::MemoryPool>,
     /// The Lance tables the query reads.
     pub(crate) lance: Arc<crate::lance::LanceReads>,
-    /// The Paimon tables the query reads.
-    pub(crate) paimon: Arc<crate::paimon::PaimonReads>,
+    /// The tables of registered formats the query reads.
+    pub(crate) formats: Arc<crate::table_format::QueryFormats>,
 }
 
 impl FileScans {

@@ -23,11 +23,15 @@
 mod catalog;
 mod deletes;
 mod error;
+mod factory;
+#[cfg(all(test, unix))]
+mod factory_tests;
 mod incremental;
 mod places;
 mod predicate;
 mod provider;
 mod raw;
+mod reads;
 mod scan;
 mod sink;
 mod store;
@@ -41,8 +45,10 @@ mod types;
 mod tests;
 
 pub use catalog::{NewPaimonTable, PaimonWarehouse};
+pub use factory::PaimonFactory;
 pub use places::ElsewhereCheck;
 pub use provider::PaimonFiles;
+pub use reads::PaimonFormat;
 pub use stream::{PaimonStreamOptions, PaimonStreamSource, PaimonStreamStart};
 pub use table::{PaimonReadOptions, PaimonTable};
 pub use target::WritablePaimonTable;

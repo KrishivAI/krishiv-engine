@@ -235,6 +235,7 @@ pub struct SessionBuilder {
     runtime: Option<Arc<EngineRuntime>>,
     admission: Option<Arc<dyn AdmissionController>>,
     source: Option<String>,
+    table_formats: Vec<Arc<dyn crate::table_format::TableFormat>>,
 }
 
 impl SessionBuilder {
@@ -391,6 +392,14 @@ impl SessionBuilder {
         self
     }
 
+    /// Registers a table format that reads and writes `format(<name>)`
+    /// ([`crate::table_format`]). On a shared [`Self::runtime`] register it on the runtime
+    /// instead ([`crate::EngineRuntimeBuilder::table_format`]).
+    pub fn table_format(mut self, format: Arc<dyn crate::table_format::TableFormat>) -> Self {
+        self.table_formats.push(format);
+        self
+    }
+
     /// The session.
     ///
     /// # Errors
@@ -405,11 +414,18 @@ impl SessionBuilder {
                     }
                     .into());
                 }
+                if !self.table_formats.is_empty() {
+                    return Err(krishiv_common::error::CannotModifyStaticConfig {
+                        key: "\"table_format\"".to_owned(),
+                    }
+                    .into());
+                }
                 let config = runtime.session_config(self.pairs)?;
                 (runtime, config)
             }
             None => {
-                let runtime = EngineRuntime::private(self.pairs, self.executor)?;
+                let runtime =
+                    EngineRuntime::private(self.pairs, self.executor, self.table_formats)?;
                 let config = runtime.session_config(Vec::new())?;
                 (runtime, config)
             }
@@ -472,6 +488,7 @@ impl Session {
             runtime: None,
             admission: None,
             source: None,
+            table_formats: Vec::new(),
         }
     }
 
@@ -1181,7 +1198,7 @@ impl Session {
             )
             .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
         );
-        let paimon = self.paimon_reads(&io, &paths, Arc::clone(&stores), &config);
+        let formats = self.format_reads(&io, &paths, Arc::clone(&stores), &config);
         let lance = self.lance_reads(&io, &paths, stores, &config);
         let delta = self.delta_reads(&io, &paths, &config);
         let scans = FileScans {
@@ -1192,7 +1209,7 @@ impl Session {
             relations: Arc::clone(&self.state.relations),
             memory: Arc::clone(&self.state.memory),
             lance: Arc::clone(&lance),
-            paimon: Arc::clone(&paimon),
+            formats: Arc::clone(&formats),
         };
         let declared = self.declared_catalogs().for_query(
             crate::catalog_registry::ScanInputs::new(
@@ -1203,7 +1220,7 @@ impl Session {
                 self.declared_stores(&config),
             ),
             Arc::clone(&lance),
-            Arc::clone(&paimon),
+            Arc::clone(&formats),
             self.write_open,
         );
         let catalog = Arc::new(QueryCatalog::new(
@@ -1300,7 +1317,7 @@ impl Session {
                 files,
                 delta,
                 lance,
-                paimon,
+                formats,
             })),
             connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
                 Arc::clone(&self.state.connectors),
