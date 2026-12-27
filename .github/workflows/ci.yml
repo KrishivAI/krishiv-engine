@@ -885,7 +885,7 @@ jobs:
   # The required check keeps its name: green when both partitions are, or when they did not run (a pull request
   # or the merge queue: tier 3, the nightly run has them).
   hack:
-    needs: [changes, hack-shard, fuzz-build, docs-rust]
+    needs: [changes, hack-shard, fuzz-build, docs-rust, vortex]
     if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')
     runs-on: ubuntu-latest
     steps:
@@ -900,15 +900,16 @@ jobs:
         run: |
           echo "hack-shard: $RESULT, event: $EVENT"
           [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; }
-      # `fuzz-build` and `docs-rust` are not required checks themselves; this required one carries them, so a red run stops the
-      # merge queue. A skipped run (paths unchanged) passes.
-      - name: The fuzz build and the Rust API pages did not fail
+      # `fuzz-build`, `docs-rust` and `vortex` are not required checks themselves; this required one carries them, so a red
+      # run stops the merge queue. A skipped run (paths unchanged) passes.
+      - name: The fuzz build, the Rust API pages and Vortex did not fail
         env:
           FUZZ: ${{ needs.fuzz-build.result }}
           DOCS: ${{ needs.docs-rust.result }}
+          VORTEX: ${{ needs.vortex.result }}
         run: |
-          echo "fuzz-build: $FUZZ, docs-rust: $DOCS"
-          for r in "$FUZZ" "$DOCS"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
+          echo "fuzz-build: $FUZZ, docs-rust: $DOCS, vortex: $VORTEX"
+          for r in "$FUZZ" "$DOCS" "$VORTEX"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
 
   layering:
     needs: changes
