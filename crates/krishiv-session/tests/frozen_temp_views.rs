@@ -168,3 +168,45 @@ fn a_view_over_a_table_does_not_take_a_later_temporary_view_of_that_name() {
     assert_eq!(values(&kept), ["7"]);
     assert_eq!(values(&s.table("v")), ["7"]);
 }
+
+#[test]
+fn a_with_clause_hides_a_view_only_where_its_name_is_in_scope() {
+    let s = Session::new().unwrap();
+    view(&s, "v", 2);
+    // The body of `v` reads the view `v`.
+    let own_name = frame(
+        &s,
+        "WITH v AS (SELECT id + 10 AS id FROM v) SELECT id FROM v",
+    );
+    // The second branch is outside the clause.
+    let outside = frame(
+        &s,
+        "SELECT id FROM (WITH v AS (SELECT 7L AS id) SELECT id FROM v) UNION ALL SELECT id FROM v",
+    );
+    view(&s, "v", 4);
+    assert_eq!(values(&own_name), ["10", "11"]);
+    assert_eq!(values(&outside), ["0", "1", "7"]);
+    run(&s, "DROP VIEW v");
+    assert_eq!(values(&own_name), ["10", "11"]);
+    assert_eq!(values(&outside), ["0", "1", "7"]);
+}
+
+/// Before Spark 4.2, `session.t` is the table `t` of the schema `session`.
+#[test]
+fn before_4_2_the_session_qualifier_reads_a_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V4_1)
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(&s, "CREATE SCHEMA session");
+    run(&s, "CREATE TABLE session.t (id BIGINT) USING parquet");
+    run(&s, "INSERT INTO session.t VALUES (7)");
+    view(&s, "t", 2);
+    let kept = s.table("session.t");
+    assert_eq!(values(&kept), ["7"]);
+    // Replacing the view must not make the frame read a copy of it.
+    view(&s, "t", 3);
+    assert_eq!(values(&kept), ["7"]);
+}

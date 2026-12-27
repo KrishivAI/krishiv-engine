@@ -1023,13 +1023,23 @@ impl Session {
                     // A path no store here can place is another location, and so is one
                     // with credentials in it: no table has such a location. Neither
                     // shows its credentials.
+                    let placed = |text: &str| {
+                        self.qualify_path(text)
+                            .unwrap_or_else(|_| krishiv_common::redact::redact(text).into_owned())
+                    };
                     let asked = match asked.as_plain() {
-                        Some(text) => self
-                            .qualify_path(text)
-                            .unwrap_or_else(|_| krishiv_common::redact::redact(text).into_owned()),
+                        Some(text) => placed(text),
                         None => asked.to_string(),
                     };
-                    if asked != have {
+                    // `save_as_table` creates its table in the warehouse and keeps the
+                    // `path` it was given as an option: the same call made again names the
+                    // same table.
+                    let created_with = table
+                        .options
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("path"))
+                        .map(|(_, path)| placed(path));
+                    if asked != have && created_with.as_ref() != Some(&asked) {
                         return Err(krishiv_common::error::LegacyErrorTemp1160 {
                             identifier: spark_name(&name),
                             existing_table_loc: have,
@@ -1815,22 +1825,23 @@ fn arrow_type_has_map(t: &arrow_schema::DataType) -> bool {
     }
 }
 
-/// Whether the write's sort can order a column of this type (the sort operator refuses nested
-/// types, `Float16`, day-time intervals and the like: `operators/sort/keys.rs`).
+/// Whether the write's sort can order a column of this type (the rule of the sort operator,
+/// `orderable` in `operators/sort/keys.rs`: a struct or array of sortable parts can, a map cannot).
 fn sortable_type(t: &arrow_schema::DataType) -> bool {
     use arrow_schema::DataType as T;
     match t {
-        T::Dictionary(_, values) => sortable_type(values),
+        T::Dictionary(_, values) => {
+            !matches!(**values, T::Float32 | T::Float64) && sortable_type(values)
+        }
+        T::Struct(fields) => fields.iter().all(|f| sortable_type(f.data_type())),
+        T::List(f) | T::LargeList(f) => sortable_type(f.data_type()),
         T::Float16
         | T::Interval(
             arrow_schema::IntervalUnit::DayTime | arrow_schema::IntervalUnit::MonthDayNano,
         )
-        | T::List(_)
-        | T::LargeList(_)
         | T::ListView(_)
         | T::LargeListView(_)
         | T::FixedSizeList(..)
-        | T::Struct(_)
         | T::Map(..)
         | T::Union(..)
         | T::RunEndEncoded(..) => false,

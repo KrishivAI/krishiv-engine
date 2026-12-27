@@ -8,7 +8,6 @@
 //! the copy only when the name no longer means the same entry.
 
 use std::any::Any;
-use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, PoisonError, Weak};
@@ -88,14 +87,17 @@ impl FrozenEntry {
 }
 
 /// The reads of temporary views `plan` holds, each with a hidden copy of what it reads now.
+/// `session_qualifier`: whether the session's Spark version reads `session.v` as a view.
 pub(crate) fn freeze_reads(
     catalog: &SessionCatalog,
     plan: &Arc<LogicalPlan>,
     case_sensitive: bool,
+    session_qualifier: bool,
 ) -> Result<Vec<Arc<FrozenRead>>, KrishivError> {
     let mut freezer = Freezer {
         catalog,
         case_sensitive,
+        session_qualifier,
         stack: Vec::new(),
         binding: None,
     };
@@ -170,6 +172,8 @@ fn replace_in(expr: &Arc<Expr>, reads: &[&FrozenRead]) -> Result<Arc<Expr>, Kris
 struct Freezer<'a> {
     catalog: &'a SessionCatalog,
     case_sensitive: bool,
+    /// Whether `session.v` names a temporary view (Spark 4.2); before, it is a table.
+    session_qualifier: bool,
     /// The keys of the views whose copies are being made.
     stack: Vec<String>,
     /// The binding of the SQL view whose text is walked: which bare names in it are temporary.
@@ -178,22 +182,21 @@ struct Freezer<'a> {
 
 impl Freezer<'_> {
     fn reads(&mut self, plan: &Arc<LogicalPlan>) -> Result<Vec<Arc<FrozenRead>>, KrishivError> {
-        // A name a `WITH` of the plan defines may be that definition: it is left to follow.
-        let mut ctes = BTreeSet::new();
-        cte_names(plan, &mut ctes);
         let mut found = Vec::new();
-        self.walk(plan, &ctes, &mut found)?;
+        self.walk(plan, &mut Vec::new(), &mut found)?;
         Ok(found)
     }
 
+    /// `scope` holds the names the enclosing `WITH` clauses define here: such a bare name is that
+    /// definition, not a view.
     fn walk(
         &mut self,
         plan: &Arc<LogicalPlan>,
-        ctes: &BTreeSet<String>,
+        scope: &mut Vec<String>,
         found: &mut Vec<Arc<FrozenRead>>,
     ) -> Result<(), KrishivError> {
         if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
-            && let Some((key, alias)) = self.key_and_alias(name, ctes)
+            && let Some((key, alias)) = self.key_and_alias(name, scope)
             && let Some(entry) = self.freeze(&key)?
         {
             found.push(Arc::new(FrozenRead {
@@ -203,15 +206,27 @@ impl Freezer<'_> {
             }));
             return Ok(());
         }
+        if let PlanNode::WithCte { input, ctes } = &plan.node {
+            // Each definition sees only the ones before it, as when views are expanded
+            // (`Expander::go_with_cte`): a body still reads a view of its own name.
+            let outer = scope.len();
+            for cte in ctes {
+                self.walk(&cte.plan, scope, found)?;
+                scope.push(cte.name.clone());
+            }
+            self.walk(input, scope, found)?;
+            scope.truncate(outer);
+            return Ok(());
+        }
         let mut result = Ok(());
         plan.for_each_child(&mut |child| {
             if result.is_ok() {
-                result = self.walk(child, ctes, found);
+                result = self.walk(child, scope, found);
             }
         });
         plan.for_each_expr(&mut |expr| {
             if result.is_ok() {
-                result = self.walk_expr(expr, ctes, found);
+                result = self.walk_expr(expr, scope, found);
             }
         });
         result
@@ -220,16 +235,16 @@ impl Freezer<'_> {
     fn walk_expr(
         &mut self,
         expr: &Arc<Expr>,
-        ctes: &BTreeSet<String>,
+        scope: &mut Vec<String>,
         found: &mut Vec<Arc<FrozenRead>>,
     ) -> Result<(), KrishivError> {
         if let ExprNode::Subquery { plan, .. } = &expr.node {
-            self.walk(plan, ctes, found)?;
+            self.walk(plan, scope, found)?;
         }
         let mut result = Ok(());
         expr.for_each_child(&mut |child| {
             if result.is_ok() {
-                result = self.walk_expr(child, ctes, found);
+                result = self.walk_expr(child, scope, found);
             }
         });
         result
@@ -237,10 +252,13 @@ impl Freezer<'_> {
 
     /// The catalog key and the column qualifier of a read of `name`, when it can name a temporary
     /// view: `v`, `session.v` or `global_temp.v`.
-    fn key_and_alias(&self, name: &[String], ctes: &BTreeSet<String>) -> Option<(String, String)> {
+    fn key_and_alias(&self, name: &[String], scope: &[String]) -> Option<(String, String)> {
         let (key, alias) = match name {
             [view] => {
-                if ctes.iter().any(|c| same_name(c, view, self.case_sensitive)) {
+                if scope
+                    .iter()
+                    .any(|c| same_name(c, view, self.case_sensitive))
+                {
                     return None;
                 }
                 // A name the view's text did not bind to a temporary object reads a table.
@@ -256,7 +274,7 @@ impl Freezer<'_> {
                 format!("{GLOBAL_NAMESPACE}{}{view}", krishiv_plan::ALIAS_PART_SEP),
             ),
             _ => {
-                let view = session_view_name(name)?;
+                let view = session_view_name(name).filter(|_| self.session_qualifier)?;
                 (view.to_owned(), view.to_owned())
             }
         };
@@ -345,22 +363,6 @@ impl Freezer<'_> {
         };
         Ok(Some(self.catalog.put_frozen(deps, copy, new_pins)))
     }
-}
-
-/// The names the `WITH` clauses of `plan` define, subquery expressions included.
-fn cte_names(plan: &Arc<LogicalPlan>, names: &mut BTreeSet<String>) {
-    if let PlanNode::WithCte { ctes, .. } = &plan.node {
-        names.extend(ctes.iter().map(|c| c.name.clone()));
-    }
-    plan.for_each_child(&mut |child| cte_names(child, names));
-    plan.for_each_expr(&mut |expr| cte_names_in(expr, names));
-}
-
-fn cte_names_in(expr: &Arc<Expr>, names: &mut BTreeSet<String>) {
-    if let ExprNode::Subquery { plan, .. } = &expr.node {
-        cte_names(plan, names);
-    }
-    expr.for_each_child(&mut |child| cte_names_in(child, names));
 }
 
 impl SessionCatalog {

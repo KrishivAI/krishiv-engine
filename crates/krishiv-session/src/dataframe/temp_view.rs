@@ -29,9 +29,13 @@ impl DataFrame {
             return Ok(self);
         }
         let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
-        for read in
-            crate::catalog::freeze_reads(&self.session.state.catalog, &self.plan, case_sensitive)?
-        {
+        let reads = crate::catalog::freeze_reads(
+            &self.session.state.catalog,
+            &self.plan,
+            case_sensitive,
+            self.session.session_qualifier(),
+        )?;
+        for read in reads {
             self.keep.push(read);
         }
         Ok(self)

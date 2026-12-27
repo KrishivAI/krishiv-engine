@@ -1285,6 +1285,31 @@ fn a_keyed_save_as_table_creation_is_retried_once() {
     );
 }
 
+/// The `path` a table was created with names it again; another `path` is another table's.
+#[test]
+fn a_second_save_as_table_with_the_same_path_appends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let append = |value: i32, dir: &str| {
+        block_on(
+            block_on(s.sql(&format!("SELECT CAST({value} AS INT) AS a")))
+                .unwrap()
+                .write()
+                .format("delta")
+                .mode("append")
+                .option("path", tmp.path().join(dir).to_string_lossy().as_ref())
+                .save_as_table("pathed_t"),
+        )
+    };
+    append(1, "t").unwrap();
+    append(2, "t").unwrap();
+    let rows = || query(&s, "SELECT a FROM pathed_t ORDER BY a");
+    assert_eq!(rows(), serde_json::json!([[1], [2]]));
+    let e = append(3, "other").unwrap_err();
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1160");
+    assert_eq!(rows(), serde_json::json!([[1], [2]]));
+}
+
 #[test]
 fn a_bucketed_save_as_table_of_delta_is_refused_before_the_table_exists() {
     let s = Session::new().unwrap();

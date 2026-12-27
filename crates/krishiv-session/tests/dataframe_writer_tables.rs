@@ -800,25 +800,48 @@ fn an_unhashable_bucket_column_keeps_the_table_an_overwrite_would_replace() {
     assert_eq!(count(&s, "keep"), 3);
 }
 
-/// A sort column the write cannot order (an array) is found before an overwrite drops the old table.
+/// A sort column the write cannot order (a MAP) is found before an overwrite drops the old table.
 #[test]
 fn an_unorderable_sort_column_keeps_the_table_an_overwrite_would_replace() {
     let s = session();
     block_on(s.table("people").write().save_as_table("keep")).unwrap();
-    let a = s
+    let m = s
         .table("people")
-        .select_expr(["id", "array(name) AS a"])
+        .select_expr(["id", "map('k', name) AS m"])
         .unwrap();
     let e = block_on(
-        a.write()
+        m.write()
             .mode("overwrite")
             .bucket_by(2, ["id"])
-            .sort_by(["a"])
+            .sort_by(["m"])
             .save_as_table("keep"),
     )
     .unwrap_err();
     assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
     assert_eq!(count(&s, "keep"), 3);
+}
+
+/// The write orders arrays and structs, as its sort operator does.
+#[test]
+fn a_bucketed_write_sorts_by_nested_columns() {
+    let s = session();
+    let nested = s
+        .table("people")
+        .select_expr([
+            "id",
+            "array(name) AS a",
+            "named_struct('n', array(id)) AS st",
+        ])
+        .unwrap();
+    block_on(
+        nested
+            .write()
+            .bucket_by(2, ["id"])
+            .sort_by(["a", "st"])
+            .save_as_table("nested_sort"),
+    )
+    .unwrap();
+    assert_eq!(count(&s, "nested_sort"), 3);
 }
 
 /// With `id` an integer and `ID` a map, a case-sensitive session finds the map for `ID`.
