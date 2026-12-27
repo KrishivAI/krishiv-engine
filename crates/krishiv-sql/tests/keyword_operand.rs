@@ -11,6 +11,8 @@
 //! (`NOT (+1)`) and `SELECT NOT NOT TRUE` keep `NOT` an operator. `SELECT
 //! NOT )`, `SELECT !` and `SELECT 1/NOT 2` are `PARSE_SYNTAX_ERROR`s.
 //! This file pins the parse shape of each.
+#![cfg(feature = "lower")]
+
 use krishiv_sql::ParserOptions;
 use krishiv_sql::ast::{Expr, ExprKind, SetExprKind};
 use krishiv_sql::parse_query;

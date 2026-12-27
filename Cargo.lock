@@ -3909,8 +3909,11 @@ name = "krishiv-mcp"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-data 60.2.0",
  "arrow-schema 60.2.0",
+ "arrow-select 60.2.0",
  "futures",
+ "getrandom 0.4.3",
  "http",
  "krishiv-common",
  "krishiv-functions",
@@ -4239,6 +4242,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-sql-wasm"
+version = "0.3.0"
+dependencies = [
+ "krishiv-sql",
+ "serde_json",
+]
+
+[[package]]
 name = "krishiv-state"
 version = "0.3.0"
 dependencies = [
@@ -4289,6 +4300,7 @@ dependencies = [
  "krishiv-state",
  "krishiv-types",
  "object_store",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
