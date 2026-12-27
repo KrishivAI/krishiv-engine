@@ -125,6 +125,9 @@ pub(crate) struct PipelineCatalog {
     rows: BTreeMap<String, PipelineRow>,
     deployments: BTreeMap<String, BTreeMap<u64, Arc<PipelineDeployment>>>,
     names: BTreeMap<String, String>,
+    /// The display names of storage-keyed pipelines: found by the lifecycle and status calls, never by a
+    /// deploy, so a name-keyed deploy cannot take such a pipeline over.
+    aliases: BTreeMap<String, String>,
     storage: BTreeMap<String, StorageMapping>,
     storage_version: u64,
     owners: BTreeMap<DatasetName, String>,
@@ -202,6 +205,20 @@ impl PipelineCatalog {
             .get(pipeline_id)
             .into_iter()
             .flat_map(|versions| versions.keys().copied())
+    }
+
+    /// The display name of a storage-keyed pipeline.
+    pub(crate) fn alias_of(&self, pipeline_id: &str) -> Option<&str> {
+        self.aliases
+            .iter()
+            .find(|(_, id)| *id == pipeline_id)
+            .map(|(alias, _)| alias.as_str())
+    }
+
+    /// The pipeline of an explicit name, else of a display name.
+    pub(crate) fn id_of_name_or_alias(&self, name: &str) -> Option<&str> {
+        self.id_of_name(name)
+            .or_else(|| self.aliases.get(name).map(String::as_str))
     }
 
     /// The pipeline of an explicit name.
@@ -300,7 +317,7 @@ impl PipelineCatalog {
         if let Some(alias) = alias
             && unnamed
         {
-            self.names.entry(alias).or_insert_with(|| id.clone());
+            self.aliases.entry(alias).or_insert_with(|| id.clone());
         }
         if let Some(claim) = storage {
             self.storage.insert(

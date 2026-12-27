@@ -513,3 +513,14 @@ fn a_refusal_names_the_plan_as_spark_does() {
         assert!(message.starts_with(&expected), "{statement}: {message}");
     }
 }
+
+#[test]
+fn a_views_declared_column_names_are_applied_to_its_query() {
+    // A temporary view alone is an empty pipeline, so a table reads it.
+    let graph = registered(
+        "CREATE TEMPORARY VIEW v (renamed) AS SELECT 1 AS original;\n\
+         CREATE MATERIALIZED VIEW m AS SELECT * FROM v",
+    );
+    let text = sql(&graph.flows[0]);
+    assert!(text.contains("__krishiv_view(`renamed`)"), "{text}");
+}

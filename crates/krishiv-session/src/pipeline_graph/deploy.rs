@@ -15,8 +15,9 @@ use super::{
 };
 use crate::Session;
 use crate::pipelines::{
-    self, AnalysisInputs, Definition, DeployPlan, DeployRequest, FlowSpec, MemberKind, MemberSpec,
-    PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
+    self, AnalysisInputs, Decision, Definition, DeployPlan, DeployRequest, FlowSpec, MemberKind,
+    MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus,
+    RunTrigger, Surface,
 };
 
 /// A checked start of a graph's run. Building it changes nothing; [`execute`](Self::execute) deploys
@@ -52,6 +53,7 @@ impl PipelineStart {
         let key = PipelineKey::Storage(storage);
         let mut deploy = DeployRequest::new(key.clone(), Surface::Sdp, members(graph)?);
         deploy.dry_run = dry;
+        deploy.analysis.conf = graph.sql_conf.clone();
         let mut run = RunRequest::new(key, RunTrigger::Sdp);
         match selection {
             RunSelection::Refresh => {}
@@ -69,6 +71,14 @@ impl PipelineStart {
             .iter()
             .chain(&run.full_refresh_selection)
             .cloned()
+            .collect();
+        // Asking to recompute a table is also the answer to a changed definition of it.
+        deploy.decisions = graph
+            .tables
+            .iter()
+            .map(|table| dataset(&table.name))
+            .filter(|name| run.full_refresh_all || run.full_refresh_selection.contains(name))
+            .map(|name| (name, Decision::FullRefresh))
             .collect();
         Ok(Self {
             deploy,
@@ -319,6 +329,8 @@ fn members(graph: &RegisteredGraph) -> Result<PipelineGraph, KrishivError> {
 mod tests {
     use krishiv_sql::ParserOptions;
 
+    use std::collections::BTreeSet;
+
     use super::super::{NameScope, PipelineGraphBuilder, register_sql};
     use super::*;
 
@@ -439,6 +451,27 @@ mod tests {
         let dry = start(text, RunSelection::Refresh, true).unwrap().by_hand();
         assert_eq!(dry.deploy.surface, Surface::Api);
         assert!(dry.run.is_none());
+    }
+
+    #[test]
+    fn the_graphs_configuration_and_full_refreshes_reach_the_deployment() {
+        let text = "CREATE MATERIALIZED VIEW a AS SELECT 1 AS x;
+                    CREATE MATERIALIZED VIEW b AS SELECT 2 AS x;";
+        let refreshed = |selection| {
+            let start = start(text, selection, false).unwrap();
+            assert_eq!(
+                start.deploy.analysis.conf.get("k").map(String::as_str),
+                Some("v")
+            );
+            start.deploy.decisions.len()
+        };
+        assert_eq!(refreshed(RunSelection::Refresh), 0);
+        assert_eq!(refreshed(RunSelection::FullRefresh), 2);
+        let one = RunSelection::Datasets {
+            refresh: BTreeSet::new(),
+            full_refresh: BTreeSet::from([graph(text).tables[0].name.clone()]),
+        };
+        assert_eq!(refreshed(one), 1);
     }
 
     #[test]

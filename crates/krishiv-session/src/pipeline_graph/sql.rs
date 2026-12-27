@@ -15,8 +15,8 @@ use krishiv_common::error::{
 use krishiv_common::names::{check_column_name_duplication, quote_parts};
 use krishiv_sql::ast::{
     ColumnDef, ColumnName, CreateFlow, CreatePermanentView, CreatePipelineDataset, CreateTable,
-    DdlName, ExprKind, Literal, PartitionField, PartitionFieldKind, PipelineDatasetKind, Query,
-    Set, SetKind, Statement, TableElement, TableOption, TimeZone, Use,
+    DdlName, ExprKind, Literal, PartitionField, PartitionFieldKind, PermanentViewColumn,
+    PipelineDatasetKind, Query, Set, SetKind, Statement, TableElement, TableOption, TimeZone, Use,
 };
 use krishiv_sql::lexer::{Sym, TokenKind, tokenize};
 use krishiv_sql::{ParserOptions, parse_multipart_identifier, parse_statement, redact_sql};
@@ -148,7 +148,13 @@ impl SqlFile<'_> {
             Statement::Use(command) => self.use_namespace(origin, command),
             Statement::CreatePermanentView(view) => self.view(origin, view),
             Statement::CreateView(view) => {
-                self.temporary_view(origin, vec![view.name.value.clone()], None, &view.query)
+                let columns = view
+                    .columns
+                    .iter()
+                    .map(|column| column.name.value.clone())
+                    .collect::<Vec<_>>();
+                let parts = vec![view.name.value.clone()];
+                self.temporary_view(origin, parts, None, &columns, &view.query)
             }
             Statement::CreatePipelineDataset(dataset) => self.dataset(origin, dataset),
             Statement::CreateFlow(flow) => self.flow(origin, flow),
@@ -249,8 +255,9 @@ impl SqlFile<'_> {
         let Some(query) = &view.query else {
             return Err(origin.unsupported("CreateTempViewUsing"));
         };
+        let columns = column_names(origin, &view.columns)?;
         if view.temporary {
-            return self.temporary_view(origin, parts, view.comment.clone(), query);
+            return self.temporary_view(origin, parts, view.comment.clone(), &columns, query);
         }
         let name = GraphName::qualified(parts, &self.scope)?;
         self.builder.add_view(GraphView {
@@ -260,7 +267,7 @@ impl SqlFile<'_> {
             comment: view.comment.clone(),
             location: origin.location(),
         });
-        self.implicit_flow(origin, name, query);
+        self.view_flow(origin, name, &columns, query);
         Ok(())
     }
 
@@ -269,6 +276,7 @@ impl SqlFile<'_> {
         origin: &Origin<'_>,
         parts: Vec<String>,
         comment: Option<String>,
+        columns: &[String],
         query: &Query,
     ) -> Result<(), KrishivError> {
         if parts.len() != 1 {
@@ -286,20 +294,52 @@ impl SqlFile<'_> {
             comment,
             location: origin.location(),
         });
-        self.implicit_flow(origin, name, query);
+        self.view_flow(origin, name, columns, query);
         Ok(())
+    }
+
+    /// The flow of a view, whose declared columns rename its query's output. A count that does
+    /// not match the query's fails analysis, as any table alias list does.
+    fn view_flow(
+        &mut self,
+        origin: &Origin<'_>,
+        name: GraphName,
+        columns: &[String],
+        query: &Query,
+    ) {
+        let mut flow = origin.query(query);
+        if let FlowQuery::Sql(text) = &mut flow
+            && !columns.is_empty()
+        {
+            let aliases: Vec<String> = columns
+                .iter()
+                .map(|column| format!("`{}`", column.replace('`', "``")))
+                .collect();
+            // The newlines keep a trailing `--` comment from swallowing the rest.
+            *text = format!(
+                "SELECT * FROM (\n{text}\n) AS __krishiv_view({})",
+                aliases.join(", ")
+            );
+        }
+        self.add_flow(origin, name.clone(), name, flow);
     }
 
     /// The flow a dataset's own query is.
     fn implicit_flow(&mut self, origin: &Origin<'_>, name: GraphName, query: &Query) {
-        self.add_flow(origin, name.clone(), name, query);
+        self.add_flow(origin, name.clone(), name, origin.query(query));
     }
 
-    fn add_flow(&mut self, origin: &Origin<'_>, name: GraphName, target: GraphName, query: &Query) {
+    fn add_flow(
+        &mut self,
+        origin: &Origin<'_>,
+        name: GraphName,
+        target: GraphName,
+        query: FlowQuery,
+    ) {
         self.builder.add_flow(GraphFlow {
             name,
             target,
-            query: origin.query(query),
+            query,
             scope: self.scope.clone(),
             sql_conf: self.sql_conf.clone(),
             location: origin.location(),
@@ -340,7 +380,7 @@ impl SqlFile<'_> {
             return Err(origin.refuse(*message));
         }
         let target = GraphName::qualified(self.name_parts(origin, &insert.name)?, &self.scope)?;
-        self.add_flow(origin, name, target, &insert.query);
+        self.add_flow(origin, name, target, origin.query(&insert.query));
         Ok(())
     }
 
@@ -453,6 +493,20 @@ fn organization(
 
 fn single(mut parts: Vec<String>) -> Option<String> {
     if parts.len() == 1 { parts.pop() } else { None }
+}
+
+/// The names a view declares for its columns.
+fn column_names(
+    origin: &Origin<'_>,
+    columns: &[PermanentViewColumn],
+) -> Result<Vec<String>, KrishivError> {
+    columns
+        .iter()
+        .map(|column| match &column.name {
+            ColumnName::Ident(ident) => Ok(ident.value.clone()),
+            _ => Err(origin.unsupported("IDENTIFIER() column names")),
+        })
+        .collect()
 }
 
 /// Table properties as Spark keeps them: the key's parts joined with dots, the value's text unquoted.
