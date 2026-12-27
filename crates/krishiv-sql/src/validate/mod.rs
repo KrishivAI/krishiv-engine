@@ -1541,6 +1541,7 @@ impl Checker<'_> {
                 self.table_reference(name.span, temporal.as_ref(), options)
             }
             TableFactorKind::Subquery(q) => self.query(q),
+            TableFactorKind::Stream(s) => self.stream_relation(s),
             TableFactorKind::Nested(r) => self.relation(r),
             TableFactorKind::Values(rows) => self.inline_table(rows, f.alias.as_ref(), f.span),
             TableFactorKind::Unnest { args, .. } => args.iter().try_for_each(|a| self.expr(a)),
@@ -1568,7 +1569,6 @@ impl Checker<'_> {
                 }
                 args.iter().try_for_each(|a| self.expr(&a.expr))
             }
-            TableFactorKind::Stream(s) => self.stream_relation(s),
             TableFactorKind::JsonTable(t) => {
                 self.expr(&t.input)?;
                 t.columns.iter().try_for_each(|c| match &c.kind {

@@ -391,6 +391,10 @@ async fn attempt(
             (None, PipelineKey::Name(name)) => Some(name.clone()),
             _ => None,
         },
+        alias: match request.key {
+            PipelineKey::Storage(_) => request.display_name.clone(),
+            _ => None,
+        },
         storage: match (&existing, &prepared.storage) {
             (None, Some(uri)) => Some(StorageClaim {
                 uri: uri.clone(),

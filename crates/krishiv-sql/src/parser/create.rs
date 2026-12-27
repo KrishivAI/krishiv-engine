@@ -452,11 +452,11 @@ impl Parser<'_> {
                 let clause_start = p.start();
                 p.expect_kw("INSERT")?;
                 let clause = p.insert_clause(clause_start, false)?;
-                FlowBody::Insert(Insert {
+                FlowBody::Insert(Box::new(Insert {
                     source: None,
                     clauses: vec![clause],
                     span: p.span_from(clause_start),
-                })
+                }))
             };
             let span = p.span_from(start);
             p.command_end()?;
@@ -528,7 +528,7 @@ impl Parser<'_> {
         temporary: bool,
         external: bool,
         mut view: Option<&mut ViewMaintenance>,
-        mut flow: Option<&mut Option<AutoCdc>>,
+        flow: Option<&mut Option<AutoCdc>>,
     ) -> PR<Statement> {
         let p = self;
         {
@@ -718,7 +718,7 @@ impl Parser<'_> {
             if as_query.is_none()
                 && p.opts.spark_4_3_grammar
                 && p.kw_at(0, "FLOW")
-                && let Some(flow) = flow.as_deref_mut()
+                && let Some(flow) = flow
             {
                 *flow = Some(p.auto_cdc_tail()?);
             }

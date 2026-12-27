@@ -381,7 +381,13 @@ async fn a_stop_while_events_wait_starts_no_member() {
     let (send, mut receive) = tokio::sync::mpsc::channel(1);
     let events = Events(send);
     events.send(None, "fills the queue".to_owned()).await;
-    let mut run = pin!(execute(&f.session, everything(&key), &events, &recorder));
+    let mut run = pin!(execute(
+        &f.session,
+        everything(&key),
+        &events,
+        None,
+        &recorder
+    ));
     let waiting = tokio::time::timeout(Duration::from_millis(500), run.as_mut()).await;
     assert!(waiting.is_err(), "the run waits for room");
 

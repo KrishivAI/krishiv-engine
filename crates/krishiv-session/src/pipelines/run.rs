@@ -135,7 +135,7 @@ pub(super) async fn start(session: &Session, request: RunRequest) -> Result<Stri
         let this = driver.clone();
         let run = driver.on_executor(async move {
             // Nobody listens for the progress: the run record holds the outcome.
-            let (events, _) = mpsc::unbounded_channel();
+            let (events, _) = mpsc::channel(EVENT_QUEUE);
             execute(&this, request, &Events(events), Some(queued), &NoRefresher).await
         });
         if let Err(error) = run.await {

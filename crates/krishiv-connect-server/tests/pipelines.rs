@@ -115,12 +115,12 @@ async fn send(
     Ok(out)
 }
 
-/// Runs a pipeline command in `session`: its results.
-async fn pipeline_in(
+/// Runs a pipeline command in `session`: all its responses.
+async fn responses_in(
     run: &Running,
     session: &str,
     c: CommandType,
-) -> Result<Vec<ResultType>, tonic::Status> {
+) -> Result<Vec<ResponseType>, tonic::Status> {
     let plan = pb::Plan {
         op_type: Some(OpType::Command(Box::new(pb::Command {
             command_type: Some(pb::command::CommandType::PipelineCommand(Box::new(
@@ -134,7 +134,16 @@ async fn pipeline_in(
         plan: Some(plan),
         ..Default::default()
     };
-    let responses = send(run, session, request).await?;
+    send(run, session, request).await
+}
+
+/// Runs a pipeline command in `session`: its results.
+async fn pipeline_in(
+    run: &Running,
+    session: &str,
+    c: CommandType,
+) -> Result<Vec<ResultType>, tonic::Status> {
+    let responses = responses_in(run, session, c).await?;
     Ok(responses
         .into_iter()
         .map(|r| match r {
@@ -585,11 +594,16 @@ async fn a_graph_is_started_once() {
     let g = create(&run).await;
     pipeline(&run, sql(&g, VIEW)).await.expect("sql");
     refused(&run, start_run(&g)).await;
-    // The checks pass and the operation reaches the deploy, which P4b-M4 has not finished.
-    assert_eq!(
-        refused(&run, run_of(&g, |r| r.dry = Some(true))).await,
-        "KRISHIV_UNSUPPORTED_FEATURE"
-    );
+    let dry = responses_in(&run, SESSION, run_of(&g, |r| r.dry = Some(true)))
+        .await
+        .expect("a dry run");
+    match dry.as_slice() {
+        [ResponseType::PipelineEventResult(r)] => assert_eq!(
+            r.event.as_ref().and_then(|e| e.message.as_deref()),
+            Some("Run is COMPLETED.")
+        ),
+        other => panic!("{other:?}"),
+    }
     let again = pipeline(&run, run_of(&g, |_| ()))
         .await
         .expect_err("started already");

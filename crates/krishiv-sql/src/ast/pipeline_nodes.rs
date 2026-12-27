@@ -189,7 +189,7 @@ impl InsertDirectory {
 #[non_exhaustive]
 pub enum FlowBody {
     /// `INSERT INTO|OVERWRITE target query`.
-    Insert(Insert),
+    Insert(Box<Insert>),
     /// `AUTO CDC INTO target ...`.
     AutoCdc(Box<AutoCdcInto>),
 }
