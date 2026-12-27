@@ -17,14 +17,16 @@
 //! downgrade), the create's metaData and adds, and the update's removes, put-if-absent at
 //! `readVersion + 1`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
-use arrow_array::{Array, ArrayRef, Int32Array, RecordBatch, StringArray, StructArray};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Int32Array, RecordBatch, StringArray, StructArray,
+};
 use arrow_schema::{DataType as ArrowType, Field, Fields};
 use bytes::Bytes;
 use delta_kernel::committer::{CommitMetadata, CommitResponse, Committer, PublishMetadata};
@@ -35,6 +37,7 @@ use delta_kernel::{
 };
 use url::Url;
 
+use crate::clustering;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 
 /// An Arrow error as the kernel's.
@@ -175,15 +178,24 @@ impl std::fmt::Debug for ReplaceParts {
 }
 
 /// The `metaData` action `data` with its `description` set to `description` (kept when
-/// `None`): the kernel's create writes no description, where delta-spark writes the table's
-/// comment.
+/// `None`) and the properties `stored` added to its `configuration`: the kernel's create writes
+/// no description, where delta-spark writes the table's comment, and refuses those properties
+/// ([`crate::properties`]).
 ///
 /// # Errors
-/// A `metaData` batch without a `description` string column.
-pub(crate) fn with_description(
+/// A `metaData` batch without a `description` string or a `configuration` map column.
+fn with_table_metadata(
     data: FilteredEngineData,
     description: Option<&str>,
+    stored: &BTreeMap<String, String>,
 ) -> KernelResult<FilteredEngineData> {
+    let data = if stored.is_empty() {
+        data
+    } else {
+        let batch = KrishivEngineData::batch_of(data.data())?;
+        let batch = crate::properties::with_stored(batch, stored)?;
+        FilteredEngineData::with_all_rows_selected(Box::new(KrishivEngineData::new(batch)))
+    };
     let Some(text) = description else {
         return Ok(data);
     };
@@ -228,23 +240,31 @@ fn with_column_defaults(
 }
 
 /// The kernel's file-system committer of a new table's version 0, with what the kernel's create
-/// cannot write: the table's comment as the `description` of the `metaData`, and the
+/// cannot write: the table's comment as the `description` of the `metaData`, the properties it
+/// refuses in its `configuration`, and the
 /// `allowColumnDefaults` writer feature in the `protocol` (the kernel's create accepts no
 /// `delta.feature.allowColumnDefaults`).
 #[derive(Debug)]
 pub(crate) struct DescribedCommitter {
     inner: delta_kernel::committer::FileSystemCommitter,
     description: Option<String>,
+    stored: BTreeMap<String, String>,
     column_defaults: bool,
 }
 
 impl DescribedCommitter {
-    /// The committer of a create whose table has the comment `description` and, with
-    /// `column_defaults`, the `allowColumnDefaults` feature.
-    pub(crate) fn new(description: Option<String>, column_defaults: bool) -> Self {
+    /// The committer of a create whose table has the comment `description`, the properties
+    /// `stored` beside the kernel's and, with `column_defaults`, the `allowColumnDefaults`
+    /// feature.
+    pub(crate) fn new(
+        description: Option<String>,
+        stored: BTreeMap<String, String>,
+        column_defaults: bool,
+    ) -> Self {
         Self {
             inner: delta_kernel::committer::FileSystemCommitter::new(),
             description,
+            stored,
             column_defaults,
         }
     }
@@ -258,11 +278,12 @@ impl Committer for DescribedCommitter {
         commit_metadata: CommitMetadata,
     ) -> KernelResult<CommitResponse> {
         let description = self.description.clone();
+        let stored = self.stored.clone();
         let column_defaults = self.column_defaults;
         let actions = actions.map(move |data| {
             let data = data?;
             match action_name(&data)?.as_str() {
-                "metaData" => with_description(data, description.as_deref()),
+                "metaData" => with_table_metadata(data, description.as_deref(), &stored),
                 "protocol" => with_column_defaults(data, column_defaults),
                 _ => Ok(data),
             }
@@ -280,6 +301,32 @@ impl Committer for DescribedCommitter {
     }
 }
 
+/// The one-row `domainMetadata` action of a table that is no longer clustered.
+fn unclustered() -> KernelResult<RecordBatch> {
+    let configuration = clustering::configuration(std::iter::empty());
+    let fields = Fields::from(vec![
+        Field::new("domain", ArrowType::Utf8, false),
+        Field::new("configuration", ArrowType::Utf8, false),
+        Field::new("removed", ArrowType::Boolean, false),
+    ]);
+    let action = StructArray::try_new(
+        fields.clone(),
+        vec![
+            Arc::new(StringArray::from(vec![clustering::DOMAIN])) as ArrayRef,
+            Arc::new(StringArray::from(vec![configuration])),
+            Arc::new(BooleanArray::from(vec![false])),
+        ],
+        None,
+    )
+    .map_err(arrow)?;
+    let field = Field::new("domainMetadata", ArrowType::Struct(fields), false);
+    RecordBatch::try_new(
+        Arc::new(arrow_schema::Schema::new(vec![field])),
+        vec![Arc::new(action)],
+    )
+    .map_err(arrow)
+}
+
 /// The state [`ReplaceCommitter`] shares with the write that built it.
 #[derive(Debug)]
 pub(crate) struct ReplaceState {
@@ -287,28 +334,38 @@ pub(crate) struct ReplaceState {
     read_version: u64,
     read_protocol: ProtocolSummary,
     description: Option<String>,
+    /// The new table's properties the kernel's create refuses ([`crate::properties`]).
+    stored: BTreeMap<String, String>,
     /// The new table supports `allowColumnDefaults` (the kernel's create cannot say so).
     column_defaults: bool,
+    /// The old table is liquid clustered and the new one is not: the commit empties the
+    /// `delta.clustering` domain.
+    unclusters: bool,
     parts: Mutex<Option<ReplaceParts>>,
     landed: AtomicBool,
 }
 
 impl ReplaceState {
     /// The state of a replace of the table at `root` read at `read_version` with
-    /// `read_protocol`; with `column_defaults` the new table supports `allowColumnDefaults`.
+    /// `read_protocol`; with `column_defaults` the new table supports `allowColumnDefaults`,
+    /// with `unclusters` the commit empties the old table's clustering domain.
     pub(crate) fn new(
         root: Url,
         read_version: u64,
         read_protocol: ProtocolSummary,
         description: Option<String>,
+        stored: BTreeMap<String, String>,
         column_defaults: bool,
+        unclusters: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
             root,
             read_version,
             read_protocol,
             description,
+            stored,
             column_defaults,
+            unclusters,
             parts: Mutex::new(None),
             landed: AtomicBool::new(false),
         })
@@ -426,9 +483,18 @@ impl Committer for ReplaceCommitter {
                         )));
                     }
                 }
-                "metaData" => out.push(with_description(data, state.description.as_deref())?),
+                "metaData" => out.push(with_table_metadata(
+                    data,
+                    state.description.as_deref(),
+                    &state.stored,
+                )?),
                 _ => out.push(data),
             }
+        }
+        if state.unclusters {
+            out.push(FilteredEngineData::with_all_rows_selected(Box::new(
+                KrishivEngineData::new(unclustered()?),
+            )));
         }
         out.extend(parts.removes);
         let path = commit_url(&state.root, state.version())?;

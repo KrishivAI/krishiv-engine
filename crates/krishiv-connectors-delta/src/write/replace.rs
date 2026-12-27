@@ -16,6 +16,7 @@ use krishiv_common::error::{KrishivError, UnsupportedFeatureTableOperation};
 
 use super::files::FileLimits;
 use super::sink::{Failure, NewTable, Planned, create_builder, ready};
+use crate::clustering;
 use crate::commit::replace::{
     Capture, ProtocolSummary, ReplaceBuild, ReplaceCommitter, ReplaceState,
 };
@@ -77,6 +78,20 @@ pub(super) fn plan_replace(
             .writer_features
             .is_some_and(|f| f.iter().any(|f| f == "allowColumnDefaults"));
     super::sink::check_defaults(new, column_defaults)?;
+    let clustered = WriteProtocol::of(snapshot)
+        .read
+        .writer_features
+        .is_some_and(|f| f.iter().any(|f| f == "clustering"));
+    if clustered && !new.partition_columns.is_empty() {
+        return Err(UnsupportedFeatureTableOperation {
+            table_name: name.to_owned(),
+            operation: format!(
+                "{} with PARTITIONED BY on a liquid-clustered Delta table",
+                rep.operation(false)
+            ),
+        }
+        .into());
+    }
     let ict = snapshot.table_properties().enable_in_commit_timestamps == Some(true)
         || new
             .properties
@@ -93,12 +108,19 @@ pub(super) fn plan_replace(
         .into());
     }
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
+    // A replace without the clause leaves the old table's domain behind: it says so itself.
+    let unclusters = new.cluster_by.is_empty()
+        && clustering::read(e, snapshot)
+            .map_err(|err| kernel(&err))?
+            .is_some_and(|c| !c.is_empty());
     let state = ReplaceState::new(
         e.table_root().clone(),
         snapshot.version(),
         ProtocolSummary::of_snapshot(snapshot),
         new.description.clone(),
+        crate::properties::stored(&new.properties),
         column_defaults,
+        unclusters,
     );
     if landed_at(e, state.version(), write_id, name)? {
         return Ok(Planned::Landed);
@@ -267,12 +289,16 @@ fn parameters(rep: &Replace) -> Result<Vec<(String, Option<String>)>, KrishivErr
     let json = |v: serde_json::Result<String>| {
         v.map_err(|err| super::sink::internal(&format!("a replace's parameters: {err}")))
     };
+    let cluster_by: Vec<String> = rep.new.cluster_by.iter().map(|c| c.join(".")).collect();
     Ok(vec![
         (
             "partitionBy".to_owned(),
             Some(json(serde_json::to_string(&rep.new.partition_columns))?),
         ),
-        ("clusterBy".to_owned(), Some("[]".to_owned())),
+        (
+            "clusterBy".to_owned(),
+            Some(clustering::cluster_by(&cluster_by)),
+        ),
         ("description".to_owned(), None),
         ("isManaged".to_owned(), Some(rep.managed.to_string())),
         (

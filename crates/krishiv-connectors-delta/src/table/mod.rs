@@ -550,31 +550,44 @@ impl DeltaTable {
         &self,
         paths: Option<&std::collections::HashSet<String>>,
     ) -> Result<DeltaScan, KrishivError> {
-        let Some(paths) = paths else {
-            return Ok(DeltaScan::with_row_ids(Arc::clone(&self.inner)));
-        };
-        let units: Arc<[ScanUnit]> = self
-            .inner
-            .units
-            .iter()
-            .filter(|u| paths.contains(u.path.as_str()))
-            .cloned()
-            .collect();
+        Ok(DeltaScan::with_row_ids(match paths {
+            None => Arc::clone(&self.inner),
+            Some(paths) => self.narrowed(paths),
+        }))
+    }
+
+    /// A plain scan (no row ids) of the files at `paths`, as the log names them.
+    pub(crate) fn files_scan(&self, paths: &std::collections::HashSet<String>) -> DeltaScan {
+        DeltaScan::new(self.narrowed(paths))
+    }
+
+    /// This table with only the files at `paths`, in the listing's order.
+    fn narrowed(&self, paths: &std::collections::HashSet<String>) -> Arc<Inner> {
         let i = &self.inner;
-        Ok(DeltaScan::with_row_ids(Arc::new(Inner {
+        Arc::new(Inner {
             engine: i.engine.clone(),
             name: i.name.clone(),
             snapshot: Arc::clone(&i.snapshot),
             schema: Arc::clone(&i.schema),
             partitions: i.partitions.clone(),
             mapping: i.mapping.clone(),
-            units,
+            units: i
+                .units
+                .iter()
+                .filter(|u| paths.contains(u.path.as_str()))
+                .cloned()
+                .collect(),
             // It covers every file, not these.
             summary: None,
             scan_options: i.scan_options,
             limits: i.limits,
             persistent_dvs: i.persistent_dvs,
-        })))
+        })
+    }
+
+    /// What the table and its scans share.
+    pub(crate) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
     }
 
     /// The commit loop's bounds from the table's configuration.

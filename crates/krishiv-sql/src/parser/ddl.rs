@@ -364,6 +364,15 @@ impl<'s> Parser<'s> {
                 span: self.span_from(start),
             });
         }
+        if self.kw_at(0, "CLUSTER") && self.kw_at(1, "BY") {
+            self.pos += 2;
+            if self.eat_kw("NONE") {
+                return Ok(AlterTableAction::ClusterBy(Vec::new()));
+            }
+            return Ok(AlterTableAction::ClusterBy(
+                self.paren_list(Self::column_path)?,
+            ));
+        }
         if self.kw_at(0, "CREATE") || self.kw_at(0, "REPLACE") {
             return self.alter_create_ref(start);
         }

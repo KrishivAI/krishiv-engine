@@ -7,21 +7,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{Array, MapArray, RecordBatch, StructArray};
+use arrow_array::{Array, RecordBatch};
 use arrow_schema::SchemaRef;
+use delta_kernel::SnapshotRef;
 use delta_kernel::committer::FileSystemCommitter;
-use delta_kernel::expressions::{Expression as KExpr, Predicate as Pred, PredicateRef, Scalar};
-use delta_kernel::schema::{DataType, StructType};
+use delta_kernel::expressions::{ColumnName, Expression as KExpr, Predicate as Pred, PredicateRef};
+use delta_kernel::schema::StructType;
+use delta_kernel::table_features::ColumnMappingMode;
 use delta_kernel::transaction::create_table::{
     CreateTableTransaction, CreateTableTransactionBuilder, create_table,
 };
 use delta_kernel::transaction::data_layout::DataLayout;
 use delta_kernel::transaction::{CommitResult, UpdateTableOperation};
-use delta_kernel::{EvaluationHandler as _, SnapshotRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{
-    DeltaCannotModifyAppendOnly, DeltaReplaceWhereMismatch, InternalError, KrishivError,
-    TableOrViewAlreadyExists, UnsupportedFeatureTableOperation,
+    DeltaCannotModifyAppendOnly, InternalError, KrishivError, TableOrViewAlreadyExists,
+    UnsupportedFeatureTableOperation,
 };
 use krishiv_exec::planner::{TableCapabilities, TableProvider, WriteMode, WriteRequest};
 use krishiv_exec::{
@@ -37,16 +38,21 @@ pub(super) use super::checkpoint::CheckpointSlot;
 use super::checkpoint::spawn_checkpoint;
 pub use super::checkpoint::{checkpoint_failures, checkpoints_skipped};
 use super::dml::RowLevelPlan;
+use super::exact::ExactCheck;
 use super::files::{DriverWriter, FileLimits, Plan, Written, delete_files};
 use super::filter::{FilterRefusal, partition_predicate};
 use super::replace::{Replace, ReplaceWritten, commit_replace, plan_replace};
 use super::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
+use crate::clustering::{self, Clause};
 use crate::commit::replace::ReplaceState;
-use crate::commit::{CommitOperation, ReadSet, RetryLimits, StagedCommit, StagedRemoves, commit};
+use crate::commit::{
+    CommitOperation, Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, commit,
+};
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_create, check_write};
-use crate::table::{DeltaTable, hadoop_path, partition_scalar};
+use crate::optimize::zorder::ZOrder;
+use crate::table::{DeltaTable, hadoop_path};
 
 /// The default `delta.checkpointInterval`.
 const DEFAULT_CHECKPOINT_INTERVAL: u64 = 10;
@@ -62,7 +68,13 @@ enum Mode {
     Dynamic,
     /// A copy-on-write `DELETE` or `UPDATE` ([`super::dml`]).
     RowLevel(Arc<RowLevelPlan>),
+    /// Not committed: what was written is left here ([`crate::optimize`]).
+    /// The order: `ZORDER BY`'s, which spreads the rows over files.
+    Stage(Staged, Option<Arc<ZOrder>>),
 }
+
+/// Where a [`Mode::Stage`] sink leaves what it wrote; the taker commits it or deletes it.
+pub(crate) type Staged = Arc<Mutex<Option<Written>>>;
 
 impl Mode {
     fn removes(&self) -> bool {
@@ -95,6 +107,8 @@ pub(super) struct NewTable {
     /// column defaults (the property is taken out of `properties`; the kernel's create does not
     /// know it, and delta-spark keeps no `delta.feature.*` key in the configuration).
     pub(super) column_defaults: bool,
+    /// The liquid clustering columns, by their logical paths.
+    pub(super) cluster_by: Vec<Vec<String>>,
 }
 
 /// The table property that asks a new table to support column defaults.
@@ -149,7 +163,7 @@ impl NewDeltaTable {
     /// it in errors.
     ///
     /// # Errors
-    /// A column type Delta has no type for.
+    /// A column type Delta has no type for; a `delta.` property delta-spark does not know.
     pub fn new(
         engine: DeltaEngine,
         schema: &SchemaRef,
@@ -160,7 +174,7 @@ impl NewDeltaTable {
         let name = name.unwrap_or_else(|| hadoop_path(engine.table_root()));
         let kernel =
             crate::engine::schema::to_kernel_schema(schema).map_err(|e| from_kernel(&e, &name))?;
-        let mut properties = properties;
+        let mut properties = crate::properties::canonical(properties)?;
         let feature = properties
             .keys()
             .find(|k| k.eq_ignore_ascii_case(ALLOW_COLUMN_DEFAULTS))
@@ -189,6 +203,7 @@ impl NewDeltaTable {
                 name,
                 description: None,
                 column_defaults,
+                cluster_by: Vec::new(),
             }),
             arrow: Arc::clone(schema),
             replace: None,
@@ -200,7 +215,36 @@ impl NewDeltaTable {
     #[must_use]
     pub fn with_description(mut self, description: Option<String>) -> Self {
         Arc::make_mut(&mut self.table).description = description;
-        // A replace built before this call holds its own copy of the new table.
+        self.refresh_replace();
+        self
+    }
+
+    /// This table liquid clustered by `columns` (each a name path as the statement wrote it),
+    /// which the commit writes as the `clustering` feature and the `delta.clustering` domain.
+    /// The names match the schema's exactly, whatever `spark.sql.caseSensitive` says, as in Spark.
+    ///
+    /// # Errors
+    /// What delta-spark refuses in `CLUSTER BY`: a missing, repeated or unorderable column, one
+    /// without statistics, or more than four of them.
+    pub fn with_clustering(mut self, columns: &[Vec<String>]) -> Result<Self, KrishivError> {
+        let resolved = clustering::resolve(
+            Clause::Create,
+            &self.table.schema,
+            columns,
+            true,
+            // The kernel's create gives the columns their physical names.
+            ColumnMappingMode::None,
+            &self.table.properties,
+        )?;
+        Arc::make_mut(&mut self.table).cluster_by =
+            resolved.into_iter().map(|c| c.logical).collect();
+        self.refresh_replace();
+        Ok(self)
+    }
+
+    /// Gives a replace built before a change of the new table the changed table: it holds its
+    /// own copy.
+    fn refresh_replace(&mut self) {
         if let Some(r) = self.replace.take() {
             self.replace = Some(Arc::new(Replace {
                 new: Arc::clone(&self.table),
@@ -209,7 +253,6 @@ impl NewDeltaTable {
                 managed: r.managed,
             }));
         }
-        self
     }
 
     /// This table as the replacement of `old` (the snapshot the statement read, at the same
@@ -466,6 +509,25 @@ pub(super) fn row_level_sink(
         reads_target: true,
         limits,
         files: FileLimits::default(),
+        options: UserOptions::default(),
+    })
+}
+
+/// A sink that writes files for `table` and leaves them in `staged`, uncommitted.
+pub(crate) fn stage_sink(
+    table: &DeltaTable,
+    staged: Staged,
+    order: Option<Arc<ZOrder>>,
+    files: FileLimits,
+) -> Arc<dyn Sink> {
+    Arc::new(DeltaWriteSink {
+        target: Target::Existing(table.clone()),
+        mode: Mode::Stage(staged, order),
+        write_id: super::files::file_uuid(),
+        idempotency_key: None,
+        reads_target: true,
+        limits: table.retry_limits(),
+        files,
         options: UserOptions::default(),
     })
 }
@@ -1203,17 +1265,15 @@ fn plan_existing(
             text.clone(),
             Arc::clone(&table.snapshot().schema()),
         )),
-        Mode::Append | Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) => None,
+        _ => None,
     };
+    let (name, partitions) = (table.name(), table.partition_columns());
+    let mut plan = snapshot_plan(e, table.snapshot(), name, partitions, files, check)?;
+    if let Mode::Stage(_, order) = mode {
+        plan.order.clone_from(order);
+    }
     Ok(Planned::Ready {
-        plan: Arc::new(snapshot_plan(
-            e,
-            table.snapshot(),
-            table.name(),
-            table.partition_columns(),
-            files,
-            check,
-        )?),
+        plan: Arc::new(plan),
         create: Mutex::new(None),
         replace: None,
     })
@@ -1260,6 +1320,7 @@ pub(crate) fn snapshot_plan(
         table: name.to_owned(),
         limits: files,
         check,
+        order: None,
     })
 }
 
@@ -1284,6 +1345,7 @@ pub(super) fn plan_create(
         e,
         Box::new(crate::commit::replace::DescribedCommitter::new(
             new.description.clone(),
+            crate::properties::stored(&new.properties),
             new.column_defaults,
         )),
     );
@@ -1319,9 +1381,13 @@ pub(super) fn create_builder(
         format!("krishiv {}", env!("CARGO_PKG_VERSION")),
         true,
     )
-    .with_table_properties(new.properties.clone());
+    .with_table_properties(crate::properties::for_kernel(&new.properties));
     if !new.partition_columns.is_empty() {
         builder = builder.with_data_layout(DataLayout::partitioned(new.partition_columns.clone()));
+    } else if !new.cluster_by.is_empty() {
+        builder = builder.with_data_layout(DataLayout::Clustered {
+            columns: new.cluster_by.iter().map(ColumnName::new).collect(),
+        });
     }
     Ok(builder.with_commit_info(
         Box::new(KrishivEngineData::new(crate::commit::write_id_row(
@@ -1360,6 +1426,7 @@ pub(super) fn ready(
             table: name.to_owned(),
             limits: files,
             check: None,
+            order: None,
         }),
         create: Mutex::new(Some(Box::new(txn))),
         replace,
@@ -1423,6 +1490,11 @@ impl DeltaWriteSink {
         table: &DeltaTable,
         written: Written,
     ) -> Result<(), Failure> {
+        if let Mode::Stage(staged, _) = &self.mode {
+            g.release_writers();
+            *staged.lock().unwrap_or_else(PoisonError::into_inner) = Some(written);
+            return Ok(());
+        }
         if let Mode::RowLevel(plan) = &self.mode {
             let orphans = written.paths.clone();
             let dvs = if plan.merge_on_read {
@@ -1468,7 +1540,9 @@ impl DeltaWriteSink {
         let snapshot = Arc::clone(table.snapshot());
         let partitions = table.partition_columns();
         let predicate: Option<Option<PredicateRef>> = match &self.mode {
-            Mode::RowLevel(_) => return Err(Failure::NotCommitted(internal("a row-level mode"))),
+            Mode::RowLevel(_) | Mode::Stage(..) => {
+                return Err(Failure::NotCommitted(internal("a row-level mode")));
+            }
             Mode::Append => None,
             Mode::Truncate => Some(None),
             Mode::Filter(pred, _) => Some(Some(Arc::clone(pred))),
@@ -1490,7 +1564,9 @@ impl DeltaWriteSink {
         match &self.mode {
             Mode::Append => read_set.whole_table = self.reads_target,
             // Truncate and dynamic overwrite remove what they find anywhere in the table.
-            Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) => read_set.whole_table = true,
+            Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) | Mode::Stage(..) => {
+                read_set.whole_table = true;
+            }
             Mode::Filter(pred, _) => {
                 read_set.predicates.push(Arc::clone(pred));
                 read_set.whole_table = self.reads_target;
@@ -1599,20 +1675,30 @@ impl DeltaWriteSink {
             delete_files(engine, &orphans).await;
             return Ok(true);
         }
-        let interval = table
-            .snapshot()
-            .table_properties()
-            .checkpoint_interval
-            .map_or(DEFAULT_CHECKPOINT_INTERVAL, std::num::NonZero::get);
-        if committed
-            .commits_since_checkpoint
-            .is_some_and(|n| n >= interval)
-        {
-            // The commit has landed: the checkpoint runs detached from the statement (its
-            // cancellation and its end), so it can never turn a landed write into a failure.
-            spawn_checkpoint(engine, committed.version, name);
-        }
+        checkpoint_if_due(engine, table.snapshot(), &committed, name);
         Ok(false)
+    }
+}
+
+/// Starts a checkpoint of the version `committed` made when `snapshot`'s table has
+/// `delta.checkpointInterval` commits since its last one.
+pub(crate) fn checkpoint_if_due(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    committed: &Committed,
+    name: String,
+) {
+    let interval = snapshot
+        .table_properties()
+        .checkpoint_interval
+        .map_or(DEFAULT_CHECKPOINT_INTERVAL, std::num::NonZero::get);
+    if committed
+        .commits_since_checkpoint
+        .is_some_and(|n| n >= interval)
+    {
+        // The commit has landed: the checkpoint runs detached from the statement (its
+        // cancellation and its end), so it can never turn a landed write into a failure.
+        spawn_checkpoint(engine, committed.version, name);
     }
 }
 
@@ -1709,7 +1795,7 @@ pub(crate) fn select_removes(
 
 /// Every scan metadata batch of `snapshot`'s live files, with its selection, given to `f` as
 /// the listing goes (nothing is kept here).
-pub(super) fn for_each_scan_batch(
+pub(crate) fn for_each_scan_batch(
     e: &DeltaEngine,
     snapshot: &SnapshotRef,
     name: &str,
@@ -1733,213 +1819,6 @@ pub(super) fn for_each_scan_batch(
             .map(|i| selection.get(i).copied().unwrap_or(true))
             .collect();
         f(batch, selection)?;
-    }
-    Ok(())
-}
-
-/// An overwrite predicate evaluated exactly over scan rows' partition values.
-pub(super) struct ExactCheck {
-    /// Per partition column: its physical name (the `partitionValues` key) and type.
-    columns: Vec<(String, DataType)>,
-    schema: Arc<StructType>,
-    predicate: PredicateRef,
-    handler: Arc<crate::engine::eval::KrishivEvaluationHandler>,
-    name: String,
-}
-
-impl ExactCheck {
-    pub(super) fn new(
-        e: &DeltaEngine,
-        snapshot: &SnapshotRef,
-        partitions: &[String],
-        predicate: &PredicateRef,
-        name: &str,
-    ) -> Result<Self, KrishivError> {
-        let schema = snapshot.schema();
-        let mapping = snapshot.table_configuration().column_mapping_mode();
-        let mut columns = Vec::with_capacity(partitions.len());
-        let mut fields = Vec::with_capacity(partitions.len());
-        for p in partitions {
-            let f = schema.field(p).ok_or_else(|| {
-                internal(&format!("the partition column {p} is not in the schema"))
-            })?;
-            columns.push((f.physical_name(mapping).to_owned(), f.data_type().clone()));
-            fields.push(f.clone());
-        }
-        Ok(Self {
-            columns,
-            schema: Arc::new(StructType::new_unchecked(fields)),
-            predicate: Arc::clone(predicate),
-            handler: e.evaluation(),
-            name: name.to_owned(),
-        })
-    }
-
-    fn refuse(&self, why: &str) -> KrishivError {
-        UnsupportedFeatureTableOperation {
-            table_name: self.name.clone(),
-            operation: format!(
-                "an overwrite whose partition values cannot be checked exactly ({why})"
-            ),
-        }
-        .into()
-    }
-
-    /// Keeps selected only the rows of `batch` whose partition values make the predicate TRUE.
-    ///
-    /// # Errors
-    /// The refusal (`UNSUPPORTED_FEATURE.TABLE_OPERATION`) when a value does not parse, the
-    /// predicate does not evaluate, or a partitioned table's scan row carries no partition
-    /// values (never read as all-NULL: that would remove the NULL partition's files for every
-    /// file, review 2, N4).
-    pub(super) fn narrow(
-        &self,
-        batch: &RecordBatch,
-        selection: &mut [bool],
-    ) -> Result<(), KrishivError> {
-        let values = batch
-            .column_by_name("fileConstantValues")
-            .and_then(|c| c.as_any().downcast_ref::<StructArray>())
-            .and_then(|s| s.column_by_name("partitionValues"))
-            .and_then(|c| c.as_any().downcast_ref::<MapArray>());
-        let mut rows = Vec::new();
-        let mut at = Vec::new();
-        for (i, selected) in selection.iter().enumerate() {
-            if !*selected {
-                continue;
-            }
-            let map: HashMap<String, Option<String>> = match values {
-                Some(m) if m.is_valid(i) => crate::commit::map_row(m, i)?,
-                _ if self.columns.is_empty() => HashMap::new(),
-                _ => return Err(self.refuse("a file without its partition values")),
-            };
-            let row = self
-                .columns
-                .iter()
-                .map(|(physical, t)| {
-                    partition_scalar(map.get(physical).and_then(Option::as_ref), t)
-                })
-                .collect::<Result<Vec<Scalar>, _>>()
-                .map_err(|err| self.refuse(&format!("a partition value: {err}")))?;
-            rows.push(row);
-            at.push(i);
-        }
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let data = self
-            .handler
-            .create_many(Arc::clone(&self.schema), rows)
-            .map_err(|err| self.refuse(&err.to_string()))?;
-        let evaluator = self
-            .handler
-            .new_predicate_evaluator(Arc::clone(&self.schema), Arc::clone(&self.predicate))
-            .map_err(|err| self.refuse(&err.to_string()))?;
-        let out = evaluator
-            .evaluate(data.as_ref())
-            .map_err(|err| self.refuse(&err.to_string()))?;
-        let out = KrishivEngineData::from_engine_data(out)
-            .map_err(|err| self.refuse(&err.to_string()))?
-            .into_batch();
-        let hits = out
-            .column(0)
-            .as_any()
-            .downcast_ref::<arrow_array::BooleanArray>()
-            .ok_or_else(|| self.refuse("the predicate is not a boolean"))?;
-        if hits.len() != at.len() {
-            return Err(self.refuse("the predicate returned another row count"));
-        }
-        for (k, i) in at.into_iter().enumerate() {
-            selection[i] = hits.is_valid(k) && hits.value(k);
-        }
-        Ok(())
-    }
-}
-
-/// delta-spark's `replaceWhere` constraint (`CheckDeltaInvariant.scala:51-53`: NULL or false
-/// fails): every written row's partition values satisfy the filter.
-pub(super) fn check_filter(
-    e: &DeltaEngine,
-    schema: &StructType,
-    partitions: &[String],
-    batches: &[RecordBatch],
-    pred: &PredicateRef,
-    text: &str,
-    name: &str,
-) -> Result<(), KrishivError> {
-    let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
-    let fields = partitions
-        .iter()
-        .map(|p| {
-            schema
-                .field(p)
-                .cloned()
-                .ok_or_else(|| internal(&format!("the partition column {p} is not in the schema")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let part_schema = Arc::new(StructType::new_unchecked(fields));
-    let arrow: SchemaRef =
-        Arc::new(crate::engine::schema::to_arrow_schema(&part_schema).map_err(|err| kernel(&err))?);
-    let evaluator = e
-        .evaluation()
-        .new_predicate_evaluator(Arc::clone(&part_schema), Arc::clone(pred))
-        .map_err(|err| kernel(&err))?;
-    for batch in batches {
-        if batch.num_rows() == 0 {
-            continue;
-        }
-        let columns = partitions
-            .iter()
-            .zip(arrow.fields())
-            .map(|(p, f)| {
-                let c = batch
-                    .column_by_name(p)
-                    .ok_or_else(|| internal(&format!("the partition column {p} is not written")))?;
-                crate::engine::relabel::relabel(c, f.data_type())
-                    .or_else(|_| {
-                        // Not the default safe cast: a value that does not fit fails, never
-                        // turns into NULL (the session casts first; this catches a gap).
-                        arrow_cast::cast_with_options(
-                            c,
-                            f.data_type(),
-                            &arrow_cast::CastOptions {
-                                safe: false,
-                                ..arrow_cast::CastOptions::default()
-                            },
-                        )
-                    })
-                    .map_err(|err| internal(&format!("the partition column {p}: {err}")))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let part = RecordBatch::try_new(Arc::clone(&arrow), columns)
-            .map_err(|err| internal(&format!("a write's partition values: {err}")))?;
-        let out = evaluator
-            .evaluate(&KrishivEngineData::new(part.clone()))
-            .map_err(|err| kernel(&err))?;
-        let out = KrishivEngineData::from_engine_data(out)
-            .map_err(|err| kernel(&err))?
-            .into_batch();
-        let result = out.column(0).as_boolean();
-        if let Some(row) = (0..result.len()).find(|i| result.is_null(*i) || !result.value(*i)) {
-            let values = partitions
-                .iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    let v = arrow_cast::display::array_value_to_string(part.column(i), row)
-                        .unwrap_or_default();
-                    format!(" - {p} : {v}")
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Err(DeltaReplaceWhereMismatch {
-                replace_where: text.to_owned(),
-                message: format!(
-                    "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint EXPRESSION({text}) \
-                     ({text}) violated by row with values:\n{values}"
-                ),
-            }
-            .into());
-        }
     }
     Ok(())
 }

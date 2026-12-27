@@ -596,8 +596,8 @@ impl DataFrameWriter {
 /// no table and no files behind. `append` is `INSERT INTO .. BY NAME`;
 /// `replace` and `create_or_replace` need `using("delta")` and replace a
 /// Delta table in place; `overwrite` and `overwrite_partitions` fail with
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `cluster_by`
-/// fails the same way at the write, except for `append`, which ignores it.
+/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`. No table is
+/// created with `cluster_by`; `append` ignores it.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct DataFrameWriterV2 {
@@ -687,8 +687,12 @@ impl DataFrameWriterV2 {
     }
 
     /// Cluster the table by `cols` (each call replaces the columns of the
-    /// one before). Clustered tables are not created yet: any column fails
-    /// the write with `KRISHIV_UNSUPPORTED_FEATURE`.
+    /// one before). A write that creates a table fails with it: on Delta
+    /// with `DELTA_OPERATION_NOT_ALLOWED`, as delta-spark's does (create the
+    /// table with SQL's `CLUSTER BY` instead), on another provider with
+    /// `KRISHIV_UNSUPPORTED_FEATURE`. Together with `partitioned_by` every
+    /// write fails, with
+    /// `SPECIFY_CLUSTER_BY_WITH_PARTITIONED_BY_IS_NOT_ALLOWED`.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -759,7 +763,7 @@ impl DataFrameWriterV2 {
     /// # Errors
     /// Analysis and planning errors; `TABLE_OR_VIEW_ALREADY_EXISTS`;
     /// `SCHEMA_NOT_FOUND`; `DATA_SOURCE_NOT_FOUND`; write failures;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` when clustering was requested.
+    /// what [`Self::cluster_by`] names when clustering was requested.
     pub async fn create(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::Create).await
     }
