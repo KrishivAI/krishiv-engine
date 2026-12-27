@@ -44,7 +44,8 @@ pub use function_store::SqliteFunctionStore;
 pub use artifacts::{ArtifactLimits, ArtifactStore, SessionArtifacts};
 pub use auth::{
     ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER, AuthLayer, Check, ConnectAuth,
-    ExtraProvider, Rpc, SessionOwner, check_command, check_rpc, provider_sessions, role_sessions,
+    ExtraProvider, McpSessionFactory, Rpc, SessionOwner, check_command, check_rpc, mcp_sessions,
+    provider_sessions, role_sessions,
 };
 pub use cors::{AllowedOrigins, CorsLayer};
 pub use errors::SessionErrors;
@@ -55,6 +56,8 @@ pub use manager::{
 pub use operation::{ExecuteLimits, Operation, OperationState, Operations};
 pub use server::{ConnectServer, ConnectServerConfig};
 pub use service::ConnectService;
-pub use statement::{DEFAULT_MAX_READS_PER_CALLER, StatementApi, StatementConfig};
+pub use statement::{
+    DEFAULT_MAX_READS_PER_CALLER, ResultObjectStore, StatementApi, StatementConfig,
+};
 pub use status::status_of;
 pub use udf::{FunctionStore, PythonArchive, RunnerConf, SessionUdfRuntime, StoreChange, UdfHost};
