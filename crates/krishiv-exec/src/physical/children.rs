@@ -13,6 +13,7 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
+            | Self::UnmatchedBuild(_)
             | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
             | Self::StreamDeltaScan(_)
@@ -87,6 +88,7 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
+            | Self::UnmatchedBuild(_)
             | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
             | Self::StreamDeltaScan(_)

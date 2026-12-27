@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use arrow_array::RecordBatch;
+use arrow_schema::SchemaRef;
 use futures::future::{BoxFuture, FutureExt as _};
 use krishiv_memory::SystemClock;
 use krishiv_plan_codec::ReaderFeatures;

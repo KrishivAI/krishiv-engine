@@ -198,7 +198,7 @@ impl DriverConf {
 pub enum DriveEnd {
     /// A triggered run finished its data: the query is `TERMINATED` (S4 §3).
     Terminated,
-    /// The query was cancelled.
+    /// The query was cancelled or stopped; the run has no commit group left to close.
     Cancelled,
 }
 
@@ -395,7 +395,7 @@ async fn epoch_batched(
         let next_ms = next_batch_time(trigger_ms, interval_ms);
         let (outcome, _) = one_epoch(runner, env).await?;
         match outcome {
-            EpochOutcome::Cancelled => return Ok(DriveEnd::Cancelled),
+            EpochOutcome::Cancelled | EpochOutcome::Stopped => return Ok(DriveEnd::Cancelled),
             EpochOutcome::Ran(_) => idle.executed(env.now_ms()),
             EpochOutcome::NoData => {
                 env.idle();
@@ -446,7 +446,7 @@ async fn once(
     }
     let (outcome, _) = one_epoch(runner, env).await?;
     match outcome {
-        EpochOutcome::Cancelled => Ok(DriveEnd::Cancelled),
+        EpochOutcome::Cancelled | EpochOutcome::Stopped => Ok(DriveEnd::Cancelled),
         EpochOutcome::Ran(_) | EpochOutcome::NoData => terminate(runner).await,
     }
 }
@@ -495,7 +495,7 @@ async fn available_now(
     loop {
         let (outcome, _) = one_epoch(runner, env).await?;
         match outcome {
-            EpochOutcome::Cancelled => return Ok(DriveEnd::Cancelled),
+            EpochOutcome::Cancelled | EpochOutcome::Stopped => return Ok(DriveEnd::Cancelled),
             EpochOutcome::Ran(_) => {}
             EpochOutcome::NoData => {
                 env.info(
