@@ -226,6 +226,13 @@ pub struct RegionZone {
     zone: ZoneRef,
 }
 
+impl RegionZone {
+    /// The zone's id, lower-cased.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 impl PartialEq for RegionZone {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id

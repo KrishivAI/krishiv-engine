@@ -16,6 +16,10 @@
 //!   the Spark profile): a change to ANSI mode, the session time zone or a legacy flag changes
 //!   the analysis, so it is a definition change.
 //!
+//! Types, literals, join kinds, frame bounds and every other enum enter as tags spelled out in
+//! `cache/stable.rs`, never as their `Debug` text or discriminant: renaming or reordering a
+//! variant in a later release leaves the fingerprint equal.
+//!
 //! What is **not** here: comments, table properties, schedules, `INCREMENTAL` mode and code
 //! locations (they are deployment options, design §4.1); client code bytes (the deploy hashes
 //! those and the artifacts beside the plan, §3.2 r3 F5, in the session crate that sees them).
@@ -39,10 +43,9 @@ use std::sync::Arc;
 
 use twox_hash::XxHash3_128;
 
-use crate::analyzer::{ResolutionConf, SparkProfile};
-use crate::{
-    CteRef, Expr, ExprNode, JoinCondition, LogicalPlan, Plan, PlanNode, ResolvedExpr, cache,
-};
+use crate::analyzer::{ResolutionConf, SessionZone, SparkProfile};
+use crate::cache::{self, stable};
+use crate::{CteRef, Expr, ExprNode, JoinCondition, LogicalPlan, Plan, PlanNode, ResolvedExpr};
 
 /// The version of what [`plan_fingerprint`] writes.
 pub const FINGERPRINT_VERSION: u8 = 1;
@@ -80,8 +83,7 @@ pub fn plan_fingerprint(
 ) -> PlanFingerprint {
     let keep = referenced_scan_columns(plan.root());
     let body = cache::fingerprint_digest(plan.root(), keep);
-    let mut bytes = vec![FINGERPRINT_VERSION];
-    write_text(&mut bytes, &format!("{profile:?}"));
+    let mut bytes = vec![FINGERPRINT_VERSION, profile.code()];
     write_conf(&mut bytes, conf);
     bytes.extend_from_slice(&body.to_le_bytes());
     PlanFingerprint(XxHash3_128::oneshot(&bytes))
@@ -113,8 +115,8 @@ fn write_flags(out: &mut Vec<u8>, flags: &[bool]) {
     out.extend(flags.iter().map(|f| u8::from(*f)));
 }
 
-/// Writes every field of `conf`. Booleans go in declaration order; the others by their `Debug`
-/// text (small closed enums and the zone). Destructured without `..` on purpose.
+/// Writes every field of `conf`. Booleans go in declaration order; the others by the
+/// spelled tags of `cache::stable`, the zone by its offset or id. Destructured without `..` on purpose.
 fn write_conf(out: &mut Vec<u8>, conf: &ResolutionConf) {
     let ResolutionConf {
         case_sensitive,
@@ -200,9 +202,19 @@ fn write_conf(out: &mut Vec<u8>, conf: &ResolutionConf) {
             *insert_map_sort_in_distinct,
         ],
     );
-    write_text(out, &format!("{session_zone:?}"));
-    write_text(out, &format!("{cte_precedence:?}"));
-    write_text(out, &format!("{default_collation:?}"));
+    match session_zone {
+        None => write_text(out, "none"),
+        Some(SessionZone::Fixed(seconds)) => {
+            write_text(out, "fixed");
+            out.extend_from_slice(&seconds.to_le_bytes());
+        }
+        Some(SessionZone::Region(region)) => {
+            write_text(out, "region");
+            write_text(out, region.id());
+        }
+    }
+    write_text(out, stable::cte_precedence(*cte_precedence));
+    out.extend_from_slice(&default_collation.id().to_le_bytes());
 }
 
 /// The raw ids of the scan columns the plan references, or `None` when the walk meets a node it

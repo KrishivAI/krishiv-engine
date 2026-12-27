@@ -5,18 +5,19 @@
 
 use std::sync::Arc;
 
-use krishiv_types::DataType;
+use krishiv_types::{DataType, parse_data_type};
 
 use super::analyzer::run;
-use super::dsl::{c, eq, f, int};
+use super::dsl::{asc, c, eq, f, int, s};
 use crate::analyzer::testing::context;
 use crate::analyzer::{
     CtePrecedencePolicy, MemoryCatalog, ResolutionConf, SessionZone, SparkProfile, TableColumn,
 };
 use crate::{
-    Cte, Expr, ExprNode, JoinCondition, JoinKind, LogicalPlan, PlanFingerprint, PlanNode,
-    SubqueryKind, TableVersion, WindowExpr, WindowSpec, WindowSpecRef, key_fingerprint,
-    plan_fingerprint,
+    AttrId, BoundColumn, CastMode, Cte, Expr, ExprNode, FrameBound, FrameUnits, JoinCondition,
+    JoinKind, Literal, LogicalPlan, PlanFingerprint, PlanNode, PythonEvalType, PythonUdfRef,
+    SubqueryKind, TableVersion, WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
+    key_fingerprint, plan_fingerprint,
 };
 
 fn col(name: &str, t: DataType) -> TableColumn {
@@ -448,4 +449,177 @@ fn the_columns_read_from_each_cte_reference_are_in_the_fingerprint() {
     assert_ne!(base("a", "a"), base("b", "b"));
     assert_ne!(base("a", "a"), base("a", "b"));
     assert_eq!(base("a", "b"), fp(q("a", "b"), catalog(wider, None)));
+}
+
+/// One of each data type a table column can have here.
+const TYPES: &[&str] = &[
+    "boolean",
+    "tinyint",
+    "smallint",
+    "int",
+    "bigint",
+    "float",
+    "double",
+    "string",
+    "string collate UTF8_LCASE",
+    "string collate UNICODE_CI",
+    "binary",
+    "decimal(10,2)",
+    "decimal(10,3)",
+    "date",
+    "timestamp",
+    "timestamp_ntz",
+    "interval year",
+    "interval year to month",
+    "interval day to second",
+    "interval hour to minute",
+    "array<int>",
+    "array<bigint>",
+    "map<string,int>",
+    "struct<x:int,y:string>",
+    "struct<x:int,z:string>",
+    "variant",
+];
+
+fn typed(ty: &str) -> PlanFingerprint {
+    let columns = vec![col("a", parse_data_type(ty).unwrap())];
+    fp(t().project(vec![c("a")]), catalog(columns, None))
+}
+
+#[test]
+fn each_data_type_has_its_own_fingerprint() {
+    let mut seen = std::collections::HashMap::new();
+    for ty in TYPES {
+        if let Some(other) = seen.insert(typed(ty), ty) {
+            panic!("{ty} and {other} have one fingerprint");
+        }
+    }
+}
+
+#[test]
+fn a_url_literals_credentials_are_not_in_the_fingerprint() {
+    let q = |url: &str| {
+        let plan = t().project(vec![c("a"), s(url).alias("u")]);
+        fp(plan, catalog(ab(), None))
+    };
+    let one = q("https://user:first@example.com/p");
+    assert_eq!(one, q("https://user:second@example.com/p"));
+    assert_ne!(one, q("https://user:first@example.com/other"));
+}
+
+/// The spelled tags of `cache/stable.rs`, pinned: types, literals, casts, frames, join kinds and
+/// a Python UDF relation. A renamed variant must leave these equal.
+#[test]
+fn version_1_spellings_are_pinned() {
+    let on_ab = |plan| fp(plan, catalog(ab(), None));
+    let literals = vec![
+        Literal::Null(None),
+        Literal::Boolean(true),
+        Literal::Byte(1),
+        Literal::Short(1),
+        Literal::Integer(1),
+        Literal::Long(1),
+        Literal::Float(1.5),
+        Literal::Double(1.5),
+        Literal::String("x".to_owned()),
+        Literal::Binary(vec![1, 2]),
+        Literal::Date(1),
+        Literal::Timestamp(1),
+        Literal::TimestampNtz(1),
+        Literal::CalendarInterval {
+            months: 1,
+            days: 2,
+            micros: 3,
+        },
+    ];
+    let literals = literals
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| Expr::literal(l).alias(format!("c{i}")))
+        .collect();
+    let casts = [CastMode::Legacy, CastMode::Ansi, CastMode::Try]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mode)| {
+            Expr::new(ExprNode::Cast {
+                expr: Arc::new(c("a")),
+                to: DataType::String,
+                mode,
+            })
+            .alias(format!("c{i}"))
+        })
+        .collect();
+    let frames = [
+        (
+            FrameUnits::Rows,
+            FrameBound::UnboundedPreceding,
+            FrameBound::Offset(Arc::new(int(2))),
+        ),
+        (
+            FrameUnits::Range,
+            FrameBound::CurrentRow,
+            FrameBound::UnboundedFollowing,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (units, lower, upper))| {
+        Expr::new(ExprNode::Window(WindowExpr {
+            function: Arc::new(f("count", vec![c("a")])),
+            window: WindowSpecRef::Spec(WindowSpec {
+                partition_by: vec![],
+                order_by: vec![asc(c("b"))],
+                frame: Some(WindowFrame {
+                    units,
+                    lower,
+                    upper,
+                }),
+            }),
+        }))
+        .alias(format!("c{i}"))
+    })
+    .collect();
+    let join = |kind| {
+        on_ab(t().alias("x").join(
+            t().alias("y"),
+            kind,
+            JoinCondition::On(Arc::new(eq(c("x.a"), c("y.a")))),
+        ))
+    };
+    let python = LogicalPlan::new(PlanNode::MapPartitions {
+        input: Arc::new(t()),
+        udf: PythonUdfRef {
+            name: "f".to_owned(),
+            version: 1,
+            eval_type: PythonEvalType::MapPandasIter,
+            thread_safe: true,
+            deterministic: true,
+        },
+        output: vec![BoundColumn {
+            id: AttrId(0),
+            name: "x".to_owned(),
+            data_type: DataType::Long,
+            nullable: true,
+        }],
+        barrier: false,
+    });
+    let mut actual = vec![
+        ("literals", on_ab(t().project(literals))),
+        ("casts", on_ab(t().project(casts))),
+        ("frames", on_ab(t().project(frames))),
+        ("left outer join", join(JoinKind::LeftOuter)),
+        ("left semi join", join(JoinKind::LeftSemi)),
+        ("python", on_ab(python)),
+    ];
+    actual.extend(TYPES.iter().map(|ty| (*ty, typed(ty))));
+    let actual: Vec<String> = actual
+        .into_iter()
+        .map(|(name, one)| format!("{name}: {:032x}", one.as_u128()))
+        .collect();
+    let pinned = include_str!("fingerprint_v1.txt");
+    assert_eq!(
+        actual,
+        pinned.lines().collect::<Vec<_>>(),
+        "a spelled tag changed: bump FINGERPRINT_VERSION and keep the version 1 walk"
+    );
 }

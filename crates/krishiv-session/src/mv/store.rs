@@ -98,7 +98,8 @@ pub struct MvState {
     pub refreshed_def: Option<String>,
     /// The number of the last sink commit: the next one is larger.
     pub epoch: u64,
-    /// The fingerprint of the analyzed definition the last refresh ran.
+    /// The fingerprint of the analyzed definition the last refresh ran, as
+    /// `<fingerprint version>:<32 hex digits>`.
     #[serde(default)]
     pub plan_fp: Option<String>,
     /// The view's data time, in microseconds since the Unix epoch: its rows hold every commit

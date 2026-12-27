@@ -21,7 +21,7 @@ use krishiv_exec::mv_table::{
     MvCommit, MvTable, SinkCommit, SinkMark, TableCheck, TableVersion, commit_overwrite,
 };
 use krishiv_plan::analyzer::Privilege;
-use krishiv_plan::plan_fingerprint;
+use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
@@ -508,8 +508,10 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
         env.catalog.delta_versions(plan.root()).await?
     };
     Ok(Inputs {
+        // The version is part of the value: a fingerprint of another version never compares
+        // equal, so a release that changes the walk reads as a changed definition.
         plan_fp: format!(
-            "{:032x}",
+            "{FINGERPRINT_VERSION}:{:032x}",
             plan_fingerprint(plan, env.analysis.profile, &env.analysis.conf).as_u128()
         ),
         source_versions,
