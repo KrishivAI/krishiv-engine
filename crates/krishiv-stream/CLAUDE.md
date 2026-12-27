@@ -58,6 +58,14 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   under way, so a partition may be larger than memory when the spec has a scope. An aggregate UDF is refused.
   `window/entry.rs`: the rows and the results sent, one table; `window/tests.rs`: against a reference model, restores,
   more tasks, a full pool, a spilled partition. `window/lower.rs`: `window_spec`, the plan node to a `StreamWindowSpec`.
+- `delta_join.rs` (0.4 M1): `StreamDeltaJoin`, the inner join of two or more change streams on one key: an epoch's changes
+  are held (charged, not spilled) and joined at the barrier against the stored rows of the keys they touch, one namespace and
+  one snapshot per input; writes wait in the join's overlay for a checkpoint. `delta_join/lower.rs`: `delta_join_spec`, the
+  plan node to a `StreamDeltaJoinSpec`. `delta_join/tests.rs`: against a full join, restores, a full pool.
+- `distinct.rs` (0.4 M1): `StreamDistinct`, `SELECT DISTINCT` and `UNION` over a change stream: `+1` for a row's first copy,
+  `-1` when its last one is retracted.
+- `ivm_state.rs`: what these two share: `Table` (a namespace and its overlay, entries whose value is a weight), and the
+  changes of an epoch as one set of columns (`concat`).
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).

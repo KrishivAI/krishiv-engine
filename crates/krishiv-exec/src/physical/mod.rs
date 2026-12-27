@@ -80,8 +80,9 @@ pub(crate) use instantiate::{
     sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
-    ExchangeInput, SpillScopes, StreamJoinPredicates, TaskSpec, WorkerContext, exchange_schemas,
-    instantiate, instantiate_task, planned_exchange_schemas, stream_join_predicates,
+    ExchangeInput, SpillScopes, StreamJoinPredicates, TaskSpec, WorkerContext, delta_join_residual,
+    exchange_schemas, instantiate, instantiate_task, planned_exchange_schemas,
+    stream_join_predicates,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{

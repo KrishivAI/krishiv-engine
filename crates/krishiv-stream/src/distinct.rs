@@ -16,39 +16,34 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch};
+use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::ivm::distinct::DistinctRows;
 use krishiv_exec::ivm::weighted::LateRetraction;
-use krishiv_exec::rows::norm_key::prefix_successor;
 use krishiv_exec::rows::row_value::decode_rows;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
 use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
+    KeyGroup, KeyRef, StateBackend, StateNamespace, StateOperatorId, StateSnapshot,
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::{EpochId, QueryId};
 
 use crate::context::StreamTaskContext;
-use crate::join::overlay::{Overlay, Span};
+use crate::ivm_state::{
+    LAST_COMMIT, NO_TTL, Table, concat, corrupt, internal, own_group, weight_value,
+};
+use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
 pub mod lower;
 #[cfg(test)]
 mod tests;
-
-/// Reads see the last committed state.
-const LAST_COMMIT: EpochId = EpochId(u64::MAX);
-
-/// The flag byte of a value without a TTL stamp (S14); the operator's own bytes follow it.
-const NO_TTL: u8 = 0x00;
 
 /// A distinct over a change stream: its input and its state.
 #[derive(Debug, Clone)]
@@ -72,12 +67,6 @@ pub struct StreamDistinct {
     types: Vec<DataType>,
 }
 
-/// One state namespace of a task: what is committed, and the writes since.
-struct Table {
-    handle: Box<dyn StateHandle>,
-    overlay: Overlay,
-}
-
 /// One task's state.
 struct DistinctTask {
     groups: Range<u32>,
@@ -92,59 +81,10 @@ struct DistinctTask {
     late_dropped: u64,
 }
 
-fn internal(message: impl Into<String>) -> KrishivError {
-    InternalError {
-        message: message.into(),
-    }
-    .into()
-}
-
-fn corrupt(message: impl Into<String>) -> KrishivError {
-    KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(message))
-}
-
 fn task_of(local: &mut LocalState) -> Result<&mut DistinctTask> {
     local
         .downcast_mut::<DistinctTask>()
         .ok_or_else(|| internal("a stream distinct was given another operator's state"))
-}
-
-fn weight_value(weight: i64) -> Bytes {
-    let mut value = Vec::with_capacity(9);
-    value.push(NO_TTL);
-    value.extend_from_slice(&weight.to_be_bytes());
-    value.into()
-}
-
-fn weight_of(value: &[u8]) -> Result<i64> {
-    match value.split_first() {
-        Some((&NO_TTL, weight)) => <[u8; 8]>::try_from(weight).ok().map(i64::from_be_bytes),
-        _ => None,
-    }
-    .ok_or_else(|| corrupt(format!("a distinct entry of {} bytes", value.len())))
-}
-
-/// The columns of the Δ's batches joined, and one weight per row.
-fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>, Vec<i64>)> {
-    let joined = (0..columns)
-        .map(|column| {
-            let parts: Vec<&dyn Array> = batches
-                .iter()
-                .map(|batch| batch.data().column(column).as_ref())
-                .collect();
-            arrow_select::concat::concat(&parts)
-                .map_err(|e| internal(format!("a stream distinct could not join its input: {e}")))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let mut weights = Vec::new();
-    for batch in batches {
-        let rows = batch.data().num_rows();
-        match batch.weights() {
-            Weights::Const(weight) => weights.extend(std::iter::repeat_n(*weight, rows)),
-            Weights::Column(column) => weights.extend_from_slice(column.values()),
-        }
-    }
-    Ok((joined, weights))
 }
 
 impl DistinctTask {
@@ -155,26 +95,8 @@ impl DistinctTask {
         state: &mut DistinctRows,
     ) -> Result<()> {
         for (norm_key, &group) in keys {
-            let prefix = encode_key(group, norm_key);
-            let to = prefix_successor(&prefix)
-                .ok_or_else(|| internal("a distinct key without a successor"))?;
-            let skip = prefix.len() - norm_key.len();
-            let span = Span {
-                from: &prefix,
-                to: &to,
-                committed_from: &prefix,
-            };
-            let chunk = self
-                .rows
-                .overlay
-                .read(self.rows.handle.as_ref(), LAST_COMMIT, span, usize::MAX)
-                .await?;
-            if chunk.next.is_some() {
-                return Err(internal("a distinct key's variants were not read whole"));
-            }
-            for (key, value) in chunk.entries {
-                let state_key = key.get(skip..).unwrap_or(&[]).to_vec();
-                state.load_row(state_key, weight_of(&value)?);
+            for (state_key, weight) in self.rows.entries(norm_key, group).await? {
+                state.load_row(state_key, weight);
             }
         }
         let mut wanted = Vec::new();
@@ -254,24 +176,8 @@ impl StreamDistinct {
             operator: self.spec.operator,
             name: name.to_owned().into(),
         };
-        let from = self.spec.restore.iter().find(|s| {
-            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
-        });
-        if from.is_none() && !self.spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the distinct state `{}` covers key groups {}..{}",
-                namespace.name, groups.start, groups.end
-            )));
-        }
-        let handle = self
-            .spec
-            .backend
-            .open(&namespace, groups.clone(), from)
-            .await?;
-        Ok(Table {
-            handle,
-            overlay: Overlay::default(),
-        })
+        let backend = self.spec.backend.as_ref();
+        Table::open(backend, &self.spec.restore, namespace, groups).await
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<DistinctTask> {
@@ -325,12 +231,7 @@ impl StreamDistinct {
         let groups = state.encoder().key_groups(&columns, num_rows)?;
         let mut keys = BTreeMap::new();
         for (norm_key, group) in norm.into_iter().zip(groups) {
-            let group = KeyGroup::new(u32::from(group))
-                .filter(|_| task.groups.contains(&u32::from(group)))
-                .ok_or_else(|| {
-                    internal(format!("a row of key group {group} reached the wrong task"))
-                })?;
-            keys.insert(norm_key, group);
+            keys.insert(norm_key, own_group(group, &task.groups)?);
         }
         task.load(&keys, &mut state).await?;
         let delta = state.prepare(&columns, &weights, self.spec.late)?;
@@ -365,11 +266,7 @@ impl StreamDistinct {
         // The barrier cannot ask the driver to wait, so this is a hard failure of the epoch.
         task.memory.try_grow(bytes)?;
         for (key, weight) in rows {
-            if weight == 0 {
-                task.rows.overlay.delete(key);
-            } else {
-                task.rows.overlay.put(key, weight_value(weight));
-            }
+            task.rows.set_weight(key, weight);
         }
         for (key, value) in reps {
             match value {
@@ -411,8 +308,7 @@ impl StreamDistinct {
         }
         let mut snapshots = Vec::with_capacity(2);
         for table in [&mut task.rows, &mut task.reps] {
-            table.overlay.drain_into(table.handle.as_mut());
-            snapshots.push(table.handle.commit_epoch(frame.epoch).await?);
+            snapshots.push(table.commit(frame.epoch).await?);
         }
         task.settle_memory();
         Ok(EmitStep::Done(Some(snapshots)))

@@ -90,6 +90,23 @@ impl Arrangement {
         &self.keys
     }
 
+    /// The key encoder, for the `norm(key)` of the keys to load.
+    #[must_use]
+    pub fn encoder(&self) -> &NormKeyEncoder {
+        &self.encoder
+    }
+
+    /// Takes a stored entry: `norm(key)` ‖ `RowValue(row)` and its weight.
+    pub fn load_row(&mut self, state_key: Vec<u8>, weight: i64) {
+        self.set.load(state_key, weight);
+    }
+
+    /// The weight of an entry after [`Self::integrate`]; `0` when it left.
+    #[must_use]
+    pub fn weight(&self, state_key: &[u8]) -> i64 {
+        self.set.weight(state_key)
+    }
+
     /// The stored entries: (`norm(key)` ‖ `RowValue(row)`, weight), in key order.
     pub fn entries(&self) -> impl Iterator<Item = (&[u8], i64)> {
         self.set.entries()
