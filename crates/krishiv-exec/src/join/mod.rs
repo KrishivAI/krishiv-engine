@@ -237,7 +237,7 @@ pub use merge::{
     SortMergeJoinNode, merge_join_supported,
 };
 pub(crate) use merge::{MergeEnv, group_bytes_under};
-pub use nested::{NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec};
+pub use nested::{MarksPublisher, NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec};
 
 use crate::error::{Result, internal};
 use crate::metrics::Metric;
