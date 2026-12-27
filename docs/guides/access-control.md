@@ -140,6 +140,14 @@ must be exactly `true`, as for read-only. If a request sends both headers, the s
 request whose header was applied carries `x-krishiv-no-paths: applied`; a server that does not support the header
 ignores it, so a client must check for `applied` and discard the answer when it is missing.
 
+## Query tags
+
+A Flight SQL client can tag its statements with the `x-krishiv-query-tags` call header, a
+comma-separated list. A tag follows the Spark Connect operation-tag rules; an invalid one is refused
+with `KRISHIV_INVALID_OPERATION_TAG`. Tags show in `system.queries`, resource-group selectors match
+them, and cancel by tag stops the statements that carry one. dbt-krishiv sets this header for every
+statement it runs.
+
 ## Grants in a library session
 
 A Rust program that embeds the `krishiv-session` crate can enforce grants itself. Give the session builder the same
