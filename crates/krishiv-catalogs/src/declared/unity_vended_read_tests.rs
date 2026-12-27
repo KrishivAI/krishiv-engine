@@ -279,7 +279,10 @@ impl CatalogFactory for KeptUnity {
         deps: &CatalogDeps,
     ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
         let built = UnityFactory.build(decl, deps)?;
-        *self.0.lock().unwrap() = Some(Arc::clone(&built));
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&built));
         Ok(built)
     }
 }
