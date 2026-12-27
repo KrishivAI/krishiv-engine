@@ -14,6 +14,14 @@
 //!   `/var/lib/krishiv/tls`).
 //!
 //! Any other command, and `server` with its own `--conf` for authentication or TLS, runs as given.
+//! With `KRISHIV_KEEP_SECURITY=true` such a `server` gets the token and the certificate too, before
+//! its own settings: for a caller that adds to the image's set-up (the cluster operator).
+//!
+//! `KRISHIV_SETTINGS_FILE` names a file of more settings for `server`, one `KEY=VALUE` a line. A setting on the
+//! command line wins over the file's. With `KRISHIV_SETTINGS_ALLOWED` set, even to nothing, the file may hold a
+//! setting of authentication, TLS or the shutdown time only when a line of that variable names it: whoever writes the
+//! file is then not whoever runs the container.
+//! `KRISHIV_TLS_NAMES` is a comma-separated list of more names for the generated certificate.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -33,6 +41,14 @@ const TOKEN_FILE: &str = "/run/secrets/krishiv_token";
 const TLS_CERT: &str = "/etc/krishiv/tls/cert.pem";
 const TLS_KEY: &str = "/etc/krishiv/tls/key.pem";
 const STATE_DIR: &str = "/var/lib/krishiv/tls";
+
+/// The settings that decide who may connect and how the server stops, in lower case.
+const RESERVED: [&str; 4] = [
+    "krishiv.auth.",
+    "krishiv.server.tls.",
+    "spark.connect.authenticate.",
+    "krishiv.server.shutdowntimeout",
+];
 
 /// A command line for `krishiv`: `args` (with the program name) unless its first argument is
 /// `container-entrypoint`, in which case the command the container is to run. `env` reads the
@@ -65,15 +81,97 @@ pub(crate) fn rewrite(
     }) {
         out.extend(["--host".into(), "0.0.0.0".into()]);
     }
+    // Set to nothing, it allows nothing: only this variable tells the two apart.
+    let allowed = env("KRISHIV_SETTINGS_ALLOWED");
+    let env = |name: &str| env(name).filter(|v| !v.is_empty());
+    let settings = match env("KRISHIV_SETTINGS_FILE") {
+        Some(file) => file_settings(&file, allowed.as_deref())?,
+        None => Vec::new(),
+    };
+    let keep = match env("KRISHIV_KEEP_SECURITY").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(other) => {
+            return Err(format!(
+                "KRISHIV_KEEP_SECURITY is `{other}`: it takes `true` or `false`"
+            ));
+        }
+    };
     // The caller configures authentication or TLS: add nothing but the bind address.
-    if !given.iter().any(|a| is_own_security(&a.to_string_lossy())) {
-        let env = |name: &str| env(name).filter(|v| !v.is_empty());
+    let own = given.iter().any(|a| is_own_security(&a.to_string_lossy()))
+        || settings.iter().any(|(key, _)| is_own_security(key));
+    if keep || !own {
         for conf in security(&env)? {
             out.extend(["--conf".into(), conf.into()]);
         }
     }
+    for (key, value) in settings {
+        // Left out rather than given twice: not every reader of the settings lets the last one win.
+        let on_the_line = given.iter().any(|a| {
+            let a = a.to_string_lossy();
+            let a = a.strip_prefix("--conf=").unwrap_or(&a);
+            a.split_once('=').is_some_and(|(given, _)| given == key)
+        });
+        if !on_the_line {
+            out.extend(["--conf".into(), format!("{key}={value}").into()]);
+        }
+    }
     out.extend_from_slice(given);
     Ok(out)
+}
+
+/// The settings in `file`. Blank lines and lines that start with `#` are left out.
+fn file_settings(file: &str, allowed: Option<&str>) -> Result<Vec<(String, String)>, String> {
+    let text = fs::read_to_string(file)
+        .map_err(|e| format!("cannot read the settings file {file}: {e}"))?;
+    let mut settings: Vec<(String, String)> = Vec::new();
+    for (number, line) in (1..).zip(text.lines()) {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = format!("{file} line {number}");
+        // The line itself is not shown: it may hold what should have been a secret reference.
+        let (key, value) = line
+            .split_once('=')
+            .map(|(key, value)| (key.trim(), value.trim()))
+            .filter(|(key, _)| key.starts_with("krishiv.") || key.starts_with("spark."))
+            .ok_or_else(|| {
+                format!("{at}: a setting is KEY=VALUE, and KEY starts with krishiv. or spark.")
+            })?;
+        if settings.iter().any(|(known, _)| known == key) {
+            return Err(format!("{at}: {key} is set twice"));
+        }
+        if allowed.is_some_and(|allowed| !may_set(key, value, allowed)) {
+            return Err(format!("{at}: {key} may not be set in this file"));
+        }
+        settings.push((key.to_owned(), value.to_owned()));
+    }
+    Ok(settings)
+}
+
+/// Whether a settings file may set `key`. Each line of `allowed` is `NAME`, `NAME=VALUE` or `PREFIX.*`.
+fn may_set(key: &str, value: &str, allowed: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    // Services and probes use fixed ports and give no client certificate, whatever the list says.
+    if lower == "krishiv.connect.port"
+        || (lower == "krishiv.auth.clientcertificates" && value.eq_ignore_ascii_case("required"))
+    {
+        return false;
+    }
+    if !RESERVED.iter().any(|prefix| lower.starts_with(prefix)) {
+        return true;
+    }
+    // A token is an identity of its own: no list allows one.
+    !lower.starts_with("krishiv.auth.tokens.")
+        && lower != "spark.connect.authenticate.token"
+        && allowed.lines().any(|item| match item.split_once('=') {
+            Some((name, only)) => name == key && only == value,
+            None => match item.strip_suffix('*') {
+                Some(prefix) => prefix.ends_with('.') && key.starts_with(prefix),
+                None => item == key,
+            },
+        })
 }
 
 /// Whether an argument sets authentication or TLS.
@@ -178,7 +276,8 @@ fn certificate(
     if !(readable(&shown.0) && readable(&shown.1)) {
         make_dir(state)?;
         let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-        let (cert_pem, key_pem) = self_signed(host.trim())?;
+        let more = env("KRISHIV_TLS_NAMES").unwrap_or_default();
+        let (cert_pem, key_pem) = self_signed(host.trim(), &more)?;
         write_file(&key, key_pem.as_bytes(), 0o600)?;
         write_file(&cert, cert_pem.as_bytes(), 0o644)?;
         say(&format!(
@@ -190,12 +289,14 @@ fn certificate(
     Ok(shown)
 }
 
-/// A certificate and its key, in PEM, for `localhost`, `127.0.0.1` and `host`.
-fn self_signed(host: &str) -> Result<(String, String), String> {
+/// A certificate and its key, in PEM, for `localhost`, `127.0.0.1`, `host` and the comma-separated names `more`.
+fn self_signed(host: &str, more: &str) -> Result<(String, String), String> {
     let fail = |e: rcgen::Error| format!("cannot generate a certificate: {e}");
     let mut names = vec!["localhost".to_owned(), "127.0.0.1".to_owned()];
-    if !host.is_empty() && host != "localhost" {
-        names.push(host.to_owned());
+    for name in std::iter::once(host).chain(more.split(',')).map(str::trim) {
+        if !name.is_empty() && !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
     }
     let mut params = rcgen::CertificateParams::new(names).map_err(fail)?;
     // The image smoke test (.github/scripts/docker-smoke.sh) is the gate for any change to the
@@ -324,6 +425,79 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_is_added_before_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("engine.conf");
+        let file = file.to_str().unwrap();
+        let tls = dir.path().join("tls");
+        let with = |text: &str, args: &[&str], more: &[(&str, &str)]| {
+            fs::write(file, text).unwrap();
+            let mut env = vec![
+                ("KRISHIV_SETTINGS_FILE", file),
+                ("KRISHIV_TLS_DIR", tls.to_str().unwrap()),
+            ];
+            env.extend(more);
+            line(args, &env)
+        };
+        let text = "# a comment\n\nspark.a = x=y\nkrishiv.b=file\n";
+        let got = with(text, &["server", "--conf", "krishiv.b=line"], &[]).unwrap();
+        assert_eq!(conf(&got, "spark.a"), "x=y");
+        assert_eq!(conf(&got, "krishiv.b"), "line");
+        assert!(!got.iter().any(|a| a == "krishiv.b=file"));
+        // The image still adds its own token, unless the file brings authentication.
+        conf(&got, "krishiv.auth.tokens.docker.secret");
+        let own = "krishiv.auth.clientCa=file:/ca\n";
+        let got = with(own, &["server"], &[]).unwrap();
+        assert_eq!(got[4..], ["--conf", "krishiv.auth.clientCa=file:/ca"]);
+
+        let nothing = [("KRISHIV_SETTINGS_ALLOWED", "")];
+        with(text, &["server"], &nothing).unwrap();
+        for reserved in [
+            own,
+            "spark.connect.authenticate.token=t",
+            "krishiv.server.tls.certFile=/c",
+            "krishiv.server.shutdownTimeout=1s",
+        ] {
+            let error = with(reserved, &["server"], &nothing).unwrap_err();
+            assert!(error.contains("may not be set"), "{error}");
+        }
+        // No list allows a token.
+        let all = [("KRISHIV_SETTINGS_ALLOWED", "spark.connect.authenticate.*")];
+        let error = with("spark.connect.authenticate.token=t", &["server"], &all).unwrap_err();
+        assert!(error.contains("may not be set"), "{error}");
+        let some = [(
+            "KRISHIV_SETTINGS_ALLOWED",
+            "krishiv.auth.clientCa\nkrishiv.auth.clientCertificates=optional\nkrishiv.auth.*",
+        )];
+        with(own, &["server"], &some).unwrap();
+        with("krishiv.auth.mtls.x=1", &["server"], &some).unwrap();
+        with("krishiv.auth.tokens.a.secret=env:T", &["server"], &some).unwrap_err();
+        let one = [(
+            "KRISHIV_SETTINGS_ALLOWED",
+            "krishiv.auth.clientCertificates=optional",
+        )];
+        with(
+            "krishiv.auth.clientCertificates=optional",
+            &["server"],
+            &one,
+        )
+        .unwrap();
+        with(
+            "krishiv.auth.clientCertificates=required",
+            &["server"],
+            &one,
+        )
+        .unwrap_err();
+
+        for wrong in ["krishiv.a", "other=1", "krishiv.a=1\nkrishiv.a=2"] {
+            with(wrong, &["server"], &[]).unwrap_err();
+        }
+        fs::remove_file(file).unwrap();
+        let error = line(&["server"], &[("KRISHIV_SETTINGS_FILE", file)]).unwrap_err();
+        assert!(error.contains(file), "{error}");
+    }
+
+    #[test]
     fn own_authentication_or_tls_only_gets_the_bind_address() {
         for own in [
             "krishiv.auth.tokens.a.secret=env:T",
@@ -339,6 +513,27 @@ mod tests {
         let given = ["server", "--host=127.0.0.1", "--conf=krishiv.auth.x=y"];
         let got = line(&given, &[]).unwrap();
         assert_eq!(got[1..], given);
+    }
+
+    #[test]
+    fn a_caller_can_add_to_the_authentication_of_the_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().to_str().unwrap();
+        let own = "krishiv.auth.clientCertificates=optional";
+        let given = ["server", "--conf", own];
+        let env = |keep| [("KRISHIV_TLS_DIR", state), ("KRISHIV_KEEP_SECURITY", keep)];
+        let got = line(&given, &env("true")).unwrap();
+        assert!(conf(&got, "krishiv.auth.tokens.docker.secret").starts_with("file:"));
+        assert!(conf(&got, "krishiv.server.tls.certFile").ends_with("cert.pem"));
+        // The caller's own settings come last.
+        assert_eq!(got[got.len() - 2..], ["--conf", own]);
+
+        for off in ["", "false"] {
+            let got = line(&given, &env(off)).unwrap();
+            assert_eq!(got[1..], ["server", "--host", "0.0.0.0", "--conf", own]);
+        }
+        let error = line(&given, &env("yes")).unwrap_err();
+        assert!(error.contains("KRISHIV_KEEP_SECURITY"), "{error}");
     }
 
     #[test]
@@ -398,7 +593,7 @@ mod tests {
         use rustls::pki_types::pem::PemObject;
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
-        let (cert_pem, key_pem) = self_signed("krishiv-host").unwrap();
+        let (cert_pem, key_pem) = self_signed("krishiv-host", "a.b.svc, krishiv-host").unwrap();
         let cert = CertificateDer::from_pem_slice(cert_pem.as_bytes()).unwrap();
         let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).unwrap();
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -419,7 +614,7 @@ mod tests {
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         );
-        for name in ["localhost", "127.0.0.1", "krishiv-host"] {
+        for name in ["localhost", "127.0.0.1", "krishiv-host", "a.b.svc"] {
             let name = ServerName::try_from(name.to_owned()).unwrap();
             let mut c = rustls::ClientConnection::new(Arc::clone(&client), name).unwrap();
             let mut s = rustls::ServerConnection::new(Arc::clone(&server)).unwrap();
@@ -535,5 +730,21 @@ mod tests {
         let env = [("KRISHIV_TLS_DIR", under.to_str().unwrap())];
         let err = line(&["server"], &env).unwrap_err();
         assert!(err.starts_with("cannot create "), "{err}");
+    }
+
+    #[test]
+    fn no_list_allows_what_would_break_the_services_or_probes() {
+        let allowed = "krishiv.connect.port\nkrishiv.auth.*";
+        assert!(!may_set("krishiv.connect.port", "1", allowed));
+        assert!(!may_set(
+            "krishiv.auth.clientCertificates",
+            "Required",
+            allowed
+        ));
+        assert!(may_set(
+            "krishiv.auth.clientCertificates",
+            "optional",
+            allowed
+        ));
     }
 }
