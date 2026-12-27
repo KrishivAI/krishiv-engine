@@ -68,6 +68,12 @@ fn enum_aliases_list_their_options_in_spark_order() {
             "spark.sql.execution.pandas.structHandlingMode",
             "legacy, row, dict",
         ),
+        // An Iceberg conf, not a Spark `SQLConf`: Spark's `SET` takes any value. The values and
+        // their order are from Iceberg's Spark configuration reference.
+        (
+            "spark.sql.iceberg.view.schema-binding-mode",
+            "BINDING, COMPENSATION",
+        ),
     ];
     let mut seen = BTreeSet::new();
     for e in REGISTRY {

@@ -1064,10 +1064,12 @@ impl Catalog for DeclaredCatalog {
     }
 
     fn as_views(&self) -> Option<&dyn ViewCatalog> {
-        // As `as_write`: the forwarding call raises a build's real failure.
-        match self.0.catalog() {
-            Ok(c) => c.as_views().is_some().then_some(self),
-            Err(_) => Some(self),
+        // A probe never builds: a build it failed would be dropped here and tried again by the
+        // forwarding call. Until the catalog is built, the calls answer for one without views.
+        let built = self.0.built.lock().unwrap_or_else(PoisonError::into_inner);
+        match built.as_ref() {
+            Some(c) => c.as_views().is_some().then_some(self),
+            None => Some(self),
         }
     }
 }

@@ -244,7 +244,7 @@ impl Session {
         let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
             return Ok(None);
         };
-        let Some(views) = catalog.as_views() else {
+        let Some(views) = super::declared_views::stored_views(&*catalog) else {
             return Err(unsupported(&format!(
                 "DROP VIEW in the catalog `{}` (it stores no views)",
                 id.catalog

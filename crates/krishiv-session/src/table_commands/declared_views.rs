@@ -13,7 +13,9 @@ use krishiv_common::error::{
 };
 use krishiv_common::names::quote_parts;
 use krishiv_plan::analyzer::views::ViewExpansion;
-use krishiv_plan::analyzer::{NameForm, TableColumn, TableIdent, ViewCatalog, ViewDraft, ViewText};
+use krishiv_plan::analyzer::{
+    Catalog, NameForm, TableColumn, TableIdent, ViewCatalog, ViewDraft, ViewText,
+};
 use krishiv_sql::ast::{AlterView, AlterViewAction, CreatePermanentView, Query, Span, SqlSecurity};
 
 use super::declared_ddl::{ident, refused};
@@ -26,6 +28,13 @@ use crate::session::{QueryEnv, Session};
 const QUERY_COLUMNS: &str = "spark.query-column-names";
 
 /// The view's name as Spark's errors about an existing or a missing view write it: no catalog.
+/// The view half of `catalog` for a statement that writes. A probe of a lazy catalog does not
+/// build it, so this builds it and asks again.
+pub(super) fn stored_views(catalog: &dyn Catalog) -> Option<&dyn ViewCatalog> {
+    catalog.as_views()?.writes_views();
+    catalog.as_views()
+}
+
 fn short_name(id: &TableIdent) -> String {
     let mut parts = id.namespace.clone();
     parts.push(id.name.clone());
@@ -182,7 +191,7 @@ impl Session {
         let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
             return Ok(None);
         };
-        let Some(views) = catalog.as_views() else {
+        let Some(views) = stored_views(&*catalog) else {
             return Err(unsupported(&format!(
                 "CREATE VIEW in the catalog `{}` (it stores no views)",
                 id.catalog
@@ -247,7 +256,7 @@ impl Session {
                 operation: "views".to_owned(),
             })
         };
-        let views = catalog.as_views().ok_or_else(no_views)?;
+        let views = stored_views(&*catalog).ok_or_else(no_views)?;
         if !views.writes_views() {
             return Err(refused(&id.catalog, "ALTER VIEW"));
         }

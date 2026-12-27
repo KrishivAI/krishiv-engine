@@ -493,7 +493,7 @@ fn a_table_under_a_view_is_checked_as_the_reader() {
             .position(|a| a.contains(name))
             .unwrap_or_else(|| panic!("{name} not in {asked:?}"))
     };
-    assert!(position("db.v") < position("db.t"), "{asked:?}");
+    assert!(position("`db`.`v`") < position("`db`.`t`"), "{asked:?}");
 }
 
 #[test]
