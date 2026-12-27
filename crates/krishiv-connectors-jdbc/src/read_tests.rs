@@ -104,6 +104,7 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
     frame(&mut out, b'Z', b"I");
     stream.write_all(&out).await.unwrap();
     let mut query = String::new();
+    let mut copying = false;
     let mut out = Vec::new();
     while let Ok(kind) = stream.read_u8().await {
         let length = stream.read_u32().await.unwrap();
@@ -123,12 +124,16 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
             }
             b'D' => description(&query, &mut out),
             b'B' => frame(&mut out, b'2', &[]),
-            b'E' if query.starts_with("COPY") => copy_data(script, &mut out),
+            b'E' if query.starts_with("COPY") => {
+                copying = true;
+                copy_data(script, &mut out);
+            }
             b'E' => frame(&mut out, b'C', b"OK\0"),
             b'C' => frame(&mut out, b'3', &[]),
             b'S' => {
-                // A `COPY` that does not end has no `ReadyForQuery` yet.
-                if script.ends || !query.starts_with("COPY") {
+                // A `COPY` that runs and does not end has no `ReadyForQuery` yet; the
+                // `Sync` that ends its preparation does.
+                if script.ends || !copying {
                     frame(&mut out, b'Z', b"T");
                 }
             }

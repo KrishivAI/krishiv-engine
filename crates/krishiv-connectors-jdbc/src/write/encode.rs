@@ -129,8 +129,8 @@ pub fn declared(column: Option<&ColumnType>) -> Type {
         ColumnType::Decimal(..) => Type::NUMERIC,
         ColumnType::String | ColumnType::Char(_) | ColumnType::Varchar(_) => Type::VARCHAR,
         ColumnType::Binary => Type::BYTEA,
-        ColumnType::Date
-        | ColumnType::Timestamp
+        ColumnType::Date => Type::DATE,
+        ColumnType::Timestamp
         | ColumnType::TimestampNtz
         | ColumnType::Time(_)
         | ColumnType::TimestampNanos(_) => Type::UNKNOWN,

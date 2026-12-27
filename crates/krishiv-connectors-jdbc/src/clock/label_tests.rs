@@ -18,15 +18,15 @@ fn zone(name: &str) -> ZoneRef {
 }
 
 #[test]
-fn dates_carry_the_offset_of_their_midnight() {
+fn dates_are_sent_as_the_day_alone() {
     let berlin = zone("Europe/Berlin");
     let clock = Clock::new(&berlin, SparkLine::V4);
-    assert_eq!(clock.date_text(day(2005, 1, 1)), "2005-01-01 +01");
-    assert_eq!(clock.date_text(day(2005, 7, 1)), "2005-07-01 +02");
-    assert_eq!(clock.date_text(day(1582, 10, 4)), "1582-10-04 +01");
-    assert_eq!(clock.date_text(day(1582, 10, 7)), "1582-10-15 +01");
-    assert_eq!(clock.date_text(day(0, 3, 1)), "0001-03-01 BC +01");
-    assert_eq!(clock.date_text(day(12_020, 3, 1)), "12020-03-01 +01");
+    assert_eq!(clock.date_text(day(2005, 1, 1)), "2005-01-01");
+    assert_eq!(clock.date_text(day(2005, 7, 1)), "2005-07-01");
+    assert_eq!(clock.date_text(day(1582, 10, 4)), "1582-10-04");
+    assert_eq!(clock.date_text(day(1582, 10, 7)), "1582-10-15");
+    assert_eq!(clock.date_text(day(0, 3, 1)), "0001-03-01 BC");
+    assert_eq!(clock.date_text(day(12_020, 3, 1)), "12020-03-01");
     assert_eq!(clock.date_element(day(2005, 7, 1)), "2005-07-01");
 }
 
@@ -34,7 +34,7 @@ fn dates_carry_the_offset_of_their_midnight() {
 fn a_date_whose_midnight_is_skipped_keeps_its_day() {
     let zone = zone("America/Sao_Paulo");
     let clock = Clock::new(&zone, SparkLine::V4);
-    assert_eq!(clock.date_text(day(2018, 11, 4)), "2018-11-04 -02");
+    assert_eq!(clock.date_text(day(2018, 11, 4)), "2018-11-04");
 }
 
 #[test]

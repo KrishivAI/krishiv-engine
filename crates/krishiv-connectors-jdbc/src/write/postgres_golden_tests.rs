@@ -65,7 +65,7 @@ fn plain(text: &str) -> String {
 /// The written type of a recorded one; nothing for a type the database has none for.
 fn column_type(name: &str) -> Option<ColumnType> {
     if let Some(element) = name.strip_prefix("array<") {
-        let element = column_type(element.strip_suffix('>').unwrap())?;
+        let element = column_type(element.strip_suffix('>')?)?;
         return Some(ColumnType::Array(Box::new(element)));
     }
     Some(match name {
@@ -208,6 +208,7 @@ fn value_of(name: &str, literal: &str) -> Option<ArrayRef> {
         "string" => Arc::new(StringArray::from(vec![match literal {
             "''" => "",
             "'line\\nend'" => "line\nend",
+            "'nul\\0'" => "nul\0",
             _ if literal.starts_with("'a\\'") => "a'\\ \u{e9} \u{1F600}",
             _ => return None,
         }])),

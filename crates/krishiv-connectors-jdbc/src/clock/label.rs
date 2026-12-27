@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The way back: the text pgjdbc sends for a date or time Spark writes (design 0.4 jdbc §2).
 //!
-//! Spark hands the driver a `java.sql.Date` or `java.sql.Timestamp`, which the driver prints by
-//! Java's old calendar and zone offsets, with the offset after it: the server reads the text by the
-//! column's type. Inside an array the driver sends `toString()`, which has neither offset nor era.
+//! Spark hands the driver a `java.sql.Date` or `java.sql.Timestamp`, read by Java's old calendar and
+//! zone offsets. A timestamp goes out with its offset after it; a date goes out as the day alone, with
+//! its era (the server's statement log of a real Spark run, `postgres_golden_tests`). The server reads
+//! the text by the column's type. Inside an array the driver sends `toString()`, which has neither
+//! offset nor era.
 
 use std::fmt::Write as _;
 
@@ -21,18 +23,11 @@ impl Clock<'_> {
     #[must_use]
     pub fn date_text(&self, days: i32) -> String {
         let day = rebased_day(i64::from(days));
-        let midnight = day.saturating_mul(DAY);
-        // A day past what microseconds hold: the clamped moment only picks the offset.
-        let instant = self
-            .instant_of(midnight)
-            .unwrap_or_else(|_| self.before_wall(midnight));
         let mut text = String::new();
         push_day(&mut text, day);
         if day < YEAR_ONE {
             text.push_str(" BC");
         }
-        text.push(' ');
-        push_offset(&mut text, self.legacy_offset(instant));
         text
     }
 

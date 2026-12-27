@@ -84,7 +84,7 @@ fn decimals_dates_and_times_are_text() {
     let dates = Date32Array::from(vec![0]);
     assert_eq!(
         encoded(&dates, &ColumnType::Date, 0),
-        Ok(text("1970-01-01 +01"))
+        Ok(text("1970-01-01"))
     );
     let times = TimestampMicrosecondArray::from(vec![0]);
     assert_eq!(
