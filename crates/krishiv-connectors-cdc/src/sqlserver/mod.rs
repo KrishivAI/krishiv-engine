@@ -7,6 +7,11 @@
 //!
 //! Not yet run against a real server: the statements and the server's answers in the tests come from its documentation.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "errors name the table, the position and the columns, and are built only when a source fails"
+)]
+
 pub mod checks;
 pub mod columns;
 pub mod copy;

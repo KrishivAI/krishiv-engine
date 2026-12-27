@@ -500,7 +500,6 @@ impl SqlServerSource {
                     Some((_, at)) if *at > from.next() => {
                         end = Some(end.map_or(at.prev(), |end| end.min(at.prev())));
                     }
-                    Some(_) => continue,
                     // The capture job has not come to the statement yet.
                     None if self.wants(&column.name) => {
                         return Err(ServerError::Pending {
@@ -509,7 +508,7 @@ impl SqlServerSource {
                         }
                         .into());
                     }
-                    None => continue,
+                    _ => continue,
                 }
             } else if column.today.as_ref() != Some(&column.name) {
                 continue;
@@ -674,7 +673,7 @@ impl SqlServerSource {
 
 impl StreamSource for SqlServerSource {
     fn id(&self) -> SourceId {
-        self.id.clone()
+        self.id
     }
 
     fn schema(&self) -> SchemaRef {

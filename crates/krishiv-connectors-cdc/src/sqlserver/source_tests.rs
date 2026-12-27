@@ -331,3 +331,40 @@ async fn what_is_not_its_own_is_refused() {
     assert!(source.replayable());
     assert!(!source.committed_is_destructive());
 }
+
+#[test]
+fn each_way_a_source_fails_has_its_error_class() {
+    use krishiv_common::error::ErrorClass;
+
+    let class = |error: SourceError| KrishivError::from(error).error_class();
+    assert_eq!(
+        class(SourceError::Gap {
+            table: table(),
+            position: at(4),
+            start: at(6),
+        }),
+        ErrorClass::KrishivSqlserverCdcGap
+    );
+    assert_eq!(
+        class(SourceError::OtherType {
+            table: table(),
+            position: at(4),
+            column: "id".to_owned(),
+            expected: "int".to_owned(),
+            found: "bigint".to_owned(),
+        }),
+        ErrorClass::KrishivSqlserverCdcSchemaChanged
+    );
+    assert_eq!(
+        class(SourceError::Stopped {
+            table: table(),
+            position: at(4),
+            reason: "capture was turned off".to_owned(),
+        }),
+        ErrorClass::KrishivSqlserverCdcTableStopped
+    );
+    assert_eq!(
+        class(SourceError::Ended),
+        ErrorClass::KrishivSqlserverCdcFailed
+    );
+}

@@ -365,9 +365,8 @@ impl Changes {
         let operation = given(number(row, 3)?)?;
         let operation = u8::try_from(operation).map_err(|_| COMMAND)?;
         let order = [&command.to_be_bytes()[..], sequence, &[operation]].concat();
-        let time = match read(row, 5, Kind::DateTime(None))? {
-            Cell::Micros(time) => time,
-            _ => return Err(RowError::Damaged("the time of a commit is gone")),
+        let Cell::Micros(time) = read(row, 5, Kind::DateTime(None))? else {
+            return Err(RowError::Damaged("the time of a commit is gone"));
         };
         let cells = self
             .columns

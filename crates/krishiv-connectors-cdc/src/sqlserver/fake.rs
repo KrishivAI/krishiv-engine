@@ -10,6 +10,9 @@ use tiberius::{ColumnData, ColumnType, Row};
 use super::position::CommitLsn;
 use super::query::{Connect, Param, QueryError, Rows, Session};
 
+/// What a statement gives back: rows of values, or a refusal.
+type Answer = Result<Vec<Vec<ColumnData<'static>>>, QueryError>;
+
 /// The answers of a server. The first whose text is in the statement counts.
 #[derive(Clone, Default)]
 pub(super) struct Fake {
@@ -18,7 +21,7 @@ pub(super) struct Fake {
 
 #[derive(Default)]
 struct State {
-    answers: Vec<(String, Result<Vec<Vec<ColumnData<'static>>>, QueryError>)>,
+    answers: Vec<(String, Answer)>,
     asked: Vec<(String, Vec<Param>)>,
     connections: usize,
 }
@@ -38,7 +41,7 @@ impl Fake {
         self.set(part, Err(error))
     }
 
-    fn set(&self, part: &str, answer: Result<Vec<Vec<ColumnData<'static>>>, QueryError>) -> &Self {
+    fn set(&self, part: &str, answer: Answer) -> &Self {
         self.with(|state| {
             state.answers.retain(|(old, _)| old != part);
             state.answers.push((part.to_owned(), answer));
