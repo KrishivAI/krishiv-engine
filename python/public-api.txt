@@ -417,10 +417,10 @@ def format_number(col: ColumnOrName, d: int) -> Column
 def format_string(format: str, *cols: ColumnOrName) -> Column
 def from_base32(col: ColumnOrName) -> Column
 def from_csv(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None=None) -> Column
 def from_unixtime(timestamp: ColumnOrName, format: str='yyyy-MM-dd HH:mm:ss') -> Column
 def from_utc_timestamp(timestamp: ColumnOrName, tz: Column | str) -> Column
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None=None) -> Column
 def get(col: ColumnOrName, index: ColumnOrName | int) -> Column
 def get_json_object(col: ColumnOrName, path: str) -> Column
 def getbit(col: ColumnOrName, pos: ColumnOrName) -> Column
@@ -905,10 +905,10 @@ def format_number(col: ColumnOrName, d: int) -> Column
 def format_string(format: str, *cols: ColumnOrName) -> Column
 def from_base32(col: ColumnOrName) -> Column
 def from_csv(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None=None) -> Column
 def from_unixtime(timestamp: ColumnOrName, format: str='yyyy-MM-dd HH:mm:ss') -> Column
 def from_utc_timestamp(timestamp: ColumnOrName, tz: Column | str) -> Column
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None=None) -> Column
 def get(col: ColumnOrName, index: ColumnOrName | int) -> Column
 def get_json_object(col: ColumnOrName, path: str) -> Column
 def getbit(col: ColumnOrName, pos: ColumnOrName) -> Column
