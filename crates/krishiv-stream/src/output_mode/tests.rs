@@ -5,6 +5,7 @@ use krishiv_common::error::ErrorClass;
 use serde_json::Value;
 
 use super::{JoinKind, OutputMode, ShapeNode, check_streaming};
+use crate::watermark::tests::watermark_goldens;
 
 const MODES: [OutputMode; 3] = [OutputMode::Append, OutputMode::Update, OutputMode::Complete];
 
@@ -97,11 +98,13 @@ fn mode_of(name: &str) -> OutputMode {
 /// Every cell of Spark's matrix: started, or refused with the same condition, SQLSTATE and parameters.
 #[test]
 fn every_golden_shape_and_mode_matches_spark() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/spark-golden/streaming/watermark/spark-4.2.0.json"
-    );
-    let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for (version, golden) in watermark_goldens() {
+        println!("Spark {version}");
+        check_output_mode_matrix(&golden);
+    }
+}
+
+fn check_output_mode_matrix(golden: &Value) {
     let cases = golden["output_mode_matrix"].as_array().unwrap();
     assert_eq!(cases.len(), 45);
     for case in cases {

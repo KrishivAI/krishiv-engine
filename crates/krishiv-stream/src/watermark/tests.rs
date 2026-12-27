@@ -214,16 +214,35 @@ pub(crate) fn delay_ms(text: &str) -> i64 {
     n.parse::<i64>().unwrap() * 1_000
 }
 
-/// Every scripted run of the golden file: before each batch the tracker's global value equals
+/// The watermark golden file of every recorded Spark version, with the version.
+pub(crate) fn watermark_goldens() -> Vec<(&'static str, Value)> {
+    ["4.2.0", "4.3.0"]
+        .into_iter()
+        .map(|version| {
+            let path = format!(
+                "{}/../../tests/spark-golden/streaming/watermark/spark-{version}.json",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let golden: Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(golden["spark_version"], version);
+            (version, golden)
+        })
+        .collect()
+}
+
+/// Every scripted run of the golden files: before each batch the tracker's global value equals
 /// the watermark Spark reported for that batch. Each step's input is one epoch, and each step is
 /// a restart (one `availableNow` run), so the tracker is restored from the global value first.
 #[test]
-fn tracker_matches_spark_4_2_0_watermarks() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/spark-golden/streaming/watermark/spark-4.2.0.json"
-    );
-    let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+fn tracker_matches_spark_watermarks() {
+    for (version, golden) in watermark_goldens() {
+        println!("Spark {version}");
+        check_tracker(&golden);
+    }
+}
+
+fn check_tracker(golden: &Value) {
     let mut checked = 0;
     for run in golden["runs"].as_array().unwrap() {
         let id = run["id"].as_str().unwrap();

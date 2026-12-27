@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{EventTimeColumn, late_filter};
 use crate::ack::EventTimeStats;
-use crate::watermark::tests::{delay_ms, parse_ts, stats};
+use crate::watermark::tests::{delay_ms, parse_ts, stats, watermark_goldens};
 use crate::watermark::{WatermarkPolicy, WatermarkTracker};
 
 const SEC: i64 = 1_000_000;
@@ -211,7 +211,7 @@ fn a_wrong_column_is_an_internal_error() {
     assert!(err.to_string().contains("without an end"), "{err}");
 }
 
-// ---- Spark 4.2.0 goldens --------------------------------------------------------------------
+// ---- Spark goldens --------------------------------------------------------------------------
 
 /// The end of the 10-second tumbling window holding `us`.
 fn window_end(us: i64) -> i64 {
@@ -223,12 +223,14 @@ fn window_end(us: i64) -> i64 {
 /// stateful operator (the innermost: Spark lists it last). Rows reach a window aggregate after
 /// partial aggregation, one per window (golden rule 6), and a deduplication one per input row.
 #[test]
-fn drop_counts_match_spark_4_2_0() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/spark-golden/streaming/watermark/spark-4.2.0.json"
-    );
-    let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+fn drop_counts_match_spark() {
+    for (version, golden) in watermark_goldens() {
+        println!("Spark {version}");
+        check_drop_counts(&golden);
+    }
+}
+
+fn check_drop_counts(golden: &Value) {
     let mut checked = BTreeMap::new();
     for run in golden["runs"].as_array().unwrap() {
         let id = run["id"].as_str().unwrap();

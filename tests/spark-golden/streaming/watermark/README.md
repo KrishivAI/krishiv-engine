@@ -1,7 +1,7 @@
-# Spark 4.2.0 streaming watermarks and output modes (0.4 row S5, step 0)
+# Spark 4.2.0 and 4.3.0 streaming watermarks and output modes (0.4 row S5, step 0)
 
-Status: **observed on a real Spark 4.2.0 run**. `spark-4.2.0.json` is written whole by
-`tests/scripts/gen_streaming_watermark_goldens.py --version 4.2.0`; nothing in it is hand-edited. The run used
+Status: **observed on real Spark 4.2.0 and 4.3.0 runs**. `spark-<version>.json` is written whole by
+`tests/scripts/gen_streaming_watermark_goldens.py --version <version>`; nothing in it is hand-edited. The 4.2.0 run used
 classic PySpark in local mode (`local[2]`, in-memory catalog, session time zone UTC, 2 shuffle partitions) inside
 the pinned `apache/spark:4.2.0` image (digest in `bench/baselines/docker-compose.yml`), because the server has no
 JDK:
@@ -11,6 +11,9 @@ docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@
   'export PYTHONPATH=/opt/spark/python:$(ls /opt/spark/python/lib/py4j-*.zip);
    python3 tests/scripts/gen_streaming_watermark_goldens.py --version 4.2.0'
 ```
+
+The 4.3.0 run (2026-12-27) is the same command with `--version 4.3.0` in
+`apache/spark:4.3.0@sha256:3dedc5c8665a6f472e2f0a3a828207a79a30785090ef325d3af219cb90a73d63`.
 
 (With a JDK on the host, `env -u SPARK_HOME uv run --no-project --python 3.12 --with 'pyspark==4.2.0' ...` works.)
 
@@ -83,6 +86,17 @@ docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@
     metadata (`UnsupportedOperationChecker.scala:192`). Shapes `distinct_wm` and `distinct_no_wm`: with a
     watermarked column in the select list append mode starts; without one it is refused like any aggregate
     without a watermark.
+
+## What changed in Spark 4.3.0
+
+Watermarks, drop counts, emitted rows, the output mode matrix, delays and the policy conf are the same as in 4.2.0.
+The only difference is `observed.schema[*].nullable`: the `window` and `count` columns of the window aggregates are
+`false` in 4.2.0 and `true` in 4.3.0. `spark.sql.streaming.statefulOperator.alwaysNullableOutput.enabled` (internal,
+new in 4.3.0, default true; `internal/SQLConf.scala:3947` at tag v4.3.0) makes every streaming stateful operator
+report nullable output, nested fields included. It is pinned per query in the offset log, so a query started on an
+older version keeps its schema.
+
+No test in this repository compares this nullability yet.
 
 ## Rules ported from source and not yet run on Spark
 

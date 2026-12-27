@@ -6,7 +6,7 @@
 //! barrier acks and takes the [`WatermarkView`] of the next epoch's record from it. The rules are
 //! Spark 4.2's `WatermarkTracker` and `WatermarkPropagator` (tag v4.2.0,
 //! `sql/core/.../streaming/runtime/`), checked against
-//! `tests/spark-golden/streaming/watermark/spark-4.2.0.json`:
+//! `tests/spark-golden/streaming/watermark/spark-4.2.0.json` and `spark-4.3.0.json`:
 //! - a watermark operator's value is `max event time (ms) - delay`, kept only when it grows; it has
 //!   no value until it sees a row;
 //! - the global value starts at [`START_WATERMARK_US`] (0), combines the operators' values by the
