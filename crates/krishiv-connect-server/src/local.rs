@@ -100,7 +100,7 @@ impl LocalServer {
         let (std_listener, v6_listener) = bind_loopback(want_v6)?;
         let addr = std_listener
             .local_addr()
-            .map_err(|e| internal(format!("cannot read the listener address: {e}")))?;
+            .map_err(|e| crate::server::listener_error("read its address", &e))?;
         let addr6 = v6_listener.as_ref().and_then(|l| l.local_addr().ok());
         let (stop, stopped) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), KrishivError>>();
@@ -202,13 +202,13 @@ impl Drop for LocalServer {
 /// Binds `127.0.0.1:0`, then `[::1]` on the same port (another port is tried when `::1` has that
 /// one taken). A host with no IPv6 loopback gets the IPv4 listener only. Both are non-blocking.
 fn bind_loopback(want_v6: bool) -> Result<(StdListener, Option<StdListener>), KrishivError> {
-    let fail = |what: &str, e: std::io::Error| internal(format!("{what}: {e}"));
+    let fail = |what: &str, e: std::io::Error| crate::server::listener_error(what, &e);
     for _ in 0..32 {
         let v4 = StdListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .map_err(|e| fail("cannot bind a loopback port", e))?;
+            .map_err(|e| fail("bind a loopback port", e))?;
         let port = v4
             .local_addr()
-            .map_err(|e| fail("cannot read the listener address", e))?
+            .map_err(|e| fail("read its address", e))?
             .port();
         let v6 = match if want_v6 {
             StdListener::bind((Ipv6Addr::LOCALHOST, port))
@@ -221,13 +221,13 @@ fn bind_loopback(want_v6: bool) -> Result<(StdListener, Option<StdListener>), Kr
             Err(e) if ipv6_unavailable(&e) => None,
             // Anything else (permissions, exhausted descriptors) must not leave `[::1]` open to
             // another process: fail closed.
-            Err(e) => return Err(fail("cannot bind the IPv6 loopback", e)),
+            Err(e) => return Err(fail("bind the IPv6 loopback", e)),
         };
         v4.set_nonblocking(true)
-            .map_err(|e| fail("cannot configure the listener", e))?;
+            .map_err(|e| fail("configure its socket", e))?;
         if let Some(l) = &v6 {
             l.set_nonblocking(true)
-                .map_err(|e| fail("cannot configure the listener", e))?;
+                .map_err(|e| fail("configure its socket", e))?;
         }
         return Ok((v4, v6));
     }
@@ -375,6 +375,35 @@ mod tests {
         assert!(ipv6_unavailable(&Error::from_raw_os_error(EAFNOSUPPORT)));
         assert!(!ipv6_unavailable(&Error::from(ErrorKind::PermissionDenied)));
         assert!(!ipv6_unavailable(&Error::from(ErrorKind::AddrInUse)));
+    }
+
+    #[test]
+    fn a_listener_failure_has_its_own_class_and_keeps_every_reason() {
+        #[derive(Debug)]
+        struct Outer(Error);
+        impl std::fmt::Display for Outer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("transport error")
+            }
+        }
+        impl std::error::Error for Outer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let e = crate::server::listener_error(
+            "serve connections",
+            &Outer(Error::other("too many open files")),
+        );
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivListenerIoError
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains("serve connections: transport error: too many open files"),
+            "{text}"
+        );
     }
 
     #[test]
