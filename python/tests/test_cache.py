@@ -76,23 +76,28 @@ def test_persist_levels(spark: SparkSession) -> None:
         df.persist("MEMORY_ONLY")  # ty: ignore[invalid-argument-type]
 
 
-def test_cached_frame_reads_the_snapshot(spark: SparkSession) -> None:
+def test_cached_frame_keeps_the_view_it_was_made_from(spark: SparkSession) -> None:
+    """The rows and the cache state after each step are what Spark 4.2.0 answered to the same steps."""
     df = spark.createDataFrame([(1, "a")], ["age", "name"])
     df.createOrReplaceTempView("t")
     cached = spark.table("t").cache()
     assert cached.count() == 1
-    # Replacing the view re-analyzes to a new plan, so the next action reads
-    # the new definition (the old snapshot is orphaned, not served).
+    assert cached.is_cached
+    # Replacing the view uncaches the old plan; the frame still reads the view it was made from.
     spark.createDataFrame([(2, "b")], ["age", "name"]).createOrReplaceTempView("t")
-    assert rows(cached) == [(2, "b")]
+    assert rows(cached) == [(1, "a")]
+    assert not cached.is_cached
+    assert rows(spark.table("t")) == [(2, "b")]
     spark.catalog.refreshTable("t")
+    assert rows(cached) == [(1, "a")]
     assert not cached.is_cached
-    assert rows(cached) == [(2, "b")]
-    # The registration belonged to the old plan; the replaced view is read uncached until cached again.
-    assert not cached.is_cached
+    # Caching the frame again caches its own plan, not the new view's.
     assert cached.cache().is_cached
+    assert rows(cached) == [(1, "a")]
+    assert not spark.catalog.isCached("t")
     spark.catalog.clearCache()
     assert not cached.is_cached
+    assert rows(cached) == [(1, "a")]
 
 
 def test_catalog_cache_calls(spark: SparkSession) -> None:
