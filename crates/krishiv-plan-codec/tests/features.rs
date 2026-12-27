@@ -4125,3 +4125,35 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
         );
     }
 }
+
+/// Identity bytes exist for a connector read, follow its options, and do not
+/// follow (or hold) an inline secret.
+#[test]
+fn identity_covers_a_connector_read_without_its_secret() {
+    let of = |name: &str, topic: &str, token: &str| {
+        let mut root = cases()
+            .into_iter()
+            .find(|(n, _)| n == "table_write")
+            .unwrap()
+            .1
+            .root()
+            .clone();
+        let PhysNode::TableWrite { table, .. } = &mut root else {
+            panic!("not a table write");
+        };
+        let options = [("topic", topic), ("token", token)]
+            .map(|(k, v)| {
+                let value = krishiv_common::secret::OptionValue::from_user(k, v);
+                (k.to_owned(), value)
+            })
+            .into();
+        table.source = krishiv_plan::ReadSource::connector(name, options);
+        krishiv_plan_codec::identity(&plan_of(root)).unwrap()
+    };
+    let bytes = of("range", "a", "canary-value");
+    assert_eq!(bytes, of("range", "a", "canary-value"));
+    assert_eq!(bytes, of("range", "a", "rotated"));
+    assert_ne!(bytes, of("range", "b", "canary-value"));
+    assert_ne!(bytes, of("other", "a", "canary-value"));
+    assert!(!bytes.windows(12).any(|w| w == b"canary-value"));
+}

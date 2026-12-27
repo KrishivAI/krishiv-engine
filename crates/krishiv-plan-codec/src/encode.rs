@@ -52,13 +52,33 @@ pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
     Ok(to_message(plan)?.encode_to_vec())
 }
 
+/// Bytes that tell two plans apart and are never decoded: [`encode`], but a
+/// plan it refuses because it cannot travel still has them. A connector
+/// read counts its name, options and declared schema; an inline secret or a
+/// URL with credentials in a source's options or paths counts as present
+/// only, so changing a password keeps the bytes.
+///
+/// # Errors
+/// As [`encode`], without the refusals above.
+pub fn identity(plan: &PhysicalPlan) -> Result<Vec<u8>> {
+    use prost::Message as _;
+    let e = Encoder {
+        identity: true,
+        ..Encoder::default()
+    };
+    Ok(message(plan, e)?.encode_to_vec())
+}
+
 /// [`encode`] without the final serialization.
 ///
 /// # Errors
 /// As [`encode`].
 pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
+    message(plan, Encoder::default())
+}
+
+fn message(plan: &PhysicalPlan, mut e: Encoder) -> Result<pb::PhysicalPlan> {
     let features = plan_features(plan);
-    let mut e = Encoder::default();
     for tree in plan.roots() {
         let order = post_order(tree, |n| {
             let mut v = n.children();
@@ -207,6 +227,8 @@ pub(crate) struct Encoder {
     /// Whether a nested type was written: checked against the header,
     /// which [`plan_features`] derives from the plan on its own.
     pub(crate) nested: Cell<bool>,
+    /// Whether the bytes are for [`identity`] only.
+    identity: bool,
 }
 
 fn layout(layout: &[AttrId]) -> Vec<u64> {
@@ -218,6 +240,10 @@ pub(crate) fn indexes(v: &[usize]) -> Vec<u64> {
 }
 
 impl Encoder {
+    pub(crate) fn source(&self, source: &ReadSource) -> Result<pb::ReadSource> {
+        read_source_as(source, &self.nested, self.identity)
+    }
+
     pub(crate) fn node_index(&self, node: &PhysNode) -> Result<u32> {
         let at = self.nodes.get(&std::ptr::from_ref(node)).copied();
         at.ok_or_else(|| CodecError::Unsupported("a node written out of order".to_owned()))
@@ -864,7 +890,7 @@ impl Encoder {
         Ok(pb::TableWriteNode {
             input: self.node_index(input)?,
             table: Some(pb::TableRef {
-                source: Some(read_source(source, &self.nested)?),
+                source: Some(self.source(source)?),
                 output: output
                     .iter()
                     .map(|c| bound_column(c, &self.nested))
@@ -900,7 +926,7 @@ impl Encoder {
             .transpose()?;
         Ok(pb::ScanNode {
             id: node.id.0,
-            source: Some(read_source(source, &self.nested)?),
+            source: Some(self.source(source)?),
             output: output
                 .iter()
                 .map(|c| bound_column(c, &self.nested))
@@ -1614,8 +1640,24 @@ pub(crate) fn percentile_expr(
     }
 }
 
-pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
+fn read_source_as(
+    source: &ReadSource,
+    nested: &Cell<bool>,
+    identity: bool,
+) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
+    let option = |key: &str, value: &OptionValue| match value {
+        OptionValue::Secret(SecretValue::Inline(_)) | OptionValue::Url(_) if identity => {
+            // No kind: never a value an encoded plan holds.
+            Ok(pb::OptionValue { kind: None })
+        }
+        _ => option(key, value),
+    };
+    let schema_type = |s: &Option<krishiv_types::StructType>| {
+        s.as_ref()
+            .map(|s| spark_type(&DataType::Struct(s.clone()), nested))
+            .transpose()
+    };
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options
             .iter()
@@ -1660,10 +1702,7 @@ pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb
                 .collect::<Result<_>>()?,
             options: options(o)?,
             // Written only when declared: a plan that infers keeps its bytes.
-            schema: schema
-                .as_ref()
-                .map(|s| spark_type(&DataType::Struct(s.clone()), nested))
-                .transpose()?,
+            schema: schema_type(schema)?,
         }),
         ReadSource::Local(l) => Kind::Local(pb::LocalSource {
             hash: l.relation().hash.as_bytes().to_vec(),
@@ -1671,6 +1710,18 @@ pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb
             rows: l.rows(),
             batches: l.batches() as u64,
             bytes: l.bytes(),
+        }),
+        ReadSource::Connector {
+            name,
+            options: o,
+            user_schema,
+            ..
+        } if identity => Kind::Files(pb::FilesSource {
+            // `:` keeps it apart from a file format of the same name.
+            format: format!("connector:{name}"),
+            paths: Vec::new(),
+            options: options(o)?,
+            schema: schema_type(user_schema)?,
         }),
         ReadSource::Connector { name, .. } => {
             return Err(CodecError::ConnectorUnavailable {

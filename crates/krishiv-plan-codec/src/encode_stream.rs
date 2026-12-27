@@ -8,7 +8,7 @@ use krishiv_exec::physical::{
 };
 
 use crate::decode_stream::batch_only_setting;
-use crate::encode::{Encoder, bound_column, indexes, read_source};
+use crate::encode::{Encoder, bound_column, indexes};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 
@@ -27,7 +27,7 @@ impl Encoder {
     /// A streaming query's source: what it reads and the columns it gives.
     pub(crate) fn stream_source(&self, s: &StreamSourcePlan) -> Result<pb::StreamSourceNode> {
         Ok(pb::StreamSourceNode {
-            source: Some(read_source(&s.source, &self.nested)?),
+            source: Some(self.source(&s.source)?),
             output: s
                 .output
                 .iter()

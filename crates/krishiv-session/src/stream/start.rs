@@ -121,7 +121,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let guarantee = resolve(requested, &effective([may_lose], delivery))?;
     let plan_identity = match &request.target {
         // A replay writes the same rows only from the same plan.
-        Target::Connector(_) => krishiv_plan_codec::encode(&plan)
+        Target::Connector(_) => krishiv_plan_codec::identity(&plan)
             .map_err(|e| crate::partitions::internal(e.to_string()))?,
         _ => Vec::new(),
     };
