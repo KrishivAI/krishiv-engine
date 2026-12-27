@@ -812,7 +812,7 @@ impl Session {
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
-                DataFrame::new(self.clone(), read(parts.collect()))
+                DataFrame::over_temp_views(self.clone(), read(parts.collect()))
             }
             Err(e) => DataFrame::invalid(self.clone(), read(vec![name.to_owned()]), e.error),
         }
@@ -1178,7 +1178,8 @@ impl Session {
                 Arc::clone(&paths),
                 Arc::clone(&config),
             )
-            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
+            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3)
+            .with_confined_local(cfg!(unix) && !self.state.runtime.local_roots.is_empty()),
         );
         let declared_paths = Arc::clone(&paths);
         let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {

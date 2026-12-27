@@ -33,9 +33,20 @@ pub(crate) fn window_estimate(
     Ok((peak, min))
 }
 
+/// Whether `plan` has an aggregate UDF: its state is not in
+/// [`window_estimate`], which is then only a lower bound.
+pub(crate) fn window_state_unknown(plan: &WindowPlan) -> bool {
+    plan.functions.iter().any(
+        |f| matches!(&f.function, super::WindowFunction::Aggregate(a) if super::udaf::is_udf(a)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow_schema::DataType;
+
+    use crate::aggregate::{AggInput, AggregateExpr, AggregateFunction, UdafCall};
     use crate::window::{FrameUnits, WindowFrame, WindowFunction, WindowFunctionPlan};
 
     fn plan() -> WindowPlan {
@@ -66,5 +77,29 @@ mod tests {
     fn an_empty_input_holds_nothing_large() {
         let (peak, min) = window_estimate(&plan(), 0, 0, 16, 4096, 4).unwrap();
         assert!(peak < 1024 && min <= peak);
+    }
+
+    #[test]
+    fn only_an_aggregate_udf_leaves_the_state_unknown() {
+        assert!(!window_state_unknown(&plan()));
+        let mut with_udf = plan();
+        with_udf.functions[0].function = WindowFunction::Aggregate(AggregateExpr {
+            function: AggregateFunction::Udf(Box::new(UdafCall {
+                name: "probe".to_owned(),
+                version: 1,
+                args: Vec::new(),
+                arg_types: Vec::new(),
+                result: krishiv_types::DataType::Long,
+                nullable: false,
+                state: Vec::new(),
+            })),
+            args: Vec::new(),
+            input: AggInput::Raw,
+            arg_type: DataType::Int64,
+            name: "a".to_owned(),
+            mask: None,
+            element: None,
+        });
+        assert!(window_state_unknown(&with_udf));
     }
 }

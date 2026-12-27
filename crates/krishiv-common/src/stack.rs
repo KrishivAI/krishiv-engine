@@ -77,8 +77,16 @@ pub fn inherited() -> Option<Inherited> {
 ///
 /// `f` may run on the calling thread, so a thread-local it sets must be put back.
 pub fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+    try_on_big_stack(f).ok()
+}
+
+/// [`on_big_stack`], keeping the reason when no thread can be started.
+///
+/// # Errors
+/// The operating system's error for the thread it refused.
+pub fn try_on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
     if fits_in_place() {
-        return Some(f());
+        return Ok(f());
     }
     let inherited = inherited();
     std::thread::scope(|scope| {
@@ -89,13 +97,10 @@ pub fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
                 INHERITED.with(|c| *c.borrow_mut() = inherited);
                 BASE.set(Some(here()));
                 f()
-            })
-            .ok()?;
-        Some(
-            handle
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-        )
+            })?;
+        Ok(handle
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     })
 }
 
@@ -115,6 +120,7 @@ mod tests {
     #[test]
     fn runs_and_returns() {
         assert_eq!(super::on_big_stack(|| 6 * 7), Some(42));
+        assert_eq!(super::try_on_big_stack(|| 6 * 7).ok(), Some(42));
     }
 
     fn id() -> std::thread::ThreadId {

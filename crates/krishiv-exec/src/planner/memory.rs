@@ -313,7 +313,11 @@ impl Planner<'_> {
         } else {
             MemoryBasis::Default
         };
-        let memory = MemoryEstimate::new(sizes_u64(sizes), basis, row.lower_bound);
+        let memory = MemoryEstimate::new(
+            sizes_u64(sizes),
+            basis,
+            row.lower_bound || crate::window::window_state_unknown(window),
+        );
         let mut planned = planned;
         planned.explain = planned.explain.with_facts(super::NodeFacts {
             memory: Some(memory),
@@ -535,6 +539,14 @@ mod tests {
         let (_, one) = sort_estimate(10_000_000, 64, 16, 8192, 1);
         let (_, eight) = sort_estimate(10_000_000, 64, 16, 8192, 8);
         assert!(eight > one, "{one} {eight}");
+    }
+
+    #[test]
+    fn sort_peak_has_a_spill_headroom_per_driver() {
+        let (one, _) = sort_estimate(1_000_000, 64, 16, 8192, 1);
+        let (eight, _) = sort_estimate(1_000_000, 64, 16, 8192, 8);
+        let headroom = crate::operators::sort_estimate(0, 64, 16, 8192, 1).0;
+        assert_eq!(eight - one, 7 * headroom);
     }
 
     #[test]

@@ -101,7 +101,7 @@ use crate::error::{Result, internal};
 use crate::operator::{FlushOutput, LocalState, Operator, OperatorOutput};
 use crate::operators::{KeyEncoder, SortKey};
 
-pub(crate) use estimate::window_estimate;
+pub(crate) use estimate::{window_estimate, window_state_unknown};
 pub(crate) use group_limit::Ranker;
 pub use group_limit::{GroupLimitPlan, RankLike, WindowGroupLimit};
 
