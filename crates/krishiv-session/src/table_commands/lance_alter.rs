@@ -30,7 +30,7 @@ fn lance_alter_action(action: &AlterTableAction) -> bool {
     matches!(
         action,
         AlterTableAction::AddColumns(..)
-            | AlterTableAction::DropColumns(_)
+            | AlterTableAction::DropColumns(..)
             | AlterTableAction::RenameColumn { .. }
             | AlterTableAction::ChangeColumn { .. }
             | AlterTableAction::AlterColumn { .. }
@@ -180,9 +180,9 @@ fn asked(
         AlterTableAction::AddColumns(defs, positions) => {
             AlterAction::AddColumns(new_columns(defs, positions, table, name)?)
         }
-        AlterTableAction::DropColumns(columns) => AlterAction::DropColumns {
+        AlterTableAction::DropColumns(columns, if_exists) => AlterAction::DropColumns {
             paths: columns.iter().map(path_of).collect::<Result<_, _>>()?,
-            if_exists: false,
+            if_exists: *if_exists,
         },
         AlterTableAction::RenameColumn { from, to, .. } => AlterAction::RenameColumn {
             path: path_of(from)?,
