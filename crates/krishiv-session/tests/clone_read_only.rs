@@ -395,16 +395,21 @@ fn a_copied_view_does_not_complete_the_users_observation() {
     ] {
         let sql = format!("SELECT * FROM {view}");
         run(&c, &sql);
+        // An action completes its observation before it returns: no wait is needed.
         assert!(
-            obs.get_timeout(Duration::from_millis(50))
-                .unwrap()
-                .is_none(),
+            obs.get_timeout(Duration::ZERO).unwrap().is_none(),
             "{view}: the copy completed it"
         );
         run(&s, &sql);
-        assert!(
-            obs.get_timeout(Duration::from_secs(5)).unwrap().is_some(),
-            "{view}: the user's own query did not"
+        let row = obs
+            .get_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap_or_else(|| panic!("{view}: the user's own query did not"));
+        assert_eq!(row.schema().field(0).name(), "s", "{view}");
+        assert_eq!(
+            array_value_to_string(row.column(0), 0).unwrap(),
+            "10",
+            "{view}"
         );
     }
     run(&s, "DROP VIEW global_temp.clone_read_only_seen");
