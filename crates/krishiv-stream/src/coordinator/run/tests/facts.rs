@@ -303,11 +303,57 @@ async fn a_commit_group_moves_the_data_time_at_its_commit() {
         ..config(WriterId([7; 16]))
     };
     let mut run = new_loop_with(&io, &store, cfg);
+    newest(&io, 5, Some(5));
     ran(&mut run, 100, 0).await;
     assert!(times(&io).is_empty(), "epoch 0 is durable, not committed");
-    io.end.store(8, Ordering::SeqCst);
+    newest(&io, 8, Some(8));
     ran(&mut run, 200, 1).await;
     assert_eq!(times(&io), [Some(200)]);
+}
+
+/// A source's own options (`maxFilesPerTrigger`) can end a cut before its head although the
+/// query sets no limit: such a cut is not up to date.
+#[tokio::test]
+async fn a_cut_without_a_limit_still_asks_the_source_for_its_head() {
+    for bound in [CutBound::Limit, CutBound::All] {
+        let io = FakeIo::new(3);
+        let store = MemoryCheckpointStore::new();
+        let mut run = new_loop(&io, &store);
+        run.set_bound(bound);
+        newest(&io, 3, None);
+        ran(&mut run, 100, 0).await;
+        newest(&io, 5, Some(7));
+        ran(&mut run, 200, 1).await;
+        assert!(
+            times(&io).is_empty(),
+            "the source has more: {:?}",
+            times(&io)
+        );
+        newest(&io, 7, Some(7));
+        ran(&mut run, 300, 2).await;
+        assert_eq!(times(&io), [Some(300)]);
+    }
+}
+
+/// A wrapped source's target counts as its head only when the source said so as it was asked.
+#[tokio::test]
+async fn a_wrapped_target_short_of_the_head_leaves_the_data_time_empty() {
+    for (head, expected) in [(None, None), (Some(9), None), (Some(4), Some(50))] {
+        let io = FakeIo::new(4);
+        let store = MemoryCheckpointStore::new();
+        let mut run = new_loop_with(&io, &store, limited(2));
+        newest(&io, 4, head);
+        let wrapped = BTreeSet::from([SourceId(0)]);
+        let targets = run.available_now_targets(&wrapped, 50).await;
+        let Ok(Some(targets)) = targets else {
+            panic!("targets: {targets:?}");
+        };
+        // What arrives later does not change what the targets reached.
+        newest(&io, 9, Some(9));
+        run.set_bound(CutBound::UpTo { targets, wrapped });
+        ran(&mut run, 100, 0).await;
+        assert_eq!(times(&io).last().copied().flatten(), expected, "{head:?}");
+    }
 }
 
 /// `AvailableNow` reads up to targets fixed at the start: its data time is that start, however

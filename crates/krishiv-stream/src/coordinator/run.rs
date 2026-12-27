@@ -220,6 +220,8 @@ pub struct EpochBatchedLoop<'a> {
     bound: CutBound,
     /// When the `AvailableNow` targets were asked for.
     targets_at_us: Option<i64>,
+    /// The head of each wrapped source when its target was asked for; `None` when it knew none.
+    wrapped_heads: BTreeMap<SourceId, Option<Offsets>>,
     /// Starts resolved for the targets (S4 §3.2), kept for the record that first assigns the
     /// split, so no start is asked twice (R2).
     pending_starts: Offsets,
@@ -268,6 +270,7 @@ impl<'a> EpochBatchedLoop<'a> {
             profile: ProfileKind::EpochBatched,
             bound: CutBound::Limit,
             targets_at_us: None,
+            wrapped_heads: BTreeMap::new(),
             pending_starts: Offsets::new(),
         }
     }
@@ -360,12 +363,18 @@ impl<'a> EpochBatchedLoop<'a> {
                 .filter(|(s, _)| s.source == *source)
                 .map(|(s, o)| (s.clone(), o.clone()))
                 .collect();
-            let call = if wrapped.contains(source) {
+            let is_wrapped = wrapped.contains(source);
+            let call = if is_wrapped {
                 io.latest_offset(*source, &from, &ReadLimit::All)
             } else {
                 io.prepare_available_now(*source, &from)
             };
-            targets.extend(raced!(self.core, call, Ok(None)));
+            let target = raced!(self.core, call, Ok(None));
+            if is_wrapped {
+                let head = io.head(*source, &target);
+                self.wrapped_heads.insert(*source, head);
+            }
+            targets.extend(target);
         }
         Ok(Some(targets))
     }
@@ -889,16 +898,16 @@ impl<'a> EpochBatchedLoop<'a> {
                 CANCELLED
             );
             self.core.source_loss.record(epoch, &io.take_gaps(*source));
-            // Data time: what the source had when it was asked, and when that was.
+            // Data time: what the source had when it was asked, and when that was. Only the source
+            // knows its head: its own options can end a cut early, whatever limit it was given.
             let (head, at_us) = match &self.bound {
-                CutBound::All => (Some(cut.clone()), Some(batch_timestamp_us)),
-                CutBound::Limit if limit == ReadLimit::All => {
-                    (Some(cut.clone()), Some(batch_timestamp_us))
+                CutBound::All | CutBound::Limit => {
+                    (io.head(*source, &cut), Some(batch_timestamp_us))
                 }
-                CutBound::Limit => (io.head(*source, &cut), Some(batch_timestamp_us)),
-                CutBound::UpTo { wrapped, .. } if wrapped.contains(source) => {
-                    (Some(cut.clone()), self.targets_at_us)
-                }
+                CutBound::UpTo { wrapped, .. } if wrapped.contains(source) => (
+                    self.wrapped_heads.get(source).cloned().flatten(),
+                    self.targets_at_us,
+                ),
                 CutBound::UpTo { .. } => (io.head(*source, &cut), self.targets_at_us),
             };
             if let Some(at_us) = at_us {
