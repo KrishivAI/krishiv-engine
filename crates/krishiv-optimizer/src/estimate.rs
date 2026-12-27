@@ -429,6 +429,9 @@ impl<'a> Estimator<'a> {
         let mut reads_ctes = matches!(p.node, PlanNode::CteRef(_) | PlanNode::WithCte { .. });
         est.from_statistics = match &p.node {
             PlanNode::Scan(_) | PlanNode::CteRef(_) => est.from_statistics,
+            // Leaves estimated by default: a recursive CTE's reference (Spark's `UnionLoopRef`
+            // is `defaultSizeInBytes`, `cteOperators.scala:86`) and an unresolved read.
+            PlanNode::UnionLoopRef { .. } | PlanNode::Read(_) => false,
             _ => {
                 let mut all = true;
                 p.for_each_child(&mut |c| {
@@ -739,6 +742,10 @@ impl<'a> Estimator<'a> {
                     .extend(states.iter().map(|c| (c.id, AttrStats::guess(rows))));
                 out
             }
+            // Spark's `OneRowRelation`: `maxRows = Some(1)` and `sizeInBytes = 1`
+            // (`basicLogicalOperators.scala:2152-2154`; its `computeStats` sets no row count):
+            // so an inline table, an `Expand` over it, is one row per `VALUES` row.
+            PlanNode::OneRowRelation => RelStats::unknown(1.0, ids()),
             // `range(start, end, step)`: its values are known exactly (QA-2).
             PlanNode::Range {
                 start,
@@ -1264,6 +1271,8 @@ fn range_stats(start: i64, end: i64, step: i64, id: AttrId) -> RelStats {
     let mut cols: AttrMap<AttrStats> = Default::default();
     if n > 0 {
         let last = start + (n - 1) * step;
+        // Spark's `Range.computeStats`: no bounds where the element count is not a valid Long.
+        let bounded = i64::try_from(n).is_ok();
         let (lo, hi) = if step > 0 {
             (start, last)
         } else {
@@ -1274,8 +1283,8 @@ fn range_stats(start: i64, end: i64, step: i64, id: AttrId) -> RelStats {
             AttrStats {
                 ndv: rows,
                 null_frac: 0.0,
-                min: Some(lo as f64),
-                max: Some(hi as f64),
+                min: bounded.then_some(lo as f64),
+                max: bounded.then_some(hi as f64),
                 range_estimated: false,
                 source: StatSource::Provided,
             },

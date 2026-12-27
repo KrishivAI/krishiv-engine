@@ -146,7 +146,7 @@ thrift = { version = "0.25", default-features = false }
 # The embedded SQLite catalog (P3 PB-07, `krishiv-catalogs` feature `sqlite`): the bundled C amalgamation, so no system libsqlite3.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 tokio = { version = "1.53", default-features = false }
-tonic = { version = "0.14.6", default-features = false }
+tonic = { version = "0.14.11", default-features = false }
 # Test clients of the Connect server only (dev-dependency).
 tonic-prost = { version = "0.14.8", default-features = false }
 prost = { version = "0.14.4", default-features = false }
@@ -225,7 +225,7 @@ tower = { version = "0.5.3", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
 rust-embed = { version = "8.13", default-features = false }
 utoipa = { version = "6.0", default-features = false }
-rmcp = { version = "3.5.1", default-features = false }
+rmcp = { version = "3.9.0", default-features = false }
 rustls = { version = "0.23", default-features = false }
 # Self-signed certificate of the container entrypoint (`krishiv container-entrypoint`); rustls's provider, never ring.
 rcgen = { version = "0.14.10", default-features = false }
@@ -235,6 +235,11 @@ tokio-rustls = { version = "0.26.6", default-features = false }
 rustls-native-certs = { version = "0.8.4", default-features = false }
 # OIDC JWT signatures (krishiv-session `oidc`); already in the tree as rustls's crypto provider.
 aws-lc-rs = { version = "1.18.2", default-features = false, features = ["aws-lc-sys"] }
+# The Kubernetes operator only (`krishiv-cluster-operator`, never linked by `krishiv`): the API client over
+# rustls with aws-lc-rs, the watch streams, and the resource definition derive with its JSON schema.
+kube = { version = "5.3.0", default-features = false }
+k8s-openapi = { version = "0.29.0", default-features = false }
+schemars = { version = "1.2.3", default-features = false }
 tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 opentelemetry = { version = "0.33.1", default-features = false }
