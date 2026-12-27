@@ -119,6 +119,54 @@ The `streaming_support_table` test of `krishiv-session` checks it against the ve
 | `spark.sql.streaming.validateEventTimeWatermarkColumn` | `true` | 4.2-4.3 | no effect |
 | `spark.sql.streaming.verifyCheckpointDirectoryEmptyOnStart` | `true` | 4.1-4.3 | no effect |
 
+## Restarting from a checkpoint
+
+### Pinned settings
+
+A new checkpoint records these settings, and on a restart the recorded value replaces the session's
+(`OffsetSeq.scala`). Krishiv does not read Spark's checkpoints. For a key that its own checkpoint does
+not hold, it uses the session's value; the last column is what Spark uses then.
+
+| Setting | Pinned on | Spark, when the checkpoint lacks it |
+|---|---|---|
+| `spark.sql.dropDuplicates.deterministicKeyOrder.enabled` | 4.3 | `false` |
+| `spark.sql.function.protobufExtensions.enabled` | 4.2-4.3 | `false` |
+| `spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan` | 3.5-4.3 | `true` |
+| `spark.sql.shuffle.partitions` | 3.5-4.3 | the session's |
+| `spark.sql.streaming.aggregation.stateFormatVersion` | 3.5-4.3 | the oldest format |
+| `spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion` | 3.5-4.3 | the oldest format |
+| `spark.sql.streaming.join.stateFormatVersion` | 3.5-4.3 | the oldest format |
+| `spark.sql.streaming.multipleWatermarkPolicy` | 3.5-4.3 | `min` |
+| `spark.sql.streaming.queryEvolution.enableSourceEvolution` | 4.2-4.3 | `false` |
+| `spark.sql.streaming.stateStore.compression.codec` | 3.5-4.3 | `lz4` |
+| `spark.sql.streaming.stateStore.encodingFormat` | 4.0-4.3 | `unsaferow` |
+| `spark.sql.streaming.stateStore.providerClass` | 3.5-4.3 | the session's |
+| `spark.sql.streaming.stateStore.rocksdb.formatVersion` | 3.5-4.3 | the session's |
+| `spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion` | 4.2-4.3 | `1` |
+| `spark.sql.streaming.stateStore.rowChecksum.enabled` | 4.2-4.3 | `false` |
+| `spark.sql.streaming.statefulOperator.alwaysNullableOutput.enabled` | 4.3 | `false` |
+| `spark.sql.streaming.statefulOperator.useStrictDistribution` | 3.5-4.3 | `false` |
+
+### Changes to a query
+
+The changes that Spark's guide names under "Recovery Semantics after Changes in a Streaming Query".
+The queries that run today keep no state: a checkpoint that holds state is refused for them. The
+operator and schema checks below apply to the stored state of an operator.
+
+| Change between restarts | Spark's guide | Krishiv | Test |
+|---|---|---|---|
+| Number of input sources (without source names) | not allowed | refused at the start | `source_ids/tests.rs::unnamed_sources_need_the_records_count` |
+| Type of an input source | not allowed | not checked: the checkpoint does not record it | |
+| Source rate limits | allowed | not checked | |
+| Subscribed topics or files | generally not allowed | not checked | |
+| Type of the output sink | some pairs allowed | not checked | |
+| Sink options: output directory, topic, `foreach` code | directory not allowed, others allowed | not checked | |
+| Filters and map-like operations | allowed | not checked: they keep no state | |
+| Projection with another output schema | allowed if the sink accepts it | not checked | |
+| A stateful operator added, removed or of another kind | not allowed | refused: `STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
+| Number or types of grouping, aggregate, deduplication or join columns | not allowed | refused: `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` or `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
+| Join type or condition, with the same state schema | not allowed or not defined | not checked | |
+
 ## Error conditions
 
 - **raised**: some Krishiv code raises it.
