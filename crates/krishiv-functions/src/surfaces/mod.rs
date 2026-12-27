@@ -274,6 +274,9 @@ pub(crate) enum Kind {
     ColumnOrLiteral(Ty),
     /// A literal of the type (`int`, `str`; PySpark also accepts a column here).
     Literal(Ty),
+    /// A schema: `Column | str`, or in Python also a type object, sent as its JSON
+    /// (`structs_only`: PySpark takes a `StructType` and no other type).
+    Schema { structs_only: bool },
     /// Any number of arguments of the inner kind.
     Varargs(Box<Kind>),
     /// String options (`dict[str, str]`), sent as a map literal.
@@ -292,6 +295,10 @@ impl Kind {
             "Column | float" => Self::ColumnOrLiteral(Ty::Float),
             "Column | str" | "str | Column" => Self::ColumnOrLiteral(Ty::Str),
             "bool | Column" => Self::ColumnOrLiteral(Ty::Bool),
+            "DataType | Column | str" => Self::Schema {
+                structs_only: false,
+            },
+            "StructType | Column | str" => Self::Schema { structs_only: true },
             "int" => Self::Literal(Ty::Int),
             "str" => Self::Literal(Ty::Str),
             "bool" => Self::Literal(Ty::Bool),
