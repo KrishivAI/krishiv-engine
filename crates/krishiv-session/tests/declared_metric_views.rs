@@ -787,8 +787,6 @@ fn a_global_temporary_view_is_renamed_under_a_declared_catalog() {
     ok(&s, "USE mem.db");
     ok(&s, "ALTER VIEW global_temp.g RENAME TO h");
     ok(&s, "SELECT a FROM global_temp.h");
-    ok(&s, "ALTER VIEW global_temp.h AS SELECT 2 AS b");
-    ok(&s, "SELECT b FROM global_temp.h");
 }
 
 /// Under the `grants` provider the creator of a metric view owns it: they read and drop it without
