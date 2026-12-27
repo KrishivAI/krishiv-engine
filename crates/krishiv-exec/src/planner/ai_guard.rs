@@ -137,9 +137,7 @@ fn add_path(paths: &mut Vec<Path>, mut new: Path) -> Result<()> {
 fn complements(a: Test, b: Test) -> bool {
     matches!(
         (a, b),
-        (Test::True, Test::NotTrue)
-            | (Test::NotTrue, Test::True | Test::NotFalse)
-            | (Test::NotFalse, Test::NotTrue)
+        (Test::True | Test::NotFalse, Test::NotTrue) | (Test::NotTrue, Test::True | Test::NotFalse)
     )
 }
 
@@ -151,11 +149,14 @@ type Node = (Arc<Expr>, Option<bool>);
 /// An expression's child, the mode that reaches it and the branches it adds.
 type Edge = (Arc<Expr>, Option<bool>, Path);
 
+/// What one shared link is keyed by: parent, expression, test and ANSI mode.
+type LinkKey = (Option<*const Link>, Key, Test, Option<bool>);
+
 /// One walk over expressions for the nodes `target` accepts.
 struct Walk<'a> {
     target: &'a dyn Fn(&Expr) -> bool,
     holds: HashMap<Key, bool>,
-    links: HashMap<(Option<*const Link>, Key, Test, Option<bool>), Arc<Link>>,
+    links: HashMap<LinkKey, Arc<Link>>,
     /// The paths each node is reached by, none passing another.
     entered: HashMap<(Key, Option<bool>), Vec<Path>>,
     /// The targets that hold no other, in the order first seen.
