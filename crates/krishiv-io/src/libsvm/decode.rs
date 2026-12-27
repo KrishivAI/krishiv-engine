@@ -4,8 +4,10 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow_array::builder::{Float64Builder, Int32Builder, Int8Builder, ListBuilder};
-use arrow_array::{Array, ArrayRef, Float64Array, Int64Array, RecordBatch, RecordBatchOptions, StructArray};
+use arrow_array::builder::{Float64Builder, Int8Builder, Int32Builder, ListBuilder};
+use arrow_array::{
+    Array, ArrayRef, Float64Array, Int64Array, RecordBatch, RecordBatchOptions, StructArray,
+};
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType as ArrowType, SchemaRef};
 use bytes::Bytes;
@@ -37,7 +39,7 @@ pub(super) fn line_text(line: &[u8], offset: u64) -> String {
 }
 
 fn bad_number(s: &str) -> FormatError {
-    internal(format!("For input string: \"{s}\""))
+    internal(format!("For input string: \"{s}\"")).into()
 }
 
 /// Java's `Double.parseDouble`: surrounding whitespace, a `d`/`f` suffix, `NaN` and `Infinity`.
@@ -90,7 +92,8 @@ pub(super) fn parse_line(text: &str) -> FormatResult<Option<Point>> {
             return Err(internal(format!(
                 "requirement failed: indices should be one-based and in ascending order; \
                  found current={current}, previous={previous}; line=\"{line}\""
-            )));
+            ))
+            .into());
         }
         previous = current;
     }
@@ -104,7 +107,9 @@ pub(super) fn parse_line(text: &str) -> FormatResult<Option<Point>> {
 /// `numFeatures` of the `features` column's metadata, when positive.
 fn table_num_features(table: &arrow_schema::Schema) -> Option<i32> {
     let field = table.field_with_name("features").ok()?;
-    let json = field.metadata().get(krishiv_types::arrow::SPARK_METADATA_KEY)?;
+    let json = field
+        .metadata()
+        .get(krishiv_types::arrow::SPARK_METADATA_KEY)?;
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let n = value.get("numFeatures")?.as_i64()?;
     i32::try_from(n).ok().filter(|n| *n > 0)
@@ -138,8 +143,7 @@ impl LibSvmDecoder {
         let split = units.units.first().map_or(ByteRange::new(0, 0), |u| {
             ByteRange::new(u.bytes.start, u.bytes.end)
         });
-        let source =
-            LineReader::new(m.size, split, true, LineSep::Default).compressed(m.codec);
+        let source = LineReader::new(m.size, split, true, LineSep::Default).compressed(m.codec);
         let prefix = (req.metadata_cols.row_index && split.start > 0).then(|| {
             LineReader::new(
                 m.size,
@@ -170,7 +174,8 @@ impl LibSvmDecoder {
         match point.indices.last() {
             Some(&i) if i >= size => Err(internal(format!(
                 "requirement failed: Index {i} out of bounds for vector of size {size}"
-            ))),
+            ))
+            .into()),
             _ => Ok(()),
         }
     }
@@ -178,15 +183,15 @@ impl LibSvmDecoder {
     /// The `features` column as Spark's `VectorUDT` struct.
     fn features(&self, points: &[Point], target: &ArrowType) -> FormatResult<ArrayRef> {
         let ArrowType::Struct(fields) = target else {
-            return Err(internal("libsvm features is not a struct".to_owned()));
+            return Err(internal("libsvm features is not a struct".to_owned()).into());
         };
         let [type_field, size_field, indices_field, values_field] = &fields[..] else {
-            return Err(internal("libsvm features is not a vector".to_owned()));
+            return Err(internal("libsvm features is not a vector".to_owned()).into());
         };
         let (ArrowType::List(index_item), ArrowType::List(value_item)) =
             (indices_field.data_type(), values_field.data_type())
         else {
-            return Err(internal("libsvm vector arrays are not lists".to_owned()));
+            return Err(internal("libsvm vector arrays are not lists".to_owned()).into());
         };
         let mut kinds = Int8Builder::new();
         let mut sizes = Int32Builder::new();
@@ -236,10 +241,10 @@ impl LibSvmDecoder {
                     points.iter().map(|p| p.label),
                 )),
                 "features" => self.features(points, field.data_type())?,
-                ROW_INDEX_COLUMN => Arc::new(Int64Array::from(
-                    (first..self.row_no).collect::<Vec<_>>(),
-                )),
-                other => return Err(internal(format!("unknown libsvm column {other}"))),
+                ROW_INDEX_COLUMN => {
+                    Arc::new(Int64Array::from((first..self.row_no).collect::<Vec<_>>()))
+                }
+                other => return Err(internal(format!("unknown libsvm column {other}")).into()),
             };
             arrays.push(array);
         }
@@ -336,8 +341,7 @@ impl Decoder for LibSvmDecoder {
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.source.buffered_bytes()
-            + self.prefix.as_ref().map_or(0, LineReader::buffered_bytes)
+        self.source.buffered_bytes() + self.prefix.as_ref().map_or(0, LineReader::buffered_bytes)
     }
 
     fn metrics(&self) -> ScanUnitMetrics {

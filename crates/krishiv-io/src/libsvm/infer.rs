@@ -13,7 +13,7 @@ use krishiv_types::arrow::SPARK_METADATA_KEY;
 use krishiv_types::{ArrayType, DataType, StructField, StructType, UdtType};
 
 use crate::error::{FormatError, FormatResult};
-use crate::file::FileRef;
+use crate::io::FileRef;
 use crate::io::{ByteRange, IoContext};
 use crate::options::FormatOptions;
 use crate::text::codec::{Codec, CompressionSuffixes};
@@ -83,16 +83,13 @@ impl InferPartition for Part {
                 self.reading = Some((file, reader));
                 continue;
             };
-            match reader
-                .next_line()
-                .map_err(|e| e.at(&file.display_path()))?
-            {
+            match reader.next_line().map_err(|e| e.at(&file.display_path()))? {
                 ReadChunk::End => self.reading = None,
                 ReadChunk::NeedData(need) => return Ok(Run::Read(file.clone(), need)),
                 ReadChunk::Line(line, offset) => {
                     let text = super::decode::line_text(&line, offset);
-                    let Some(point) = super::decode::parse_line(&text)
-                        .map_err(|e| e.at(&file.display_path()))?
+                    let Some(point) =
+                        super::decode::parse_line(&text).map_err(|e| e.at(&file.display_path()))?
                     else {
                         continue;
                     };
@@ -114,9 +111,7 @@ impl InferPartition for Part {
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.reading
-            .as_ref()
-            .map_or(0, |(_, r)| r.buffered_bytes())
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
     }
 }
 
