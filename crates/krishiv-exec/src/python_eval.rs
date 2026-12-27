@@ -136,6 +136,16 @@ pub trait UdfRuntime: Send + Sync + fmt::Debug {
         .into())
     }
 
+    /// Prepares several grouped-aggregate calls over one grouping as one call, so
+    /// they run on one worker. The result has one column per spec, in order.
+    /// `None` when this runtime keeps one call per aggregate.
+    fn prepare_grouped_aggs(
+        &self,
+        _specs: &[crate::python_relation::RelationCallSpec],
+    ) -> Result<Option<Arc<dyn crate::python_relation::PreparedRelationUdf>>> {
+        Ok(None)
+    }
+
     /// Runs a Python table function's static `analyze` for one call
     /// (design P3-T085 §3.3 "UDTF analyze"; [`crate::python_udtf`]), off the
     /// caller: the analyzer awaits the result. The default runs none.

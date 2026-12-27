@@ -72,6 +72,75 @@ impl PyUdfRuntime {
         &self,
         spec: &RelationCallSpec,
     ) -> Result<Arc<dyn PreparedRelationUdf>, KrishivError> {
+        Ok(Arc::new(self.prepared(spec)?))
+    }
+
+    /// Non-iterator grouped aggregates (pandas 202, Arrow 252, not over a window)
+    /// as one call on one pool thread. `None` when the calls cannot share one.
+    pub(super) fn prepare_grouped_agg_call(
+        &self,
+        specs: &[RelationCallSpec],
+    ) -> Result<Option<Arc<dyn PreparedRelationUdf>>, KrishivError> {
+        let eligible = |spec: &RelationCallSpec| {
+            matches!(spec.eval_type.code(), 202 | 252)
+                && spec.udtf.is_none()
+                && spec.key_count == 0
+                && !spec
+                    .conf
+                    .settings
+                    .iter()
+                    .any(|(key, _)| key.as_str() == WINDOW_BOUND_TYPES)
+        };
+        if specs.len() < 2 || !specs.iter().all(eligible) {
+            return Ok(None);
+        }
+        let mut parts = Vec::with_capacity(specs.len());
+        let mut merged = specs[0].clone();
+        let mut types = Vec::new();
+        let mut names = Vec::new();
+        let mut fields = Vec::new();
+        merged.arity = 0;
+        merged.output_names.clear();
+        merged.output_types.clear();
+        for spec in specs {
+            if self.lookup(&spec.name, spec.version)?.lock.is_some() {
+                // The single-call path reports the refusal.
+                return Ok(None);
+            }
+            let prepared = self.prepared(spec)?;
+            fields.extend(spec.output_arrow.fields().iter().cloned());
+            types.extend(spec.input_types.iter().flatten().cloned());
+            names.extend((0..spec.arity).map(|i| format!("_{}", merged.arity + i)));
+            merged.arity += spec.arity;
+            merged
+                .output_names
+                .extend(spec.output_names.iter().cloned());
+            merged
+                .output_types
+                .extend(spec.output_types.iter().cloned());
+            parts.push(Part {
+                registered: prepared.registered,
+                check: prepared.check,
+                runner: prepared.runner,
+                arity: spec.arity,
+                output: Arc::clone(&spec.output_arrow),
+            });
+        }
+        merged.input_types = vec![types];
+        merged.input_names = vec![names];
+        merged.output_arrow = Arc::new(arrow_schema::Schema::new(fields));
+        let first = &parts[0];
+        Ok(Some(Arc::new(PreparedRelation {
+            registered: Arc::clone(&first.registered),
+            check: None,
+            spec: merged,
+            pool: self.pool(),
+            runner: Arc::clone(&first.runner),
+            parts: parts.into(),
+        })))
+    }
+
+    fn prepared(&self, spec: &RelationCallSpec) -> Result<PreparedRelation, KrishivError> {
         if spec.udtf.is_some() {
             return Err(KrishivUnsupportedFeature {
                 feature: "Python table functions in an embedded session".to_owned(),
@@ -109,17 +178,28 @@ impl PyUdfRuntime {
         if let Some(names) = spec.conf.settings.get(ARG_NAMES_CONF) {
             runner.push((ARG_NAMES_CONF, names.clone()));
         }
-        Ok(Arc::new(PreparedRelation {
+        Ok(PreparedRelation {
+            parts: Arc::default(),
             registered,
             check,
             spec: spec.clone(),
             pool: self.pool(),
             runner: Arc::new(runner),
-        }))
+        })
     }
 }
 
+struct Part {
+    registered: Arc<Registered>,
+    check: Option<SchemaCheck>,
+    runner: Arc<RunnerConf>,
+    arity: usize,
+    output: SchemaRef,
+}
+
 struct PreparedRelation {
+    /// The calls of a combined grouped aggregate; empty for one call.
+    parts: Arc<[Part]>,
     registered: Arc<Registered>,
     check: Option<SchemaCheck>,
     spec: RelationCallSpec,
@@ -146,6 +226,7 @@ impl PreparedRelationUdf for PreparedRelation {
         let cancel = CancelOnDrop(Arc::clone(&call));
         let finished = Arc::new(AtomicBool::new(false));
         let job = Job {
+            parts: Arc::clone(&self.parts),
             registered: Arc::clone(&self.registered),
             check: self.check.clone(),
             spec: self.spec.clone(),
@@ -206,6 +287,8 @@ impl UdfTask for InProcessTask {
 
 /// The pool thread's end of a task.
 struct Job {
+    /// The calls of a combined grouped aggregate; empty for one call.
+    parts: Arc<[Part]>,
     registered: Arc<Registered>,
     check: Option<SchemaCheck>,
     spec: RelationCallSpec,
@@ -231,6 +314,7 @@ impl Job {
             call,
             finished,
             _slot,
+            parts,
         } = self;
         // A task dropped before it started has nobody to read it.
         if results.is_closed() {
@@ -246,6 +330,7 @@ impl Job {
             frames,
             &results,
             &call,
+            &parts,
         );
         if let Err(e) = outcome {
             // The engine may be gone already; then there is nobody to tell.
@@ -256,6 +341,35 @@ impl Job {
 }
 
 /// One runner call: frames in, result batches out, until the runner ends.
+/// The runner for several grouped aggregates over one input: each wrapper is bound under its own
+/// runner conf.
+fn combined_runner<'py>(
+    py: Python<'py>,
+    parts: &[Part],
+) -> Result<Bound<'py, PyAny>, KrishivError> {
+    let list = PyList::empty(py);
+    for part in parts {
+        let _scope = RunnerScope::enter(Arc::clone(&part.runner), 0);
+        let bound = part
+            .registered
+            .wrapper
+            .bind(py)
+            .getattr("bind")
+            .and_then(|bind| bind.call0())
+            .map_err(|e| python_error(py, &e))?;
+        list.append((bound, part.arity))
+            .map_err(|e| python_error(py, &e))?;
+    }
+    py.import("krishiv._udf.relations")
+        .and_then(|m| m.getattr("combine_grouped_aggs"))
+        .and_then(|f| f.call1((list,)))
+        .map_err(|e| python_error(py, &e))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one task's inputs, passed once from the pool thread"
+)]
 fn drive(
     py: Python<'_>,
     registered: &Registered,
@@ -264,6 +378,7 @@ fn drive(
     frames: mpsc::Receiver<Frame>,
     results: &mpsc::Sender<Result<RecordBatch, KrishivError>>,
     call: &Arc<Call>,
+    parts: &[Part],
 ) -> Result<(), KrishivError> {
     static ARRAY_TYPE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     static BATCH_TYPE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
@@ -288,21 +403,47 @@ fn drive(
     }
     let running = Running::enter(call, py);
     let produced = (|| -> Result<(), KrishivError> {
-        let iterator = runner_of(py, registered, spec)?
+        let runner = if parts.is_empty() {
+            runner_of(py, registered, spec)?
+        } else {
+            combined_runner(py, parts)?
+        };
+        let iterator = runner
             .call1((source.clone_ref(py), spec.key_count, spec.arity))
             .map_err(|e| python_error(py, &e))?
             .try_iter()
             .map_err(|e| python_error(py, &e))?;
         for item in iterator {
             let batch = item.map_err(|e| python_error(py, &e))?;
-            let batch = import_batch(
-                py,
-                array_type,
-                batch_type,
-                &batch,
-                &spec.output_arrow,
-                check,
-            )?;
+            let batch = if parts.is_empty() {
+                import_batch(
+                    py,
+                    array_type,
+                    batch_type,
+                    &batch,
+                    &spec.output_arrow,
+                    check,
+                )?
+            } else {
+                let mut columns = Vec::with_capacity(parts.len());
+                for (i, part) in parts.iter().enumerate() {
+                    let item = batch.get_item(i).map_err(|e| python_error(py, &e))?;
+                    let one = import_batch(
+                        py,
+                        array_type,
+                        batch_type,
+                        &item,
+                        &part.output,
+                        part.check.as_ref(),
+                    )?;
+                    columns.push(Arc::clone(one.column(0)));
+                }
+                RecordBatch::try_new(Arc::clone(&spec.output_arrow), columns).map_err(|e| {
+                    KrishivError::from(InternalError {
+                        message: e.to_string(),
+                    })
+                })?
+            };
             // Waiting for room detaches: the engine reads on its own threads.
             let mut tx = results.clone();
             let delivered = py.detach(|| block_on(tx.send(Ok(batch))));
