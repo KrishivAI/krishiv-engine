@@ -406,9 +406,7 @@ fn a_refresh_drops_cached_reads_of_the_view_table() {
 #[cfg(unix)]
 fn stored_location(session: &Session) -> std::path::PathBuf {
     let stored = session.runtime().mvs.store.get(&name(session)).unwrap();
-    let MvStorage::Lake { location, .. } = stored.unwrap().entry.storage else {
-        panic!("the view is stored in a lake table");
-    };
+    let MvStorage::Lake { location, .. } = stored.unwrap().entry.storage;
     url::Url::parse(&location).unwrap().to_file_path().unwrap()
 }
 
