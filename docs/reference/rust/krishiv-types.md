@@ -87,6 +87,18 @@ pub mod arrow { /* ... */ }
 
 ### Functions
 
+#### Function `holds_variant`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+Whether `arrow` is a variant, or holds one at any depth.
+
+```rust
+pub fn holds_variant(arrow: &arrow_schema::DataType) -> bool { /* ... */ }
+```
+
 #### Function `calendar_struct`
 
 **Attributes:**

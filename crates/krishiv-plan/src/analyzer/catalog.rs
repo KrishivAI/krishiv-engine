@@ -784,6 +784,26 @@ pub trait FileSchemaResolver: Send + Sync {
             .into())
         })
     }
+    /// The bytes of the protobuf descriptor file at `qualified`, the path the access policy
+    /// allowed; `path` is the path as written, for the error. A resolver without files refuses.
+    ///
+    /// # Errors
+    /// `PROTOBUF_DESCRIPTOR_FILE_NOT_FOUND`, `CANNOT_PARSE_PROTOBUF_DESCRIPTOR` for a file that
+    /// cannot be read, and `KRISHIV_INSUFFICIENT_PERMISSIONS` when the store refuses the path.
+    fn read_descriptor<'a>(
+        &'a self,
+        path: &'a str,
+        qualified: &'a OptionValue,
+    ) -> BoxFuture<'a, Result<Vec<u8>, KrishivError>> {
+        let _ = (path, qualified);
+        Box::pin(async {
+            Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "reading a protobuf descriptor file by path".to_owned(),
+            }
+            .into())
+        })
+    }
+
     /// Whether a read of `format` keeps the nullability [`Self::infer`] gives. A file source's
     /// columns are made nullable at every depth (`HadoopFsRelation` over `dataSchema.asNullable`);
     /// a table format whose log declares the schema (Delta) keeps its `NOT NULL` columns and

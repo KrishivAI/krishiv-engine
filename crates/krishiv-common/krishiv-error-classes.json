@@ -90,6 +90,13 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_COMMITTED_FILE_MISSING" : {
+    "message" : [
+      "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
   "KRISHIV_COMPRESSED_CHUNK_TOO_LARGE" : {
     "message" : [
       "One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files."
@@ -151,6 +158,12 @@
     ],
     "sqlState" : "22003"
   },
+  "KRISHIV_DELTA_VACUUM_PATH_UNREADABLE" : {
+    "message" : [
+      "VACUUM cannot read the path <path> in the Delta log: <reason>. No file was deleted."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_EXPERIMENTAL_FEATURE_DISABLED" : {
     "message" : [
       "The feature <feature> is experimental and off. Set \"<key>\" to \"true\" to use it."
@@ -163,6 +176,12 @@
     ],
     "sqlState" : "KD001",
     "audience" : "operator"
+  },
+  "KRISHIV_FILE_NOT_DECODED" : {
+    "message" : [
+      "The file could not be decoded: <reason>. It may be cut short or damaged: write or copy it again, or set \"spark.sql.files.ignoreCorruptFiles\" to true to skip such files."
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_FLIGHT_SQL_FETCH_IDLE" : {
     "message" : [
@@ -453,6 +472,13 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_LISTENER_IO_ERROR" : {
+    "message" : [
+      "The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
       "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
@@ -722,6 +748,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD" : {
+    "message" : [
+      "The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_SERVER_DRAINING" : {
     "message" : [
       "The server is shutting down and takes no new work. Reconnect once it is back, or to another server."
@@ -925,6 +957,12 @@
       "requirement failed: <message>"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_THREAD_START_FAILED" : {
+    "message" : [
+      "The operating system refused a new thread for <purpose>. Run fewer queries at once, or raise the thread and memory limits of the process."
+    ],
+    "sqlState" : "53000"
   },
   "KRISHIV_TIME_TRAVEL_NOT_FOUND" : {
     "message" : [
