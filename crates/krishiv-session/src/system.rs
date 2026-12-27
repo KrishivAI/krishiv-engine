@@ -1282,6 +1282,20 @@ impl QueryLog {
         });
     }
 
+    /// Settles row `id` when the caller dropped the write before its commit ended: the row says
+    /// `cancelled`, and no file write stays `pending`.
+    pub(crate) fn abandon_files(&self, id: &str) {
+        self.history.update(&self.session_id, id, |row| {
+            if row.state == "finished" {
+                row.state = "cancelled";
+                row.error_class = None;
+            }
+            if let Some(target) = row.used.files.clone() {
+                row.used.files_settled(&target, None);
+            }
+        });
+    }
+
     /// Records on row `id` how its file write to `target` went.
     pub(crate) fn settle_files(
         &self,
@@ -1295,9 +1309,11 @@ impl QueryLog {
     }
 
     /// Row `id` runs a query whose files are committed to `target` after it ended.
-    pub(crate) fn await_files(&self, id: &str, target: crate::events::Wrote) {
-        self.history
-            .update(&self.session_id, id, |row| row.used.files = Some(target));
+    pub(crate) fn await_files(&self, id: &str, target: crate::events::Wrote, location: &str) {
+        self.history.update(&self.session_id, id, |row| {
+            row.used.files_location(&target, location);
+            row.used.files = Some(target);
+        });
     }
 
     /// Records the message of `error` on the row `id`: the client form (operator-only parameters
@@ -1330,6 +1346,34 @@ impl QueryLog {
     /// `all`, oldest first.
     pub(crate) fn snapshot(&self, all: bool) -> Vec<QueryRow> {
         self.history.snapshot((!all).then_some(self.owner.as_str()))
+    }
+}
+
+/// Calls [`QueryLog::abandon_files`] on drop, unless the write was settled first.
+pub(crate) struct PendingFiles<'a> {
+    queries: &'a QueryLog,
+    id: Option<&'a str>,
+}
+
+impl<'a> PendingFiles<'a> {
+    pub(crate) fn new(queries: &'a QueryLog, id: &'a str) -> Self {
+        Self {
+            queries,
+            id: Some(id),
+        }
+    }
+
+    /// The write's outcome is recorded: nothing is left to do on drop.
+    pub(crate) fn settled(mut self) {
+        self.id = None;
+    }
+}
+
+impl Drop for PendingFiles<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            self.queries.abandon_files(id);
+        }
     }
 }
 

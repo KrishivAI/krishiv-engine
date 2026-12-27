@@ -35,6 +35,7 @@ use krishiv_plan::cache::CacheKey;
 use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, ResolvedExpr};
 
 use crate::dataframe::Analysis;
+use crate::events::SecurableRef;
 use crate::session::{QueryEnv, RecordBatchStream, Session};
 use crate::store::CatalogStore as _;
 use crate::table_commands::TableName;
@@ -126,6 +127,8 @@ struct Entry {
     bytes: usize,
     /// The lower-case names of the tables read (`namespace.name` and `name`).
     tables: Vec<String>,
+    /// What the producing run read, reported again by a replay.
+    reads: Arc<[SecurableRef]>,
 }
 
 #[derive(Debug, Default)]
@@ -168,7 +171,7 @@ impl ResultCache {
         &self,
         key: &ResultKey,
         ttl: Duration,
-    ) -> Option<(Vec<RecordBatch>, Duration)> {
+    ) -> Option<(Vec<RecordBatch>, Duration, Arc<[SecurableRef]>)> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(entry) = state.entries.get(key) else {
             self.misses.fetch_add(1, Ordering::Relaxed);
@@ -183,7 +186,10 @@ impl ResultCache {
             return None;
         }
         self.hits.fetch_add(1, Ordering::Relaxed);
-        state.entries.get(key).map(|e| (e.batches.clone(), age))
+        state
+            .entries
+            .get(key)
+            .map(|e| (e.batches.clone(), age, Arc::clone(&e.reads)))
     }
 
     /// `(entries, bytes, hits, misses, stores, invalidated)` now.
@@ -209,6 +215,10 @@ impl ResultCache {
     /// Stores `batches` under `key` unless an invalidation ran after `generation`, they exceed
     /// `max_bytes`, or they would not fit once the oldest entries are dropped. Returns whether
     /// they were stored.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one value per thing the stored entry is checked against or keeps"
+    )]
     pub(crate) fn insert(
         &self,
         key: ResultKey,
@@ -217,6 +227,7 @@ impl ResultCache {
         generation: u64,
         max_bytes: usize,
         ttl: Duration,
+        reads: Arc<[SecurableRef]>,
     ) -> bool {
         // An empty result still costs its entry: bounded by the cap, the count stays bounded.
         let bytes = bytes.max(ENTRY_OVERHEAD);
@@ -273,6 +284,7 @@ impl ResultCache {
                 ttl,
                 bytes,
                 tables,
+                reads,
             },
         );
         true
@@ -539,6 +551,7 @@ pub(crate) fn fill(
     key: ResultKey,
     generation: u64,
     settings: Settings,
+    reads: Arc<[SecurableRef]>,
 ) -> RecordBatchStream {
     Box::pin(FillStream {
         cache,
@@ -550,6 +563,7 @@ pub(crate) fn fill(
         max_bytes: settings.max_bytes,
         ttl: settings.ttl,
         abandoned: false,
+        reads,
     })
 }
 
@@ -563,6 +577,7 @@ struct FillStream {
     max_bytes: usize,
     ttl: Duration,
     abandoned: bool,
+    reads: Arc<[SecurableRef]>,
 }
 
 impl Stream for FillStream {
@@ -594,6 +609,7 @@ impl Stream for FillStream {
                     && let Some(key) = self.key.take()
                 {
                     let batches = std::mem::take(&mut self.batches);
+                    let reads = std::mem::take(&mut self.reads);
                     self.cache.insert(
                         key,
                         batches,
@@ -601,6 +617,7 @@ impl Stream for FillStream {
                         self.generation,
                         self.max_bytes,
                         self.ttl,
+                        reads,
                     );
                 }
                 Poll::Ready(None)
@@ -801,7 +818,8 @@ mod tests {
                 10,
                 generation,
                 4096,
-                Duration::ZERO
+                Duration::ZERO,
+                Arc::default(),
             ),
             "stale generation"
         );
@@ -811,7 +829,8 @@ mod tests {
             10,
             cache.generation(),
             4096,
-            Duration::ZERO
+            Duration::ZERO,
+            Arc::default(),
         ));
         assert_eq!(cache.len(), 1);
         // Oldest entries go first when the cap would be passed.
@@ -824,7 +843,8 @@ mod tests {
             3500,
             cache.generation(),
             4096,
-            Duration::ZERO
+            Duration::ZERO,
+            Arc::default(),
         ));
         assert_eq!(cache.len(), 1, "the first entry made room");
         assert!(cache.lookup(&key2, Duration::ZERO).is_some());
@@ -1082,11 +1102,20 @@ mod tests {
             0,
             gen_,
             2 * ENTRY_OVERHEAD,
-            Duration::from_millis(5)
+            Duration::from_millis(5),
+            Arc::default(),
         ));
         std::thread::sleep(Duration::from_millis(15));
         // k1 expired: the next insert drops it without anyone asking for it.
-        assert!(cache.insert(k2, Vec::new(), 0, gen_, 2 * ENTRY_OVERHEAD, Duration::ZERO));
+        assert!(cache.insert(
+            k2,
+            Vec::new(),
+            0,
+            gen_,
+            2 * ENTRY_OVERHEAD,
+            Duration::ZERO,
+            Arc::default()
+        ));
         assert_eq!(cache.len(), 1);
         assert!(cache.lookup(&k1, Duration::ZERO).is_none());
     }
@@ -1104,7 +1133,8 @@ mod tests {
             10,
             cache.generation(),
             1 << 20,
-            Duration::ZERO
+            Duration::ZERO,
+            Arc::default(),
         ));
         assert!(cache.lookup(&key, Duration::ZERO).is_some());
         assert!(
@@ -1117,7 +1147,8 @@ mod tests {
             10,
             cache.generation(),
             1 << 20,
-            Duration::ZERO
+            Duration::ZERO,
+            Arc::default(),
         ));
         cache.invalidate_table("rc_cnt");
         // entries, bytes, hits, misses, stores, invalidated

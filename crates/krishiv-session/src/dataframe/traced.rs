@@ -54,7 +54,7 @@ impl DataFrame {
             // `system.*` (design P3-T066 §5.1), and a cached answer must not get around that.
             if let Some((settings, key)) = &result
                 && !self.session.state.runtime.is_draining()
-                && let Some((batches, _age)) =
+                && let Some((batches, _age, reads)) =
                     self.session.state.runtime.results.lookup(key, settings.ttl)
             {
                 // A hit is a request answered, so it has its row in `system.queries` too; it is not a
@@ -64,7 +64,10 @@ impl DataFrame {
                     a.env.text.as_deref(),
                     a.env.statement_class,
                     self.session.operation_id(),
-                    a.env.used.snapshot(),
+                    crate::events::RowUses {
+                        reads,
+                        ..a.env.used.snapshot()
+                    },
                 );
                 self.session.stamp_row(&id);
                 *a.env.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
@@ -104,6 +107,7 @@ impl DataFrame {
                     key,
                     generation,
                     settings,
+                    a.env.used.snapshot().reads,
                 ),
                 None => stream,
             };

@@ -699,21 +699,24 @@ impl Session {
             if let Some(admitted) = &admitted {
                 self.note_used(admitted.log_id(), &held_env);
                 let queries = &self.state.queries;
-                queries.await_files(admitted.log_id(), wrote.clone());
+                queries.await_files(admitted.log_id(), wrote.clone(), &checked.shown);
             }
             let (rows, _, row_id) = self
                 .run_on_query_logged(&plan, worker, &held_env, false, admitted.take())
                 .await?;
+            // A caller that drops the write from here on leaves no write `pending`. Declared
+            // before the rows, so their own cancellation is recorded first.
+            let pending = crate::system::PendingFiles::new(&self.state.queries, &row_id);
             let mut rows = crate::run_site::resolve_sites(rows, env);
             let mut batches = Vec::new();
             while let Some(batch) = rows.next().await {
                 batches.push(batch?);
             }
             drop(rows);
-            let files = committed_files(&batches)?;
             // The query's stream has ended and its `system.queries` row says `finished`: a failure
             // of the steps that follow is the write's outcome, so the row is corrected.
             let after_run = async {
+                let files = committed_files(&batches)?;
                 if let Err(denied) = crate::access::still_physical(
                     self,
                     &checked,
@@ -736,10 +739,12 @@ impl Session {
                 Ok(committed) => {
                     let queries = &self.state.queries;
                     queries.settle_files(&row_id, &wrote, COMMITTED);
+                    pending.settled();
                     committed
                 }
                 Err(error) => {
                     self.state.queries.fail(&row_id, &error);
+                    pending.settled();
                     return Err(error);
                 }
             };

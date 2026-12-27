@@ -4202,6 +4202,18 @@ pub use ddl::parse_data_type_with;
 pub use json::parse_metadata;
 ```
 
+### Re-export `NAME_FOLD_VERSION`
+
+```rust
+pub use name_fold::NAME_FOLD_VERSION;
+```
+
+### Re-export `fold_name`
+
+```rust
+pub use name_fold::fold_name;
+```
+
 ### Re-export `ArrayType`
 
 ```rust

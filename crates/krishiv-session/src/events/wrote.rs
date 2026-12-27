@@ -89,6 +89,18 @@ impl RowUses {
         self.writes = writes.into();
     }
 
+    /// Gives the written table the directory its files go to, when its
+    /// reference carries no location of its own.
+    pub(crate) fn files_location(&mut self, target: &Wrote, location: &str) {
+        if matches!(target, Wrote::Table(_)) {
+            self.change(target, |r| {
+                if r.location.is_none() {
+                    r.location = Some(location.to_owned());
+                }
+            });
+        }
+    }
+
     /// Records what a table's sink reported.
     pub(crate) fn wrote(&mut self, written: &Written) {
         let (outcome, version) = match &written.outcome {

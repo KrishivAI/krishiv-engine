@@ -179,3 +179,17 @@ fn files_are_pending_until_their_commit_is_known() {
     assert!(!failed.is_pending());
     assert_eq!(outcomes(&failed), [None]);
 }
+
+#[test]
+fn a_file_backed_table_takes_the_directory_written() {
+    let target = Wrote::of_request("spark_catalog.`a.b`.t");
+    let mut row = uses(&[(table("spark_catalog", "t"), Privilege::Modify)]);
+    let mut writes = row.writes.to_vec();
+    writes[0].location = None;
+    row.writes = writes.into();
+    row.files_location(&target, "file:/data/t");
+    assert_eq!(row.writes[0].location.as_deref(), Some("file:/data/t"));
+    // A location the catalog gave stays.
+    row.files_location(&target, "file:/data/other");
+    assert_eq!(row.writes[0].location.as_deref(), Some("file:/data/t"));
+}
