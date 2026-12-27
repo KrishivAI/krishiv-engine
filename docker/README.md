@@ -1,4 +1,4 @@
-# The Krishiv image
+# The Krishiv Data Engine image
 
 `docker/Dockerfile` builds `krishiv` with the server, Spark Connect, Arrow Flight SQL, the web console, Delta
 and Iceberg tables and the cloud object stores
