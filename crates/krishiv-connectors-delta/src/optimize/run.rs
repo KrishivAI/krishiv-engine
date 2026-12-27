@@ -62,6 +62,10 @@ const FOOTER_READS: usize = 16;
 /// The prefix of the confs.
 const CONF: &str = "spark.databricks.delta.optimize.";
 
+/// The most files the rows of one ordered bin are split over: the sink keeps each of them open
+/// until the copy ends, and `maxFileSize` can be 0, as delta-spark allows. A larger bin writes
+/// larger files.
+const MAX_ORDERED_FILES: usize = 256;
 /// The prefix of the confs of multi-dimensional clustering.
 const MDC: &str = "spark.databricks.io.skipping.mdc.";
 
@@ -380,6 +384,7 @@ impl Optimize {
             None => None,
             Some(columns) => {
                 let files = bin.bytes() / self.confs.max_file_size.max(1);
+                let files = usize::try_from(files).unwrap_or(usize::MAX);
                 let curve = if self.clustering.is_empty() {
                     Curve::ZOrder
                 } else {
@@ -390,7 +395,7 @@ impl Optimize {
                 let conf = ZOrderConf {
                     curve,
                     ranges: self.confs.ranges,
-                    files: usize::try_from(files).unwrap_or(usize::MAX).max(1),
+                    files: files.clamp(1, MAX_ORDERED_FILES),
                     noise: self.confs.noise,
                 };
                 let order = ZOrder::new(&columns.schema, &columns.paths, conf)?;
