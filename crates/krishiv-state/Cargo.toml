@@ -41,6 +41,6 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "ti
 [[bench]]
 name = "state_get"
 harness = false
-# Not under CodSpeed (it skips targets with required features): SlateDB reads run background tasks that an
+# Not under CodSpeed (excluded by name in .github/scripts/codspeed-plan.py): SlateDB reads run background tasks that an
 # instruction count does not measure well. Numbers come from a quiet box, `cargo bench -p krishiv-state`.
 required-features = ["slatedb"]
