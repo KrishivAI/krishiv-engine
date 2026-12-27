@@ -45,11 +45,15 @@ Nothing lives in chat memory: if it is not in the repos, the next session does n
    ## Decisions/questions for the user
    ## Next            (ordered; task ids)
    ```
-5. Commit in INTERNAL directly (`git -C INTERNAL add STATUS.md plans handoffs && git -C INTERNAL commit`); docs repo
-   changes do not need a PR. Sign off (`git commit -s`), with no AI attribution lines, even when the session
-   suggests one.
+5. Do steps 2–4 in a detached worktree of INTERNAL, not in the shared checkout (a hook refuses commits there):
+   `W=~/krishiv-data/tmp/wt-<lane>-<topic>` (an absolute path), then
+   `git -C INTERNAL fetch origin && git -C INTERNAL worktree add --detach "$W" origin/main`. Edit the files in `$W`,
+   then `git -C "$W" add <files>`, `git -C "$W" commit -s -- <files>` and
+   `~/krishiv-data/keeper/bin/push-internal "$W"`. Once it reports the push, `git -C INTERNAL worktree remove "$W"`.
+   Docs repo changes do not need a PR. Sign off (`git commit -s`), with no AI attribution lines, even when the
+   session suggests one.
 6. The Stop hook warns if engine code changed but STATUS.md did not — treat that as a missed step 3.
 
 ## Rules
-- Hard stops (ask the user): publishing; pushing/merging `main`; deleting data/containers; touching other projects.
+- Hard stops (ask the user): publishing; pushing to `main` directly or force-pushing; deleting data/containers; touching other projects. Merges go through the merge queue after review of the exact head.
 - Never put secrets, tokens or machine credentials in STATUS.md or handoffs.

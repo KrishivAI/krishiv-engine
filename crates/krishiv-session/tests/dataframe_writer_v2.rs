@@ -231,11 +231,12 @@ fn overwrites_and_clustered_creates_are_unsupported() {
         )),
         ErrorClass::KrishivUnsupportedFeature
     );
+    // Spark's v2 overwrite by partition refuses a v1 (file source) table.
     assert_eq!(
         class(block_on(
             s.table("people").write_to_table("t").overwrite_partitions()
         )),
-        ErrorClass::KrishivUnsupportedFeature
+        ErrorClass::LegacyErrorTemp1012
     );
     // A partitioned create is supported; clustering is still refused.
     block_on(
@@ -333,7 +334,7 @@ fn the_bridge_call_runs_every_mode() {
             ErrorClass::UnsupportedFeatureTableOperation,
         ),
         ("overwrite", ErrorClass::KrishivUnsupportedFeature),
-        ("overwritePartitions", ErrorClass::KrishivUnsupportedFeature),
+        ("overwritePartitions", ErrorClass::LegacyErrorTemp1012),
     ] {
         assert_eq!(
             run("b", mode, false).unwrap_err().error_class(),

@@ -146,7 +146,7 @@ thrift = { version = "0.25", default-features = false }
 # The embedded SQLite catalog (P3 PB-07, `krishiv-catalogs` feature `sqlite`): the bundled C amalgamation, so no system libsqlite3.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 tokio = { version = "1.53", default-features = false }
-tonic = { version = "0.14.6", default-features = false }
+tonic = { version = "0.14.11", default-features = false }
 # Test clients of the Connect server only (dev-dependency).
 tonic-prost = { version = "0.14.8", default-features = false }
 prost = { version = "0.14.4", default-features = false }
@@ -161,8 +161,8 @@ napi-derive = { version = "3.7.2", default-features = false }
 napi-build = { version = "2.7.0", default-features = false }
 hashbrown = { version = "0.17", default-features = false }
 foldhash = { version = "0.2", default-features = false }
-# Theta sketches of Iceberg Puffin NDV (P3-T024) and the T086 sketch functions; owner approved 0.6.0 pinned exactly (needs-owner, 2026-11-12). Features are additive per crate.
-datasketches = { version = "=0.6.0", default-features = false, features = ["theta"] }
+# Theta sketches of Iceberg Puffin NDV (P3-T024) and the T086 sketch functions; pinned exactly: Spark-readable bytes depend on it (owner approved 0.7 on 2026-12-09). Features are additive per crate.
+datasketches = { version = "=0.7.1", default-features = false, features = ["theta"] }
 # Digests of the md5/sha1/sha2 SQL functions (kernels); sha2 also checksums interoperability fixtures.
 md5 = { package = "md-5", version = "0.11", default-features = false }
 sha1 = { version = "0.11", default-features = false }
@@ -181,6 +181,7 @@ crossbeam-channel = { version = "0.5.17", default-features = false }
 parking_lot = { version = "0.12", default-features = false }
 bytes = { version = "1.12", default-features = false }
 futures = { version = "0.3.34", default-features = false }
+futures-core = { version = "0.3.34", default-features = false }
 roaring = { version = "0.11", default-features = false }
 smallvec = { version = "1.16", default-features = false }
 lz4_flex = { version = "0.14", default-features = false }
@@ -224,7 +225,7 @@ tower = { version = "0.5.3", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
 rust-embed = { version = "8.13", default-features = false }
 utoipa = { version = "6.0", default-features = false }
-rmcp = { version = "3.5.1", default-features = false }
+rmcp = { version = "3.9.0", default-features = false }
 rustls = { version = "0.23", default-features = false }
 # Self-signed certificate of the container entrypoint (`krishiv container-entrypoint`); rustls's provider, never ring.
 rcgen = { version = "0.14.10", default-features = false }

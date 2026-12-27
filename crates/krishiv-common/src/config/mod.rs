@@ -62,6 +62,9 @@ pub use spark_defaults::{
 };
 pub use spark_empty_text::{EmptyRefusal, spark_empty_text};
 
+/// Spark's `DOCROOT`, the documentation address in error messages.
+pub const SPARK_DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
+
 /// Spark's `TIME` gate, `spark.sql.timeType.enabled` (default off): the
 /// analyzer and the CSV / JSON sources read it under this one name.
 pub const TIME_TYPE_ENABLED: &str = "spark.sql.timeType.enabled";

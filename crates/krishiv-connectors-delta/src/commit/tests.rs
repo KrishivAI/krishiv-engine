@@ -481,14 +481,16 @@ fn delta_conflict_matrix() {
 fn metadata_protocol_and_app_id_winners() {
     let commit_info = json!({"commitInfo": {"operation": "SET TBLPROPERTIES", "timestamp": 1}});
     // The table's own metaData action, as a winner would write it again.
-    let metadata = std::fs::read_to_string(fixture().join("_delta_log/00000000000000000000.json"))
+    let same = std::fs::read_to_string(fixture().join("_delta_log/00000000000000000000.json"))
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
         .find(|a| a.get("metaData").is_some())
         .unwrap();
+    let mut metadata = same.clone();
+    metadata["metaData"]["description"] = json!("changed by the winner");
 
-    // 2. Metadata: any winner metaData conflicts, with the winner's commitInfo.
+    // 2. Metadata: a winner that changes the metaData conflicts, with the winner's commitInfo.
     let env = Env::new();
     let s = env.snapshot();
     env.write_commit(2, &[commit_info.clone(), metadata.clone()]);
@@ -504,7 +506,20 @@ fn metadata_protocol_and_app_id_winners() {
     assert!(m.contains("Conflicting commit: {"), "{m}");
     assert!(m.contains("\"version\":2"), "{m}");
 
-    // 2. ... except an identity high-water-mark update.
+    // 2. ... except one that writes the same metadata again: delta-spark 4.4.1
+    // `attemptToResolveMetadataConflicts` finds no differing field.
+    let env = Env::new();
+    let s = env.snapshot();
+    env.write_commit(2, &[commit_info.clone(), same]);
+    let ok = env
+        .commit(
+            &s,
+            staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default()),
+        )
+        .unwrap();
+    assert_eq!(ok.version, 3);
+
+    // 2. ... and except an identity high-water-mark update.
     let env = Env::new();
     let s = env.snapshot();
     env.write_commit(

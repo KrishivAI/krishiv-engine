@@ -19,7 +19,7 @@ use krishiv_common::error::{DeltaMaxCommitRetriesExceeded, InternalError, Krishi
 use serde_json::{Map, Value};
 
 use super::conflict::{Checker, CurrentTxn};
-use super::run::{WINNERS_PER_READ, backoff, partition_columns};
+use super::run::{WINNERS_PER_READ, backoff, partition_columns, read_metadata};
 use super::winner::{self, commit_url};
 use super::{Committed, ReadSet, RetryLimits, WRITE_ID_TAG};
 use crate::engine::DeltaEngine;
@@ -127,6 +127,7 @@ pub(crate) async fn commit_metadata(
     let checker = Arc::new(Checker::new(CurrentTxn {
         table: table.clone(),
         read_protocol: WriteProtocol::of(snapshot),
+        read_metadata: read_metadata(snapshot, &table)?,
         partition_columns: partition_columns(snapshot, &table)?,
         read_set: ReadSet::default(),
         removes: Vec::new(),

@@ -126,6 +126,7 @@ pub async fn commit(
         removes,
         changes_metadata: injected.changes_metadata,
         changes_protocol: injected.changes_protocol,
+        read_metadata: read_metadata(&snapshot, &staged.table)?,
         domains: Vec::new(),
         blind_append,
         snapshot_isolation: staged.operation.rearranges(),
@@ -646,6 +647,7 @@ pub(crate) fn replace_lost(
     let checker = Checker::new(CurrentTxn {
         table: table.to_owned(),
         read_protocol: WriteProtocol::of(snapshot),
+        read_metadata: read_metadata(snapshot, table)?,
         partition_columns: partition_columns(snapshot, table)?,
         read_set: ReadSet {
             whole_table: true,
@@ -708,6 +710,15 @@ pub(crate) fn write_id_row(
     }
     create_many(&write_id_schema(user_metadata.is_some()), &[row])
         .map_err(|e| from_kernel(&e, table))
+}
+
+/// The `metaData` action of `snapshot`, as the conflict checker compares it with a winner's.
+pub(super) fn read_metadata(
+    snapshot: &Snapshot,
+    table: &str,
+) -> Result<serde_json::Value, KrishivError> {
+    serde_json::to_value(snapshot.table_configuration().metadata())
+        .map_err(|e| internal(&format!("the metadata of the Delta table {table}: {e}")))
 }
 
 /// The partition columns of `snapshot`, in schema order.

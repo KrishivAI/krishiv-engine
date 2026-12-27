@@ -85,6 +85,21 @@ impl QueryCatalog {
         Ok(())
     }
 
+    /// Opens the declared table this query loaded as `name` at `version` as the target of a
+    /// write ([`DeclaredTable::open_for_write`]), in place of a provider a scan of it opened
+    /// before (`INSERT INTO t SELECT * FROM t`); the other tables of the query keep theirs.
+    ///
+    /// # Errors
+    /// As [`Self::open_declared`], and a refusal to write the table.
+    pub(crate) async fn open_write_target(
+        &self,
+        name: &[String],
+        version: Option<TableVersion>,
+    ) -> Result<(), KrishivError> {
+        self.open_declared_as(name, version, &std::collections::BTreeMap::new(), true)
+            .await
+    }
+
     /// Opens the declared table this query loaded as `name` at `version` (a scan of it reads
     /// with `options`), unless it is open already; a name this query loaded from no declared
     /// catalog is left alone. A write into the table opens its target so too (W1 step 2).
@@ -97,12 +112,22 @@ impl QueryCatalog {
         version: Option<TableVersion>,
         options: &std::collections::BTreeMap<String, OptionValue>,
     ) -> Result<(), KrishivError> {
+        self.open_declared_as(name, version, options, false).await
+    }
+
+    async fn open_declared_as(
+        &self,
+        name: &[String],
+        version: Option<TableVersion>,
+        options: &std::collections::BTreeMap<String, OptionValue>,
+        target: bool,
+    ) -> Result<(), KrishivError> {
         let loads = Arc::clone(self.system.catalogs.loads());
         let key = Self::declared_key(name, version);
         if loads.loaded(&key).is_some() {
             refuse_snapshot_options(name, options)?;
         }
-        if loads.opened(&key).is_some() {
+        if !target && loads.opened(&key).is_some() {
             return Ok(());
         }
         let (Some(table), Some(query)) = (loads.loaded(&key), loads.inputs()) else {
@@ -119,7 +144,7 @@ impl QueryCatalog {
                 name,
             ));
         }
-        let opened = if query.write {
+        let opened = if target || query.write {
             table.open_for_write(inputs)
         } else {
             table.open(inputs)

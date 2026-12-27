@@ -47,6 +47,7 @@
 //! - A read predicate that cannot be evaluated on a file's partition values (a value that does
 //!   not parse) counts as a match: wider is safe.
 
+use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -100,6 +101,9 @@ pub struct CurrentTxn {
     pub changes_metadata: bool,
     /// Whether it writes a `protocol` action.
     pub changes_protocol: bool,
+    /// The `metaData` of the table as read: a winner that writes the same one again changes
+    /// nothing (delta-spark resolves such a conflict: the field diff is empty).
+    pub read_metadata: Value,
     /// The domains it writes.
     pub domains: Vec<String>,
     /// Whether it is a blind append (only adds, no read of the table).
@@ -112,6 +116,19 @@ pub struct CurrentTxn {
     pub sink_app_id: Option<String>,
     /// The parse limits of the evaluator.
     pub limits: DeltaLimits,
+}
+
+/// Whether the winner's `metaData` equals the one the transaction read. An absent field and a
+/// `null` one are the same.
+fn same_metadata(read: &Value, winner: &Map<String, Value>) -> bool {
+    let present = |m: &Map<String, Value>| -> Map<String, Value> {
+        m.iter()
+            .filter(|(_, v)| !v.is_null())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    read.as_object()
+        .is_some_and(|read| present(read) == present(winner))
 }
 
 /// A transaction's checker: what every winner is checked against, indexed once.
@@ -169,9 +186,13 @@ impl Checker {
     pub fn check(&self, winner: &WinningCommit) -> Result<(), KrishivError> {
         let txn = &self.txn;
         self.check_protocol(winner)?;
-        if winner.metadata_changed
-            && !(winner.identity_only_metadata_update() && !txn.changes_metadata)
-        {
+        let harmless = !txn.changes_metadata
+            && (winner.identity_only_metadata_update()
+                || winner
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|m| same_metadata(&txn.read_metadata, m)));
+        if winner.metadata_changed && !harmless {
             return Err(DeltaMetadataChanged {
                 table_name: txn.table.clone(),
                 conflicting_commit: winner.conflicting_commit(),

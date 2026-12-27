@@ -104,7 +104,7 @@ fn a_rewrite_conflicts_with_a_metadata_change() {
         2,
         &[
             json!({"commitInfo": {"operation": "SET TBLPROPERTIES"}}),
-            metadata_partitioned_by(&["p", "n", "d", "ts"]),
+            metadata_partitioned_by(&["p"]),
         ],
     );
     let (c, m) = class(env.commit(&s, rewrite(&env, &s, CommitOperation::Optimize)));

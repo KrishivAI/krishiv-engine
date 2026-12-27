@@ -152,3 +152,8 @@ removed one of the rewritten files (also by a deletion vector, or by another `OP
 `readVersion`; after a metadata change (a table property, a new column) it commits with the winner's version as
 `readVersion`, but after a protocol upgrade or a change of clustering columns with its first. `delta.targetFileSize` is an unknown property in
 open-source Delta.
+
+Schema-evolution oracle (D4, DF-6; `gen_delta_fixtures.py /out schema-evolution`, run as the DDL oracle is): `SCHEMA-EVOLUTION.json`,
+the same case format as `DDL.json`. Column mapping, `RENAME` / `DROP COLUMN`, column positions, `CHANGE` / `REPLACE COLUMNS`,
+type widening, `mergeSchema`, `overwriteSchema`, the `autoMerge` conf, `MERGE` and `INSERT WITH SCHEMA EVOLUTION`. A `DF:<mode>:<option>:<select>`
+step is a DataFrame write of the select to the table's path.

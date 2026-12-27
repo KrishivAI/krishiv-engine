@@ -8,6 +8,9 @@ pub(crate) enum SessionMode {
     Full,
     /// Only reads (ON-E1), and only by name: no path.
     ReadOnly,
+    /// [`Self::ReadOnly`], and only with built-in functions: no user function runs, whoever named
+    /// it (a remote MCP caller's session).
+    ReadOnlyBuiltins,
     /// Reads, writes and DDL under the principal's grants, but no path, no client code and no
     /// change of the session beyond its own current catalog and namespace (WR-1).
     NoPaths,
@@ -22,7 +25,7 @@ impl SessionMode {
 
     /// Whether the session only reads.
     pub(crate) fn reads_only(self) -> bool {
-        self == Self::ReadOnly
+        matches!(self, Self::ReadOnly | Self::ReadOnlyBuiltins)
     }
 
     /// The mode's name in `KRISHIV_SESSION_MODE_NOT_ALLOWED`.
@@ -30,6 +33,7 @@ impl SessionMode {
         match self {
             Self::Full => "full",
             Self::ReadOnly => "read-only",
+            Self::ReadOnlyBuiltins => "read-only, built-in functions only",
             Self::NoPaths => "no-paths",
         }
     }

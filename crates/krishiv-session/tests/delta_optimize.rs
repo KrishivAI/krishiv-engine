@@ -67,6 +67,18 @@ fn cell(column: &dyn Array, row: usize) -> Value {
                     .collect(),
             )
         }
+        ArrowType::List(_) => {
+            let items = column.as_list::<i32>().value(row);
+            Value::Array((0..items.len()).map(|i| cell(items.as_ref(), i)).collect())
+        }
+        ArrowType::Map(_, _) => {
+            let entries = column.as_map().value(row);
+            let (k, v) = (entries.column(0), entries.column(1));
+            let pairs = (0..entries.len())
+                .map(|i| Value::Array(vec![cell(k.as_ref(), i), cell(v.as_ref(), i)]))
+                .collect();
+            serde_json::json!({ "map": Value::Array(pairs) })
+        }
         other => panic!("no oracle form for {other}"),
     }
 }

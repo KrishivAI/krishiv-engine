@@ -37,6 +37,7 @@
 //! qualified name longer than its own (`db.t.c`: the target is read under its last name part or
 //! the statement's alias).
 
+use krishiv_common::error::ErrorClass;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -159,7 +160,8 @@ impl Session {
         condition: Option<&str>,
         assignments: &[Assignment],
     ) -> Result<Option<DataFrame>, KrishivError> {
-        let plain = self.with_locals(Vec::new());
+        // The target is opened as a write target, so its files are written with a write key.
+        let plain = self.for_rewrite();
         // A table that cannot be planned keeps the statement's old refusal (a v1 table's error
         // class does not change): only a table offering a row-level table runs it.
         let Ok(probe) = plain
@@ -168,8 +170,11 @@ impl Session {
         else {
             return Ok(None);
         };
-        let Ok((_, physical)) = plain.physical_probe(&probe.analyzed, &probe.env).await else {
-            return Ok(None);
+        let physical = match plain.physical_probe(&probe.analyzed, &probe.env).await {
+            Ok((_, physical)) => physical,
+            // A catalog that refuses the write is the statement's error, not a missing ability.
+            Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
+            Err(_) => return Ok(None),
         };
         let Some(scan) = first_scan(physical.root()) else {
             return Ok(None);
@@ -605,10 +610,8 @@ impl Session {
         }
         // No row is read: the query only binds the condition and loads the target.
         sql.push_str(" LIMIT 0");
-        let analysis = self
-            .with_locals(Vec::new())
-            .analyze_variable_query(&sql)
-            .await?;
+        // The commit goes through this load: open the table as a write target.
+        let analysis = self.for_rewrite().analyze_variable_query(&sql).await?;
         let root = analysis.analyzed.plan.root();
         let Some(target) = logical_scan(root) else {
             return Ok(None);

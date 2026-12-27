@@ -391,8 +391,11 @@ fn auto_optimize_properties_are_stored_by_a_create_and_a_replace() {
     let log = env.log(0);
     assert_eq!(action(&log, "metaData").unwrap()["configuration"], stored);
     let protocol = action(&log, "protocol").unwrap();
-    assert_eq!(protocol["minReaderVersion"], json!(1), "{protocol}");
-    assert_eq!(protocol["minWriterVersion"], json!(2), "{protocol}");
+    // A featureless table gets the table-features protocol here (the module's known differences);
+    // the property adds no feature to it.
+    let featureless = json!({"minReaderVersion": 3, "minWriterVersion": 7,
+        "readerFeatures": [], "writerFeatures": []});
+    assert_eq!(protocol, &featureless);
 
     env.write(
         &replacing(&env, &properties, true),

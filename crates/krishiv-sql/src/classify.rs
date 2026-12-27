@@ -726,8 +726,8 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                     out.extend(parts.iter().flat_map(|p| location(&p.location)));
                 }
                 AlterTableAction::AddColumns(..)
-                | AlterTableAction::DropColumns(_)
-| AlterTableAction::ClusterBy(_)
+                | AlterTableAction::DropColumns(..)
+                | AlterTableAction::ClusterBy(_)
                 | AlterTableAction::RenameColumn { .. }
                 | AlterTableAction::ChangeColumn { .. }
                 | AlterTableAction::AlterColumn { .. }
