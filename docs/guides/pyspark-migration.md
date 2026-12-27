@@ -118,6 +118,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`${env:NAME}` and `${system:NAME}` in a server's SQL stay as written](../concepts/known-differences.md#envname-and-systemname-in-a-servers-sql-stay-as-written) |
 | [`${key}` of an unset typed Spark key under the 3.5 profile](../concepts/known-differences.md#key-of-an-unset-typed-spark-key-under-the-35-profile) |
 | [A second catalog, `system`, next to `spark_catalog`](../concepts/known-differences.md#a-second-catalog-system-next-to-spark_catalog) |
+| [Row filters and column masks (Krishiv extension)](../concepts/known-differences.md#row-filters-and-column-masks-krishiv-extension) |
 | [`remote("local")` is not supported](../concepts/known-differences.md#remotelocal-is-not-supported) |
 | [A declared schema on a Delta read](../concepts/known-differences.md#a-declared-schema-on-a-delta-read) |
 | [Tags and global views](../concepts/known-differences.md#tags-and-global-views) |

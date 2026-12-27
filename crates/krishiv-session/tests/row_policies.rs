@@ -659,6 +659,72 @@ fn a_cached_filtered_table_is_still_never_written() {
     );
 }
 
+/// Every message of `error` and of its cause chain, as a client may be shown it.
+fn chain(error: &KrishivError) -> String {
+    let mut out = format!("{error} {error:?}");
+    let mut cause = std::error::Error::source(error);
+    while let Some(e) = cause {
+        out.push_str(&format!(" {e} {e:?}"));
+        cause = e.source();
+    }
+    out
+}
+
+/// A FAILFAST decoder names the record it refuses. Under a policy the reader learns only that the
+/// read failed: the record may be one the filter hides, or hold the value a mask replaces.
+#[test]
+fn a_scan_error_below_the_policy_does_not_show_the_record() {
+    let files = [
+        ("csv", "a.csv", "1,10\n2,20,s3cret\ns3cret,30\n"),
+        (
+            "json",
+            "a.json",
+            "{\"a\":1,\"b\":10}\n{\"a\":\"s3cret\",\"b\":s3cret}\n",
+        ),
+    ];
+    let policies = [
+        ("no policy", None),
+        ("filter", Some(policy(Some("a > 1"), &[]))),
+        ("mask", Some(policy(None, &[("b", "0")]))),
+    ];
+    for (format, name, text) in files {
+        for round_trip in ["false", "true"] {
+            for (what, applied) in &policies {
+                let what = format!("{format}, {what}, round trip {round_trip}");
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::write(dir.path().join(name), text).unwrap();
+                let later = Arc::new(Later {
+                    on: AtomicBool::new(false),
+                    policy: applied.clone().unwrap_or_else(|| policy(None, &[])),
+                });
+                let s = session_with(
+                    Arc::clone(&later) as Arc<dyn AccessPolicy>,
+                    Session::builder().config("krishiv.exec.debug.planRoundTrip", round_trip),
+                );
+                run(
+                    &s,
+                    &format!(
+                        "CREATE TABLE f (a INT, b INT) USING {format} \
+                         OPTIONS (mode 'FAILFAST') LOCATION '{}'",
+                        dir.path().display()
+                    ),
+                )
+                .unwrap();
+                later.on.store(applied.is_some(), Ordering::SeqCst);
+                let error = run(&s, "SELECT a, b FROM f").expect_err(&what);
+                let shown = chain(&error);
+                if applied.is_some() {
+                    assert_eq!(error.error_class().name(), DENIED, "{what}: {shown}");
+                    assert!(!shown.contains("s3cret"), "{what}: {shown}");
+                } else {
+                    assert_ne!(error.error_class().name(), DENIED, "{what}: {shown}");
+                    assert!(shown.contains("s3cret"), "{what}: {shown}");
+                }
+            }
+        }
+    }
+}
+
 /// A Delta `MERGE` copies its source before it writes, and an `UPDATE` reads a subquery's table:
 /// neither writes when what it reads is filtered, nor does an `INSERT` or a `CREATE TABLE AS`.
 #[cfg(feature = "delta")]

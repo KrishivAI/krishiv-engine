@@ -31,7 +31,7 @@ pub(crate) fn compile_root(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExp
 
 /// What the reader is told of `error`. A cancellation and a lack of memory say nothing of a row
 /// and decide how the query ends, so they pass.
-fn withhold(user: &str, error: KrishivError) -> KrishivError {
+pub(crate) fn withhold(user: &str, error: KrishivError) -> KrishivError {
     if matches!(
         error.error_class(),
         ErrorClass::OperationCanceled
@@ -47,7 +47,7 @@ fn withhold(user: &str, error: KrishivError) -> KrishivError {
         error_class = error.error_class().name(),
         error = %error,
         decision = "deny",
-        "a row filter or column mask raised an error"
+        "a read under a row filter or column mask raised an error"
     );
     KrishivInsufficientPermissions {
         principal,

@@ -46,9 +46,11 @@ mod short_circuit_tests;
 mod strings;
 mod variant_cast;
 mod withheld;
+mod withheld_source;
 
 pub(crate) use cast::canonical_carrier;
-pub(crate) use withheld::compile_root;
+pub(crate) use withheld::{compile_root, withhold};
+pub(crate) use withheld_source::WithheldSource;
 
 use std::fmt;
 use std::sync::Arc;
