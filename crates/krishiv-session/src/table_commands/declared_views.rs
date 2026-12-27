@@ -172,7 +172,14 @@ impl Session {
         a: &AlterView,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        let Some(name) = self.declared_write_parts(&a.name, env)? else {
+        // A global temporary view belongs to the session, whatever catalog is current.
+        let parts = crate::access::ddl_parts(&a.name, env)?;
+        if let [first, _] = parts.as_slice()
+            && first.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
+        {
+            return Ok(());
+        }
+        let Some(name) = self.declared_parts(parts, env) else {
             return Ok(());
         };
         let (id, catalog) = self.declared_view_catalog(&name)?;
@@ -248,6 +255,10 @@ fn metric_view_options(env: &QueryEnv) -> Vec<(String, String)> {
     let p = &env.parser;
     let flags = [
         ("spark.sql.ansi.enabled", env.analysis.conf.ansi),
+        (
+            "spark.sql.ansi.relationPrecedence",
+            p.ansi_relation_precedence,
+        ),
         (
             "spark.sql.ansi.enforceReservedKeywords",
             p.enforce_reserved_keywords,
@@ -336,16 +347,10 @@ fn metric_view_options(env: &QueryEnv) -> Vec<(String, String)> {
 mod tests {
     use super::metric_view_options;
 
-    #[test]
-    fn the_exported_options_read_back_as_the_same_parser_options() {
+    /// Exports the options of a session with `settings` and reads them back in another session.
+    fn round_trip(settings: &[(&str, &str)]) {
         let session = crate::session::Session::builder().build().unwrap();
-        for (key, value) in [
-            ("spark.sql.ansi.enabled", "false"),
-            ("spark.sql.caseSensitive", "true"),
-            ("spark.sql.timestampType", "TIMESTAMP_NTZ"),
-            ("spark.sql.parser.escapedStringLiterals", "true"),
-            ("spark.sql.sources.bucketing.maxBuckets", "7"),
-        ] {
+        for (key, value) in settings {
             session.conf().set(key, value).unwrap();
         }
         let env = session.query_env();
@@ -358,5 +363,31 @@ mod tests {
         assert_eq!(read.parser, env.parser);
         assert_eq!(read.analysis.conf.ansi, env.analysis.conf.ansi);
         assert_eq!(metric_view_options(&read), options);
+    }
+
+    #[test]
+    fn the_exported_options_read_back_as_the_same_parser_options() {
+        round_trip(&[
+            ("spark.sql.ansi.enabled", "false"),
+            ("spark.sql.caseSensitive", "true"),
+            ("spark.sql.timestampType", "TIMESTAMP_NTZ"),
+            ("spark.sql.parser.escapedStringLiterals", "true"),
+            ("spark.sql.sources.bucketing.maxBuckets", "7"),
+        ]);
+    }
+
+    /// `a, b FULL OUTER JOIN c` joins in another order under this option.
+    #[test]
+    fn the_relation_precedence_option_reads_back() {
+        let settings = [
+            ("spark.sql.ansi.enabled", "true"),
+            ("spark.sql.ansi.relationPrecedence", "true"),
+        ];
+        let session = crate::session::Session::builder().build().unwrap();
+        for (key, value) in settings {
+            session.conf().set(key, value).unwrap();
+        }
+        assert!(session.query_env().parser.ansi_relation_precedence);
+        round_trip(&settings);
     }
 }

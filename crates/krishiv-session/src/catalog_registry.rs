@@ -1030,7 +1030,7 @@ impl Catalog for DeclaredCatalog {
                 .load_declared_with(&self.1, id, version, form, inputs)
                 .await?
             else {
-                self.record_view(id).await?;
+                self.record_view(id, form.case_sensitive).await?;
                 return Ok(None);
             };
             if let Some(table) = loaded.table {

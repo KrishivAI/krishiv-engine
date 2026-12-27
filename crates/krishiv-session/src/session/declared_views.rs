@@ -17,7 +17,8 @@ impl Session {
         env: &QueryEnv,
         text: Option<&RedactedSql>,
     ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
-        for _ in 0..MAX_ROUNDS {
+        // One round more than the levels: the last analyzes with the deepest view already loaded.
+        for _ in 0..=MAX_ROUNDS {
             if let Some(done) = Box::pin(self.analyze_in_round(plan, env, text)).await? {
                 return Ok(done);
             }

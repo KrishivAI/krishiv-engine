@@ -761,6 +761,7 @@ impl Expander<'_> {
                 .filter(|e| e.view.is_some())
                 .map(|e| (e.namespace.clone(), e.name.clone())),
             declared: None,
+            withheld: false,
         };
         self.record_read(candidate);
         let Some((entry, view)) = entry.as_ref().and_then(|e| Some((e, e.view.as_ref()?))) else {

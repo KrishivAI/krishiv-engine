@@ -5,6 +5,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arrow_array::Array;
@@ -23,9 +24,10 @@ use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup, ServerIdentity,
 };
+use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use krishiv_session::{
-    AccessDecision, AccessPolicy, EngineRuntime, Principal, PrincipalKind, Privilege, Securable,
-    Session, SessionBuilder,
+    AccessDecision, AccessPolicy, AllowAll, EngineRuntime, Principal, PrincipalKind, Privilege,
+    Securable, Session, SessionBuilder,
 };
 use krishiv_types::DataType;
 
@@ -35,6 +37,10 @@ struct Views {
     views: bool,
     /// Answer an existing name without its kind, as a catalog that hides it does.
     hide_kind: bool,
+    /// Say a view exists without showing it.
+    withhold: AtomicBool,
+    /// Answer a load without the sources the creation recorded.
+    forget_sources: AtomicBool,
     kept: Mutex<BTreeMap<String, CreateMetricViewRequest>>,
     creates: Mutex<Vec<CreateMetricViewRequest>>,
     /// The names the catalog was asked for as a metric view.
@@ -167,16 +173,22 @@ impl CatalogViews for Views {
     ) -> BoxFuture<'a, Result<Option<LoadedMetricView>, KrishivError>> {
         Box::pin(async move {
             self.loads.lock().unwrap().push(id.name.clone());
-            Ok(self
-                .kept
-                .lock()
-                .unwrap()
-                .get(&id.name)
-                .map(|r| LoadedMetricView {
+            let kept = self.kept.lock().unwrap();
+            // As the platform does, the catalog matches names without regard to case.
+            let found = kept
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&id.name));
+            Ok(found.map(|(_, r)| {
+                let mut content = r.content.clone();
+                if self.forget_sources.load(Ordering::Relaxed) {
+                    content.sources.clear();
+                }
+                LoadedMetricView {
                     ident: id.clone(),
                     version: "1".to_owned(),
-                    content: Some(r.content.clone()),
-                }))
+                    content: (!self.withhold.load(Ordering::Relaxed)).then_some(content),
+                }
+            }))
         })
     }
 
@@ -212,17 +224,20 @@ fn session_over(views: Views) -> (Session, Arc<Views>) {
     session_with(views, Session::builder())
 }
 
-fn session_with(views: Views, builder: SessionBuilder) -> (Session, Arc<Views>) {
-    let views = Arc::new(views);
-    let rt = EngineRuntime::builder()
+fn runtime(views: &Arc<Views>) -> Arc<EngineRuntime> {
+    EngineRuntime::builder()
         .catalogs(
             CatalogSetup::new(DeclMode::Embedded)
-                .factory(Arc::new(Factory(Arc::clone(&views))))
+                .factory(Arc::new(Factory(Arc::clone(views))))
                 .setting("krishiv.catalog.mem.type", "memory"),
         )
         .build()
-        .unwrap();
-    let s = builder.runtime(rt).build().unwrap();
+        .unwrap()
+}
+
+fn session_with(views: Views, builder: SessionBuilder) -> (Session, Arc<Views>) {
+    let views = Arc::new(views);
+    let s = builder.runtime(runtime(&views)).build().unwrap();
     ok(&s, "CREATE TABLE src(k INT, v INT) USING parquet");
     (s, views)
 }
@@ -295,8 +310,8 @@ fn create_sends_the_analyzed_view() {
             ("total", MetricFieldKind::Measure, "sum(v)", DataType::Long),
         ]
     );
-    let sources: Vec<_> = c.sources.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(sources, ["src"]);
+    let sources: Vec<_> = c.sources.iter().map(TableIdent::parts).collect();
+    assert_eq!(sources, [["spark_catalog", "default", "src"]]);
     assert_eq!(c.resolved_in.catalog, "spark_catalog");
     assert_eq!(c.resolved_in.namespace, ["default"]);
     assert!(
@@ -374,7 +389,12 @@ fn a_view_that_does_not_analyze_sends_nothing() {
         ErrorClass::TableOrViewNotFound,
         "nosuch",
     );
-    assert!(block_on(s.sql(&mv("CREATE OR REPLACE VIEW mem.db.mv", "nosuch(v)"))).is_err());
+    fails(
+        &s,
+        &mv("CREATE OR REPLACE VIEW mem.db.mv", "nosuch(v)"),
+        ErrorClass::UnresolvedRoutine,
+        "nosuch",
+    );
     assert!(views.creates.lock().unwrap().is_empty());
 }
 
@@ -533,6 +553,18 @@ fn a_read_of_a_table_loads_no_view() {
 }
 
 #[test]
+fn one_query_loads_a_view_once_whatever_the_case_of_its_name() {
+    let (s, views, _dir) = reader(None);
+    views.loads.lock().unwrap().clear();
+    let sql = format!(
+        "{READ} UNION ALL {}",
+        READ.replace("mem.db.mv", "mem.db.MV")
+    );
+    assert_eq!(rows(&s, &sql), [(1, 30), (1, 30), (2, 5), (2, 5)]);
+    assert_eq!(views.loads.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn the_next_read_sees_a_replaced_view() {
     let (s, _, _dir) = reader(None);
     assert_eq!(rows(&s, READ), [(1, 30), (2, 5)]);
@@ -606,6 +638,59 @@ fn the_source_resolves_where_the_view_was_created() {
     assert_eq!(rows(&s, read), [(1, 30), (2, 5)]);
     ok(&s, "USE mem.db");
     assert_eq!(rows(&s, read), [(1, 30), (2, 5)]);
+}
+
+/// Without the recorded sources a bare name is looked up where the creation looked first, and never
+/// answered by a table of the same name elsewhere.
+#[test]
+fn a_source_the_catalog_forgot_resolves_on_the_captured_path() {
+    let (s, views, _dir) = reader(None);
+    ok(&s, "CREATE DATABASE first");
+    ok(&s, "CREATE TABLE first.src(k INT, v INT) USING parquet");
+    ok(&s, "INSERT INTO first.src VALUES (7, 7)");
+    ok(&s, "SET spark.sql.path.enabled = true");
+    ok(
+        &s,
+        "SET PATH = system.builtin, spark_catalog.first, spark_catalog.default",
+    );
+    ok(&s, &mv_from("CREATE VIEW mem.db.bare", "src", "sum(v)"));
+    ok(&s, "SET PATH = system.builtin, spark_catalog.default");
+    let read = "SELECT k, MEASURE(total) AS t FROM mem.db.bare GROUP BY k";
+    assert_eq!(rows(&s, read), [(7, 7)]);
+    views.forget_sources.store(true, Ordering::Relaxed);
+    assert_eq!(rows(&s, read), [(7, 7)]);
+    ok(&s, "DROP TABLE first.src");
+    let e = read_error(&s, read);
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+}
+
+/// A view the catalog says exists but does not show is a denied read, also under a policy that
+/// allows everything, and no later entry of the path answers for it.
+#[test]
+fn a_withheld_view_is_a_denied_read() {
+    let (s, views, _dir) = reader(None);
+    ok(&s, "CREATE TABLE mv(k INT, total BIGINT) USING parquet");
+    ok(&s, "INSERT INTO mv VALUES (8, 8)");
+    ok(&s, "SET spark.sql.path.enabled = true");
+    ok(
+        &s,
+        "SET PATH = system.builtin, mem.db, spark_catalog.default",
+    );
+    let bare = "SELECT k, MEASURE(total) AS t FROM mv GROUP BY k";
+    assert_eq!(rows(&s, bare), [(1, 30), (2, 5)]);
+    views.withhold.store(true, Ordering::Relaxed);
+    for sql in [READ, bare, "SELECT k, total FROM mv"] {
+        let e = read_error(&s, sql);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivInsufficientPermissions,
+            "{sql}: {e}"
+        );
+        assert!(e.to_string().contains("`mem`.`db`.`mv`"), "{sql}: {e}");
+    }
+    // A name the catalog does not know is still a missing one.
+    let e = read_error(&s, "SELECT * FROM mem.db.nosuch");
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
 }
 
 #[test]
@@ -692,4 +777,54 @@ fn the_policy_is_asked_about_the_view_and_its_source() {
             "{name}: {e}"
         );
     }
+}
+
+/// `global_temp` is the session's own, whatever catalog is current.
+#[test]
+fn a_global_temporary_view_is_renamed_under_a_declared_catalog() {
+    let (s, _) = session();
+    ok(&s, "CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS a");
+    ok(&s, "USE mem.db");
+    ok(&s, "ALTER VIEW global_temp.g RENAME TO h");
+    ok(&s, "SELECT a FROM global_temp.h");
+    ok(&s, "ALTER VIEW global_temp.h AS SELECT 2 AS b");
+    ok(&s, "SELECT b FROM global_temp.h");
+}
+
+/// Under the `grants` provider the creator of a metric view owns it: they read and drop it without
+/// a grant on it, and nobody else does.
+#[test]
+fn the_creator_owns_the_view() {
+    let rt = runtime(&Arc::new(Views {
+        views: true,
+        ..Views::default()
+    }));
+    let grants = Grants::new(Arc::new(MemoryGrantStore::new()));
+    let user = |name: &str, admin: bool| {
+        let policy = Arc::new(GrantsPolicy::new(
+            Arc::clone(&grants),
+            Arc::new(AllowAll),
+            admin,
+        ));
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+            .grants(policy)
+            .build()
+            .unwrap()
+    };
+    let root = user("root", true);
+    ok(&root, "CREATE TABLE src(k INT, v INT) USING parquet");
+    ok(&root, "GRANT CREATE ON SCHEMA mem.db TO user:ana");
+    for name in ["ana", "bob"] {
+        ok(&root, &format!("GRANT SELECT ON TABLE src TO user:{name}"));
+    }
+    let (ana, bob) = (user("ana", false), user("bob", false));
+    ok(&ana, &mv("CREATE VIEW mem.db.mv", "sum(v)"));
+    assert!(rows(&ana, READ).is_empty());
+    let denied = ErrorClass::KrishivInsufficientPermissions;
+    assert_eq!(read_error(&bob, READ).error_class(), denied);
+    fails(&bob, "DROP VIEW mem.db.mv", denied, "");
+    ok(&ana, "DROP VIEW mem.db.mv");
 }

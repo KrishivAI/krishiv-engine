@@ -1718,6 +1718,8 @@ pub(crate) struct ReadCandidate {
     pub(crate) view: Option<(String, String)>,
     /// The metric view of a declared catalog the name is.
     pub(crate) declared: Option<TableIdent>,
+    /// Whether the catalog says [`Self::declared`] exists but does not show it to the caller.
+    pub(crate) withheld: bool,
 }
 
 /// What [`expand_views`] found besides the expanded plan.

@@ -270,7 +270,12 @@ fn content(view: StoredView) -> Result<MetricViewContent, &'static str> {
                 .into_iter()
                 .map(|c| (MetricFieldKind::Measure, c)),
         );
-    if declared.clone().count() != schema.fields().len() {
+    if declared.clone().count() != schema.fields().len()
+        || declared
+            .clone()
+            .zip(schema.fields())
+            .any(|((_, column), field)| column.name != field.name())
+    {
         return Err("the schema of the metric view does not have the columns of its YAML");
     }
     let fields = declared

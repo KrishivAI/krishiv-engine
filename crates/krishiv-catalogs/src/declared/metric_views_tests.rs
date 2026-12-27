@@ -32,6 +32,15 @@ const YAML: &str = "version: 0.1\nsource: src\nfilter: k > 0\ndimensions:\n  - n
                     expr: k\nmeasures:\n  - name: total\n    expr: sum(v)\n";
 const TOKEN: &str = "good-secret-1";
 const VIEWS: &str = "/internal/compute/v1/w/ws1/metric-views";
+/// The catalog's answer for a view or a source that is missing or hidden.
+const NOT_FOUND: &str =
+    r#"{"error": {"code": "not_found", "message": "The resource does not exist."}}"#;
+/// `404` bodies that are not the catalog's: an empty object, a proxy's page, another code.
+const FOREIGN_404: [&str; 3] = [
+    "{}",
+    "<html><body>404 Not Found</body></html>",
+    r#"{"error": {"code": "no_route"}}"#,
+];
 
 /// A catalog whose metric view service answers every request with `answer`.
 fn service(answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Server {
@@ -237,10 +246,15 @@ fn a_taken_name_says_what_has_it() {
 
 #[test]
 fn refused_creates_name_the_reason_and_never_the_token() {
-    let error = create(&always(404, "{}")).unwrap_err();
+    let error = create(&always(404, NOT_FOUND)).unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::TableOrViewNotFound);
     assert!(error.to_string().contains("`src`"), "{error}");
     assert_no_token(&error);
+    for body in FOREIGN_404 {
+        let error = create(&always(404, body)).unwrap_err();
+        assert_ne!(error.error_class(), ErrorClass::TableOrViewNotFound);
+        assert_no_token(&error);
+    }
 
     let error = create(&always(
         400,
@@ -316,7 +330,10 @@ fn load_tells_a_missing_view_from_a_hidden_definition() {
                 .load_metric_view(&user("ann"), &ident(&["db"], "v")),
         )
     };
-    assert!(load(&always(404, "{}")).unwrap().is_none());
+    assert!(load(&always(404, NOT_FOUND)).unwrap().is_none());
+    for body in FOREIGN_404 {
+        assert_no_token(&load(&always(404, body)).unwrap_err());
+    }
     assert!(load(&always(403, "{}")).unwrap().unwrap().content.is_none());
     // A schema of another width than the YAML is the catalog's fault.
     let short = r#"{"version": "1",
@@ -324,20 +341,39 @@ fn load_tells_a_missing_view_from_a_hidden_definition() {
         "resolved_in": {"catalog": "lake", "namespace": ["db"], "path": []},
         "parse_options": {}, "schema_json": {"type": "struct", "fields": []}}"#;
     assert_no_token(&load(&always(200, short)).unwrap_err());
+    // So is one that lists the YAML's columns in another order.
+    let mut swapped: Value = serde_json::from_str(STORED).unwrap();
+    swapped["schema_json"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let swapped = service(move |_| Reply::Json(200, swapped.to_string()));
+    assert_no_token(&load(&swapped).unwrap_err());
     assert_no_token(&load(&always(200, "{}")).unwrap_err());
     assert_no_token(&load(&always(500, "{}")).unwrap_err());
 }
 
 #[test]
 fn drop_says_whether_there_was_a_view() {
-    for (status, dropped) in [(204, true), (200, true), (404, false)] {
-        let server = always(status, "{}");
+    for (status, body, dropped) in [
+        (204, "{}", true),
+        (200, "{}", true),
+        (404, NOT_FOUND, false),
+    ] {
+        let server = always(status, body);
         let catalog = catalog(&server);
         let views = catalog.as_views().unwrap();
         let found =
             block_on(views.drop_metric_view(&user("ann"), &ident(&["db"], "v"), "stmt-2")).unwrap();
         assert_eq!(found, dropped, "{status}");
         assert_eq!(view_calls(&server)[0].method, "DELETE");
+    }
+    for body in FOREIGN_404 {
+        let catalog = catalog(&always(404, body));
+        let views = catalog.as_views().unwrap();
+        let error = block_on(views.drop_metric_view(&user("ann"), &ident(&["db"], "v"), "stmt-2"))
+            .unwrap_err();
+        assert_no_token(&error);
     }
 }
 

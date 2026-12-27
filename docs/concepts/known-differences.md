@@ -1369,9 +1369,11 @@ these differences:
   the `expression` parameter is Krishiv's form of the dimension, where Spark qualifies its columns
   (`spark_catalog.default.t.k`).
 - **Where a declared catalog's view finds its source.** Spark resolves the names in a metric view's source in the
-  reader's current catalog and schema. Krishiv does the same for a view in the session catalog. For a view kept by a
-  declared catalog (`option.metricViewsUrl`) the names are resolved in the catalog and schema where the view was
-  created, so it reads the same table under any `USE`.
+  reader's current catalog and schema, or, when an ordinary view reads the metric view, in that view's. Krishiv does
+  the same for a view in the session catalog. For a view kept by a declared catalog (`option.metricViewsUrl`) the
+  names are resolved where the view was created, so it reads the same table under any `USE`. When the catalog does
+  not return the sources it recorded, a bare name is looked up in the first schema of the creator's SQL path only: a
+  source the creator found in a later schema is then reported as not found.
 - **Not matched yet:** `DESCRIBE EXTENDED .. AS JSON` of a metric view (refused, as for every view: Krishiv does not
   record the SQL configuration a view captures); a self-join of a metric view (Spark's
   `UNRESOLVED_COLUMN`, Krishiv's internal error); `WHERE measure(m)` under an aggregate (Spark's

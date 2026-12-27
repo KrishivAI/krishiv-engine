@@ -22,6 +22,8 @@ use super::types;
 
 /// The error class of a metric view with too many columns, in the catalog's `400`.
 const TOO_LARGE: &str = "KRISHIV_METRIC_VIEW_TOO_LARGE";
+/// The `code` of the catalog's own `404`. A proxy or a wrong address answers `404` without it.
+const NOT_FOUND: &str = "not_found";
 /// The dimensions and measures a metric view may have when the catalog's `400` does not say.
 const DEFAULT_MAX_COLUMNS: u64 = 500;
 
@@ -119,7 +121,7 @@ impl RestClient {
             let answer = answer?;
             match answer.status {
                 200 | 201 => Ok(CreateAnswer::Done),
-                404 => Ok(CreateAnswer::SourceMissing),
+                404 if self.is_not_found(&answer.body) => Ok(CreateAnswer::SourceMissing),
                 409 => Ok(CreateAnswer::Exists(
                     self.detail(&answer.body, "existing_kind")
                         .and_then(|k| k.as_str().map(str::to_owned)),
@@ -154,7 +156,7 @@ impl RestClient {
                     self.config.limits.max_depth,
                 )?),
                 403 => Ok(LoadAnswer::Unreadable),
-                404 => Ok(LoadAnswer::Missing),
+                404 if self.is_not_found(&answer.body) => Ok(LoadAnswer::Missing),
                 _ => Err(refused(&answer)),
             }
         };
@@ -176,7 +178,7 @@ impl RestClient {
                 self.metric_view_call(caller, Verb::Delete, &url, None, self.deadline())?;
             match answer.status {
                 200 | 204 => Ok(true),
-                404 => Ok(false),
+                404 if self.is_not_found(&answer.body) => Ok(false),
                 _ => Err(refused(&answer)),
             }
         };
@@ -242,6 +244,12 @@ impl RestClient {
             }
             return Ok(answer);
         }
+    }
+
+    /// Whether a `404` is the catalog's "there is no such view or source", by its code only.
+    fn is_not_found(&self, body: &[u8]) -> bool {
+        self.detail(body, "code")
+            .is_some_and(|v| v.as_str() == Some(NOT_FOUND))
     }
 
     /// Whether a `400` is the catalog's "too many columns", by its class only.

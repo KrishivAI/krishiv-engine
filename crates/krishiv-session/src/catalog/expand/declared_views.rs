@@ -43,8 +43,10 @@ impl QueryCatalog {
 
 impl SourceScope {
     /// The full name `name` had when the view was created. A name that is none of the view's
-    /// sources is taken in the namespace of the creation, never in the reader's; `None` leaves a
-    /// path (``parquet.`/data` ``) as it is written.
+    /// sources is taken where the creation looked first, never in the reader's namespace: a bare
+    /// name in the first schema of the captured path. A table the creation found in a later one is
+    /// then missing, and no other table is read for it. `None` leaves a path (``parquet.`/data` ``)
+    /// as it is written.
     fn full_name(&self, name: &[String], case_sensitive: bool) -> Option<Vec<String>> {
         let join = |head: &[String], tail: &[String]| [head, tail].concat();
         let catalog = std::slice::from_ref(&self.resolved.catalog);
@@ -52,7 +54,16 @@ impl SourceScope {
         let created_in = match name {
             [_] => {
                 candidates.extend(self.resolved.path.iter().map(|p| join(p, name)));
-                join(&join(catalog, &self.resolved.namespace), name)
+                // `system.builtin` and `system.session` hold no tables.
+                let first = self
+                    .resolved
+                    .path
+                    .iter()
+                    .find(|p| p.first().is_some_and(|c| !c.eq_ignore_ascii_case("system")));
+                match first {
+                    Some(schema) => join(schema, name),
+                    None => join(&join(catalog, &self.resolved.namespace), name),
+                }
             }
             [_, _] => join(catalog, name),
             _ => name.to_vec(),
@@ -159,9 +170,10 @@ impl Expander<'_> {
     }
 
     /// `plan`, a read of a table, with the declared metric view it names inlined; `None` when it
-    /// names none. A view the catalog says exists but does not show is left as a read, which fails
-    /// as a missing table. So is one in a `SQL SECURITY DEFINER` view's text: a declared catalog is
-    /// asked as the caller, never as another principal.
+    /// names none. A view the catalog says exists but does not show is recorded as withheld, which
+    /// `Session::authorize_reads_as` refuses. One in a `SQL SECURITY DEFINER` view's text is left as
+    /// a read, which fails as a missing table: a declared catalog is asked as the caller, never as
+    /// another principal.
     pub(super) fn expand_declared(
         &mut self,
         plan: &Arc<LogicalPlan>,
@@ -185,16 +197,19 @@ impl Expander<'_> {
         let Some(view) = self.declared_view(name, stored, declared) else {
             return Ok(None);
         };
-        let Some(content) = &view.content else {
-            return Ok(None);
-        };
-        self.inlined_declared += 1;
+        // Recorded before the content is looked at: a read of a view the catalog does not show is
+        // authorized and audited like any other.
         let parts = view.ident.parts();
         self.record_read(ReadCandidate {
             written: parts.clone(),
             view: None,
             declared: Some(view.ident.clone()),
+            withheld: view.content.is_none(),
         });
+        let Some(content) = &view.content else {
+            return Ok(None);
+        };
+        self.inlined_declared += 1;
         let relation_id = || quote_parts(&parts);
         let refused = match time_travel {
             Some(_) => Some(

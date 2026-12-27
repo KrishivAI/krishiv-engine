@@ -66,7 +66,11 @@ impl DeclaredLoads {
 impl DeclaredCatalog {
     /// Records for the query whether `id`, which is no table, is a metric view. The analysis then
     /// expands it and runs again (`session/declared_views.rs`). Outside a query nothing is asked.
-    pub(super) async fn record_view(&self, id: &TableIdent) -> Result<(), KrishivError> {
+    pub(super) async fn record_view(
+        &self,
+        id: &TableIdent,
+        case_sensitive: bool,
+    ) -> Result<(), KrishivError> {
         if self.2.inputs().is_none() {
             return Ok(());
         }
@@ -74,7 +78,7 @@ impl DeclaredCatalog {
             .chain(id.namespace.iter().cloned())
             .chain(std::iter::once(id.name.clone()))
             .collect();
-        if matches!(self.2.view(&name, true), RecordedView::Unknown) {
+        if matches!(self.2.view(&name, case_sensitive), RecordedView::Unknown) {
             let view = self.load_metric_view(id).await?;
             self.2.record_view(name, view);
         }

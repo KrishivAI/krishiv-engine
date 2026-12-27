@@ -833,6 +833,20 @@ impl Session {
                 }
                 checked.push(securable);
             }
+            // The catalog refused to show the view: a denied read whatever the session's policy says,
+            // and never a missing name, which a later entry of the SQL path could answer.
+            if let Some(view) = read.declared.as_ref().filter(|_| read.withheld) {
+                let denied: Result<(), _> = Err(insufficient_permissions(
+                    principal,
+                    &Securable::View(view.clone()),
+                    env.analysis.mode.read_privilege(),
+                ));
+                if audited {
+                    audit_read(self, env, denied)?;
+                } else {
+                    denied?;
+                }
+            }
         }
         Ok(views)
     }
