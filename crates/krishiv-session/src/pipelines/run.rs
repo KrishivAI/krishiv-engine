@@ -616,7 +616,7 @@ async fn plan(
 
     let mut steps = Vec::new();
     let mut undecided = Vec::new();
-    for index in member_order(&graph, deployment.members.len()) {
+    for &index in &graph.order {
         let (Some(member), Some(spec)) = (
             deployment.members.get(index),
             request.graph.members.get(index),
@@ -668,20 +668,6 @@ fn is_dataset(kind: StoredKind) -> bool {
     kind != StoredKind::TemporaryView
 }
 
-/// The members in the order of their definitions, each once and after what it reads.
-fn member_order(graph: &Graph, members: usize) -> Vec<usize> {
-    let mut last = vec![0; members];
-    for (position, &definition) in graph.order.iter().enumerate() {
-        let member = graph.definitions.get(definition).map(|d| d.member);
-        if let Some(slot) = member.and_then(|member| last.get_mut(member)) {
-            *slot = position;
-        }
-    }
-    let mut order: Vec<usize> = (0..members).collect();
-    order.sort_by_key(|&member| last.get(member).copied());
-    order
-}
-
 /// The members the run's selections name: all without one; otherwise the named members, those left
 /// out of step by an earlier run, and everything that reads any of them.
 fn run_set(snapshot: &Snapshot, graph: &Graph, case_sensitive: bool) -> BTreeSet<usize> {
@@ -709,7 +695,7 @@ pub(super) fn with_readers(
 ) -> BTreeSet<usize> {
     let mut chosen = BTreeSet::new();
     let mut names = BTreeSet::new();
-    for index in member_order(graph, members.len()) {
+    for &index in &graph.order {
         let Some(&member) = members.get(index) else {
             continue;
         };
