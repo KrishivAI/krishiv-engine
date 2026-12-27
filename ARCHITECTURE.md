@@ -65,7 +65,7 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 | L4 | `krishiv-exec`, `krishiv-plan-codec`, `krishiv-state`, `krishiv-stream` |
 | L5 | `krishiv-session`, `krishiv-udf-pool` (the server's sandboxed Python UDF worker processes), `krishiv-shuffle`, `krishiv-scheduler`, `krishiv-connectors-{kafka,iceberg,delta,cdc}` |
 | L6 | `krishiv-connect`, `krishiv-flight-sql`, `krishiv-mcp`, `krishiv-server`, `krishiv-python`, `krishiv-ui-assets` |
-| L7 | `krishiv` (facade), `krishiv-cli`, `krishiv-bench-runner`; test crates `krishiv-testkit`, `krishiv-sim` |
+| L7 | `krishiv` (facade), `krishiv-cli`, `krishiv-bench-runner`, `krishiv-cluster-operator` (Kubernetes operator); test crates `krishiv-testkit`, `krishiv-sim` |
 
 `krishiv-workspace-hack` has no layer: cargo-hakari generates it, and it is a dev-dependency of every crate, so that
 `cargo nextest run -p <crate>` compiles third-party packages with the same features as the workspace build.
