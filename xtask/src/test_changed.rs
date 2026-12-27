@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `cargo xtask test-changed`: runs the tests a pull request's CI would select, on this checkout.
 //! The packages are the changed crates and every crate that depends on them
-//! ([`crate::coverage::test_scope`]), or the workspace past [`MAX_PACKAGES`], as in `ci.yml`; the changes are the commits since
+//! ([`crate::coverage::test_scope`]), or the workspace past `MAX_PACKAGES`, as in `ci.yml`; the changes are the commits since
 //! the merge base with `--base`, plus uncommitted and untracked files. CI does not call this.
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
