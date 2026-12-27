@@ -838,6 +838,7 @@
  {"name":"SparkSession.temp_table_names","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.trace_id","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.uncache_table","kind":"method","python":"no","rust":"yes","js":"no"},
+ {"name":"SparkSession.with_connector","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.with_request_tags","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"DataFrame.agg","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrame.alias","kind":"method","python":"yes","rust":"yes","js":"no"},
