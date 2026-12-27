@@ -277,12 +277,12 @@ jobs:
       - name: Rules on and off return the same rows (SF1)
         if: ${{ !cancelled() }}
         run: |
-          KRISHIV_TPCH_SF1_DIR="$KRISHIV_DATA/tpch-dbgen/sf1" KRISHIV_TPCDS_SF1_DIR="$KRISHIV_DATA/tpcds/sf1" \
+          KRISHIV_TPCH_SF1_DIR="$(echo "$KRISHIV_DATA"/tpch-dbgen/sf1-dbgen-*)" KRISHIV_TPCDS_SF1_DIR="$KRISHIV_DATA/tpcds/sf1" \
             cargo test --release -p krishiv-exec --locked --test planner rule_differential -- --ignored
       - name: TPC-H Q1 at SF1, SQL and DataFrame, against the answer set
         if: ${{ !cancelled() }}
         run: |
-          KRISHIV_TPCH_SF1="$KRISHIV_DATA/tpch-dbgen/sf1" \
+          KRISHIV_TPCH_SF1="$(echo "$KRISHIV_DATA"/tpch-dbgen/sf1-dbgen-*)" \
             cargo test --release -p krishiv-session --locked --test it q1_sql_and_dataframe_agree_at_sf1 -- --ignored
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -351,7 +351,10 @@ jobs:
       - name: protoc
         run: sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Build
-        run: cargo build --release --locked -p krishiv-cli --features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity
+        run: |
+          features=$(sed -n 's/^  RELEASE_FEATURES: //p' .github/workflows/binaries.yml)
+          [ -n "$features" ] || { echo "::error::no RELEASE_FEATURES in binaries.yml"; exit 1; }
+          cargo build --release --locked -p krishiv-cli --features "$features"
       - name: The binary names this commit
         run: target/release/krishiv --version | tee /dev/stderr | grep -qx "commit=$GITHUB_SHA"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1180,9 +1183,63 @@ jobs:
       - name: Every generated file matches its generator (public-api.txt has its own job)
         run: cargo xtask regen --check --base origin/main --skip public-api
 
+  # Pull requests run these only when their own build files change (main-push.yml runs them too).
+  binaries:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/binaries.yml
+    with:
+      skip_nightly_gate: true
+
+  docker:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    uses: $/.github/workflows/docker.yml
+
+  # Pull requests run these only when js or napi paths change (main-push.yml runs them too).
+  js-packages:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    permissions:
+      contents: read
+      id-token: write
+    uses: $/.github/workflows/publish-js.yml
+
+  # ci.yml's own notice does not see the jobs of this file: a failed scheduled build of one of these opens (or
+  # comments on) an issue, to be fixed first the next morning.
+  moved-jobs-notice:
+    needs: [binaries, docker, js-packages]
+    if: always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="nightly package builds failed (binaries, images or js-packages)"
+          body="Scheduled run $RUN_URL failed. These builds no longer run in the merge queue: fix this first."
+          n=$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --repo "$REPO" --body "$body"
+          else
+            gh issue create --repo "$REPO" --title "$title" --body "$body"
+          fi
+
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, all-features, clippy-all-features, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    needs: [guard, clippy-all-features, all-features, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, binaries, docker, js-packages, moved-jobs-notice, nightly-result]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1200,7 +1257,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, all-features, clippy-all-features, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    needs: [guard, clippy-all-features, all-features, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, binaries, docker, js-packages]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

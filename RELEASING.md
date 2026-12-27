@@ -131,6 +131,17 @@ environment's approval (create the environment with required reviewers and `v*` 
 first push, make the package public in its settings on GitHub. Verify:
 `gh attestation verify oci://ghcr.io/krishivai/krishiv:<version> --repo KrishivAI/krishiv-engine`.
 
+## Kubernetes operator (manual, owner's go required)
+
+`publish-operator.yml` pushes the operator's image `ghcr.io/krishivai/krishiv-cluster-operator` (same tags, platforms, SBOM
+and provenance as the server's image) and then the charts `krishiv-crds` and `krishiv-cluster-operator` to
+`oci://ghcr.io/krishivai/charts`, all at the tag's version. The version in each `Chart.yaml` stays `0.1.0-dev`; the
+workflow sets the released one, and the chart's default `image.tag` follows it. Dispatch it from the `v*` tag after
+`publish-docker.yml`, because the clusters the operator makes run the server's image. The gates are the same: `ci.yml` on
+the tag, then the `ghcr` environment's approval. After the first push, make the three packages public. Verify with
+`gh attestation verify oci://ghcr.io/krishivai/krishiv-cluster-operator:<version> --repo KrishivAI/krishiv-engine`, and
+the same for `oci://ghcr.io/krishivai/charts/<chart>:<version>`.
+
 ## CLI binaries on the GitHub Release (manual, owner's go required)
 
 0.2.0's release had no assets. After the tag exists and the owner has created the GitHub Release for it, dispatch

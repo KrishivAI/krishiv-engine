@@ -101,6 +101,12 @@ const GENERATORS: &[Generator] = &[
         writes: "docs/reference/packaging.md, tests/packaging/matrix.json",
         run: |c| crate::packaging::run(c.root, c.check),
     },
+    // Reruns every example. Before `sql`, which prints the captured results.
+    Generator {
+        name: "examples",
+        writes: "the output blocks of the documented examples",
+        run: |c| crate::docs_examples::run(c.root, c.check),
+    },
     Generator {
         name: "sql",
         writes: "docs/reference/sql/functions/",
@@ -143,12 +149,6 @@ const GENERATORS: &[Generator] = &[
         name: "rust",
         writes: "docs/reference/rust/",
         run: |c| crate::docs_ext::run_rust(c.root, c.check),
-    },
-    // Reruns every example, so it is last.
-    Generator {
-        name: "examples",
-        writes: "the output blocks of the documented examples",
-        run: |c| crate::docs_examples::run(c.root, c.check),
     },
 ];
 

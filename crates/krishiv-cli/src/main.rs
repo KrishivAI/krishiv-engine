@@ -31,6 +31,8 @@ mod server;
 mod sql;
 #[cfg(feature = "server")]
 mod stderr_report;
+#[cfg(feature = "server")]
+mod tls_watch;
 #[cfg(feature = "ui")]
 mod ui;
 

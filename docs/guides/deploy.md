@@ -77,14 +77,16 @@ read by the server itself and never become session configuration):
 A viewer sees metadata and its own queries and sessions, an operator also reads data and acts on others' running
 work, an admin may also write, create, drop and change the cluster. A caller with no role is refused.
 
-TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others) turn on TLS for
+TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others, except that a key owned by root may be readable by its group: 0440 or 0640) turn on TLS for
 both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. The server refuses to start
 when the settings do not fit: a non-loopback address without an authentication method, a token or OIDC on a
-non-loopback address without TLS, or client certificates without TLS. On Unix, `SIGHUP` reloads the certificate, the
-key and the client CA file (`krishiv.auth.clientCa`); new connections get the new ones, open connections keep theirs,
-and if any file fails to load, all the old ones stay in use. To rotate the client CA, put the old and the new CA in the file, reload, renew the
-client certificates, then remove the old CA and reload again. A reload does not close connections, so a client whose CA
-you removed keeps the connection it has; to end its access at once, restart the server.
+non-loopback address without TLS, or client certificates without TLS. The server looks at the certificate, the key and
+the client CA file (`krishiv.auth.clientCa`) every 10 seconds and reloads them when one changes, so a renewed
+certificate or an updated Kubernetes Secret needs no restart; on Unix, `SIGHUP` reloads them at once. New connections
+get the new files, open connections keep theirs, and if any file fails to load, all the old ones stay in use and the
+load is tried again. To rotate the client CA, put the old and the new CA in the file, wait for the reload, renew the
+client certificates, then remove the old CA. A reload does not close connections, so a client whose CA you removed
+keeps the connection it has; to end its access at once, restart the server.
 
 With client certificates on, the server resumes no TLS session, so every new connection makes a full handshake, and it
 does not tell clients which CAs it accepts: a client with several certificates must be told which one to use.
