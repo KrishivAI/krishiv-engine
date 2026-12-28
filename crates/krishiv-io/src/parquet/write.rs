@@ -573,7 +573,7 @@ impl ParquetEncoder {
 
 /// `field` with `Utf8View` as `Utf8` and `BinaryView` as `Binary`, at any
 /// depth. A variant keeps its own type, which says that it is one.
-fn plain_field(field: &FieldRef) -> FieldRef {
+pub(super) fn plain_field(field: &FieldRef) -> FieldRef {
     let data_type = match field.data_type() {
         t if krishiv_types::arrow::is_variant_struct(t) => t.clone(),
         DataType::Utf8View => DataType::Utf8,

@@ -72,7 +72,7 @@ The output is a directory of `.xlsx` files, one per write task, as for the other
   `sheetIndex` and `operation=listSheets` are refused. `timeZone` gives the wall time a `TIMESTAMP` is written as.
 - Numbers, booleans, dates and date-times are written as Excel values. A value Excel cannot hold exactly is written as
   text: integers past 2^53, decimals of more than 15 digits, NaN and Infinity, dates before 1900-03-01 and date-times
-  finer than a millisecond.
+  finer than a millisecond. A date or date-time written as text has the form `CAST(... AS STRING)` gives.
 - NULL and the empty string have no cell, so both read back as NULL.
 - A read takes a sheet's rows and columns from its non-empty cells, so a write refuses a sheet whose last row is all NULL
   or, without a header row, whose first row, first column or last column is all NULL. With a header row, it refuses a

@@ -1128,16 +1128,20 @@ fn the_embedded_arrow_schema_names_no_view_types() {
         )
         .expect("struct"),
     );
-    let batch = RecordBatch::try_from_iter([("s", s), ("b", b), ("n", nested)]).expect("batch");
-    let file = write(&[batch], &options(&[])).expect("write");
-    let out = read(&file);
-    assert_eq!(out[0].column(0).data_type(), &DataType::Utf8);
-    assert_eq!(out[0].column(1).data_type(), &DataType::Binary);
-    assert_eq!(
-        out[0].column(2).data_type(),
-        &DataType::Struct(Fields::from(vec![
-            Field::new("s", DataType::Utf8, true),
-            Field::new("b", DataType::Binary, true),
-        ]))
-    );
+    let instant: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC"));
+    let columns = [("s", s), ("b", b), ("n", nested), ("t", instant)];
+    for stored in ["TIMESTAMP_MICROS", "INT96"] {
+        let batch = RecordBatch::try_from_iter(columns.clone()).expect("batch");
+        let file = write(&[batch], &options(&[("outputTimestampType", stored)])).expect("write");
+        let out = read(&file);
+        assert_eq!(out[0].column(0).data_type(), &DataType::Utf8);
+        assert_eq!(out[0].column(1).data_type(), &DataType::Binary);
+        assert_eq!(
+            out[0].column(2).data_type(),
+            &DataType::Struct(Fields::from(vec![
+                Field::new("s", DataType::Utf8, true),
+                Field::new("b", DataType::Binary, true),
+            ]))
+        );
+    }
 }
