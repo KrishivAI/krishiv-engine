@@ -199,6 +199,7 @@ fn dump_written_files_for_readers() {
     let Ok(dir) = std::env::var("KRISHIV_MCAP_DUMP") else {
         return;
     };
+    std::fs::create_dir_all(&dir).unwrap();
     let env = Env::new();
     let o = env.options(&[("includeSchema", "true")]);
     let file = env.put("in.mcap", robot(Layout::indexed("zstd", 10)).bytes);

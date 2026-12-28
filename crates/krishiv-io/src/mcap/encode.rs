@@ -25,6 +25,22 @@ use crate::stats::{FileStatistics, Precision};
 /// The uncompressed bytes a chunk holds before it is closed.
 const CHUNK_BYTES: u64 = 768 << 10;
 
+/// The bytes of a message record around its payload.
+const MESSAGE_RECORD: u64 = 31;
+
+/// The writer's index entry of a message of the open chunk: 16 bytes, in a
+/// vector that may have twice the room it uses.
+const MESSAGE_INDEX: u64 = 32;
+
+/// One channel's entry in the index of a closed chunk, and the first node of
+/// that index's map.
+const CHUNK_CHANNEL: u64 = 32;
+const CHUNK_MAP: u64 = 192;
+
+/// What the writer and the encoder keep for a channel besides its texts and
+/// schema: map nodes, ids and counts.
+const CHANNEL_FIXED: u64 = 256;
+
 /// The columns a write accepts. `channel_id` is accepted and ignored: ids are
 /// assigned anew, from the channel's topic, encoding and schema.
 const COLUMNS: &[&str] = &[
@@ -207,8 +223,16 @@ pub(super) struct McapEncoder {
     sink: Sink,
     /// Bytes handed out by `take_bytes`.
     taken: u64,
-    /// Message bytes since the last forced or expected chunk end.
+    /// Uncompressed bytes of the open chunk, counted as the writer counts
+    /// them, so that it closes where the writer closes it.
     open: u64,
+    /// Messages of the open chunk; the writer indexes each until it closes.
+    open_messages: u64,
+    /// The indexes of the closed chunks, which the writer keeps to the end.
+    chunk_indexes: u64,
+    /// The channels and schemas, kept here and in the writer.
+    channel_bytes: u64,
+    channel_count: u64,
     channels: HashMap<String, Vec<Channel>>,
     rows: u64,
 }
@@ -237,6 +261,10 @@ impl McapEncoder {
             sink,
             taken: 0,
             open: 0,
+            open_messages: 0,
+            chunk_indexes: 0,
+            channel_bytes: 0,
+            channel_count: 0,
             channels: HashMap::new(),
             rows: 0,
         })
@@ -288,7 +316,26 @@ impl McapEncoder {
                 schema: schema.map(|(n, e, d)| (n.to_owned(), e.to_owned(), d.to_vec())),
                 id,
             });
+        let texts = topic.len() + encoding.len();
+        let of_schema = schema.map_or(0, |(n, e, d)| n.len() + e.len() + d.len());
+        // Both records go into the open chunk, and both are kept twice.
+        self.open += (texts + of_schema) as u64;
+        self.channel_bytes += 2 * (texts + of_schema) as u64 + CHANNEL_FIXED;
+        self.channel_count += 1;
         Ok(id)
+    }
+
+    /// Counts what stays in memory of the open chunk once it is closed.
+    fn close_chunk(&mut self) {
+        if self.open == 0 {
+            return;
+        }
+        // Twice: the vector of indexes may have twice the room it uses.
+        let index = 2 * size_of::<mcap::records::ChunkIndex>() as u64;
+        let channels = self.open_messages.min(self.channel_count);
+        self.chunk_indexes += index + CHUNK_MAP + CHUNK_CHANNEL * channels;
+        self.open = 0;
+        self.open_messages = 0;
     }
 
     /// Appends one message.
@@ -300,13 +347,15 @@ impl McapEncoder {
             log_time: m.log_time,
             publish_time: m.publish_time,
         };
+        // The writer closes a full chunk before it takes the next message.
+        if self.open > CHUNK_BYTES {
+            self.close_chunk();
+        }
         self.writer
             .write_to_known_channel(&header, m.payload)
             .map_err(|e| failed(&e))?;
-        self.open += m.payload.len() as u64;
-        if self.open > CHUNK_BYTES {
-            self.open = 0;
-        }
+        self.open += MESSAGE_RECORD + m.payload.len() as u64;
+        self.open_messages += 1;
         self.rows += 1;
         Ok(())
     }
@@ -361,7 +410,7 @@ impl Encoder for McapEncoder {
 
     fn flush(&mut self) -> FormatResult<()> {
         self.writer.flush().map_err(|e| failed(&e))?;
-        self.open = 0;
+        self.close_chunk();
         Ok(())
     }
 
@@ -386,12 +435,17 @@ impl Encoder for McapEncoder {
     }
 
     fn buffered_bytes(&self) -> usize {
-        // The open chunk lives inside the writer; its uncompressed size
-        // bounds what it holds.
+        // The open chunk lives inside the writer: at most its uncompressed
+        // size, in a buffer that may have twice the room. The channels,
+        // schemas and indexes stay there until the file is finished.
+        let writer = 2 * self.open
+            + MESSAGE_INDEX * self.open_messages
+            + self.channel_bytes
+            + self.chunk_indexes;
         self.sink
             .lock()
             .capacity()
-            .saturating_add(usize::try_from(self.open).unwrap_or(usize::MAX))
+            .saturating_add(usize::try_from(writer).unwrap_or(usize::MAX))
     }
 
     fn written_bytes(&self) -> u64 {
