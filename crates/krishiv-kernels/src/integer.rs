@@ -154,6 +154,9 @@ where
 /// so benchmarks can show that carrying validity costs nothing measurable
 /// (the reason elementwise kernels have no has-nulls axis). Not for
 /// production use.
+///
+/// # Errors
+/// The same as [`binary`].
 #[doc(hidden)]
 pub fn binary_nulls_path<T, Op, O>(
     l: Operand<'_, T>,

@@ -4,7 +4,7 @@
 //! over the fake catalog of `write_tests.rs`).
 
 use futures::executor::block_on;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
 use krishiv_session::Session;
 use krishiv_session::catalog_decl::DeclMode;
@@ -134,8 +134,13 @@ fn a_read_only_catalog_is_refused() {
     let warehouse = tempfile::tempdir().unwrap();
     let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
     let s = session(&server, warehouse.path(), "false");
-    let deployed = deploy(&s, "SELECT 1L AS id, 'a' AS name");
-    assert!(deployed.is_err() || run(&s).is_err());
+    deploy(&s, "SELECT 1L AS id, 'a' AS name").unwrap();
+    let refused = run(&s).unwrap_err();
+    assert_eq!(
+        refused.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{refused}"
+    );
     assert_eq!(snapshots(&server), 0);
     assert_eq!(rows(&s, TARGET), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
 }
