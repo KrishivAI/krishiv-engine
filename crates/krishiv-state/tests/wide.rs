@@ -1345,6 +1345,51 @@ async fn the_first_row_is_after_a_lone_marker() -> Result<()> {
     Ok(())
 }
 
+/// A marker with no row does not match the next row at its key, nor outlive the key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lone_marker_is_not_taken_over() -> Result<()> {
+    let key: &[u8] = b"k";
+    let sort = sort_i64(1);
+    for (name, be) in backends() {
+        for committed in [false, true] {
+            let what = format!("{name}, committed {committed}");
+            let ns = format!("over{committed}");
+            let limits = WideKeyLimits {
+                inline_bytes: 0,
+                back_inline_bytes: 0,
+                ..small()
+            };
+            let mut s = WideKeyState::new(open(&*be, &ns, None).await, limits);
+            s.load_headers(&[(g0(), key)]).await?;
+            // A second row keeps the key when the first is deleted.
+            for t in 1..=2 {
+                s.upsert(g0(), key, &sort_i64(t), payload(5)).await?;
+            }
+            let rows = all_rows(&s, key, 1 << 20).await;
+            s.delete(g0(), key, &rows[0])?;
+            s.set_matched(g0(), key, &rows[0])?;
+            if committed {
+                s.commit_epoch(EpochId(1)).await?;
+                s.load_headers(&[(g0(), key)]).await?;
+            }
+            assert_eq!(s.upsert(g0(), key, &sort, payload(6)).await?, None);
+            let row = s.get(g0(), key, &sort).await?;
+            let row = row.unwrap_or_else(|| panic!("{what}: row"));
+            assert_eq!(row.value, payload(6), "{what}: not matched");
+            // Now the marker of the last row outlives it.
+            s.delete(g0(), key, &rows[1])?;
+            s.delete(g0(), key, &row)?;
+            s.set_matched(g0(), key, &row)?;
+            let (snap, _) = s.commit_epoch(EpochId(2)).await?;
+            drop(s);
+            let o = Overlay::new(open(&*be, &ns, Some(&snap)).await);
+            let marker = marker_key(&row_key(&key_prefix(g0(), key), &row.sort, row.seq));
+            assert_eq!(o.get(&marker).await?, None, "{what}: marker left");
+        }
+    }
+    Ok(())
+}
+
 /// A barrier or an eviction whose read fails changes nothing and can be tried again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_read_leaves_the_state_as_it_was() -> Result<()> {

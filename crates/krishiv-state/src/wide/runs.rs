@@ -535,15 +535,27 @@ impl Runs {
         Ok(())
     }
 
-    /// Merges the newest runs while [`FAN_IN`] of them share a level. Without the memory for it
-    /// the runs stay as they are, for a later call.
-    pub(super) async fn compact(&mut self) -> Result<()> {
-        while let Some(level) = self.slots.last().map(|s| s.level) {
-            let from = self.slots.partition_point(|s| s.level > level);
-            if self.slots.len() - from < FAN_IN {
-                return Ok(());
+    /// The first run of the newest level that has [`FAN_IN`] runs.
+    fn full_level(&self) -> Option<usize> {
+        let mut end = self.slots.len();
+        while let Some(last) = end.checked_sub(1).and_then(|i| self.slots.get(i)) {
+            let from = self.slots.partition_point(|s| s.level > last.level);
+            if end - from >= FAN_IN {
+                return Some(from);
             }
-            let inputs: Vec<Slot> = self.slots.iter().skip(from).cloned().collect();
+            end = from;
+        }
+        None
+    }
+
+    /// Merges runs while [`FAN_IN`] of them share a level, the oldest of the level first. Without
+    /// the memory to read [`FAN_IN`] runs at once it merges fewer, down to two; without the memory
+    /// for two the runs stay as they are, for a later call.
+    pub(super) async fn compact(&mut self) -> Result<()> {
+        let mut fan_in = FAN_IN;
+        while let Some(from) = self.full_level() {
+            let inputs: Vec<Slot> = self.slots.iter().skip(from).take(fan_in).cloned().collect();
+            let level = inputs.first().map_or(0, |s| s.level);
             let spill = self.spill.clone();
             let merged = self
                 .spill
@@ -559,15 +571,20 @@ impl Runs {
                 .await?;
             let run = match merged {
                 Ok(run) => run,
+                Err(SpillError::Memory(_)) if fan_in > 2 => {
+                    fan_in /= 2;
+                    continue;
+                }
                 Err(SpillError::Memory(_)) => return Ok(()),
                 Err(e) => return Err(e.into()),
             };
-            self.slots.truncate(from);
-            self.slots.extend(run.map(|run| Slot {
+            // In place of its inputs, so the runs stay oldest first and the levels in order.
+            let merged = run.map(|run| Slot {
                 run: Arc::new(run),
                 level: level + 1,
                 hidden: Arc::default(),
-            }));
+            });
+            self.slots.splice(from..from + fan_in, merged);
         }
         Ok(())
     }

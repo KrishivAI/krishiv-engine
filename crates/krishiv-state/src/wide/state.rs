@@ -254,7 +254,7 @@ impl WideKeyState {
         value: RowValue,
     ) -> Result<Option<Row>> {
         let prefix = key_prefix(group, key);
-        let old = self.find(&prefix, sort).await?;
+        let (old, lone_marker) = self.find(&prefix, sort).await?;
         let seq = match &old {
             Some(old) => {
                 // Read just now, so its matched bit says whether a marker is there.
@@ -266,7 +266,13 @@ impl WideKeyState {
                 c.header.next_seq += 1;
                 c.header.next_seq - 1
             }
-            None => 0,
+            None => {
+                if lone_marker {
+                    // A mark of a deleted row left it: the new row at that key is not matched.
+                    self.overlay.delete(marker_key(&row_key(&prefix, sort, 0)));
+                }
+                0
+            }
         };
         self.insert(&prefix, make_row(sort, seq, value))?;
         Ok(old)
@@ -277,17 +283,20 @@ impl WideKeyState {
     /// # Errors
     /// The handle's read error; `INTERNAL_ERROR` when the key's header is not loaded.
     pub async fn get(&self, group: KeyGroup, key: &[u8], sort: &[u8]) -> Result<Option<Row>> {
-        self.find(&key_prefix(group, key), sort).await
+        let (row, _) = self.find(&key_prefix(group, key), sort).await?;
+        Ok(row)
     }
 
-    async fn find(&self, prefix: &[u8], sort: &[u8]) -> Result<Option<Row>> {
+    /// The entry whose full `sort` is `sort`, and whether an uncut `sort` with no entry has a
+    /// matched marker.
+    async fn find(&self, prefix: &[u8], sort: &[u8]) -> Result<(Option<Row>, bool)> {
         let c = self.headers.get(prefix).ok_or_else(not_loaded)?;
         let (cut, was_cut) = cut_sort(sort);
         if let Form::Inline(rows) = &c.header.form {
-            return Ok(rows
+            let row = rows
                 .iter()
-                .find(|r| r.full_sort() == sort && (was_cut || r.seq == 0))
-                .cloned());
+                .find(|r| r.full_sort() == sort && (was_cut || r.seq == 0));
+            return Ok((row.cloned(), false));
         }
         if !was_cut {
             let k = row_key(prefix, cut, 0);
@@ -295,11 +304,11 @@ impl WideKeyState {
             let mut got = self.overlay.multi_get(&[&k, &marker]).await?.into_iter();
             let (row, marker) = (got.next().flatten(), got.next().flatten());
             let Some(v) = row else {
-                return Ok(None);
+                return Ok((None, marker.is_some()));
             };
             let mut row = decode_row(prefix, &k, &v)?;
             row.value.matched = marker.is_some();
-            return Ok(Some(row));
+            return Ok((Some(row), false));
         }
         let from = rows_from(prefix, cut);
         let mut to = from.clone();
@@ -311,11 +320,11 @@ impl WideKeyState {
                 .read_chunk(prefix, &start, &to, READ_CHUNK_BYTES)
                 .await?;
             if let Some(row) = chunk.into_iter().find(|r| r.full_sort() == sort) {
-                return Ok(Some(row));
+                return Ok((Some(row), false));
             }
             at = next;
         }
-        Ok(None)
+        Ok((None, false))
     }
 
     fn insert(&mut self, prefix: &[u8], row: Row) -> Result<()> {
@@ -668,6 +677,11 @@ impl WideKeyState {
             let mut hk = prefix.to_vec();
             hk.push(crate::wide::encode::HEADER_TAG);
             if h.rows == 0 {
+                if matches!(h.form, Form::Rows) {
+                    // Without its header nothing would find a marker left by a deleted row.
+                    self.overlay
+                        .delete_range(&rows_from(&prefix, &[]), &rows_end(&prefix));
+                }
                 self.overlay.delete(Bytes::from(hk));
             } else {
                 self.overlay.put(Bytes::from(hk), h.encode());

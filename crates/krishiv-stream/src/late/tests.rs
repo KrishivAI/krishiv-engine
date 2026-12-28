@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{EventTimeColumn, late_filter};
 use crate::ack::EventTimeStats;
-use crate::watermark::tests::{delay_ms, parse_ts, stats};
+use crate::watermark::tests::{delay_ms, parse_ts, stats, watermark_goldens};
 use crate::watermark::{WatermarkPolicy, WatermarkTracker};
 
 const SEC: i64 = 1_000_000;
@@ -128,7 +128,8 @@ fn a_time_zone_free_timestamp_is_filtered_too() {
     )
     .unwrap();
     assert_eq!(out.dropped, 2);
-    assert_eq!(out.kept.num_rows(), 1);
+    let want: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![3]));
+    assert_eq!(out.kept.data().column(0), &want);
 }
 
 #[test]
@@ -145,7 +146,11 @@ fn a_window_is_late_by_its_end_and_a_null_window_is_kept() {
     )
     .unwrap();
     assert_eq!(out.dropped, 1);
-    assert_eq!(out.kept.num_rows(), 3);
+    let want: ArrayRef = Arc::new(window_struct(
+        &[Some(20 * SEC), Some(10 * SEC), None],
+        Some(NullBuffer::from(vec![true, false, true])),
+    ));
+    assert_eq!(out.kept.data().column(0), &want);
 }
 
 #[test]
@@ -206,7 +211,7 @@ fn a_wrong_column_is_an_internal_error() {
     assert!(err.to_string().contains("without an end"), "{err}");
 }
 
-// ---- Spark 4.2.0 goldens --------------------------------------------------------------------
+// ---- Spark goldens --------------------------------------------------------------------------
 
 /// The end of the 10-second tumbling window holding `us`.
 fn window_end(us: i64) -> i64 {
@@ -218,12 +223,14 @@ fn window_end(us: i64) -> i64 {
 /// stateful operator (the innermost: Spark lists it last). Rows reach a window aggregate after
 /// partial aggregation, one per window (golden rule 6), and a deduplication one per input row.
 #[test]
-fn drop_counts_match_spark_4_2_0() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/spark-golden/streaming/watermark/spark-4.2.0.json"
-    );
-    let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+fn drop_counts_match_spark() {
+    for (version, golden) in watermark_goldens() {
+        println!("Spark {version}");
+        check_drop_counts(&golden);
+    }
+}
+
+fn check_drop_counts(golden: &Value) {
     let mut checked = BTreeMap::new();
     for run in golden["runs"].as_array().unwrap() {
         let id = run["id"].as_str().unwrap();

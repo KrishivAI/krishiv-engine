@@ -2170,9 +2170,11 @@ fn a_reader_without_key_group_hash_v2_refuses_a_nested_routing_key() {
     }
     // Version 1 plans stay readable by it.
     for name in ["exchange_hash_key_group", "stream_exchange"] {
-        let bytes = message(name).encode_to_vec();
-        assert!(
-            decode_with(&bytes, &Limits::default(), &older).is_ok(),
+        let (_, plan) = cases().into_iter().find(|(n, _)| n == name).unwrap();
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap(),
+            plan,
             "{name}"
         );
     }

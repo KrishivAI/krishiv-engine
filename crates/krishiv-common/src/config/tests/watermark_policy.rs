@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `spark.sql.streaming.multipleWatermarkPolicy` takes what Spark 4.2.0 takes
-//! (`tests/spark-golden/streaming/watermark/spark-4.2.0.json`, `multipleWatermarkPolicy_conf`;
+//! `spark.sql.streaming.multipleWatermarkPolicy` takes what Spark 4.2.0 and 4.3.0 take
+//! (`tests/spark-golden/streaming/watermark/spark-<version>.json`, `multipleWatermarkPolicy_conf`;
 //! the untrimmed and mixed-case values were checked with a Spark 4.2.0 run on 2026-12-16).
 
 use super::*;
 
 const KEY: &str = "spark.sql.streaming.multipleWatermarkPolicy";
 
-fn golden_cases() -> Vec<serde_json::Value> {
+fn golden_cases(version: &str) -> Vec<serde_json::Value> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/spark-golden/streaming/watermark/spark-4.2.0.json");
+        .join("../../tests/spark-golden/streaming/watermark")
+        .join(format!("spark-{version}.json"));
     let text = std::fs::read_to_string(&path).unwrap();
     let golden: serde_json::Value = serde_json::from_str(&text).unwrap();
     golden["multipleWatermarkPolicy_conf"]
@@ -20,7 +21,12 @@ fn golden_cases() -> Vec<serde_json::Value> {
 
 #[test]
 fn the_watermark_policy_accepts_and_refuses_as_spark_does() {
-    let cases = golden_cases();
+    for version in ["4.2.0", "4.3.0"] {
+        check_cases(golden_cases(version));
+    }
+}
+
+fn check_cases(cases: Vec<serde_json::Value>) {
     assert!(cases.len() >= 5);
     for case in cases {
         let value = case["value"].as_str().unwrap();

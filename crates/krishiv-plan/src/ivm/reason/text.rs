@@ -111,8 +111,8 @@ impl NonIncrementalOp {
                 ACCEPT,
             ),
             Self::UnroutableKeyType => (
-                "a group, join or DISTINCT key that is or contains a variant, geometry or \
-                 geography, or of an unresolved type",
+                "a group, join or DISTINCT key that is or contains a calendar interval, variant, \
+                 geometry or geography, or of an unresolved type",
                 "key on a column of another type, or on a value taken out of it",
             ),
             Self::Other(name) => {

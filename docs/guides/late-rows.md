@@ -1,5 +1,5 @@
 ---
-description: "What a streaming query does with rows behind the watermark: count them, drop them, or keep them in a side table."
+description: "What a streaming query does with rows behind the watermark, rows dated too far ahead, and rows its source has lost."
 ---
 
 # Late rows in streaming queries
@@ -46,3 +46,46 @@ When one of them does not hold, the setting decides:
   message gives the reason.
 
 To be sure that late rows are kept, set `side_output` rather than relying on `auto`.
+
+## Where to see the counts
+
+The counts are kept in the query's checkpoint. The `late_rows_dropped` column of `system.streams` exists but does not
+show them yet: it stays 0.
+
+## Rows too far in the future
+
+One row with a wrong date, such as 2099, can move the watermark so far ahead that every normal row after it is late.
+`krishiv.stream.futureRows.maxAhead` sets how far ahead of its epoch's recorded time an event time may be. It has no
+default: without it there is no limit, as in Spark, and the action below has no effect.
+
+`krishiv.stream.futureRows.action` decides what happens to a row past the limit:
+
+| Value | The row | The watermark |
+|---|---|---|
+| `ignore` (default) | Stays in the query. | Does not count the row. |
+| `cap` | Stays in the query. | Counts the row as if it were at the limit. |
+| `side_output` | Is written to `<target>__future` instead. | Does not count the row. |
+
+- With `ignore` and `cap`, a row dated 2099 still opens a 2099 window, and the state of that window stays. Use
+  `side_output` to keep such rows out of the state.
+- With `cap`, a limit larger than the watermark delay can close windows early.
+- `<target>__future` holds the input's columns, then `_epoch`, `_watermark` and `_limit_us`.
+- `side_output` needs an exactly-once sink and inputs that fit one table. Otherwise the query fails with
+  `KRISHIV_INVALID_CONFIG_VALUE`; there is no fallback.
+- In the continuous profile, `maxAhead` must be at least `krishiv.stream.maxEpochInterval`.
+- Both settings are fixed for a run when it starts.
+
+> **Status:** the runtime has these checks, but no query uses them yet.
+
+## Rows the source has lost
+
+A source can delete data before the query reads it, for example when a topic's retention is short. By default the
+query then stops with `KRISHIV_STREAM_SOURCE_DATA_LOSS`. The message names the split, the position the query wanted
+and what is left. With `failOnDataLoss=false` the query goes on with a warning, and each gap is counted once per split
+in the checkpoint. A gap whose size the source cannot tell is counted as unknown, not as zero.
+
+> **Status:** the runtime has this rule. The Kafka and queue sources do not use it yet.
+
+## Rows that cannot be parsed
+
+Those are bad records, not late rows: see [Bad records](../io/index.md#bad-records).

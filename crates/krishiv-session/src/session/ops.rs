@@ -406,16 +406,40 @@ impl Session {
 
     /// What a write of `schema` in `format` with `options` would refuse before it
     /// touches anything: a format the engine does not write, duplicate output
-    /// columns, options the format rejects. `saveAsTable` in overwrite mode asks
+    /// columns, options the format rejects (`partition_by` columns are left out of the format check). `saveAsTable` in overwrite mode asks
     /// this before it drops the old table.
     pub(crate) fn check_write_ready(
         &self,
         format: &str,
         options: &BTreeMap<String, OptionValue>,
         schema: &SchemaRef,
+        partition_by: &[String],
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        unique_columns(schema, env.analysis.conf.case_sensitive)?;
+        let case_sensitive = env.analysis.conf.case_sensitive;
+        unique_columns(schema, case_sensitive)?;
+        // The files hold the data columns only: the partition columns live in the directory names
+        // (the text format takes one string data column beside them), as `write_files` checks.
+        let data_schema: SchemaRef = if partition_by.is_empty() {
+            Arc::clone(schema)
+        } else {
+            let fields: Vec<_> = schema
+                .fields()
+                .iter()
+                .filter(|f| {
+                    !partition_by.iter().any(|p| {
+                        if case_sensitive {
+                            p == f.name()
+                        } else {
+                            p.eq_ignore_ascii_case(f.name())
+                        }
+                    })
+                })
+                .cloned()
+                .collect();
+            Arc::new(arrow_schema::Schema::new(fields))
+        };
+        let schema = &data_schema;
         let format = self.writable_format(format)?;
         let user = format.options().without_session_confs(options);
         let (parsed, _) = format.options().parse(&user, &env.config)?;
@@ -783,7 +807,8 @@ impl Session {
     /// on Unix a [`krishiv_io::BeneathStore`] anchored at the deepest
     /// existing directory above the target, registered for this write only
     /// (messages and `EXPLAIN` still name `file`); otherwise the plain
-    /// store of `at`.
+    /// store of `at`. A target outside `krishiv.io.local.allowedRoots` is
+    /// refused.
     pub(super) fn anchor_local_write(
         &self,
         checked: &crate::access::Checked,
@@ -792,6 +817,22 @@ impl Session {
         let at = &checked.at;
         #[cfg(unix)]
         if let Some(local) = at.display.strip_prefix("file:") {
+            // The policy may have answered before a component of the path became a link, so the
+            // resolved path is held against the roots here too. `anchor` follows no link, so the
+            // folder it opens is the one compared.
+            let roots = &self.state.runtime.local_roots;
+            if !roots.is_empty()
+                && !roots
+                    .iter()
+                    .any(|r| std::path::Path::new(local).starts_with(r))
+            {
+                return Err(crate::access::unresolved(
+                    self,
+                    StatementClass::Write,
+                    &checked.shown,
+                    Privilege::Modify,
+                ));
+            }
             match krishiv_io::BeneathStore::anchor(std::path::Path::new(local)) {
                 Ok(anchored) => {
                     let id = at.store.private_to(job);
@@ -971,9 +1012,12 @@ impl Session {
             id: log_id,
             open: true,
         };
+        let mut waited = std::time::Duration::ZERO;
         let admitted = match std::future::poll_fn(|cx| Poll::Ready(admit.as_mut().poll(cx))).await {
             Poll::Ready(done) => done,
             Poll::Pending => {
+                let since = std::time::Instant::now();
+                let _queued = self.state.runtime.work.enter_queue(self.state.number);
                 // The group first: a reader that sees the row `queued` also sees its group
                 // (`resource_group_infos` shows a queued caller its group from the row).
                 if let Some(group) = controller.queued_group(&request) {
@@ -981,6 +1025,7 @@ impl Session {
                 }
                 self.state.queries.set_state(log_id, "queued");
                 let done = admit.await;
+                waited = since.elapsed();
                 if done.is_ok() {
                     self.state.queries.set_state(log_id, "running");
                 }
@@ -993,6 +1038,12 @@ impl Session {
                 let queued_ns = permit
                     .slot::<crate::resource_groups::GroupSlot>()
                     .map_or(0, crate::resource_groups::GroupSlot::queued_ns);
+                if crate::session::env::metrics_enabled(&env.config) {
+                    self.state.runtime.metrics.observe_queue_wait(
+                        permit.class().unwrap_or(request.class),
+                        waited.as_secs_f64(),
+                    );
+                }
                 self.state
                     .queries
                     .mark_started(log_id, permit.group(), queued_ns);
@@ -1041,10 +1092,13 @@ impl Session {
         if let Some(row) = command.as_ref().and_then(|c| c.row.as_ref()) {
             *row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());
         }
+        // Before the wait, so a queued query is work too.
+        let work = self.state.runtime.begin_work();
         let permit = self
             .admit(&log_id, env, exempt, fallback)
             .await?
-            .with_run(krishiv_exec::query_run(&self.state.runtime.executor));
+            .with_run(krishiv_exec::query_run(&self.state.runtime.executor))
+            .with_work(work);
         Ok(Admitted::new(Arc::clone(&self.state), log_id, permit))
     }
 }

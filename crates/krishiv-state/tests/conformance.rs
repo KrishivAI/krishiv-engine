@@ -378,11 +378,12 @@ async fn a_rescale_of_empty_state() {
                 snaps.push(commit(&mut *h, epoch).await);
             }
             let mut h = open_many(&*be, 0..64, &snaps).await;
-            let want: Vec<_> = filled.map(|k| (mkey(k, 0), b("v"))).into_iter().collect();
+            let mut want: Vec<_> = filled.map(|k| (mkey(k, 0), b("v"))).into_iter().collect();
             assert_eq!(all(&*h, epoch).await, want, "{name}");
             h.put(mkey(63, 0), b("w"));
             commit(&mut *h, epoch + 1).await;
-            assert_eq!(all(&*h, epoch + 1).await.len(), want.len() + 1, "{name}");
+            want.push((mkey(63, 0), b("w")));
+            assert_eq!(all(&*h, epoch + 1).await, want, "{name}");
         }
     }
 }
