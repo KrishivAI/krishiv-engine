@@ -3,9 +3,11 @@
 //! names engine types.
 //!
 //! Each driver is one Spark task: one connection and one transaction, opened at its first row (Spark's
-//! `savePartition` opens none for an empty partition). `combine` cannot wait, so it hands the open
-//! transaction over and `finalize` commits them in turn. The first failure stops there: the
-//! transactions committed before it stay, as a Spark job's finished tasks do.
+//! `savePartition` opens none for an empty partition). A partition commits when its input ends, without
+//! waiting for the others: a writer may hold a lock another one needs (a trigger that updates one row).
+//! `combine` cannot wait, so it starts the `COMMIT` on a task of its own and `finalize` waits for them
+//! all. A failure fails the query: the transactions committed before it stay, as a Spark job's finished
+//! tasks do.
 //!
 //! Cancelling the query drops the future that waits for the server, which closes the connection. A server
 //! does not notice that while it runs a statement, so a [`Cancel`] request goes out as well.
@@ -26,6 +28,7 @@ use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinHandle;
 
 use super::options::Isolation;
 use super::session::Session;
@@ -226,8 +229,9 @@ struct Local {
 struct Global {
     query: Arc<QueryContext>,
     io: Handle,
-    /// Transactions with every row sent, in the order they ended. Dropping one rolls it back.
-    ready: Mutex<Vec<Transaction>>,
+    /// The commits under way, in the order the inputs ended. Dropping a handle leaves its commit
+    /// running: a `COMMIT` that was sent must still be waited for.
+    commits: Mutex<Vec<JoinHandle<Result<()>>>>,
 }
 
 fn internal(message: &str) -> KrishivError {
@@ -288,7 +292,7 @@ impl Sink for JdbcSink {
         Ok(Arc::new(Global {
             query: Arc::clone(ctx.query()),
             io: ctx.executor().io_handle().clone(),
-            ready: Mutex::default(),
+            commits: Mutex::default(),
         }))
     }
 
@@ -358,11 +362,20 @@ impl Sink for JdbcSink {
             return Err(error);
         }
         if let Some(open) = writer.open.take() {
-            global_of(global)?
-                .ready
+            let global = global_of(global)?;
+            // Dropping the transaction rolls it back.
+            global.query.check_cancelled()?;
+            let commit = global.io.spawn(commit(
+                Arc::clone(&self.job),
+                open.partition,
+                Arc::clone(&global.query),
+                Arc::clone(&self.committed),
+            ));
+            global
+                .commits
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(open.partition);
+                .push(commit);
         }
         Ok(())
     }
@@ -370,29 +383,25 @@ impl Sink for JdbcSink {
     fn finalize<'a>(
         &'a self,
         global: &'a GlobalState,
-        ctx: &'a TaskContext,
+        _ctx: &'a TaskContext,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let global = global_of(global)?;
-            let ready =
-                std::mem::take(&mut *global.ready.lock().unwrap_or_else(PoisonError::into_inner));
-            for partition in ready {
-                global.query.check_cancelled()?;
-                // A task of its own: cancelling the query drops this future, and a `COMMIT` that was sent
-                // must still be waited for.
-                let commit = commit(
-                    Arc::clone(&self.job),
-                    partition,
-                    Arc::clone(&global.query),
-                    Arc::clone(&self.committed),
-                );
-                ctx.executor()
-                    .io_handle()
-                    .spawn(commit)
+            let commits = std::mem::take(
+                &mut *global
+                    .commits
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            // Every commit is waited for before the first failure is reported.
+            let mut first = Ok(());
+            for commit in commits {
+                let result = commit
                     .await
-                    .map_err(|_| internal("the task of a JDBC commit ended early"))??;
+                    .unwrap_or_else(|_| Err(internal("the task of a JDBC commit ended early")));
+                first = first.and(result);
             }
-            Ok(())
+            first
         })
     }
 }
@@ -426,6 +435,9 @@ async fn commit(
             if query.is_cancelled() {
                 // Nobody reads this task's result any more.
                 tracing::warn!(write_id = %job.write_id, %error, "a JDBC commit failed after its query was cancelled");
+            } else {
+                // Before `finalize` asks: this stops the writers still sending.
+                query.fail(error.clone());
             }
             Err(error)
         }

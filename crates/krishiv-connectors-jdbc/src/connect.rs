@@ -273,6 +273,15 @@ fn options(settings: &[(String, String)]) -> String {
         .join(" ")
 }
 
+fn application_name(target: &Target) -> &str {
+    let named = target.settings.iter().rev();
+    named
+        .filter(|(name, _)| name == "application_name")
+        .map(|(_, value)| value.as_str())
+        .next()
+        .unwrap_or("Krishiv")
+}
+
 fn config(target: &Target) -> Config {
     let mut config = Config::new();
     // Direct negotiation hands the stream to `Done` without the driver writing anything first.
@@ -280,7 +289,8 @@ fn config(target: &Target) -> Config {
         .ssl_mode(DriverSslMode::Require)
         .ssl_negotiation(SslNegotiation::Direct)
         .user(&target.user)
-        .application_name("Krishiv");
+        // The start-up parameter beats the same name in `options`, so the caller's name goes here.
+        .application_name(application_name(target));
     if let Some(database) = &target.database {
         config.dbname(database);
     }

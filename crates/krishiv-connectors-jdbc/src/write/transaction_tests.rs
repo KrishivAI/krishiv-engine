@@ -105,7 +105,10 @@ async fn a_commit_is_sent_once_and_its_answer_is_judged() {
         &[("COMMIT", Answer::Refuse("57P01"))],
     ] {
         let (result, log) = write(script, settings(Isolation::ReadCommitted), &[1]).await;
-        assert!(matches!(result, Err(TransactionError::CommitUnknown(_))));
+        assert!(
+            matches!(result, Err(TransactionError::CommitUnknown(_))),
+            "{result:?}"
+        );
         assert_eq!(log, [ZONE, BEGIN, ONE, "COMMIT"]);
     }
 }

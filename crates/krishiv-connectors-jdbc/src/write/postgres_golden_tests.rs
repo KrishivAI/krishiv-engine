@@ -12,7 +12,7 @@ use arrow_array::{
     Time64NanosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
 };
 use arrow_buffer::OffsetBuffer;
-use krishiv_kernels::datetime::resolve_zone;
+use krishiv_kernels::datetime::{TimeZoneRules, resolve_zone};
 use serde_json::Value;
 
 use super::columns::{ColumnError, Field, Names, create_list};
@@ -205,7 +205,7 @@ fn value_of(name: &str, literal: &str) -> Option<ArrayRef> {
             let unscaled = literal.replace('.', "").parse::<i128>().ok()?;
             decimals(vec![Some(unscaled)], precision, scale)
         }
-        "string" | "char(3)" | "varchar(9)" => Arc::new(StringArray::from(vec![match literal {
+        "string" => Arc::new(StringArray::from(vec![match literal {
             "'ab'" => "ab",
             "'abc'" => "abc",
             "''" => "",
@@ -214,6 +214,7 @@ fn value_of(name: &str, literal: &str) -> Option<ArrayRef> {
             _ if literal.starts_with("'a\\'") => "a'\\ \u{e9} \u{1F600}",
             _ => return None,
         }])),
+        "char(3)" | "varchar(9)" => Arc::new(StringArray::from(vec![quoted()])),
         "binary" => Arc::new(BinaryArray::from_vec(vec![match literal {
             "X''" => b"",
             "X'00FF275C'" => b"\x00\xff'\\",
@@ -302,24 +303,30 @@ fn same(sent: &Parameter<'_>, name: &str, logged: &str) -> bool {
         // The server quotes only the elements that need it (these strings all do),
         // and prints an element the way it was stored, not the way it was sent.
         Parameter::Text(v) if name.starts_with("array<") && name != "array<string>" => {
-            let sent = v.replace('"', "");
-            let sent = match name {
-                "array<boolean>" => sent.replace("true", "t").replace("false", "f"),
-                "array<float>" | "array<double>" => {
-                    sent.replace("inf", "Infinity").replace("nan", "NaN")
-                }
-                _ => sent,
-            };
-            let mut logged = logged.replace('"', "");
-            // The server logs an element with the offset of the session's zone, which
-            // is the zone of the wall time sent.
-            if name == "array<timestamp>" {
-                logged = logged.replace("+05:30", "");
-            }
-            logged == sent
+            server_form(logged) == server_form(v)
         }
         Parameter::Text(v) => logged == v,
     }
+}
+
+/// The elements of an array as the server prints them: it quotes only what needs it, shortens
+/// booleans, spells out infinity and, for a `timestamptz[]`, adds the offset of the session's zone
+/// (Asia/Kolkata here), which the writer leaves to the session's `TimeZone`.
+fn server_form(array: &str) -> String {
+    let plain = array.replace('"', "").replace("+05:30", "");
+    let elements: Vec<&str> = plain
+        .split(',')
+        .map(|element| match element {
+            "{true" => "{t",
+            "{false" => "{f",
+            "true" => "t",
+            "false" => "f",
+            "inf" => "Infinity",
+            "-inf" => "-Infinity",
+            other => other,
+        })
+        .collect();
+    elements.join(",")
 }
 
 #[test]
@@ -414,6 +421,12 @@ fn compare_times(entry: &Value, zone_name: &str, at: &str) -> usize {
     if !matches!(name, "date" | "timestamp" | "timestamp_ntz") {
         return 0;
     }
+    // Under spark.sql.legacy.postgres.datetimeMapping.enabled Spark sends a `timestamp` as the
+    // session's wall time, on today's calendar and without an offset. The writer does not do that
+    // yet, and the session never turns the mode on.
+    if name == "timestamp" && entry["legacy"].as_bool() == Some(true) {
+        return 0;
+    }
     let zone = resolve_zone(zone_name).unwrap();
     let clock = Clock::new(&zone, SparkLine::V4);
     let mut seen = 0;
@@ -425,11 +438,8 @@ fn compare_times(entry: &Value, zone_name: &str, at: &str) -> usize {
         let (days, time) = wall(literal);
         let mut micros = days * MICROS_PER_DAY + time;
         if name == "timestamp" && !literal.contains('Z') {
-            // This test knows no zone rules but the offset of India today.
-            if zone_name != "Asia/Kolkata" || literal.contains("1900") {
-                continue;
-            }
-            micros -= KOLKATA;
+            let offset = zone.offset_for_local(micros.div_euclid(1_000_000));
+            micros -= i64::from(offset) * 1_000_000;
         }
         let array: ArrayRef = if name == "date" {
             Arc::new(Date32Array::from(vec![i32::try_from(days).unwrap()]))
@@ -482,7 +492,7 @@ fn dates_and_times_are_sent_as_spark_does() {
             .iter()
             .map(|entry| compare_times(entry, entry["zone"].as_str().unwrap(), &at))
             .sum();
-        assert_eq!(seen, 3 * (6 + 3 + 5), "{at}");
+        assert_eq!(seen, 3 * (6 + 7 + 5), "{at}");
     }
 }
 
