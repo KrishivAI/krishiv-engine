@@ -28,7 +28,7 @@ use krishiv_stream::coordinator::sweep::{SweepOutcome, Sweeper};
 use krishiv_stream::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
 use krishiv_stream::manifest::ENGINE_VERSION;
-use krishiv_stream::plan_check::{LINEAGE_VERSION, Matching, StoredOperator};
+use krishiv_stream::plan_check::{LINEAGE_VERSION, Matching, OnDefinitionChange, StoredOperator};
 use krishiv_stream::record::decode_record;
 use krishiv_stream::recovery::{
     FallBackFacts, OpenState, QueryState, SinkLedger, StartConfig, Started, StatePlan, StateStart,
@@ -404,6 +404,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         operators: vec![operator(job.kind)],
         matching: Matching::Ordinal,
         schema_check: true,
+        on_definition_change: OnDefinitionChange::Spark,
         partitions: PARTITIONS,
         fall_back: FallBackFacts::default(),
     };

@@ -496,3 +496,64 @@ fn state_of_an_operator_not_in_operators_is_refused() {
         "{err}"
     );
 }
+
+/// F3, F21a: `detail` is hex like `lineage`, and a name is written only when there is one.
+#[test]
+fn an_operators_detail_and_name_round_trip() {
+    let text = String::from_utf8(sample().encode(W).unwrap()).unwrap();
+    assert!(text.contains(r#""detail":"0000000000000000""#), "{text}");
+    let mut m = sample();
+    let op = m.operators.get_mut(&StateOperatorId(4)).unwrap();
+    op.descriptor = op
+        .descriptor
+        .clone()
+        .with_detail(u64::MAX - 2)
+        .with_name("totals \u{e9}");
+    let bytes = m.encode(W).unwrap();
+    assert_eq!(Manifest::decode(&bytes).unwrap(), m);
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains(r#""detail":"fffffffffffffffd""#), "{text}");
+    let body: serde_json::Value = serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(body["operators"][0]["name"], "totals \u{e9}");
+    assert!(body["operators"][1].get("name").is_none(), "{text}");
+}
+
+/// A checkpoint written before `detail` was in the format is refused with the reason.
+#[test]
+fn an_operator_without_detail_or_with_a_bad_name_is_refused() {
+    assert_refused(
+        |v| {
+            v["operators"][0].as_object_mut().unwrap().remove("detail");
+        },
+        "missing field `detail`",
+    );
+    assert_refused(|v| v["operators"][0]["detail"] = "xyz".into(), "bad detail");
+    assert_refused(|v| v["operators"][0]["name"] = "".into(), "0 characters");
+    assert_refused(
+        |v| v["operators"][0]["name"] = "a".repeat(129).into(),
+        "129 characters",
+    );
+    assert_refused(
+        |v| {
+            for op in v["operators"].as_array_mut().unwrap() {
+                op["name"] = "a".into();
+            }
+        },
+        "two stateful operators have the name \"a\"",
+    );
+}
+
+#[test]
+fn a_bad_operator_name_is_not_written() {
+    let mut m = sample();
+    for op in m.operators.values_mut() {
+        op.descriptor = op.descriptor.clone().with_name("a");
+    }
+    let error = m.encode(W).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("two stateful operators have the name"),
+        "{error}"
+    );
+}

@@ -51,6 +51,7 @@ fn plan(partitions: u32) -> StatePlan {
         operators: vec![aggregate()],
         matching: Matching::Ordinal,
         schema_check: true,
+        on_definition_change: OnDefinitionChange::Spark,
         partitions,
         fall_back: FallBackFacts::default(),
     }
@@ -360,6 +361,72 @@ async fn a_restart_keeps_the_partition_count_of_the_checkpoint() {
         );
         assert_eq!(rows(&open, 1).await, expected(before, 1));
     }
+}
+
+/// F3: a Spark-API query whose operator changed starts with a warning under `spark` and is refused
+/// under `error`; a pipeline is refused by the check itself and has no warning.
+#[tokio::test]
+async fn a_changed_definition_warns_or_refuses() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let log = log().await;
+    let checks = starting(&state, plan(4), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    assert_eq!(checks.definition_warning(&started), None, "a fresh start");
+    let mut open = checks.open(&started).await.unwrap();
+    let snapshots = commit(&mut open, 1).await;
+    append(&log, &manifest(1, started.generation, 4, snapshots)).await;
+    drop(open.close().await);
+
+    let restart = |detail, matching, on_definition_change| StatePlan {
+        operators: vec![aggregate().with_detail(detail)],
+        matching,
+        on_definition_change,
+        ..plan(4)
+    };
+    let (spark, error) = (OnDefinitionChange::Spark, OnDefinitionChange::Error);
+    for (plan, warns) in [
+        (restart(0, Matching::Ordinal, error), false),
+        (restart(0, Matching::Lineage, spark), false),
+        (restart(1, Matching::Ordinal, spark), true),
+    ] {
+        let checks = starting(&state, plan, &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        assert!(started.restored.is_some());
+        let warning = checks.definition_warning(&started);
+        assert_eq!(warning.is_some(), warns, "{warning:?}");
+        if let Some(text) = warning {
+            assert!(text.contains("its functions or output changed"), "{text}");
+            assert!(
+                text.contains("krishiv.stream.restore.onDefinitionChange"),
+                "{text}"
+            );
+        }
+    }
+    for plan in [
+        restart(1, Matching::Ordinal, error),
+        restart(1, Matching::Lineage, spark),
+    ] {
+        let checks = starting(&state, plan, &budget, &pool);
+        let r = start(&log, &config(&state), &checks).await;
+        assert_eq!(
+            class(&r),
+            Some(ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata)
+        );
+    }
+}
+
+/// A start that restores nothing still refuses names its checkpoints could not hold.
+#[test]
+fn a_fresh_start_checks_the_names() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let twice = StatePlan {
+        operators: vec![aggregate().with_name("a"), aggregate().with_name("a")],
+        ..plan(4)
+    };
+    let r = starting(&state, twice, &budget, &pool).check_fresh();
+    assert_eq!(class(&r), Some(ErrorClass::InternalError));
 }
 
 /// A checkpoint without stateful operators has no partition count to keep.

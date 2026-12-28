@@ -16,7 +16,9 @@ use krishiv_types::stream::{
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, RawFile, WriterId, WrittenBy};
-use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
+use crate::plan_check::{
+    OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator, check_names,
+};
 use crate::sink::{PreparedTxn, TxnPayload};
 use crate::ttl::{StateTtl, TtlClock};
 
@@ -257,7 +259,11 @@ mod wire {
         kind: String,
         /// Hex: a u64 does not survive every JSON reader as a number.
         lineage: String,
+        /// Hex, in the same hash version.
+        detail: String,
         lineage_version: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         states: Vec<StateJson>,
         /// Absent without a TTL, so such a manifest reads the same to a build without S14.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -464,7 +470,9 @@ mod wire {
                 ordinal: op.ordinal,
                 kind: d.kind.spark_name().to_owned(),
                 lineage: format!("{:016x}", d.lineage),
+                detail: format!("{:016x}", d.detail),
                 lineage_version: op.lineage_version,
+                name: d.name.clone(),
                 states: d
                     .states
                     .iter()
@@ -489,6 +497,8 @@ mod wire {
                 .ok_or_else(|| format!("unknown operator kind {:?}", self.kind))?;
             let lineage = u64::from_str_radix(&self.lineage, 16)
                 .map_err(|_| format!("bad lineage {:?}", self.lineage))?;
+            let detail = u64::from_str_radix(&self.detail, 16)
+                .map_err(|_| format!("bad detail {:?}", self.detail))?;
             let mut states = BTreeMap::new();
             for s in self.states {
                 let schemas = StateSchemas {
@@ -525,6 +535,9 @@ mod wire {
                     descriptor: OperatorDescriptor {
                         kind,
                         lineage,
+                        detail,
+                        name: self.name,
+                        previous: None,
                         states,
                     },
                     ttl,
@@ -533,8 +546,9 @@ mod wire {
         }
     }
 
-    /// Ordinals `0..len` once each; every operator id below `next`.
+    /// State names valid and unique; ordinals `0..len` once each; every operator id below `next`.
     fn check_operators(ops: &BTreeMap<StateOperatorId, StoredOperator>, next: u32) -> Parse<()> {
+        check_names(ops.values().map(|op| &op.descriptor))?;
         let mut ordinals: Vec<u32> = ops.values().map(|op| op.ordinal).collect();
         ordinals.sort_unstable();
         if ordinals.iter().zip(0u32..).any(|(&o, i)| o != i) {
@@ -652,6 +666,7 @@ mod wire {
     impl ManifestJson {
         pub(super) fn from_manifest(m: &Manifest) -> Parse<Self> {
             check_ttl_feature(&m.operators, m.plan_features.iter())?;
+            check_names(m.operators.values().map(|op| &op.descriptor))?;
             let txns = |list: &[PreparedTxn]| -> Parse<Vec<TxnJson>> {
                 list.iter().map(TxnJson::from_txn).collect()
             };

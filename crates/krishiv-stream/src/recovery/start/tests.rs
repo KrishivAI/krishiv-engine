@@ -16,7 +16,9 @@ use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::log_entry::{LOG_ENTRY_FORMAT_VERSION, encode_entry};
 use crate::manifest::tests::sample;
-use crate::plan_check::{Matching, OperatorDescriptor, check_manifest_operators};
+use crate::plan_check::{
+    Matching, OnDefinitionChange, OperatorDescriptor, check_manifest_operators,
+};
 use crate::record::tests::record;
 use crate::record::{RecordHeader, encode_record};
 
@@ -63,10 +65,14 @@ impl StartChecks for Fake {
             .into());
         }
         match &self.plan {
-            Some(plan) => {
-                check_manifest_operators(&manifest.operators, plan, Matching::Ordinal, true)
-                    .map(drop)
-            }
+            Some(plan) => check_manifest_operators(
+                &manifest.operators,
+                plan,
+                Matching::Ordinal,
+                true,
+                OnDefinitionChange::Spark,
+            )
+            .map(drop),
             None => Ok(()),
         }
     }
