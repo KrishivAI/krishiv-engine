@@ -92,7 +92,8 @@ tracing.flush()?; // before the process exits
 ```
 
 `OtlpConfig` also takes `headers` (for an API key), a timeout and `query_text` (default `false`: spans do not carry the
-query text). `otlp::OtlpMetrics` pushes the session's metrics
+query text). Neither exporter follows a redirect, so the headers go only to the configured endpoint.
+`otlp::OtlpMetrics` pushes the session's metrics
 snapshot to the collector on an interval. The module exposes OpenTelemetry types, so it is not covered by semver.
 
 ## Trace ids on errors

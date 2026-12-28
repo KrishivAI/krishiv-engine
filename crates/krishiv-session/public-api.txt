@@ -844,7 +844,7 @@ impl core::cmp::Eq for krishiv_session::auth::TlsConfig
 impl core::cmp::PartialEq for krishiv_session::auth::TlsConfig
 pub fn krishiv_session::auth::TlsConfig::eq(&self, &krishiv_session::auth::TlsConfig) -> bool
 impl core::default::Default for krishiv_session::auth::TlsConfig
-pub fn krishiv_session::auth::TlsConfig::default() -> krishiv_session::auth::TlsConfig
+pub fn krishiv_session::auth::TlsConfig::default() -> Self
 impl core::fmt::Debug for krishiv_session::auth::TlsConfig
 pub fn krishiv_session::auth::TlsConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::auth::TlsConfig
