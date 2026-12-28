@@ -31,6 +31,7 @@ The toolchain is pinned in `rust-toolchain.toml`.
 ```text
 cargo build --workspace
 cargo nextest run --workspace --locked --no-tests=pass
+cargo xtask test-changed                                                # only the crates you changed and their dependents
 cargo test --workspace --doc --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -129,6 +130,24 @@ The default is the full gate. `--fast` is the quick loop (no coverage, budgets o
 The mapping from each required CI check to a precheck step is in `xtask/src/precheck.rs`; a policy test in
 `xtask/tests/precheck.rs` fails when a required check has no mapping. When branch protection gains a required check,
 add it to `REQUIRED_CI_CHECKS` and map it.
+
+## Generated files
+
+`cargo xtask regen` rewrites every committed file that a generator in this repository owns: the reference pages
+(configuration, metrics, errors, SQL, Python, Rust, I/O, Connect, packaging), the parity and compatibility pages, and
+`public-api.txt` for the crates your branch changed. Run it after a merge with `main` that conflicts in one of them,
+and never merge such a file by hand.
+
+```text
+cargo xtask regen                    # rewrite them all
+cargo xtask regen --check            # change nothing; fail on the files that differ, and name the command that fixes each
+cargo xtask regen --only config      # one generator (repeatable); --skip NAME leaves one out
+cargo xtask regen --list             # the generators and the files each one writes
+```
+
+`rust` and `public-api` need the pinned nightly toolchain, `rustdoc-md` and `cargo-public-api`; the error message names
+the install command. CI runs the check on a pull request (`docs-site.yml`, and `docs-rust` in `ci.yml` for those two)
+and every night.
 
 ## Profiling a query
 
@@ -250,7 +269,8 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   and they are skipped in the merge queue. Wheel sizes are measured on `main` every night. The image (`docker.yml`),
   the binaries (`binaries.yml`) and the npm packages (`publish-js.yml`) are built on a pull request only when their own
   paths change.
-- **Merge queue:** the whole workspace test suite with `test-extra`, the two main wheels (abi3 and free-threaded 3.14t)
+- **Merge queue:** the whole workspace test suite with `test-extra` (which also tests the CLI with the release
+  features of `binaries.yml`), the two main wheels (abi3 and free-threaded 3.14t)
   when the wheels can change, the dbt, Prefect and Iceberg interop suites when their paths change, clippy, docs and
   layering, so `main` stays green; `deny` only when the group changes a lock file or `deny.toml`. A failing gate takes
   the pull request out of the queue.
