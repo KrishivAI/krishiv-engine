@@ -364,3 +364,37 @@ fn with_authentication_on_a_request_without_the_layers_caller_is_refused() {
     attached.extensions_mut().insert(carol.clone());
     assert_eq!(auth.caller(&attached).expect("attached"), carol);
 }
+
+/// A record in object storage holds only the digest of its owner, so each field that separates
+/// one caller from another on a kept statement has to change it.
+#[test]
+fn the_stored_owner_digest_covers_the_whole_statement_key() {
+    let dir = tempfile::tempdir().expect("dir");
+    let auth = token_auth(dir.path());
+    let caller =
+        authenticate(&auth, Some(peer(5)), &[&format!("Bearer {TOKEN}")]).expect("authenticated");
+    let owner = SessionOwner::of(&caller);
+    let changed = |change: &dyn Fn(&mut SessionOwner)| {
+        let mut other = owner.clone();
+        change(&mut other);
+        other.fingerprint()
+    };
+    let digests = [
+        owner.fingerprint(),
+        changed(&|o| o.name.push('x')),
+        changed(&|o| o.tenant = Some("acme".to_owned())),
+        changed(&|o| o.delegated_by = Some("proxy".to_owned())),
+        changed(&|o| o.actor = Some("someone".to_owned())),
+        changed(&|o| o.read_only = !o.read_only),
+        changed(&|o| o.no_paths = !o.no_paths),
+        changed(&|o| o.act_as_groups = vec!["ab".to_owned()]),
+        changed(&|o| o.act_as_groups = vec!["a".to_owned(), "b".to_owned()]),
+    ];
+    let distinct: std::collections::HashSet<_> = digests.iter().collect();
+    assert_eq!(distinct.len(), digests.len(), "{digests:?}");
+    assert_eq!(
+        changed(&|o| o.token_id = Some("t1".to_owned())),
+        owner.fingerprint(),
+        "a rotated token still reads its own statements"
+    );
+}

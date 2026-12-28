@@ -275,12 +275,9 @@ fn read_only_by_default_and_the_options_are_checked() {
 /// reads it back after (`tests/fixtures/iceberg-hms/spark-4.1/README.md`).
 #[test]
 fn a_real_metastore_takes_an_append() {
-    let (Ok(uri), Ok(warehouse)) = (
-        std::env::var("KRISHIV_HMS_INTEROP_URI"),
-        std::env::var("KRISHIV_HMS_INTEROP_WAREHOUSE"),
-    ) else {
-        return;
-    };
+    let uri = std::env::var("KRISHIV_HMS_INTEROP_URI").expect("KRISHIV_HMS_INTEROP_URI");
+    let warehouse =
+        std::env::var("KRISHIV_HMS_INTEROP_WAREHOUSE").expect("KRISHIV_HMS_INTEROP_WAREHOUSE");
     let pairs = [
         ("krishiv.catalog.hms.type", "hive"),
         ("krishiv.catalog.hms.uri", uri.as_str()),

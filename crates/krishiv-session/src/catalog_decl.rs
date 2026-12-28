@@ -27,6 +27,9 @@
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
 //!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+//! krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
+//!                                                                                  platform's metric view routes, `http` only on this machine; called with the
+//!                                                                                  catalog's own credential)
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 //! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
 //! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
@@ -154,7 +157,7 @@ impl CatalogType {
     /// The `option.<key>` names this type takes (§2.1: anything else fails startup).
     fn options(self) -> &'static [&'static str] {
         match self {
-            Self::IcebergRest => &["prefix", "write", "actAsUser"],
+            Self::IcebergRest => &["prefix", "write", "actAsUser", "metricViewsUrl"],
             Self::Hive => &[
                 "requestTimeout",
                 "write",
@@ -444,7 +447,7 @@ impl CatalogDecl {
     }
 
     /// The hosts this catalog's own clients may reach at private addresses by name: its
-    /// `uri` and token endpoint, and nothing a catalog response names.
+    /// `uri`, its token endpoint and the endpoints its options declare, and nothing a catalog response names.
     #[must_use]
     pub fn declared_hosts(&self) -> Vec<String> {
         // A SQL catalog's uri names a local file, no host.
@@ -465,6 +468,12 @@ impl CatalogDecl {
             && let Some(kdcs) = self.options.get("kerberos.kdc")
         {
             hosts.extend(kdcs.split(',').filter_map(krishiv_io::egress::host_of));
+        }
+        if self.kind == CatalogType::IcebergRest
+            && let Some(url) = self.options.get("metricViewsUrl")
+            && let Some(host) = krishiv_io::egress::host_of(url)
+        {
+            hosts.push(host);
         }
         hosts
     }
