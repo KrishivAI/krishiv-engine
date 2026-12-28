@@ -45,3 +45,12 @@ reason = "unmaintained; through krishiv-store (cloud), object_store 0.14 and sql
 id = "RUSTSEC-2024-0449"
 ignoreUntil = 2027-03-31
 reason = "unmaintained; only through SlateDB 0.18.1's figment yaml feature, never called; no safe upgrade"
+
+# Pillow divide crash in ImageMath (medium, CVSS 5.7); no patched release is listed. Pillow comes
+# only through llama-index-core in the two integrations/llama-index-*-krishiv lock files, and no
+# Krishiv artifact contains it. Owner-approved 2026-12-25. The scanner applies this to every lock
+# file. Drop it when a fixed Pillow is released.
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-31
+reason = "no patched release; only through llama-index-core, in no Krishiv artifact"

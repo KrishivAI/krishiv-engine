@@ -270,6 +270,7 @@ impl DataFrameWriter {
                 let mut admitted = admitted;
                 let written = async {
                     let a = df.action_analysis().await?;
+                    crate::access::refuse_guarded_write(&df.session, &a.analyzed)?;
                     geo_gate::check(&a.analyzed.output, &target.format)?;
                     // A write reads the cache like any other action.
                     let (physical, fill) = df.physical_cached(&a, false).await?;

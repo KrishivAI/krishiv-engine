@@ -7,7 +7,8 @@ use krishiv_common::secret::OptionValue;
 use krishiv_plan::{Canonical, ReadSource, TimeTravel};
 use krishiv_types::DataType;
 
-use crate::encode::{flagged_schema_bytes, option, spark_type};
+use crate::encode::{flagged_schema_bytes, spark_type};
+use crate::encode_options::option;
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 

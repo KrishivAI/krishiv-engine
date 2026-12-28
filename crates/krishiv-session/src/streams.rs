@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The runtime's streaming query registry (P4-T057a, ADR 0035 §4): one [`StreamInfo`] per
-//! streaming query, behind `system.streams` and the web console's Streams page (the admin REST
-//! and MCP surfaces come in a later slice).
+//! streaming query, behind `system.streams`, the web console's Streams page and `ListStreams` of the
+//! admin API (the MCP surface comes in a later slice).
 //!
 //! The streaming runtime owns the numbers: it calls [`StreamRegistry::upsert`] with the latest
 //! snapshot of a stream whenever its progress changes (an epoch ends, a checkpoint completes).
 //! The registry only keeps them, bounded, and shows them; it never reads a stream itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::{ArrayRef, Float64Array, TimestampMicrosecondArray};
@@ -168,9 +168,26 @@ impl StreamInfo {
 #[derive(Debug, Default)]
 pub struct StreamRegistry {
     inner: Mutex<BTreeMap<String, StreamInfo>>,
+    /// One count of work per live stream, by stream id (locked inside `inner`).
+    working: Mutex<HashMap<String, crate::WorkGuard>>,
+    clock: Arc<crate::work_clock::WorkClock>,
 }
 
 impl StreamRegistry {
+    /// No streams yet; each live one counts as work of `clock`.
+    pub(crate) fn with_clock(clock: Arc<crate::work_clock::WorkClock>) -> Self {
+        Self {
+            clock,
+            ..Self::default()
+        }
+    }
+
+    /// The streams that are starting or running.
+    #[must_use]
+    pub fn live_count(&self) -> usize {
+        self.lock().values().filter(|s| s.running()).count()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, StreamInfo>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -179,6 +196,15 @@ impl StreamRegistry {
     /// `MAX_STREAMS` the stopped or failed stream that started first is forgotten; running ones never are.
     pub fn upsert(&self, info: StreamInfo) {
         let mut g = self.lock();
+        let mut working = self.working.lock().unwrap_or_else(PoisonError::into_inner);
+        if info.running() {
+            working
+                .entry(info.stream_id.clone())
+                .or_insert_with(|| self.clock.begin());
+        } else {
+            working.remove(&info.stream_id);
+        }
+        drop(working);
         g.insert(info.stream_id.clone(), info);
         while g.len() > MAX_STREAMS {
             let oldest = g

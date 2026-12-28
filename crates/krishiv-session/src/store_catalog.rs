@@ -516,6 +516,7 @@ impl CatalogWrite for StoreCatalog {
                 layout,
                 column_stats: BTreeMap::new(),
                 collation: None,
+                created_with_path: None,
                 incarnation: 0,
                 data_version: 0,
                 stamp: 0,

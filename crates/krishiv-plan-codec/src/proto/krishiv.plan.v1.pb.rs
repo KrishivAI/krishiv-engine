@@ -1144,7 +1144,7 @@ pub mod window_function_plan {
         #[prost(int32, tag = "6")]
         Ntile(i32),
         #[prost(message, tag = "7")]
-        Aggregate(super::AggregateExpr),
+        Aggregate(::prost::alloc::boxed::Box<super::AggregateExpr>),
         /// feature: window_offset_functions
         #[prost(message, tag = "11")]
         OffsetValue(super::OffsetFunction),
@@ -1339,6 +1339,22 @@ pub struct AggregateExpr {
     /// combine without one).
     #[prost(int32, tag = "24")]
     pub top_k_max_items: i32,
+    /// feature: mode_built_values (`mode_built` only: how its value is made, never READ itself).
+    /// In preorder: each entry is followed by its parts.
+    #[prost(message, repeated, tag = "25")]
+    pub mode_value: ::prost::alloc::vec::Vec<ModeValue>,
+}
+/// How the value of a `mode` is made in its call: Spark hashes a struct or an
+/// array it has just made otherwise than one it reads. One entry of
+/// `AggregateExpr.mode_value`; a flat table, so decoding does not recurse.
+/// feature: mode_built_values
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ModeValue {
+    #[prost(enumeration = "ModeValueKind", tag = "1")]
+    pub kind: i32,
+    /// How many parts follow, one a field or an element; 0 unless PARTS.
+    #[prost(uint32, tag = "2")]
+    pub parts: u32,
 }
 /// The call of a session aggregate UDF: its implementation by name and
 /// version, and the columns the planner fixed for it. A worker must hold
@@ -2950,6 +2966,9 @@ pub enum AggregateFunction {
     ApproxTopKCombine = 73,
     /// feature: product_aggregate
     Product = 74,
+    /// `mode` of a struct or an array that the call makes: how is in `mode_value`.
+    /// feature: mode_built_values
+    ModeBuilt = 75,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -3035,6 +3054,7 @@ impl AggregateFunction {
             Self::ApproxTopKAccumulate => "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE",
             Self::ApproxTopKCombine => "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE",
             Self::Product => "AGGREGATE_FUNCTION_PRODUCT",
+            Self::ModeBuilt => "AGGREGATE_FUNCTION_MODE_BUILT",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3119,6 +3139,7 @@ impl AggregateFunction {
             "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE" => Some(Self::ApproxTopKAccumulate),
             "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE" => Some(Self::ApproxTopKCombine),
             "AGGREGATE_FUNCTION_PRODUCT" => Some(Self::Product),
+            "AGGREGATE_FUNCTION_MODE_BUILT" => Some(Self::ModeBuilt),
             _ => None,
         }
     }
@@ -3148,6 +3169,42 @@ impl AggregateInput {
             "AGGREGATE_INPUT_UNSPECIFIED" => Some(Self::Unspecified),
             "AGGREGATE_INPUT_RAW" => Some(Self::Raw),
             "AGGREGATE_INPUT_STATE" => Some(Self::State),
+            _ => None,
+        }
+    }
+}
+/// feature: mode_built_values
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ModeValueKind {
+    Unspecified = 0,
+    /// Not a struct or an array, or one read from a column.
+    Read = 1,
+    /// A literal struct or array.
+    Literal = 2,
+    /// A struct or an array made of `parts`.
+    Parts = 3,
+}
+impl ModeValueKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "MODE_VALUE_KIND_UNSPECIFIED",
+            Self::Read => "MODE_VALUE_KIND_READ",
+            Self::Literal => "MODE_VALUE_KIND_LITERAL",
+            Self::Parts => "MODE_VALUE_KIND_PARTS",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "MODE_VALUE_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "MODE_VALUE_KIND_READ" => Some(Self::Read),
+            "MODE_VALUE_KIND_LITERAL" => Some(Self::Literal),
+            "MODE_VALUE_KIND_PARTS" => Some(Self::Parts),
             _ => None,
         }
     }

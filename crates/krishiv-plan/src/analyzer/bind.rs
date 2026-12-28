@@ -91,6 +91,10 @@ pub(super) struct Bindings {
     pub(super) pins: BTreeMap<PinKey, crate::Pin>,
     pub(super) epochs: BTreeMap<String, u64>,
     pub(super) securables: Vec<(Securable, Privilege)>,
+    /// The row filter and column masks of a [`Self::securables`] entry (a catalog table read
+    /// with `Select`) that the policy answered `AllowWith` (E14): Resolve places a
+    /// [`crate::PlanNode::SecurityBarrier`] over every read of it.
+    pub(super) policies: HashMap<usize, Arc<super::catalog::RowColumnPolicy>>,
     /// The [`Self::securables`] read only under a `SQL SECURITY DEFINER` view's text
     /// ([`AnalysisContext::definer_texts`]): authorized for the view's owner, never asked of the
     /// principal here, so the column pass skips them and the analysis does not report them.
@@ -1260,12 +1264,17 @@ async fn authorize_as(
     // A policy that decides columns is asked only whether the schema may be seen here; the rows
     // are asked per referenced column once the query is resolved (`authorize_columns`).
     let asked = asked_privilege(ctx, &securable, privilege);
-    super::access::authorize_reported(&*ctx.policy, &ctx.principal, &securable, asked, privilege)
-        .await
-        .map_err(|e| AnalysisError::new(e, origin))?;
+    let policy =
+        super::access::authorize_read(&*ctx.policy, &ctx.principal, &securable, asked, privilege)
+            .await
+            .map_err(|e| AnalysisError::new(e, origin))?;
     b.securables.push((securable.clone(), privilege));
-    checked.push((securable, b.securables.len() - 1));
-    Ok(b.securables.len() - 1)
+    let i = b.securables.len() - 1;
+    if let Some(policy) = policy {
+        b.policies.insert(i, Arc::new(policy));
+    }
+    checked.push((securable, i));
+    Ok(i)
 }
 
 /// The privilege [`authorize_as`] asks for `privilege` on `securable`: `Browse` for a table or
@@ -1510,6 +1519,9 @@ async fn load(
             }
         }
         let mut meta = None;
+        // The securables asked for the name as written: a row filter or column mask answered
+        // for one of them must be the one the table's own name gets (E14), or the read fails.
+        let mut spellings = Vec::new();
         for (catalog, ident) in candidates {
             // Asked as written, and folded the way a case-insensitive catalog
             // folds, so no spelling of a name dodges a rule on another (the
@@ -1527,7 +1539,7 @@ async fn load(
                 {
                     refused.get_or_insert(first);
                 } else {
-                    authorize(ctx, b, &mut checked, first, origin).await?;
+                    spellings.push(authorize(ctx, b, &mut checked, first, origin).await?);
                 }
             }
             let failed = |e: krishiv_common::error::KrishivError| {
@@ -1628,6 +1640,14 @@ async fn load(
             TableKind::View => Securable::View(securable_ident(&meta.ident)),
         };
         let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
+        let guarded = b.policies.get(&securable);
+        if spellings.iter().any(|i| b.policies.get(i) != guarded) {
+            let (refused, privilege) = &b.securables[securable];
+            return Err(AnalysisError::new(
+                super::access::insufficient_permissions(&ctx.principal, refused, *privilege),
+                origin,
+            ));
+        }
         // Told only to who may read the table, as the clause of a table that is missing is not told.
         if selected == Selected::Unevaluated {
             return Err(no_time_travel(meta.ident.to_string(), origin));
@@ -1643,6 +1663,15 @@ async fn load(
             });
             if !known || version != meta.pin {
                 return Err(unsupported("a scan that does not match its table", origin));
+            }
+            // A scan resolved before this analysis carries no barrier: a filtered or masked
+            // reader must read the table by name, which Resolve guards (E14). Fail closed.
+            if b.policies.contains_key(&securable) {
+                let (refused, privilege) = &b.securables[securable];
+                return Err(AnalysisError::new(
+                    super::access::insufficient_permissions(&ctx.principal, refused, *privilege),
+                    origin,
+                ));
             }
             b.scans.insert(name.to_vec(), securable);
             let declared: HashMap<String, Arc<str>> = meta
