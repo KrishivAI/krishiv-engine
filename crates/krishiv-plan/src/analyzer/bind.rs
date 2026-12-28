@@ -55,6 +55,14 @@ pub(super) struct BoundFiles {
     pub(super) columns: Vec<TableColumn>,
 }
 
+/// A read through a connector and the columns it reported (IE-11d).
+#[derive(Debug)]
+pub(super) struct BoundConnector {
+    /// The read as the plan states it.
+    pub(super) source: ReadSource,
+    pub(super) columns: Vec<TableColumn>,
+}
+
 /// What Bind found: the input of Resolve besides the plan and context.
 #[derive(Debug, Default)]
 pub(super) struct Bindings {
@@ -62,6 +70,8 @@ pub(super) struct Bindings {
     pub(super) tables: HashMap<Vec<String>, BoundTable>,
     /// Reads by path, each once.
     pub(super) files: Vec<BoundFiles>,
+    /// Reads through a connector, each once.
+    pub(super) connectors: Vec<BoundConnector>,
     /// Whether the plan reads files by path.
     pub(super) reads_files: bool,
     /// The protobuf descriptor files the plan names, by path as written: their bytes, read after the access check, or why they
@@ -97,8 +107,7 @@ pub(super) fn addr<T: ?Sized>(p: &T) -> usize {
 
 /// Said after a refusal that comes from an ICU collation in a build without `collations-icu`
 /// (every Python wheel): Krishiv-only text, not Spark-observable.
-pub(super) const NO_ICU: &str =
-    " (this build has no ICU collations; the `krishiv` binary and the Docker image have them)";
+pub(super) const NO_ICU: &str = " (this build has no ICU collations, feature `collations-icu`; the `krishiv` binary and the Docker image have them)";
 
 /// `feature`, with [`NO_ICU`] after it when `icu` (the refused leaf is an ICU collation) and the
 /// `collations-icu` feature is off.
@@ -239,6 +248,8 @@ enum Found<'a> {
     ),
     /// A read by path.
     Files(&'a ReadSource, Origin),
+    /// A read through a connector.
+    Connector(&'a ReadSource, Origin),
     /// An already-resolved scan of files.
     FileScan(&'a ReadSource, &'a [BoundColumn], Origin),
     /// The scopes of the secret references in a table read's options (E12).
@@ -304,6 +315,9 @@ fn visit<'a>(
                 PlanNode::Read(source @ ReadSource::Files { .. }) => {
                     found.push(Found::Files(source, p.origin));
                 }
+                PlanNode::Read(source @ ReadSource::Connector { .. }) => {
+                    found.push(Found::Connector(source, p.origin));
+                }
                 // `Read(Local)` falls to the wildcard below on purpose:
                 // content-addressed data in the session's store has nothing
                 // to load and no securable to check.
@@ -325,6 +339,18 @@ fn visit<'a>(
                     }
                     source @ ReadSource::Files { .. } => {
                         found.push(Found::FileScan(source, &s.output, p.origin));
+                    }
+                    // A connector scan (a stored view's plan) is checked like a fresh read:
+                    // a secret needs `USAGE` on its scope and a server-scoped option `Manage`, on
+                    // every analysis. Its columns stay as resolved.
+                    ReadSource::Connector { options, .. } => {
+                        let scopes = super::access::secret_scopes(options.values());
+                        if !scopes.is_empty() {
+                            found.push(Found::Secrets(scopes, p.origin));
+                        }
+                        if server_scoped(options) {
+                            found.push(Found::StoreOptions(p.origin));
+                        }
                     }
                     ReadSource::Local(_) => {}
                 },
@@ -697,7 +723,10 @@ fn check_function(
                 origin,
             ));
         }
-        if named && super::builtins::named_signature(&f.name).is_none() {
+        if named
+            && super::builtins::named_signature(&f.name).is_none()
+            && !super::exprs::passes_names(&registry, ctx.profile)
+        {
             return Err(AnalysisError::new(
                 NamedParametersNotSupported {
                     function_name: quoted(&parts),
@@ -814,7 +843,10 @@ fn check_function(
     // call with a signature is checked during resolution, which rearranges
     // first.
     if named {
-        if super::builtins::named_signature(name).is_none() {
+        let python = registry
+            .as_ref()
+            .is_some_and(|found| super::exprs::passes_names(found, ctx.profile));
+        if super::builtins::named_signature(name).is_none() && !python {
             return Err(AnalysisError::new(
                 NamedParametersNotSupported {
                     function_name: quoted(&parts),
@@ -1277,6 +1309,10 @@ async fn load(
     let mut validated: HashMap<&[String], Vec<Seen<'_>>> = HashMap::new();
     for f in found {
         let (name, version, columns, origin, scan) = match f {
+            Found::Connector(source, origin) => {
+                bind_connector(ctx, b, &mut checked, source, origin).await?;
+                continue;
+            }
             Found::Files(source, origin) => {
                 if origin.sql.is_some()
                     && let ReadSource::Files { format, paths, .. } = source
@@ -1694,6 +1730,47 @@ async fn bind_files(
         columns,
     });
     Ok(b.files.len() - 1)
+}
+
+/// Asks the connector registry for the columns of a read through a connector, once per read
+/// (the analyzer never names a connector's data to the policy: the session's resolver checks
+/// the experimental key). A secret in the options needs `USAGE` on its scope first.
+async fn bind_connector(
+    ctx: &AnalysisContext,
+    b: &mut Bindings,
+    checked: &mut Vec<(Securable, usize)>,
+    source: &ReadSource,
+    origin: Origin,
+) -> Result<(), AnalysisError> {
+    b.reads_files = true;
+    if b.connectors.iter().any(|c| c.source == *source) {
+        return Ok(());
+    }
+    let (
+        ReadSource::Connector {
+            name,
+            options,
+            user_schema,
+        },
+        Some(connectors),
+    ) = (source, &ctx.connectors)
+    else {
+        return Err(unsupported("reading through a connector", origin));
+    };
+    let scopes = super::access::secret_scopes(options.values());
+    authorize_usage(ctx, b, checked, &scopes, origin).await?;
+    if server_scoped(options) {
+        authorize_store_options(ctx, b, checked, origin).await?;
+    }
+    let columns = connectors
+        .schema(name, options, user_schema.as_ref())
+        .await
+        .map_err(|e| AnalysisError::new(e, origin))?;
+    b.connectors.push(BoundConnector {
+        source: source.clone(),
+        columns,
+    });
+    Ok(())
 }
 
 /// Whether `name` is a built-in Spark 4.2 registers as a table function only

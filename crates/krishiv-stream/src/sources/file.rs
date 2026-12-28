@@ -313,6 +313,9 @@ struct Log {
     cleaned: i64,
     /// Whether [`FileSource::open`] has read the durable log.
     opened: bool,
+    /// An `AvailableNow` run's listing (Spark's `allFilesForTriggerAvailableNow`, S4 §3.2): the
+    /// run reads these files and lists no more, so one that vanishes fails its read.
+    available_now: Option<Vec<FileEntry>>,
 }
 
 impl Log {
@@ -609,7 +612,9 @@ impl FileSource {
         make.then(|| (number, entry(taken)))
     }
 
-    async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
+    /// The end of the batches a cut from `start` adopts without selecting, or `None` when it
+    /// has a new batch to select.
+    fn adopted(&self, start: i64) -> Result<Option<i64>> {
         let (last, opened) = {
             let log = self.lock();
             (log.last(), log.opened)
@@ -620,13 +625,14 @@ impl FileSource {
                 "'cloudFiles.cleanSource' needs the source's durable log, and it is not open",
             ));
         }
-        if start < last {
-            // Batches above the start exist already: adopt them, select nothing new.
-            return Ok(last);
-        }
-        let listed = self.store.list().await?;
+        // Batches above the start exist already: adopt them, select nothing new.
+        Ok((start < last).then_some(last))
+    }
+
+    /// Cuts the next batch from `listed`, durably when the source has a log, and returns the end.
+    async fn add_batch(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<i64> {
         let Some((number, entry)) = self.select(listed, limit) else {
-            return Ok(last);
+            return Ok(self.lock().last());
         };
         // Durable first: no task may read a batch that a restart would select differently.
         if let Some(durable) = &self.durable {
@@ -639,6 +645,27 @@ impl FileSource {
         self.mark_seen(&mut log, &entry.files);
         log.entries.push(entry);
         Ok(log.last())
+    }
+
+    /// [`Self::cut`] among the files of the `AvailableNow` listing only.
+    async fn cut_listed(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
+        if let Some(last) = self.adopted(start)? {
+            return Ok(last);
+        }
+        let Some(listed) = self.lock().available_now.clone() else {
+            return Err(internal(
+                "an AvailableNow cut of the file source before its listing",
+            ));
+        };
+        self.add_batch(listed, limit).await
+    }
+
+    async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
+        if let Some(last) = self.adopted(start)? {
+            return Ok(last);
+        }
+        let listed = self.store.list().await?;
+        self.add_batch(listed, limit).await
     }
 
     fn units(&self, split: &SplitId, from: i64, to: i64) -> Result<Vec<ReadUnit>> {
@@ -833,6 +860,46 @@ impl StreamSource for FileSource {
             for (split, offset) in start {
                 let end = self.cut(decode(offset)?, limit).await?;
                 out.insert(split.clone(), encode(end));
+            }
+            Ok(out)
+        }
+        .boxed()
+    }
+
+    fn supports_available_now(&self) -> bool {
+        // Spark's `FileStreamSource` implements `SupportsTriggerAvailableNow`.
+        true
+    }
+
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let listed = self.store.list().await?;
+            let mut log = self.lock();
+            log.available_now = Some(listed);
+            // The targets are the listing kept above; the offsets only name the splits.
+            Ok(start.clone())
+        }
+        .boxed()
+    }
+
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let mut out = BTreeMap::new();
+            for (split, offset) in start {
+                let end = if until.contains_key(split) {
+                    encode(self.cut_listed(decode(offset)?, limit).await?)
+                } else {
+                    offset.clone()
+                };
+                out.insert(split.clone(), end);
             }
             Ok(out)
         }

@@ -9,6 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use krishiv_common::access_control::Privilege;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
@@ -476,67 +477,6 @@ impl fmt::Display for Securable {
     }
 }
 
-/// A privilege.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub enum Privilege {
-    /// Read rows.
-    Select,
-    /// Insert, overwrite, update or delete rows; write files under a path.
-    Modify,
-    /// Create an object in a namespace or catalog, or files at a new path.
-    Create,
-    /// Drop (or replace) the object.
-    Drop,
-    /// Read other principals' rows in `system.*` tables (ADR 0046 §4: the
-    /// cluster-scope statements of the `ADMIN` class moved to [`Self::Manage`]).
-    Monitor,
-    /// Use a secret or connection without reading its value: the engine
-    /// resolves it on the principal's behalf (E12). On `System("udf")`: send code the server
-    /// runs (Python UDFs, data sources, artifacts; ADR 0046 §4).
-    Usage,
-    /// See that an object exists and its schema, without its rows (ADR 0046 §4, Unity
-    /// Catalog's `BROWSE`). `Select` implies it: [`super::authorize`] asks for `Select` when a
-    /// policy does not allow `Browse`, so providers that answer only `Select` keep working.
-    Browse,
-    /// Act on other principals' running work: cancel their queries, kill their sessions
-    /// (ADR 0046 §4; on `System("queries")` / `System("sessions")`).
-    Operate,
-    /// Change the server: cluster-scope statements, drain, config, resource groups (ADR 0046
-    /// §4; on `System("cluster")`).
-    Manage,
-    /// Assert another principal's identity (ADR 0046 §5; on `System("principals")`). Never part
-    /// of a role.
-    Impersonate,
-}
-
-impl Privilege {
-    /// Whether the privilege changes data or objects (`Modify`, `Create`,
-    /// `Drop`): a principal whose reads of the securable are filtered is
-    /// never granted one (see [`super::authorize`]).
-    #[must_use]
-    pub const fn changes(self) -> bool {
-        matches!(self, Self::Modify | Self::Create | Self::Drop)
-    }
-}
-
-impl fmt::Display for Privilege {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Select => "SELECT",
-            Self::Modify => "MODIFY",
-            Self::Create => "CREATE",
-            Self::Drop => "DROP",
-            Self::Monitor => "MONITOR",
-            Self::Usage => "USAGE",
-            Self::Browse => "BROWSE",
-            Self::Operate => "OPERATE",
-            Self::Manage => "MANAGE",
-            Self::Impersonate => "IMPERSONATE",
-        })
-    }
-}
-
 /// Row filter and column masks for a securable, as unresolved expressions
 /// over its columns.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -784,6 +724,26 @@ pub trait FileSchemaResolver: Send + Sync {
             .into())
         })
     }
+    /// The bytes of the protobuf descriptor file at `qualified`, the path the access policy
+    /// allowed; `path` is the path as written, for the error. A resolver without files refuses.
+    ///
+    /// # Errors
+    /// `PROTOBUF_DESCRIPTOR_FILE_NOT_FOUND`, `CANNOT_PARSE_PROTOBUF_DESCRIPTOR` for a file that
+    /// cannot be read, and `KRISHIV_INSUFFICIENT_PERMISSIONS` when the store refuses the path.
+    fn read_descriptor<'a>(
+        &'a self,
+        path: &'a str,
+        qualified: &'a OptionValue,
+    ) -> BoxFuture<'a, Result<Vec<u8>, KrishivError>> {
+        let _ = (path, qualified);
+        Box::pin(async {
+            Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "reading a protobuf descriptor file by path".to_owned(),
+            }
+            .into())
+        })
+    }
+
     /// Whether a read of `format` keeps the nullability [`Self::infer`] gives. A file source's
     /// columns are made nullable at every depth (`HadoopFsRelation` over `dataSchema.asNullable`);
     /// a table format whose log declares the schema (Delta) keeps its `NOT NULL` columns and
@@ -792,6 +752,27 @@ pub trait FileSchemaResolver: Send + Sync {
         let _ = format;
         false
     }
+}
+
+/// Names the columns of a read through a registered connector (IE-11d). The session implements
+/// it over its connector registry and checks `krishiv.experimental.connectorSdk` there, so the
+/// analyzer stays free of the SDK. A plan that reads through a connector depends on what the
+/// connector reports, which no context input captures: it is marked like a read of files
+/// ([`super::AnalyzedPlan::reads_files`]) and never served from a cache.
+pub trait ConnectorResolver: Send + Sync {
+    /// The columns of reading connector `name` with `options` (and the user's `schema`, when
+    /// one was given).
+    ///
+    /// # Errors
+    /// `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED` when the key is off, `DATA_SOURCE_NOT_FOUND`
+    /// for a name nobody registered, and the connector's own failures
+    /// (`KRISHIV_CONNECTOR_*`).
+    fn schema<'a>(
+        &'a self,
+        name: &'a str,
+        options: &'a BTreeMap<String, OptionValue>,
+        schema: Option<&'a krishiv_types::StructType>,
+    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>>;
 }
 
 /// Tables in memory, by namespace and name, stored lower-case like Spark's

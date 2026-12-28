@@ -1,19 +1,31 @@
 # krishiv-connector-sdk
 
-**Layer:** L1 (may depend only on crates in L1 or lower; `cargo xtask layering`).  
-**Real code arrives:** P3, stabilised in P6.
+**Layer:** L1 (may depend only on crates in L1 or lower; `cargo xtask layering`).
+**Status:** experimental, on crates.io with its own version line `0.0.x` (ADR 0065, design `0.4-IE-11d-connector-sdk.md`).
 
 ## Purpose
-Stable connector SDK for third-party sources and sinks.
+The contract for batch sources and sinks: `Connector` opens a `Table`; a table gives a schema, takes filters,
+plans partitions, reads Arrow batches and may write (append, overwrite). Local execution only in 0.4.
+
+## Layout
+- `connector.rs` — `Connector`, `Table`, `OpenRequest`/`OpenMode`, `ConnectorVersion`.
+- `scan.rs` — `ScanRequest`, `ScanPlan`, `Partition`, `ReadTask`, `Statistics`. `filter.rs` — `Filter`, `Literal`,
+  `FilterSupport`, `PushdownResult`.
+- `write.rs` — `Write`, `TaskWriter`, `WriteRequest`, `CommitSemantics`, `CommitError`.
+- `context.rs` — `PlanContext`/`ReadContext`/`WriteContext` over the engine-implemented `ContextHost`.
+- `eval.rs` — `Filter::evaluate`, the reference evaluation of the filter semantics over a batch.
+- `options.rs` — `OptionSpec`, `Options`; `secret.rs` — opaque `Secret`; `error.rs` — `ConnectorError`.
 
 ## Invariants
-- Small, semver-stable public surface; Arrow C Data Interface at the boundary.
-- Depends only on L0–L1 crates.
-- `unsafe` allowed; every block has a `// SAFETY:` comment; runs under Miri in CI and nightly ASan/TSan (ADR 0029).
-- No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
+- Plain data only in signatures: Arrow, `std`, SDK-owned types. No `krishiv-*` dependency; deps are `arrow-array`,
+  `arrow-schema`, `futures-core` and nothing else.
+- Typed Arrow at the workspace major (re-exported); a trait or Arrow-major change bumps `0.0.x`. No semver promise.
+- Every public struct and enum is `#[non_exhaustive]`, built through constructors.
+- `Secret` has no `Display`; `Debug` is `Secret(..)`; a `Table`'s `Debug` prints option keys only.
+- `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in library code.
 
 ## ADRs (in `../krishiv-internal/adr/`)
-0014, 0026, 0005
+0065 (connector model), 0026, 0029
 
 ## Test
-`cargo nextest run -p krishiv-connector-sdk --no-tests=pass` · `cargo clippy -p krishiv-connector-sdk --all-targets -- -D warnings`
+`cargo nextest run -p krishiv-connector-sdk` · `cargo clippy -p krishiv-connector-sdk --all-targets -- -D warnings`
