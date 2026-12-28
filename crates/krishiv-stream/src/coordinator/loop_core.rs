@@ -30,10 +30,10 @@ use crate::recovery::token::replaced;
 use crate::source::ReadUnit;
 use crate::task::{AckKind, SourceControl};
 
-/// `$core.race($call, false)` (see [`LoopCore::race`]): its value, or `return $stop` on `Cancel`.
+/// `$core.race($call)` (see [`LoopCore::race`]): its value, or `return $stop` on `Cancel`.
 macro_rules! raced {
     ($core:expr, $call:expr, $stop:expr) => {
-        match $core.race($call, false).await? {
+        match $core.race($call).await? {
             Some(value) => value,
             None => return $stop,
         }
@@ -436,7 +436,7 @@ impl<'a> LoopCore<'a> {
                 }
                 Ok(Some(hints))
             });
-        let Some(hints) = self.race(call, false).await? else {
+        let Some(hints) = self.race(call).await? else {
             return Ok(None);
         };
         self.hints = hints;
@@ -449,7 +449,7 @@ impl<'a> LoopCore<'a> {
         let path = entry_path(gone.slot);
         let delete: BoxFuture<'_, Result<bool, KrishivError>> =
             Box::pin(async move { Ok(store.delete(&path).await.is_ok()) });
-        self.race(delete, false).await
+        self.race(delete).await
     }
 
     /// One turn of the `select` (R12): the next event or the next finished write.
@@ -694,13 +694,12 @@ impl<'a> LoopCore<'a> {
 
     /// Runs `call` (a source call, a send, a delete, a sink commit) while reading events (R12),
     /// so a lost task or a `Cancel` is seen before it returns. `Ok(None)` on `Cancel`; a failure
-    /// recorded first is returned. Either drops `call`, unless `finish` (a sink commit, which is
-    /// not cut short): it is then waited for and its outcome dropped. The write lane is not
-    /// polled here; its writes go on at the loop's next wait.
+    /// recorded first is returned. Either drops `call` (a sink commit in flight is the caller's to
+    /// wait for: `GroupCommit::finish`). The write lane is not polled here; its writes go on at
+    /// the loop's next wait.
     pub(crate) async fn race<T>(
         &mut self,
         call: BoxFuture<'_, Result<T, KrishivError>>,
-        finish: bool,
     ) -> Result<Option<T>, KrishivError> {
         let mut call = call;
         let stop = loop {
@@ -717,9 +716,6 @@ impl<'a> LoopCore<'a> {
                 },
             }
         };
-        if finish {
-            let _dropped_outcome = call.await;
-        }
         stop.map_or(Ok(None), Err)
     }
 

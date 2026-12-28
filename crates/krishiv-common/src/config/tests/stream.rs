@@ -89,6 +89,10 @@ fn coordinator_cadence_entries_parse_and_default() {
         dur(&c, &STREAM_RECOVERY_CLOSE_TIMEOUT),
         Some(Duration::from_secs(10))
     );
+    assert_eq!(
+        dur(&c, &STREAM_SINK_COMMIT_RETRY_TIMEOUT),
+        Some(Duration::from_secs(60))
+    );
     assert_eq!(int(&c, &STREAM_COMMIT_EVERY_CHECKPOINTS), Some(1));
     assert_eq!(int(&c, &STREAM_MAX_IN_FLIGHT_CHECKPOINTS), Some(1));
     assert_eq!(int(&c, &STREAM_MAX_EPOCH_ATTEMPTS), Some(4));
@@ -96,6 +100,8 @@ fn coordinator_cadence_entries_parse_and_default() {
     c.set("krishiv.checkpointInterval", "1s").unwrap();
     c.set("krishiv.stream.cancelGracePeriod", "5s").unwrap();
     c.set("krishiv.stream.recovery.closeTimeout", "2s").unwrap();
+    c.set("krishiv.stream.sinkCommitRetryTimeout", "0s")
+        .unwrap();
     c.set("krishiv.stream.commitEveryCheckpoints", "3").unwrap();
     c.set("krishiv.stream.maxInFlightCheckpoints", "2").unwrap();
     c.set("krishiv.stream.maxEpochAttempts", "1").unwrap();
@@ -115,6 +121,10 @@ fn coordinator_cadence_entries_parse_and_default() {
         dur(&c, &STREAM_RECOVERY_CLOSE_TIMEOUT),
         Some(Duration::from_secs(2))
     );
+    assert_eq!(
+        dur(&c, &STREAM_SINK_COMMIT_RETRY_TIMEOUT),
+        Some(Duration::ZERO)
+    );
     assert_eq!(int(&c, &STREAM_COMMIT_EVERY_CHECKPOINTS), Some(3));
     assert_eq!(int(&c, &STREAM_MAX_IN_FLIGHT_CHECKPOINTS), Some(2));
     assert_eq!(int(&c, &STREAM_MAX_EPOCH_ATTEMPTS), Some(1));
@@ -123,6 +133,7 @@ fn coordinator_cadence_entries_parse_and_default() {
         "krishiv.checkpointInterval",
         "krishiv.stream.cancelGracePeriod",
         "krishiv.stream.recovery.closeTimeout",
+        "krishiv.stream.sinkCommitRetryTimeout",
     ] {
         assert!(c.set(key, "soon").is_err(), "{key}");
         assert!(lookup(key).is_some(), "{key}");

@@ -365,6 +365,7 @@ async fn run_generation(
         conf,
         commit_every: cadence.commit_every,
         close_timeout: cadence.close_timeout,
+        commit_retry: cadence.commit_retry,
         previous: None,
         cancel_grace_period: cadence.cancel_grace_period,
         released,

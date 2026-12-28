@@ -56,6 +56,7 @@ use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, SourceSplit, TaskId};
 
 use super::cadence::{BarrierKinds, Cadence, CommitGroups};
+use super::commit_retry::GroupCommit;
 use super::cut::barrier_positions;
 use super::epoch::EpochPhase;
 use super::io::{CoordinatorEvent, CoordinatorIo, Offsets};
@@ -138,10 +139,12 @@ pub struct ContinuousLoop<'a> {
     moved: Offsets,
     /// A barrier is due and waits at an R11 bound.
     due: bool,
+    /// [`ContinuousLoop::held_ticks`].
+    held_ticks: u64,
     timer: Option<BoxFuture<'a, ()>>,
     /// Durable epochs that closed a commit group, waiting for the sink commit in flight.
     to_commit: VecDeque<EpochId>,
-    committing: Option<(EpochId, BoxFuture<'a, Result<(), KrishivError>>)>,
+    committing: Option<GroupCommit<'a>>,
     /// After [`ContinuousLoop::resume`]: the stored records not yet opened, reused as they are,
     /// never created again (R1, R13).
     stored: BTreeMap<EpochId, EpochRecord>,
@@ -212,6 +215,7 @@ impl<'a> ContinuousLoop<'a> {
             positions: Offsets::new(),
             moved: Offsets::new(),
             due: false,
+            held_ticks: 0,
             timer: None,
             to_commit: VecDeque::new(),
             committing: None,
@@ -330,6 +334,14 @@ impl<'a> ContinuousLoop<'a> {
     #[must_use]
     pub fn retention(&self) -> &Retention {
         &self.core.retention
+    }
+
+    /// Timer ticks that started no epoch: the barrier of an earlier tick still waited, at the
+    /// bound on checkpoints in flight, on barriers without all acks, or on commits (R11). The
+    /// epoch that is open then grows instead. Ticks during a replay are not counted.
+    #[must_use]
+    pub fn held_ticks(&self) -> u64 {
+        self.held_ticks
     }
 
     /// Whether a manifest create was tried and how the last close wait ended (R16 (a)).
@@ -529,9 +541,8 @@ impl<'a> ContinuousLoop<'a> {
         let outcome = self.drive().await;
         let _dropped = self.core.lane.fail();
         self.core.drain().await;
-        if let Some((_, commit)) = self.committing.take() {
-            // The sinks' commit is not cut short; its outcome no longer counts.
-            let _dropped_outcome = commit.await;
+        if let Some(commit) = self.committing.take() {
+            commit.finish().await;
         }
         outcome
     }
@@ -563,6 +574,9 @@ impl<'a> ContinuousLoop<'a> {
                 }
                 Turn::Tick => {
                     self.elapsed = self.elapsed.saturating_add(self.interval);
+                    if self.due && self.replay_through.is_none() {
+                        self.held_ticks = self.held_ticks.saturating_add(1);
+                    }
                     self.due = true;
                 }
                 Turn::Committed(epoch, outcome) => {
@@ -605,10 +619,10 @@ impl<'a> ContinuousLoop<'a> {
             if let Poll::Ready(done) = write.as_mut().poll(cx) {
                 return Poll::Ready(Turn::Write(done));
             }
-            if let Some((epoch, commit)) = committing.as_mut()
-                && let Poll::Ready(outcome) = commit.as_mut().poll(cx)
+            if let Some(commit) = committing.as_mut()
+                && let Poll::Ready(outcome) = commit.poll(cx)
             {
-                let epoch = *epoch;
+                let epoch = commit.epoch();
                 *committing = None;
                 return Poll::Ready(Turn::Committed(epoch, outcome));
             }
@@ -992,7 +1006,8 @@ impl<'a> ContinuousLoop<'a> {
         if self.committing.is_none()
             && let Some(epoch) = self.to_commit.pop_front()
         {
-            self.committing = Some((epoch, self.core.io.writer().commit(epoch)));
+            let limit = self.core.config.commit_retry;
+            self.committing = Some(GroupCommit::new(self.core.io, epoch, limit));
         }
     }
 

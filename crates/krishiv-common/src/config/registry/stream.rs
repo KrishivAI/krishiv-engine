@@ -205,6 +205,17 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
      of a retry.",
     None,
 );
+/// How long a failed sink commit is retried before the query fails.
+pub static STREAM_SINK_COMMIT_RETRY_TIMEOUT: ConfigEntry = per_query(
+    "krishiv.stream.sinkCommitRetryTimeout",
+    ValueType::Duration,
+    Some(ConfigValue::Duration(Duration::from_secs(60))),
+    "How long a streaming query repeats a sink commit that failed, with growing waits between the \
+     attempts, before the query fails with the last error. The checkpoint is already durable, so \
+     only the commit is repeated and no data is read or computed again. Any error is repeated \
+     except that another writer took over the query. `0s` fails the query at the first error.",
+    None,
+);
 /// The writer token of a start: orders the starts of one query across processes.
 pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
     "krishiv.stream.writerToken",

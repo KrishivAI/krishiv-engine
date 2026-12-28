@@ -10,6 +10,7 @@
 //! the empty key's key group, before any row arrives (`count` 0, the other aggregates `NULL`).
 //!
 //! State grows with the number of groups: nothing is evicted here.
+//! In complete mode each epoch reads all of it, as in Spark, so an epoch's cost grows with the state and not with its rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};
