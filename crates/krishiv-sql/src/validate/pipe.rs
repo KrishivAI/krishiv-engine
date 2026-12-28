@@ -9,6 +9,7 @@
 //! | `WINDOW` as an operator of its own | `UNSUPPORTED_FEATURE.CLAUSE_WITH_PIPE_OPERATORS` |
 //! | `WHERE ... WINDOW` | `NOT_ALLOWED_IN_PIPE_OPERATOR_WHERE.WINDOW_CLAUSE` |
 //! | `PIVOT` with `UNPIVOT` in one operator | `NOT_ALLOWED_IN_FROM.UNPIVOT_WITH_PIVOT` |
+//! | any pipe operator with `spark.sql.operatorPipeSyntaxEnabled` off | `_LEGACY_ERROR_TEMP_0035` |
 //! | a dotted `SET` key, a bare `AGGREGATE` | `_LEGACY_ERROR_TEMP_0035` |
 //! | `AGGREGATE ... GROUP BY` with `ALL`, `ROLLUP`, `CUBE`, `GROUPING SETS`, `GROUPING`, window functions | `UNSUPPORTED_FEATURE.PIPE_OPERATOR_AGGREGATE_UNSUPPORTED_CASE` |
 
@@ -56,6 +57,9 @@ fn result_clause(
 
 impl Checker<'_> {
     pub(super) fn pipe(&self, p: &Pipe) -> R {
+        if !self.opts.operator_pipe_syntax {
+            return Err(not_allowed("Operator pipe SQL syntax using |>", p.span));
+        }
         self.set_expr(&p.input)?;
         p.ops.iter().try_for_each(|op| self.pipe_op(op))
     }

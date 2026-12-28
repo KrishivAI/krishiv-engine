@@ -87,6 +87,8 @@ impl PhysNode {
             // The files hold the rows in the order they came, under names of their own.
             | Self::WriteFiles { .. }
             | Self::TableWrite { .. }
+            // Picks build rows by their position in the order of the exchange.
+            | Self::UnmatchedBuild(_)
             // A round's row limit cuts the rows that come last.
             | Self::UnionLoop { .. }
             | Self::LoopRef { .. }
@@ -248,6 +250,7 @@ impl AggregateFunction {
             | Self::CollectSet
             | Self::ListAgg { .. }
             | Self::Mode
+            | Self::ModeBuilt { .. }
             | Self::ModeMin
             | Self::ModeMax
             // Not shown to merge to the same bytes in any order.

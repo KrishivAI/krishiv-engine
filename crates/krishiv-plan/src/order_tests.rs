@@ -39,7 +39,6 @@ fn registry(name: &str) -> FunctionId {
     FunctionId::Registry {
         name: name.to_owned(),
         id: 0,
-        arg_names: Vec::new(),
     }
 }
 
@@ -104,6 +103,7 @@ fn a_python_udf_holds_only_when_it_sees_one_row() {
             eval_type,
             version: 1,
             thread_safe: false,
+            arg_names: Vec::new(),
         };
         let e = call(function(id, vec![col(DataType::Long)], DataType::Long));
         assert_eq!(order_insensitive(&e, true), holds, "{eval_type:?}");

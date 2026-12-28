@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use super::{ExchangeId, PhysNode, SharedId, SharedPlan};
+use super::{ExchangeId, PhysNode, SharedId, SharedPlan, UnmatchedBuildPlan};
 use crate::error::Result;
 
 /// An exchange id no exchange of `root` or `shared` uses.
@@ -16,7 +16,10 @@ pub(super) fn next_exchange_id(root: &PhysNode, shared: &[SharedPlan]) -> Exchan
     while let Some(n) = stack.pop() {
         match n {
             PhysNode::Exchange(e) => next = next.max(e.id.0.saturating_add(1)),
-            PhysNode::ExchangeSource { id, .. } => next = next.max(id.0.saturating_add(1)),
+            PhysNode::ExchangeSource { id, .. }
+            | PhysNode::UnmatchedBuild(UnmatchedBuildPlan { exchange: id, .. }) => {
+                next = next.max(id.0.saturating_add(1));
+            }
             _ => {}
         }
         stack.extend(n.children());
