@@ -102,6 +102,16 @@ fn column_changes_reach_the_table_and_the_catalog() {
 }
 
 #[test]
+fn an_added_column_keeps_its_declared_length() {
+    let folder = tempfile::tempdir().unwrap();
+    let (s, _) = with_table(&folder);
+    sql(&s, "ALTER TABLE t ADD COLUMNS (v VARCHAR(2))").unwrap();
+    let error = sql(&s, "INSERT INTO t VALUES (2, 'b', 'abc')").unwrap_err();
+    assert_eq!(error.error_class().name(), "EXCEED_LIMIT_LENGTH", "{error}");
+    sql(&s, "INSERT INTO t VALUES (2, 'b', 'ab')").unwrap();
+}
+
+#[test]
 fn comments_and_properties_change() {
     let folder = tempfile::tempdir().unwrap();
     let (s, _) = with_table(&folder);

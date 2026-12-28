@@ -71,6 +71,16 @@ pub trait TableFormatReads: fmt::Debug + Send + Sync {
     /// A table this query did not open.
     fn provider(&self, source: &ReadSource) -> Result<Arc<dyn TableProvider>, KrishivError>;
 
+    /// As [`Self::provider`], without a write interface: for a table of a declared catalog that
+    /// takes no rows.
+    ///
+    /// # Errors
+    /// As [`Self::provider`].
+    fn read_only_provider(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Arc<dyn TableProvider>, KrishivError>;
+
     /// Refuses the writer options the format cannot honour, before the table is opened.
     ///
     /// # Errors

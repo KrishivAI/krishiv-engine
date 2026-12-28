@@ -169,6 +169,15 @@ impl Session {
             .select(values)
             .action_analysis()
             .await?;
+        // The table is opened again in the analysis that is planned: a format's reads are one
+        // query's, and its scan finds only the tables they opened.
+        let reads = &a
+            .env
+            .catalog
+            .formats()
+            .get(format)
+            .ok_or_else(|| not_registered(format))?
+            .reads;
         let columns = reads.columns(&source).await?;
         // Options that hold a secret are for the store, not for the writer.
         let options = options

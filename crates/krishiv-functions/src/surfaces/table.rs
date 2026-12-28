@@ -738,7 +738,7 @@ pub(super) fn rows() -> Vec<Row> {
         Row::new("format_number", "col: ColumnOrName, d: int"),
         Row::new(
             "from_json",
-            "col: ColumnOrName, schema: Column | str, options: dict[str, str] = None",
+            "col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] = None",
         ),
         Row::new("get_json_object", "col: ColumnOrName, path: str"),
         Row::new("parse_json", "col: ColumnOrName"),

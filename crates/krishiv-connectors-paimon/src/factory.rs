@@ -331,11 +331,14 @@ impl CallerCatalog for DeclaredPaimon {
                     self.table(id)
                 )));
             }
-            Ok(Some(LoadedDeclared::format(
-                self.meta(database, &id.name),
-                "paimon",
-                self.warehouse.table_location(database, &id.name),
-            )))
+            Ok(Some(
+                LoadedDeclared::format(
+                    self.meta(database, &id.name),
+                    "paimon",
+                    self.warehouse.table_location(database, &id.name),
+                )
+                .read_only(!self.writes),
+            ))
         })
     }
 }

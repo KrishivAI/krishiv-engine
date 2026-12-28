@@ -16,7 +16,7 @@
 
 use std::fmt;
 
-use krishiv_plan::analyzer::Privilege;
+use krishiv_common::access_control::Privilege;
 
 use crate::ParserOptions;
 
@@ -743,7 +743,9 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 | AlterTableAction::DropRef { .. }
                 | AlterTableAction::CreateIndex(_)
                 | AlterTableAction::DropIndex { .. }
-                | AlterTableAction::OptimizeIndex { .. } => {}
+                | AlterTableAction::OptimizeIndex { .. }
+                | AlterTableAction::AddConstraint(_)
+                | AlterTableAction::DropConstraint { .. } => {}
             }
             out
         }

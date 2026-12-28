@@ -79,6 +79,10 @@ impl TableFormatReads for MemReads {
             ),
         )))
     }
+
+    fn read_only_provider(&self, _: &ReadSource) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        Ok(Arc::new(MemoryTable::new(schema(), Vec::new())))
+    }
 }
 
 impl TableProvider for MemTable {

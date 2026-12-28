@@ -42,6 +42,7 @@ pub(crate) async fn load(
     mut meta: TableMeta,
     name: &str,
     location: &str,
+    read_only: bool,
 ) -> Result<LoadedDeclared, KrishivError> {
     let Some(format) = formats.get(name) else {
         return Err(krishiv_common::error::KrishivCatalogTableUnsupported {
@@ -66,6 +67,7 @@ pub(crate) async fn load(
         relation: meta.ident.to_string(),
         source,
         reads: Arc::clone(&format.reads),
+        read_only,
     };
     Ok(LoadedDeclared::new(meta, Some(Arc::new(table))))
 }
@@ -74,6 +76,7 @@ struct FormatTable {
     relation: String,
     source: ReadSource,
     reads: Arc<dyn TableFormatReads>,
+    read_only: bool,
 }
 
 impl fmt::Debug for FormatTable {
@@ -89,6 +92,13 @@ impl DeclaredTable for FormatTable {
         self: Arc<Self>,
         _: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
-        async move { self.reads.provider(&self.source) }.boxed()
+        async move {
+            if self.read_only {
+                self.reads.read_only_provider(&self.source)
+            } else {
+                self.reads.provider(&self.source)
+            }
+        }
+        .boxed()
     }
 }

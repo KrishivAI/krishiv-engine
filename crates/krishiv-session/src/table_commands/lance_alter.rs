@@ -25,7 +25,7 @@ fn lance_alter_action(action: &AlterTableAction) -> bool {
     matches!(
         action,
         AlterTableAction::AddColumns(..)
-            | AlterTableAction::DropColumns(_)
+            | AlterTableAction::DropColumns(..)
             | AlterTableAction::RenameColumn { .. }
             | AlterTableAction::ChangeColumn { .. }
             | AlterTableAction::AlterColumn { .. }
@@ -92,6 +92,14 @@ fn new_columns(
             let mut column =
                 StoreColumn::declared(leaf, &def.data_type, None, def.comment.clone())?;
             column.nullable = !def.not_null;
+            // The entry keeps a length under its top-level column; one inside a struct that
+            // is already there has no place in it, and would not be checked.
+            if !parent.is_empty() && column.char_varchar.is_some() {
+                return Err(refused(
+                    name,
+                    "ALTER TABLE ... ADD COLUMNS with CHAR or VARCHAR inside a struct",
+                ));
+            }
             Ok(NewColumn {
                 parent,
                 field: new_field(&column)?,
@@ -175,9 +183,9 @@ fn asked(
         AlterTableAction::AddColumns(defs, positions) => {
             AlterAction::AddColumns(new_columns(defs, positions, table, name)?)
         }
-        AlterTableAction::DropColumns(columns) => AlterAction::DropColumns {
+        AlterTableAction::DropColumns(columns, if_exists) => AlterAction::DropColumns {
             paths: columns.iter().map(path_of).collect::<Result<_, _>>()?,
-            if_exists: false,
+            if_exists: *if_exists,
         },
         AlterTableAction::RenameColumn { from, to, .. } => AlterAction::RenameColumn {
             path: path_of(from)?,
@@ -260,6 +268,27 @@ fn entry_columns(
         .collect()
 }
 
+/// Gives each new top-level column the `CHAR` / `VARCHAR` length it was declared with: the
+/// table itself holds a plain string.
+fn keep_lengths(
+    columns: &mut [StoreColumn],
+    defs: &[ColumnDef],
+    case_sensitive: bool,
+) -> Result<(), KrishivError> {
+    for def in defs {
+        let path = path_of(&def.name)?;
+        let [leaf] = path.as_slice() else { continue };
+        let declared = StoreColumn::declared(leaf.clone(), &def.data_type, None, None)?;
+        if let Some(column) = columns
+            .iter_mut()
+            .find(|c| names_match(&c.name, leaf, case_sensitive))
+        {
+            column.char_varchar = declared.char_varchar;
+        }
+    }
+    Ok(())
+}
+
 impl Session {
     /// The Lance table `name` when it is one and `a` changes its metadata: opened as a read
     /// command is (every other `ALTER` on it is refused by name).
@@ -326,6 +355,9 @@ impl Session {
                 // A new query reads the new version.
                 let now = self.query_env().catalog.lance().fields(&source).await?;
                 changed.columns = entry_columns(&table.columns, &now, action, case_sensitive);
+                if let AlterTableAction::AddColumns(defs, _) = &a.action {
+                    keep_lengths(&mut changed.columns, defs, case_sensitive)?;
+                }
                 // A dropped or renamed column's statistics must not come back with its name.
                 if matches!(
                     action,

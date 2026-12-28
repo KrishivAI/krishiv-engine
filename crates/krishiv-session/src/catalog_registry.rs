@@ -322,6 +322,9 @@ pub struct LoadedDeclared {
     /// The table belongs to a registered [`TableFormat`](crate::table_format::TableFormat):
     /// the format's name and the folder of the table. Set by [`LoadedDeclared::format`].
     pub format: Option<(String, String)>,
+    /// The catalog takes no rows for a [`format`](Self::format) table: it opens without a write
+    /// interface. Set by [`LoadedDeclared::read_only`].
+    pub read_only: bool,
 }
 
 impl LoadedDeclared {
@@ -333,6 +336,7 @@ impl LoadedDeclared {
             table,
             lance: None,
             format: None,
+            read_only: false,
         }
     }
 
@@ -345,6 +349,7 @@ impl LoadedDeclared {
             table: None,
             lance: Some(location),
             format: None,
+            read_only: false,
         }
     }
 
@@ -357,7 +362,15 @@ impl LoadedDeclared {
             table: None,
             lance: None,
             format: Some((name.to_owned(), location)),
+            read_only: false,
         }
+    }
+
+    /// With `read_only`, a [`format`](Self::format) table refuses writes.
+    #[must_use]
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 }
 
@@ -1085,6 +1098,7 @@ impl Catalog for DeclaredCatalog {
                     loaded.meta,
                     &format,
                     &location,
+                    loaded.read_only,
                 )
                 .await?;
             }

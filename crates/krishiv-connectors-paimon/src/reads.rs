@@ -182,6 +182,15 @@ impl TableFormatReads for PaimonReads {
             .ok_or_else(|| internal("a Paimon scan whose table was not opened before planning"))
     }
 
+    fn read_only_provider(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        self.find(&self.wanted(source)?.key)
+            .map(|t| Arc::new(t) as Arc<dyn TableProvider>)
+            .ok_or_else(|| internal("a Paimon scan whose table was not opened before planning"))
+    }
+
     // A write commits to the table as the catalog of its folder names it: a time-travel read
     // option would name a snapshot, and a branch another table.
     fn check_write_options(
