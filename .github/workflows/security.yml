@@ -112,7 +112,7 @@ jobs:
             pkg:pypi/watchdog,
             pkg:pypi/wirerope,
             pkg:cargo/tiny-keccak,
-            pkg:cargo/webpki-root-certs, pkg:cargo/webpki-roots,
+            pkg:cargo/webpki-roots, pkg:cargo/webpki-root-certs,
             pkg:cargo/libbz2-rs-sys,
             pkg:cargo/brotli-decompressor,
             pkg:githubactions/Swatinem/rust-cache,
