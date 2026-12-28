@@ -867,6 +867,47 @@ fn the_memory_bound_counts_each_piece_of_a_singular_message() {
 }
 
 #[test]
+fn the_memory_bound_counts_the_buffers_merged_pieces_are_joined_in() {
+    // `message N { N n = 1; bytes b = 2; }`: each level comes in two pieces, the second empty or a level of its own, so
+    // each level's merge buffer holds all that is under it while that is decoded.
+    let n = build::field("n", 1, 1, 11, ".t.N");
+    let b = build::field("b", 2, 1, 12, "");
+    let m = build::message("N", &[n, b], &[], false);
+    let set = DescriptorSet::parse(&build::file("a.proto", &[], &[m])).unwrap();
+    let d = super::Decoder::new(&set, "N", [("recursive.fields.max.depth", "10")]).unwrap();
+    let (levels, size) = (8, 100_000);
+    let leaf = build::len(2, &vec![7u8; size]);
+    let single = (0..levels).fold(leaf.clone(), |under, _| build::len(1, &under));
+    let split = (0..levels).fold(leaf.clone(), |under, _| {
+        [build::len(1, &under), build::len(1, &[])].concat()
+    });
+    // Each parent piece holds one piece of the child: the child has two only once the parents merge.
+    let across = (0..levels - 1).fold(
+        [build::len(1, &leaf), build::len(1, &build::len(1, &[]))].concat(),
+        |under, _| build::len(1, &under),
+    );
+    for payload in [&split, &across] {
+        d.decode(&[Some(payload)]).unwrap();
+    }
+    assert!(
+        d.decode_bytes(&split) >= levels * size,
+        "{}",
+        d.decode_bytes(&split)
+    );
+    assert!(
+        d.decode_bytes(&across) >= 3 * size,
+        "{}",
+        d.decode_bytes(&across)
+    );
+    // A single piece is read in place.
+    assert!(
+        d.decode_bytes(&single) < 3 * size,
+        "{}",
+        d.decode_bytes(&single)
+    );
+}
+
+#[test]
 fn the_memory_bound_counts_a_default_a_map_value_takes() {
     // proto2 `message I { optional string s = 1 [default = "<5000 bytes>"]; } message M { map<string, I> m = 1; }`:
     // an entry with no value reads a whole default `I`.

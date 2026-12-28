@@ -379,12 +379,19 @@ impl Cost {
     /// field, each piece of a nested message, and the fields of each element and nested message, as far as `buf`
     /// parses; and the text the message takes from its descriptor ([`Cost::fixed`]).
     fn walk(&self, buf: &[u8]) -> usize {
+        self.walk_pieces(&[buf])
+    }
+
+    /// [`Cost::walk`] of the message whose encodings are `pieces`, which the parser reads as their concatenation. The
+    /// pieces of a singular message field are walked together, as they merge, and when there are several, their bytes are
+    /// counted for the buffer the merge copies them into, which lives while the message under it is decoded.
+    fn walk_pieces(&self, pieces: &[&[u8]]) -> usize {
         if self.fields.is_empty() {
             return self.fixed;
         }
         let mut total = self.fixed;
-        // A malformed message fails the decode: what parsed is counted.
-        let _ = each_value(buf, |number, wt, raw| {
+        let mut singles: BTreeMap<u32, (&Self, Vec<&[u8]>)> = BTreeMap::new();
+        let mut count = |number: u32, wt: u8, raw| {
             let more = match (self.fields.get(&number), raw) {
                 (None, _) => 0,
                 (Some(FieldCost::List { each, packed, .. }), Raw::Len(body))
@@ -398,20 +405,22 @@ impl Cost {
                 },
                 (Some(FieldCost::Map { each, sub }), raw) => match (sub, raw) {
                     (Some(sub), Raw::Len(entry)) => {
-                        let mut value: Option<usize> = None;
+                        let mut value = Vec::new();
                         let _ = each_value(entry, |n, _, r| {
                             if let (2, Raw::Len(v)) = (n, r) {
-                                value = Some(value.unwrap_or(0).saturating_add(sub.walk(v)));
+                                value.push(v);
                             }
                         });
                         // An entry with no value takes the message's defaults.
-                        each.saturating_add(value.unwrap_or_else(|| sub.walk(&[])))
+                        each.saturating_add(merge_buffer(&value))
+                            .saturating_add(sub.walk_pieces(&value))
                     }
                     _ => *each,
                 },
-                // Each piece is kept (as a raw value) until the pieces merge; the fields of each are counted.
+                // Each piece is kept (as a raw value) until the pieces merge.
                 (Some(FieldCost::Single(sub)), Raw::Len(b)) => {
-                    size_of::<Raw<'static>>().saturating_add(sub.walk(b))
+                    singles.entry(number).or_insert((sub, Vec::new())).1.push(b);
+                    size_of::<Raw<'static>>()
                 }
                 (Some(FieldCost::Single(_)), _) => 0,
                 (Some(FieldCost::Kept { packed }), raw) => {
@@ -423,9 +432,29 @@ impl Cost {
                 }
             };
             total = total.saturating_add(more);
-        });
+        };
+        for buf in pieces {
+            // A malformed message fails the decode: what parsed is counted.
+            let _ = each_value(buf, &mut count);
+        }
+        for (sub, pieces) in singles.into_values() {
+            total = total
+                .saturating_add(merge_buffer(&pieces))
+                .saturating_add(sub.walk_pieces(&pieces));
+        }
         total
     }
+}
+
+/// The bytes of the buffer [`merged_message`] joins `pieces` in: none for a single piece, which is read in place.
+fn merge_buffer(pieces: &[&[u8]]) -> usize {
+    if pieces.len() < 2 {
+        return 0;
+    }
+    pieces
+        .iter()
+        .map(|p| p.len())
+        .fold(0, usize::saturating_add)
 }
 
 pub(crate) struct Ctx<'a> {
@@ -534,6 +563,9 @@ fn merged_message(
     raws: &[Raw<'_>],
     depth: u32,
 ) -> Result<Cell, Failure> {
+    if let [raw @ Raw::Len(_)] = raws {
+        return value(ctx, c, *raw, depth);
+    }
     let mut joined: Vec<u8> = Vec::new();
     for raw in raws {
         let Raw::Len(b) = raw else {
