@@ -106,7 +106,10 @@ async fn an_upsert_sends_the_last_row_of_each_key_in_key_order() {
     let (counts, log) = apply(&statements, &arrays, None).await;
     assert_eq!(counts.statements, 1);
     let (text, types, values) = &log[0];
-    assert!(text.starts_with("INSERT INTO \"s\".\"t\""), "{text}");
+    assert!(
+        text.starts_with("INSERT INTO \"s\".\"t\" AS krishiv_target"),
+        "{text}"
+    );
     assert!(
         text.ends_with(" ON CONFLICT (\"id\") DO UPDATE SET \"name\" = EXCLUDED.\"name\""),
         "{text}"

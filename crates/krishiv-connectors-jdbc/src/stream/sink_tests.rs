@@ -181,6 +181,15 @@ impl Lineage for FromFirst {
     }
 }
 
+/// Restarts in a row: a run follows each run before it, and itself.
+struct Restarts;
+
+impl Lineage for Restarts {
+    fn follows(&self, _: &str) -> bool {
+        true
+    }
+}
+
 const QUERY: QueryId = QueryId(7);
 const BASE: [(&str, &str); 4] = [
     ("url", "jdbc:postgresql://db/app"),
@@ -518,6 +527,7 @@ async fn run(server: &Server, store: &Arc<dyn ObjectStore>, writer: &str) -> Pos
     let mut asked = start(server, &KEYED);
     asked.store = Arc::clone(store);
     asked.writer = writer.into();
+    asked.lineage = Arc::new(Restarts);
     PostgresSink::start(asked).await.unwrap()
 }
 

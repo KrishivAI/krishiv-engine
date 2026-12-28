@@ -71,7 +71,7 @@ impl Catalog {
         Self {
             target: vec![row(&[TARGET_OID, "public", "events", "r", "p"])],
             columns: vec![column("id", "int8", true), column("name", "text", false)],
-            indexes: vec![row(&["7", "id", "false"])],
+            indexes: vec![row(&["7", "id", "false", "true"])],
             mark_columns: mark_columns(),
             ..Self::default()
         }
@@ -109,8 +109,8 @@ impl Transactions for Catalog {
             COLUMNS => self.columns.clone(),
             INDEXES if value == MARK_OID => {
                 vec![
-                    row(&["9", "scope", "false"]),
-                    row(&["9", "sink_id", "false"]),
+                    row(&["9", "scope", "false", "true"]),
+                    row(&["9", "sink_id", "false", "true"]),
                 ]
             }
             INDEXES => self.indexes.clone(),
@@ -254,8 +254,8 @@ async fn the_key_needs_its_own_unique_index() {
 
     let mut catalog = Catalog::new();
     // Unique by (id, name) says nothing about id alone.
-    catalog.indexes.push(row(&["8", "id", "false"]));
-    catalog.indexes.push(row(&["8", "name", "false"]));
+    catalog.indexes.push(row(&["8", "id", "false", "true"]));
+    catalog.indexes.push(row(&["8", "name", "false", "true"]));
     catalog.indexes.remove(0);
     let refused = check(&mut catalog, &fields(), &["id"]).await;
     let Err(CheckError::KeyNotUnique { sql, .. }) = refused else {
@@ -273,7 +273,7 @@ async fn a_key_that_may_be_null_needs_an_index_that_compares_nulls() {
         panic!("{refused:?}");
     };
     assert!(sql.ends_with("NULLS NOT DISTINCT"));
-    catalog.indexes = vec![row(&["7", "id", "true"])];
+    catalog.indexes = vec![row(&["7", "id", "true", "true"])];
     assert!(check(&mut catalog, &fields(), &["id"]).await.is_ok());
 }
 
@@ -291,6 +291,7 @@ async fn each_right_the_sink_uses_is_asked_for() {
         ("name", 8, "INSERT"),
         ("name", 9, "UPDATE"),
         ("id", 10, "SELECT"),
+        ("name", 10, "SELECT"),
     ] {
         let mut catalog = Catalog::new();
         catalog.set(name, place, "false");
@@ -397,4 +398,16 @@ async fn a_table_of_another_form_is_not_a_mark_table() {
     catalog.marks = catalog.target.clone();
     let refused = marks(&mut catalog, None).await.unwrap_err();
     assert!(matches!(refused, CheckError::MarkIsTarget));
+}
+
+#[tokio::test]
+async fn no_index_on_the_key_may_take_two_keys_for_one() {
+    let mut catalog = Catalog::new();
+    // A deterministic index beside it does not help: the server takes both.
+    catalog.indexes.push(row(&["8", "id", "false", "false"]));
+    let refused = check(&mut catalog, &fields(), &["id"]).await;
+    assert!(
+        matches!(refused, Err(CheckError::KeyCollation { .. })),
+        "{refused:?}"
+    );
 }

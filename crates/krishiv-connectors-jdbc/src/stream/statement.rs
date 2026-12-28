@@ -7,6 +7,7 @@
 //! equality is not known here cannot be a key, which the checks at the start refuse.
 
 use arrow_array::{Array, ArrayRef, BooleanArray};
+use std::borrow::Cow;
 use tokio_postgres::types::Type;
 
 use super::group::Transactions;
@@ -188,7 +189,13 @@ impl Statements {
         if writes.is_empty() {
             return Ok(());
         }
-        let mut text = PostgreSql.insert_text(&self.table, &self.names, writes.len());
+        // The clause names the row to be written `excluded`, which the target may be called too.
+        let target = if self.conflict.is_empty() {
+            Cow::Borrowed(self.table.as_str())
+        } else {
+            Cow::Owned(format!("{} AS krishiv_target", self.table))
+        };
+        let mut text = PostgreSql.insert_text(&target, &self.names, writes.len());
         text.push_str(&self.conflict);
         let types: Vec<Type> = (0..writes.len())
             .flat_map(|_| self.columns.iter().map(|column| column.declared.clone()))

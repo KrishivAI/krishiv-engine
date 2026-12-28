@@ -58,7 +58,8 @@ Names are case-insensitive. An option that is not in this table is refused; conn
 
 - **A unique index on exactly these columns** in the target. A partial, deferrable, invalid or expression index does not count. The columns must be
   `NOT NULL`, or the index `NULLS NOT DISTINCT` (PostgreSQL 15 and later). Otherwise: `KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE`, with the statement that creates one.
-- **A query that is unique by the key**, such as an aggregation grouped by it. Otherwise: `KRISHIV_STREAM_SINK_KEY_UNPROVEN`. With
+- **A query that is unique by the key**, such as an aggregation grouped by it. In `update` mode the key must be exactly
+  such a set, for example all the grouping columns and no others: with a wider key, a changed row would be a new row of the target and the old one would stay. Otherwise: `KRISHIV_STREAM_SINK_KEY_UNPROVEN`. With
   `allowUnprovenKey` the query starts, and when two tasks write the same key in one commit, **which of the two rows stays is not defined**.
 
 A column type that could turn two keys into one is refused for a key, for example a `numeric` with a smaller scale than the query's column.
@@ -91,7 +92,7 @@ default that the query does not write, and a column that the server computes.
 
 ## Rights and the mark table
 
-The user needs `INSERT` on the target; with `upsertKey` also `SELECT` on the key columns and `UPDATE` on the others, and with `deleteColumn` also `DELETE`.
+The user needs `INSERT` on the target; with `upsertKey` also `SELECT` on every written column and `UPDATE` on those outside the key, and with `deleteColumn` also `DELETE`.
 On the mark table the user needs `SELECT`, `INSERT` and `UPDATE`. It must be an ordinary, logged table with only the sink's columns. The sink creates the mark table at its
 first start if it may. If it may not, it fails with `KRISHIV_STREAM_SINK_MARK_TABLE`, and the error holds the `CREATE TABLE` and `GRANT` statements for the
 table's owner to run. One mark table serves any number of queries.

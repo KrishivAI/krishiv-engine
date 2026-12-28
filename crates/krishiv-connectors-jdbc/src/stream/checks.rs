@@ -88,6 +88,16 @@ pub enum CheckError {
         /// The statement that creates the index.
         sql: String,
     },
+    /// An index on the key takes different texts for one.
+    #[error(
+        "the table {table} has a unique index on the columns of upsertKey with a \
+         nondeterministic collation, which takes two different keys for one, so that one epoch \
+         could write a row twice; drop that index or choose another key"
+    )]
+    KeyCollation {
+        /// The table.
+        table: String,
+    },
     /// The index takes two rows with a null key for different ones.
     #[error(
         "the column {column} of upsertKey may be null, and the unique index holds any number of \
@@ -224,6 +234,8 @@ struct CatalogColumn {
 struct UniqueIndex {
     columns: Vec<String>,
     nulls_not_distinct: bool,
+    /// Whether every collation of the index takes only equal texts for one.
+    deterministic: bool,
 }
 
 const RELATION: &str = "SELECT c.oid::text, n.nspname::text, c.relname::text, c.relkind::text, \
@@ -247,10 +259,13 @@ const COLUMNS: &str = "SELECT a.attname::text, \
 
 // One row per column of an index. `indnullsnotdistinct` came with PostgreSQL 15.
 const INDEXES: &str = "SELECT i.indexrelid::text, a.attname::text, \
-     coalesce(pg_catalog.to_jsonb(i) ->> 'indnullsnotdistinct', 'false') \
+     coalesce(pg_catalog.to_jsonb(i) ->> 'indnullsnotdistinct', 'false'), \
+     coalesce(l.collisdeterministic, true)::text \
      FROM pg_catalog.pg_index i \
-     CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, place) \
+     CROSS JOIN LATERAL unnest(i.indkey::int2[], i.indcollation::oid[]) WITH ORDINALITY \
+     AS k(attnum, coll, place) \
      JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
+     LEFT JOIN pg_catalog.pg_collation l ON l.oid = k.coll \
      WHERE i.indrelid = $1::text::oid AND i.indisunique AND i.indisvalid AND i.indimmediate \
      AND i.indpred IS NULL AND i.indexprs IS NULL AND k.place <= i.indnkeyatts \
      ORDER BY i.indexrelid, k.place";
@@ -458,6 +473,12 @@ fn check_index(
             sql,
         });
     }
+    // The server takes every matching index for the conflict, so none may join two keys.
+    if found.clone().any(|index| !index.deterministic) {
+        return Err(CheckError::KeyCollation {
+            table: relation.quoted(),
+        });
+    }
     let nullable = pairs
         .iter()
         .find(|pair| pair.in_key && !pair.column.not_null && fields[pair.field].nullable);
@@ -480,7 +501,8 @@ fn check_rights(relation: &Relation, pairs: &[Pair<'_>], keyed: bool) -> Result<
             "INSERT"
         } else if keyed && !pair.in_key && !column.update {
             "UPDATE"
-        } else if pair.in_key && !column.select {
+        } else if keyed && !column.select {
+            // The update reads `EXCLUDED.column`, for which the server asks `SELECT`.
             "SELECT"
         } else {
             continue;
@@ -744,12 +766,16 @@ async fn unique_indexes(
         let index = text(row, 0)?;
         let column = text(row, 1)?.to_owned();
         match indexes.last_mut() {
-            Some((last, found)) if *last == index => found.columns.push(column),
+            Some((last, found)) if *last == index => {
+                found.columns.push(column);
+                found.deterministic &= flag(row, 3)?;
+            }
             _ => indexes.push((
                 index,
                 UniqueIndex {
                     columns: vec![column],
                     nulls_not_distinct: flag(row, 2)?,
+                    deterministic: flag(row, 3)?,
                 },
             )),
         }
