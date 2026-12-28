@@ -113,6 +113,8 @@ url = { version = "2.5", default-features = false, features = ["std"] }
 # Header types for the Hugging Face bearer token (T195); already in the tree through
 # object_store's reqwest. Only under krishiv-io/cloud.
 http = { version = "1", default-features = false }
+http-body = { version = "1", default-features = false }
+http-body-util = { version = "0.1.5", default-features = false }
 # Avro container files (P2-T081b): datum encode/decode, codecs and schema
 # parsing. Only the pure-Rust codecs are enabled (deflate is built in;
 # snappy needs no OpenSSL). The `zstandard` feature stays off (zstandard and

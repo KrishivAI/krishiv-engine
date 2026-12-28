@@ -3554,6 +3554,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tonic",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3630,6 +3631,8 @@ dependencies = [
  "bytes",
  "futures",
  "getrandom 0.4.3",
+ "http-body",
+ "http-body-util",
  "hyper-util",
  "krishiv-catalogs",
  "krishiv-common",

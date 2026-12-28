@@ -915,3 +915,25 @@ fn a_reserved_word_before_an_alias_is_a_column() {
         assert_eq!(shape(&sql), Ok(format!("col({word})")), "{sql}");
     }
 }
+
+#[test]
+fn a_cast_of_not_reads_the_first_as_by_what_follows_it() {
+    for (sql, want) in [
+        ("SELECT CAST(not AS string)", "cast(col(not))"),
+        (
+            "SELECT CAST(not AS = 1 AS string)",
+            "cast(not((col(AS) Eq lit)))",
+        ),
+    ] {
+        assert_eq!(shape(sql).as_deref(), Ok(want), "{sql}");
+    }
+    let sql = "SELECT CAST(not AS string)";
+    let q = parse_query(sql, &ParserOptions::default()).unwrap();
+    let SetExprKind::Select(s) = q.body.kind else {
+        panic!("not a select");
+    };
+    let ExprKind::Cast { expr, .. } = &s.projection[0].expr.kind else {
+        panic!("not a cast");
+    };
+    assert_eq!(expr.span.text(sql), "not");
+}
