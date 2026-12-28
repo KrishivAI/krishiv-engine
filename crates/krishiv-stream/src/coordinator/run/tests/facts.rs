@@ -147,6 +147,7 @@ async fn a_restart_keeps_the_late_rows_and_counts_a_replayed_epoch_once() {
     }
     let cfg = LoopConfig {
         generation: GEN + 1,
+        start_header: EntryHeader::start(None, None, GEN + 1),
         ..config(WriterId([8; 16]))
     };
     let resumed = new_loop_with(&io, &store, cfg).resume(Resume {
@@ -164,6 +165,7 @@ async fn a_restart_keeps_the_late_rows_and_counts_a_replayed_epoch_once() {
         Ok(run) => run,
         Err(e) => panic!("resume: {}", message(&e)),
     };
+    log_after(&mut run, Some(EpochId(0)));
     ran(&mut run, 30, 1).await;
     assert_eq!(late_facts(&io), [(0, Some(6)), (1, Some(12))]);
     assert_eq!(future_facts(&io), [Some(4), Some(8)]);

@@ -15,6 +15,7 @@ use krishiv_types::stream::EpochId;
 
 use crate::key::{KeyRef, MAX_KEY_BYTES, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::verify::{VerifyDepth, VerifyError};
 
 /// Result alias for this crate.
 pub type Result<T, E = KrishivError> = std::result::Result<T, E>;
@@ -36,6 +37,14 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
         groups: Range<u32>,
         from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>>;
+
+    /// Checks that `snapshot` can be restored, reading as much as `depth` says. It opens no
+    /// instance and writes nothing, so it is safe beside a live writer.
+    fn verify<'a>(
+        &'a self,
+        snapshot: &'a StateSnapshot,
+        depth: VerifyDepth,
+    ) -> BoxFuture<'a, Result<(), VerifyError>>;
 
     /// Removes the durable state of generations below `generation` that none of `retained` (the
     /// snapshots of every retained checkpoint) names and nothing named still reads. Call it only once
@@ -107,6 +116,13 @@ pub trait StateHandle: Send {
     /// The epochs are the snapshots' own, so the checkpoint of epoch `e` must name the snapshot committed at
     /// `e`: a handle commits in every epoch, also without changes, and never reports an older snapshot again.
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()>;
+
+    /// Closes the handle and waits until its background work has stopped. Uncommitted writes are
+    /// lost. Dropping a handle closes it too, without waiting.
+    fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
+        drop(self);
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// `INTERNAL_ERROR`, for a broken engine invariant.

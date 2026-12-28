@@ -95,6 +95,13 @@ pub trait RewriteBatch: Send + Sync + fmt::Debug {
     /// # Errors
     /// As [`commit`](Self::commit).
     fn remove_dangling_deletes(&self) -> BoxFuture<'_, Result<usize>>;
+
+    /// The last commit this batch made, in the form a sink reports: the call commits outside any
+    /// query, so no query's metrics carry it. With partial progress only the last snapshot is
+    /// named. `None` when nothing landed or the table format does not tell.
+    fn committed_outcome(&self) -> Option<super::TableWriteOutcome> {
+        None
+    }
 }
 
 /// Runs the `groups` of a call and commits them at the batch's cadence. `run` runs one group's

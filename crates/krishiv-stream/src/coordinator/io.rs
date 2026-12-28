@@ -16,6 +16,7 @@ use super::facts::EpochFacts;
 use crate::ack::BarrierAck;
 use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
+use crate::manifest::Manifest;
 use crate::propagate::StatefulOpId;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
@@ -270,9 +271,9 @@ pub trait BatchSinkHook: Send + Sync {
 }
 
 /// Turns an epoch's acks into its manifest and commits its sinks; S7 implements it over the
-/// object store, tests use a fake. The bytes go through the write lane (R12).
+/// object store, tests use a fake. The manifest goes through the write lane, in its log entry (R12).
 pub trait CheckpointWriter: Send + Sync {
-    /// The manifest bytes for epoch `epoch` from its acks (and the ended tasks' carried
+    /// The manifest for epoch `epoch` from its acks (and the ended tasks' carried
     /// acks, R15), with `ended_splits`: every split that ended through `epoch`, also in an
     /// `EpochOnly` epoch or before this run, since the manifest's `ended_splits` lives as long as
     /// the checkpoint (S0 §5.5).
@@ -284,7 +285,7 @@ pub trait CheckpointWriter: Send + Sync {
         epoch: EpochId,
         acks: &[&BarrierAck],
         ended_splits: &BTreeSet<SourceSplit>,
-    ) -> Result<Vec<u8>, KrishivError>;
+    ) -> Result<Manifest, KrishivError>;
 
     /// Commits the sinks' prepared transactions up to `epoch` (§5.3); the commit marker is
     /// written after it.

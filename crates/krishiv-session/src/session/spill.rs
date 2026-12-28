@@ -168,6 +168,8 @@ pub(crate) struct WriteTarget {
     pub(crate) overwrite_dynamic: Option<bool>,
     /// The dead-letter table of a write into a table; `None` for a write by path, which has none.
     pub(crate) bad_records: Option<crate::dead_letters::DeadLetters>,
+    /// The quoted name of the catalog table whose files these are; `None` for a write by path.
+    pub(crate) table: Option<String>,
 }
 
 /// A fresh job id naming a write's files (`part-00000-<id>-c000...`), in

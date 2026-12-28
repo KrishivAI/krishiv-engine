@@ -126,6 +126,8 @@ pub struct EpochTracker {
     epochs: BTreeMap<EpochId, EpochEntry>,
     /// Epochs up to this one were finished and forgotten.
     forgotten_through: Option<EpochId>,
+    /// The epochs that may open past the one after the newest ([`EpochTracker::allow_gap`]).
+    gaps: BTreeSet<EpochId>,
     ended: BTreeMap<TaskId, EndedTask>,
     dropped: DropCounts,
 }
@@ -143,6 +145,7 @@ impl EpochTracker {
             max_in_flight_checkpoints: max_in_flight_checkpoints.max(1),
             epochs: BTreeMap::new(),
             forgotten_through: None,
+            gaps: BTreeSet::new(),
             ended: BTreeMap::new(),
             dropped: DropCounts::default(),
         }
@@ -181,13 +184,22 @@ impl EpochTracker {
             .or(self.forgotten_through)
     }
 
+    /// Lets `to` open although epochs before it are missing: a replay after a fall-back skips the
+    /// records of another branch, and the first new epoch is above every name in `epochs/`.
+    pub fn allow_gap(&mut self, to: EpochId) {
+        self.gaps.insert(to);
+    }
+
     /// Opens `epoch` (its record exists). Epochs open in order, from any first epoch.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` when `epoch` is not the one after the newest.
+    /// `INTERNAL_ERROR` when `epoch` is not the one after the newest, nor a later one that
+    /// [`EpochTracker::allow_gap`] named.
     pub fn open(&mut self, epoch: EpochId, checkpoint: bool) -> Result<(), KrishivError> {
+        let gap = self.gaps.remove(&epoch);
         if let Some(newest) = self.newest()
             && newest.next() != Some(epoch)
+            && !(gap && epoch > newest)
         {
             return Err(internal(format!(
                 "epoch {} opened after epoch {}",

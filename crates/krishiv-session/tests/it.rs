@@ -240,6 +240,8 @@ mod error_context;
 mod estimate;
 #[path = "events.rs"]
 mod events;
+#[path = "events_audit.rs"]
+mod events_audit;
 #[path = "except_nested.rs"]
 mod except_nested;
 #[path = "execute_immediate.rs"]
@@ -464,6 +466,8 @@ mod observe_python_udf;
 mod offset_regexp;
 #[path = "on_bad_record.rs"]
 mod on_bad_record;
+#[path = "openlineage.rs"]
+mod openlineage;
 #[path = "orc_reads.rs"]
 mod orc_reads;
 #[path = "ordered_collect.rs"]

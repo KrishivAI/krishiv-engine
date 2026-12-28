@@ -3,13 +3,15 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::ready;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
+use krishiv_common::error::InternalError;
 use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
+use krishiv_types::stream::{SourceId, SourceIdentity, SourceOffset, SplitId};
 
 use crate::data_loss::SourceGap;
 
@@ -153,6 +155,52 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
 
     /// Whether `committed` removes or moves input (limits the recovery fall-back).
     fn committed_is_destructive(&self) -> bool;
+
+    /// What the source reads now, apart from its name; a restart compares it with the
+    /// checkpoint's. `None` (the default): the source has nothing to compare, or cannot tell now
+    /// (a Kafka broker without topic ids).
+    fn identity(&self) -> BoxFuture<'_, Result<Option<SourceIdentity>>> {
+        Box::pin(ready(Ok(None)))
+    }
+
+    /// Whether `current` names what `stored`, a checkpoint's identity, named. The default compares
+    /// the bytes; a source that reads several objects (Kafka topics by pattern) overrides it, so
+    /// that an added one is no difference.
+    ///
+    /// # Errors
+    /// When an identity cannot be decoded.
+    fn same_identity(&self, stored: &SourceIdentity, current: &SourceIdentity) -> Result<bool> {
+        Ok(stored == current)
+    }
+
+    /// Per split, the end of what the source holds now, read or not. A restart that has no
+    /// identity to compare looks for a split that ends before the checkpoint's value. Default:
+    /// none.
+    fn high_water(&self) -> BoxFuture<'_, Result<BTreeMap<SplitId, SourceOffset>>> {
+        Box::pin(ready(Ok(BTreeMap::new())))
+    }
+
+    /// Whether `current` lies before `stored` in `split`. Offsets are opaque, so only the source
+    /// can order them. A source with a [`high_water`](Self::high_water) overrides it.
+    ///
+    /// # Errors
+    /// When an offset cannot be decoded; by default always.
+    fn is_behind(
+        &self,
+        split: &SplitId,
+        current: &SourceOffset,
+        stored: &SourceOffset,
+    ) -> Result<bool> {
+        let _ = (current, stored);
+        Err(InternalError {
+            message: format!(
+                "source {} has a high water offset for split {} but does not order its offsets",
+                self.id().0,
+                split.as_str()
+            ),
+        }
+        .into())
+    }
 }
 
 /// How much one epoch may read (Spark's `ReadLimit`).
@@ -227,7 +275,6 @@ mod tests {
     use arrow_schema::Schema;
     use futures::FutureExt as _;
     use futures::future::pending;
-    use krishiv_common::error::InternalError;
 
     use super::*;
 

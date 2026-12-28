@@ -29,8 +29,15 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `checkpoint_file.rs` the versioned, checksummed form of every checkpoint file
 - `checkpoint_root.rs` create-if-absent over the checkpoint folder
 - `checkpoint_log.rs` the typed layer over the root
+- `log_entry.rs` the numbered log's entries (`log/<n>.json`); `log_view.rs` what a listing of the log says
+- `source_log.rs` a file source's batches (`sources/<id>/<n>`)
 - `generation.rs` generation, restore and end files; the downgrade check
 - `recovery.rs` the failed-start count; `recovery/start.rs` the start steps; `recovery/background.rs` the background `Full` check
+- `recovery/token.rs` the writer token (ADR 0085); `recovery/operator.rs` the entries written without a run (fence, seal)
+- `recovery/replay.rs` the epochs a start runs again; `recovery/source_check.rs` a source that holds other data
+- `recovery/state.rs` the state a start opens; `recovery/sinks.rs` the sink side of a start and of each commit;
+  `recovery/slate.rs` (feature `slatedb`) the full check's files
+- Features: `slatedb` adds the durable backend; `test-store` is for tests only
 - `plan_check.rs` operator matching between a checkpoint and a plan
 - `manifest.rs` the checkpoint manifest
 - `ttl.rs` state TTL: expiry stamps, index, filter and sweep; `ttl/check.rs` the confs and refusals at a start
