@@ -217,11 +217,10 @@ def to_arrow_type(
             prefers_large_types=prefers_large_types,
         )
     elif isinstance(dt, VariantType):
+        # Krishiv: the engine's layout (``metadata`` then ``value``), each marked, not PySpark's.
         fields = [
-            pa.field("value", pa.binary(), nullable=False),
-            # The metadata field is tagged so we can identify that the arrow struct actually
-            # represents a variant.
-            pa.field("metadata", pa.binary(), nullable=False, metadata={b"variant": b"true"}),
+            pa.field(name, pa.binary(), nullable=False, metadata={b"krishiv.variant": name.encode()})
+            for name in ("metadata", "value")
         ]
         arrow_type = pa.struct(fields)
     elif isinstance(dt, GeometryType):
@@ -303,15 +302,10 @@ def is_variant(at: "pa.DataType") -> bool:
 
     assert types.is_struct(at)
 
-    return any(
-        (
-            field.name == "metadata"
-            and field.metadata is not None
-            and b"variant" in field.metadata
-            and field.metadata[b"variant"] == b"true"
-        )
-        for field in at
-    ) and any(field.name == "value" for field in at)
+    # Krishiv: the engine marks both children, so a user struct with these names never matches.
+    return [field.name for field in at] == ["metadata", "value"] and all(
+        (field.metadata or {}).get(b"krishiv.variant") == field.name.encode() for field in at
+    )
 
 
 def is_geometry(at: "pa.DataType") -> bool:

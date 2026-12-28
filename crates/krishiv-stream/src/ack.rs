@@ -6,6 +6,7 @@ use krishiv_exec::exchange::stream::InputState;
 use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
+use crate::propagate::StatefulOpId;
 use crate::sink::PreparedTxn;
 use crate::source::ReadUnit;
 
@@ -39,6 +40,9 @@ pub struct BarrierAck {
     pub rows_in: u64,
     /// Rows the task wrote in the epoch.
     pub rows_out: u64,
+    /// Stateful tasks: per operator, the late rows dropped in the epoch (Spark's
+    /// `numRowsDroppedByWatermark`; folded by [`LateRowsTally`](crate::LateRowsTally)).
+    pub late_rows: Vec<(StatefulOpId, u64)>,
 }
 
 /// Max, min, average and count of the event times an assigner saw (Spark's `EventTimeStats`,

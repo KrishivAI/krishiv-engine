@@ -5,18 +5,15 @@
 //! |---|---|
 //! | `FIRST`/`AFTER` written twice in `ADD COLUMNS` | `ALTER_TABLE_COLUMN_DESCRIPTOR_DUPLICATE` |
 //! | Hive's `CHANGE COLUMN` with another name or `NOT NULL` | `_LEGACY_ERROR_TEMP_0034` |
-//! | a `CHECK` that is `NOT ENFORCED` | `UNSUPPORTED_CONSTRAINT_CHARACTERISTIC` |
 
-use krishiv_common::error::{
-    AlterTableColumnDescriptorDuplicate, LegacyErrorTemp0034, UnsupportedConstraintCharacteristic,
-};
+use krishiv_common::error::{AlterTableColumnDescriptorDuplicate, LegacyErrorTemp0034};
 
 use super::helpers::non_optional;
 use super::types::data_type;
 use super::{Checker, R, at};
 use crate::ast::{
     AlterColumnAction, AlterTable, AlterTableAction, ChangeColumnAction, ColumnName,
-    ConstraintCharacteristic, HiveColumnChange, Span, TableConstraint, TableConstraintKind,
+    HiveColumnChange, Span,
 };
 
 impl Checker<'_> {
@@ -40,7 +37,7 @@ impl Checker<'_> {
                 }
                 self.column_def(c, a.span)
             }),
-            AlterTableAction::DropColumns(columns, _) => {
+            AlterTableAction::DropColumns(columns, _) | AlterTableAction::ClusterBy(columns) => {
                 columns.iter().try_for_each(|c| self.column_name(c))
             }
             AlterTableAction::RenameColumn { from, to, .. } => {

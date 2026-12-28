@@ -91,6 +91,7 @@ impl DeclaredTarget {
             layout: crate::store::TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -488,6 +489,7 @@ impl Session {
         // The target is loaded and opened in the analysis that is planned, so the worker's
         // resolver finds the provider in this query's loads.
         let analysis = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         // The mode is read from the configuration snapshot the write runs under, never from a
         // later one a concurrent `SET` could have changed.
         let mode = if !overwrite {
@@ -545,7 +547,10 @@ impl Session {
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
-        request.options = super::row_level::with_conf_write_options(plain, &analysis.env.config);
+        request.options = super::row_level::with_conf_distribution_mode(
+            super::row_level::with_conf_write_options(plain, &analysis.env.config),
+            &analysis.env.config,
+        );
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));

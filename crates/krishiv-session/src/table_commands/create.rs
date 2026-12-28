@@ -86,6 +86,7 @@ impl Session {
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: table_collation(t)?,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -136,6 +137,7 @@ impl Session {
         let layout = LayoutRequest {
             partition_by: &partition_names,
             bucket: t.bucket.as_ref(),
+            cluster_by: &cluster_columns(t),
         };
         match &t.as_query {
             Some(query) => {
@@ -220,9 +222,10 @@ impl Session {
             }
             .into());
         }
-        if t.skew.is_some() || !t.cluster_by.is_empty() {
+        if t.skew.is_some() {
             return Err(unsupported("skewed or clustered tables"));
         }
+        refuse_partitioned_clustering(t)?;
         let (partition_names, typed_partitions) = partition_fields(&t.partitioned_by)?;
         if t.as_query.is_some() && !typed_partitions.is_empty() {
             return Err(unsupported(
@@ -238,6 +241,9 @@ impl Session {
         });
         let provider_written = self.written_provider(using.clone());
         let provider = self.provider_of(using)?;
+        if !t.cluster_by.is_empty() && !takes_cluster_by(&provider) {
+            return Err(unsupported("skewed or clustered tables"));
+        }
         let name = self.table_name(&t.name, env)?;
         self.refuse_collated_namespace(&name)?;
         // DeltaCatalog asks for the namespace before the session catalog checks the name
@@ -715,6 +721,7 @@ impl Session {
                     partition_by,
                     properties,
                     description: table.comment.clone(),
+                    cluster_by: layout.cluster_by.to_vec(),
                     or_create: r.or_create,
                     managed: table.managed,
                 },
@@ -724,6 +731,7 @@ impl Session {
                     partition_by,
                     properties,
                     description: table.comment.clone(),
+                    cluster_by: layout.cluster_by.to_vec(),
                 },
             };
             self.write_delta(
@@ -847,6 +855,13 @@ impl Session {
         } else {
             return Err(source.not_found(self.search_path()));
         };
+        // The copied store options are stored with the new table: asked as `CREATE TABLE` asks.
+        self.authorize_store_options(
+            krishiv_sql::StatementClass::Ddl,
+            &self.state.conf.snapshot(),
+            options.keys().map(String::as_str),
+        )
+        .await?;
         let (provider, provider_written) = match &t.using {
             Some(u) => {
                 let using = u
@@ -887,6 +902,7 @@ impl Session {
             layout,
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -1655,4 +1671,31 @@ pub(crate) fn with_default_collation(
         _ => {}
     }
     out
+}
+
+/// The `CLUSTER BY` columns of a `CREATE TABLE`, each as its name parts.
+pub(super) fn cluster_columns(t: &CreateTable) -> Vec<Vec<String>> {
+    t.cluster_by
+        .iter()
+        .map(|n| n.parts.iter().map(|p| p.value.clone()).collect())
+        .collect()
+}
+
+/// Whether tables of `provider` can be clustered (`CLUSTER BY`): Delta's only.
+pub(super) fn takes_cluster_by(provider: &str) -> bool {
+    cfg!(feature = "delta") && provider.eq_ignore_ascii_case("delta")
+}
+
+/// delta-spark's parser refuses `PARTITIONED BY` with `CLUSTER BY` (`OPTIMIZE.json`
+/// `cluster_and_partition`).
+pub(super) fn refuse_partitioned_clustering(t: &CreateTable) -> Result<(), KrishivError> {
+    if t.cluster_by.is_empty() || t.partitioned_by.is_empty() {
+        return Ok(());
+    }
+    Err(krishiv_common::error::LegacyErrorTemp0035 {
+        message: "Clustering and partitioning cannot both be specified. Please remove \
+                  PARTITIONED BY if you want to create a Delta table with clustering"
+            .to_owned(),
+    }
+    .into())
 }

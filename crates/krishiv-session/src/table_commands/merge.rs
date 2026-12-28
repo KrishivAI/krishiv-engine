@@ -384,7 +384,7 @@ impl Session {
             evolve,
             parser: &probe.env.parser,
         };
-        let probe_join = checks.on(&empty_target, &probe_source, &m.on).await?;
+        let (probe_join, conflict) = checks.on(&empty_target, &probe_source, &m.on).await?;
         let (resolved, value_types) = checks
             .clauses(&m.clauses, &empty_target, &probe_source, &probe_join)
             .await?;
@@ -649,6 +649,7 @@ impl Session {
             }
         };
         let analysis = rewrite.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = find_scan(physical.root(), &target_name)
             .ok_or_else(|| internal("a MERGE rewrite that reads no target".to_owned()))?;
@@ -656,6 +657,7 @@ impl Session {
         // is an assignment subquery's read of the table. The source is read before the rewrite (a
         // snapshot or a spilled copy), so its own plan is asked too.
         let source_analysis = source.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &source_analysis.analyzed)?;
         let rereads = |plan: &krishiv_plan::LogicalPlan, catalog: &crate::catalog::QueryCatalog| {
             #[cfg(feature = "delta")]
             if let Some(root) = &delta_root {
@@ -677,11 +679,6 @@ impl Session {
         } else {
             Some(Arc::new(on_of(&m.on, &probe.env.parser)?))
         };
-        #[cfg(test)]
-        super::row_level::tests::READ_FILTERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((m.target.clone(), read_filter.is_some()));
         let mut request = RowLevelWrite::new(
             RowLevelOperation::Merge,
             m.target.clone(),
@@ -694,6 +691,16 @@ impl Session {
             (!(spark_rule && insert_only))
                 .then(|| ReadContext::new(read_filter, ReadFiles::Unknown)),
         );
+        request = conflict.on(request, by_source || rereads_target);
+        #[cfg(test)]
+        super::row_level::tests::READ_FILTERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                m.target.clone(),
+                request.read_filter.is_some(),
+                request.conflict_filter.is_some(),
+            ));
         request.write_id = Some(crate::session::job_uuid());
         let count_of = |pick: &dyn Fn(&Resolved) -> bool| -> u64 {
             resolved

@@ -263,3 +263,38 @@ fn alter_table_refuses_hive_renames_and_unenforced_checks() {
         assert_eq!(e.error.error_class(), class, "{sql}");
     }
 }
+
+/// Delta's `ALTER TABLE .. CLUSTER BY`: column paths, or `NONE`. `AUTO` is Databricks', not Delta's.
+#[test]
+fn alter_table_cluster_by() {
+    let columns = |sql: &str| match tree(sql) {
+        ast::Statement::AlterTable(a) => match a.action {
+            ast::AlterTableAction::ClusterBy(columns) => columns
+                .iter()
+                .map(|c| {
+                    let parts = match c {
+                        ast::ColumnName::Ident(i) => std::slice::from_ref(i),
+                        ast::ColumnName::Path(parts) => parts.as_slice(),
+                        other => panic!("{sql}: {other:?}"),
+                    };
+                    let parts: Vec<&str> = parts.iter().map(|p| p.value.as_str()).collect();
+                    parts.join("|")
+                })
+                .collect::<Vec<_>>(),
+            other => panic!("{sql}: {other:?}"),
+        },
+        other => panic!("{sql}: {other:?}"),
+    };
+    assert_eq!(
+        columns("ALTER TABLE t CLUSTER BY (a, s.b, `x.y`)"),
+        ["a", "s|b", "x.y"]
+    );
+    assert!(columns("ALTER TABLE t CLUSTER BY NONE").is_empty());
+    for refused in ["AUTO", "()", "a", "", "(a) b"] {
+        let sql = format!("ALTER TABLE t CLUSTER BY {refused}");
+        assert!(
+            crate::parser::parse_statement_unchecked(&sql, v43()).is_err(),
+            "{sql}"
+        );
+    }
+}

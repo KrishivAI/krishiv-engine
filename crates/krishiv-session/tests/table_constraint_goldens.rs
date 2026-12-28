@@ -66,7 +66,7 @@ const PENDING_3_5: [(&str, &str); 5] = [
 ];
 
 /// As [`PENDING`], for the 4.1 profile.
-const PENDING_4_1: [(&str, &str); 4] = [
+const PENDING_4_1: [(&str, &str); 3] = [
     (
         "t16",
         "Spark analyses the CHECK expression before it refuses the constraint",
@@ -78,10 +78,6 @@ const PENDING_4_1: [(&str, &str); 4] = [
     (
         "t18",
         "Spark analyses the CHECK expression before it refuses the constraint",
-    ),
-    (
-        "nope",
-        "Spark 4.1 has no search path in the error of a missing table",
     ),
 ];
 

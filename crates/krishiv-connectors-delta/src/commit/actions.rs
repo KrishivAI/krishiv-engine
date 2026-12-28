@@ -16,6 +16,7 @@
 //! | type widening, rename, drop, comment, full schema replace, TBLPROPERTIES | injected `metaData` ([`MetadataChange`]) |
 //! | column defaults | injected `metaData` + `protocol` |
 //! | protocol upgrade, DROP FEATURE | injected `protocol` ([`ProtocolChange`]), with `metaData` when properties change |
+//! | the cube of an added file (liquid clustering) | `tags` and `clusteringProvider` on the kernel's `add` |
 //! | `cdc` files of a change-data-feed table | injected `cdc` ([`CdcFile`]) |
 //! | CHECK constraint, generated column, identity column | refused (§3.3, decision (a)) |
 //!
@@ -69,6 +70,7 @@ use super::column_mapping::{self, FieldInfo, Mode};
 use super::protocol::{self, Protocol};
 use super::{PartitionValues, StagedCommit};
 use crate::features::{WRITABLE, table_operation, unsupported_for_write};
+use crate::optimize::plan::Cube;
 
 /// The feature named by [`ict_refused`].
 pub const ENABLE_ICT_FEATURE: &str = "enabling In-Commit Timestamps on an existing Delta table";
@@ -214,6 +216,9 @@ pub struct TableActions {
     pub protocol: Option<ProtocolChange>,
     /// Injected `cdc` actions.
     pub cdc: Vec<CdcFile>,
+    /// The cubes of the added files that liquid clustering wrote, by the path in the `add`: the
+    /// kernel writes neither an `add`'s `tags` nor its `clusteringProvider`.
+    pub(crate) cubes: HashMap<String, Cube>,
 }
 
 impl TableActions {
@@ -224,6 +229,7 @@ impl TableActions {
             && self.metadata.is_none()
             && self.protocol.is_none()
             && self.cdc.is_empty()
+            && self.cubes.is_empty()
     }
 }
 
@@ -236,6 +242,8 @@ pub(crate) struct Injected {
     pub(crate) metadata: Option<Value>,
     /// The `cdc` actions.
     pub(crate) cdc: Vec<Value>,
+    /// The cubes of added files, by path.
+    pub(crate) cubes: HashMap<String, Cube>,
     /// The commit changes metadata (conflict checker input, §3.4).
     pub(crate) changes_metadata: bool,
     /// The commit changes the protocol (conflict checker input, §3.4).
@@ -245,7 +253,10 @@ pub(crate) struct Injected {
 impl Injected {
     /// Whether the committer has nothing to add to the kernel's actions.
     pub(crate) fn writes_nothing(&self) -> bool {
-        self.protocol.is_none() && self.metadata.is_none() && self.cdc.is_empty()
+        self.protocol.is_none()
+            && self.metadata.is_none()
+            && self.cdc.is_empty()
+            && self.cubes.is_empty()
     }
 }
 
@@ -520,6 +531,7 @@ pub(crate) fn prepare(
     }
 
     Ok(Injected {
+        cubes: actions.cubes.clone(),
         changes_protocol: new_protocol.is_some(),
         protocol: new_protocol.map(|p| p.to_action()),
         changes_metadata: metadata.is_some() || !actions.schema_ops.is_empty(),

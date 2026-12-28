@@ -677,6 +677,8 @@ impl Session {
                     )
                 }),
             Statement::Truncate(t) => self.exec_truncate(&t, query).await,
+            Statement::Optimize(o) => Box::pin(self.exec_optimize(&o, query)).await,
+            Statement::Reorg(r) => Box::pin(self.exec_reorg(&r, query)).await,
             Statement::Script(c) => {
                 let off =
                     crate::conf::get(&self.state.conf.snapshot(), "spark.sql.scripting.enabled")
@@ -1094,59 +1096,6 @@ impl Session {
         })
     }
 
-    /// Runs `work` on the session's executor, so that it finds the
-    /// runtime its I/O needs whatever runtime (if any) polls the caller;
-    /// dropping the returned future aborts the work.
-    pub(crate) async fn on_executor<T: Send + 'static>(
-        &self,
-        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
-    ) -> Result<T, KrishivError> {
-        // Boxed: the work is held once, not in both futures (`clippy::large_futures` at the callers).
-        self.on_executor_reasoned(Box::pin(work)).await.0
-    }
-
-    /// [`Self::on_executor`], also returning the reason the action was ended
-    /// with before any query of it was reserved, if it was (for the row of a
-    /// statement that ended before its query existed).
-    pub(crate) async fn on_executor_reasoned<T: Send + 'static>(
-        &self,
-        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
-    ) -> (Result<T, KrishivError>, Option<crate::CancelReason>) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        // Registered from here on: `cancel` and `interrupt_all` reach the
-        // action during analysis and planning too (`action.rs`).
-        let action = self.state.runtime.actions.begin_tagged(
-            self.state.number,
-            self.operation_id().map(crate::QueryId::as_str),
-            self.tagging(),
-        );
-        let reason = action.reason();
-        let work = ran::in_running_command(work);
-        let task = self.state.runtime.executor.spawn(
-            WorkloadClass::Interactive,
-            Box::pin(async move {
-                // The caller may be gone; its result is then not needed.
-                let _ = tx.send(action.run(work).await);
-            }),
-        );
-        let _abort = AbortOnDrop(task);
-        let result = match rx.await {
-            Ok(result) => result,
-            Err(_) => Err(internal("a session task ended without a result".to_owned())),
-        };
-        (result, reason.ended_with())
-    }
-
-    /// A fresh DataFrame plan id.
-    pub(crate) fn next_plan_id(&self) -> PlanId {
-        PlanId(self.state.plan_ids.fetch_add(1, Ordering::Relaxed))
-    }
-
-    /// A fresh SQL source id for a view lowering (see `sql_sources`).
-    pub(crate) fn next_source_id(&self) -> SourceId {
-        SourceId(self.state.sql_sources.fetch_add(1, Ordering::Relaxed))
-    }
-
     /// The block-cache scope of this session's stores: its principal. The session's storage
     /// credentials come from its own configuration, so one principal's queries may share blocks
     /// and no other principal's may (E15).
@@ -1255,6 +1204,7 @@ impl Session {
             crate::system::Sources {
                 memory: Arc::clone(&self.state.memory),
                 queries: Arc::clone(&self.state.queries),
+                records: Arc::clone(&self.state.runtime.records),
                 io: Arc::clone(&self.state.io),
                 relations: Arc::clone(&self.state.cache),
                 metrics: Arc::clone(&self.state.runtime.metrics),
@@ -1441,13 +1391,15 @@ impl Session {
         .await
     }
 
-    /// The body of [`Self::analyze_in_keyed`], inside its stage.
-    async fn analyze_in_stage(
+    /// One round of [`Self::analyze_in_stage`]; `None` when it found a declared metric view.
+    async fn analyze_in_round(
         &self,
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
         text: Option<&RedactedSql>,
-    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
+    ) -> Result<Option<(AnalyzedPlan, Vec<crate::catalog::Keep>)>, KrishivError> {
+        let known = env.catalog.declared_loads().views_found();
+        let found = || env.catalog.declared_loads().views_found() > known;
         // A store setting this session redirected (endpoint, region, account) could send the
         // server's credentials to another host:
         // asked once per analysis, before any table or file is read (P3-T067b).
@@ -1460,6 +1412,12 @@ impl Session {
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
+        let file_format = |name: &str| {
+            env.analysis
+                .files
+                .as_ref()
+                .is_some_and(|f| f.source_kind(name) == krishiv_plan::analyzer::SourceKind::File)
+        };
         let mut expansion = crate::catalog::expand_views(
             &self.state.catalog,
             plan,
@@ -1492,6 +1450,8 @@ impl Session {
                     )
                 }),
                 stored_body: false,
+                declared: Some(env.catalog.declared_views()),
+                file_format: Some(&file_format),
             }),
         )?;
         #[cfg(feature = "delta")]
@@ -1521,6 +1481,8 @@ impl Session {
                 .feed_conflict_failure(env, &views, !expansion.definers.is_empty(), e)
                 .await;
         }
+        // The stored views the bodies of SQL functions read get the same checks; a failure is the call's.
+        Box::pin(self.prepare_function_bodies(&expansion.plan, env)).await;
         // `SQL SECURITY DEFINER` views (P3-T062 §2.4): the reader may read the view (asked above);
         // its text is read with its definer's rights, and the reader's analysis skips what it reads.
         let definers = std::mem::take(&mut expansion.definers);
@@ -1546,13 +1508,15 @@ impl Session {
             env.withhold_profile
                 .store(true, std::sync::atomic::Ordering::Release);
         }
-        // Every permanent view's text, kept by identity: nothing of the reading session resolves in
-        // it (review r5 Z1, Z2).
+        // Every permanent view's text and declared metric view's source, kept by identity: nothing of
+        // the reading session resolves in it (review r5 Z1, Z2).
         let stored_texts = krishiv_plan::analyzer::views::DefinerTexts::new(
             expansion
                 .stored_reads
                 .iter()
-                .map(|r| Arc::clone(&r.query))
+                .map(|r| &r.query)
+                .chain(&expansion.source_texts)
+                .cloned()
                 .collect(),
         );
         // Every temporary view's text: the metric-view rule stops there, as at a permanent view's.
@@ -1575,6 +1539,7 @@ impl Session {
             match Box::pin(self.check_stored_views(&expansion.stored_reads, env, views_analysis))
                 .await
             {
+                _ if found() => return Ok(None),
                 Ok(checked) => checked,
                 // A definer view's binding, or one inside a definer's text, is the definer's (review r2 R1).
                 Err((e, true)) => return Err(self.definer_failure(env, e)),
@@ -1612,17 +1577,22 @@ impl Session {
         // a failure inside a view's text) is shown. One boxed future for both
         // steps: `analyze_in` runs on the deepest stacks, where the size of
         // its own future counts.
-        let (analyzed, body_views, calls) = Box::pin(async {
+        let round = Box::pin(async {
             let analyzed =
                 crate::access::AnalysisStage::scope(self.state.analyzer.analyze(&plan, analysis))
                     .await;
-            (
+            if found() {
+                return None;
+            }
+            Some((
                 analyzed,
                 self.authorize_body_reads(env).await,
                 self.authorize_function_calls(env).await,
-            )
-        })
-        .await;
+            ))
+        });
+        let Some((analyzed, body_views, calls)) = round.await else {
+            return Ok(None);
+        };
         let analyzed = analyzed.map_err(|e| {
             // An error inside a SQL function's body points into the
             // statement that defined the function.
@@ -1648,7 +1618,7 @@ impl Session {
         // here an `AnalyzePlan` must not write the catalog (a viewer has `Browse` only and no side effects).
         // It returns the evolved schema all the same, and the next ordinary query stores it.
         if env.analysis.mode == krishiv_plan::analyzer::AnalysisMode::Execute {
-            for (found, changed) in synced {
+            for (found, changed) in synced.into_iter().chain(env.sql_functions.take_evolved()) {
                 crate::store::CatalogStore::replace_table(
                     &*self.state.catalog.store,
                     &found,
@@ -1672,7 +1642,7 @@ impl Session {
                     });
             }
         }
-        Ok((analyzed, keeps))
+        Ok(Some((analyzed, keeps)))
     }
 
     /// Runs `physical`; the stream's batches are its result rows.
@@ -1817,10 +1787,13 @@ impl Session {
             self.state.runtime.metrics.query_begin(query.class());
         }
         let row_id = log_id.clone();
-        // A definer's plan the principal may not see stays out of its profile (review M2).
+        // A definer's plan the principal may not see stays out of its profile (review M2), and so
+        // does a read through a row filter or column mask (E14): its counters and totals count
+        // the rows the policy hides.
         let withheld = env
             .withhold_profile
-            .load(std::sync::atomic::Ordering::Acquire);
+            .load(std::sync::atomic::Ordering::Acquire)
+            || !physical.guarded().is_empty();
         let mut pending = PendingFold(
             Some(QueryFold {
                 query: Arc::clone(&query),
@@ -1959,7 +1932,6 @@ pub(crate) use writes::partition_overwrite_is_dynamic;
 use writes::*;
 
 mod ops;
-use ops::AbortOnDrop;
 
 mod planning;
 pub(crate) use planning::Planned;
@@ -1967,7 +1939,8 @@ pub(crate) use planning::Planned;
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;
 
-// `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
+// Metric views of declared catalogs; `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
+mod declared_views;
 mod definer;
 
 mod cache_commands;

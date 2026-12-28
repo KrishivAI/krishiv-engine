@@ -87,7 +87,8 @@ release, as Spark does. Spark computes the warehouse directory's default from it
 directory); unset, Krishiv answers no value for it (`<undefined>` in `SET`) and keeps managed tables in its own
 default warehouse. That default warehouse is temporary: it is deleted when the runtime ends, so managed table
 files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
-static key) to keep them, and to read it back.
+static key) to keep them, and to read it back. On Unix, only the user running Krishiv can open the
+default warehouse directory (mode 0700).
 
 The setting keeps the files, not the catalog entry. The session catalog is in memory, so after a restart on the same
 warehouse its tables and persistent views are not listed, reading one is `TABLE_OR_VIEW_NOT_FOUND`, and creating a
@@ -447,6 +448,12 @@ returns rows, Krishiv keeps it above and raises `CAST_INVALID_INPUT`. Results di
 conjunct after a nondeterministic one would have kept a raising expression from a row. Pinned by
 `distribute_by_goldens.rs` (`DIFFERENT`).
 
+## Chained Python UDFs
+
+In `g(f(x))`, Spark runs both Python UDFs in one worker and hands the object `f` returned to `g` as it is. Krishiv
+converts it to `f`'s declared return type first and `g` reads it back. A value that does not fit that type (a dict
+from a UDF declared `ArrayType`) reaches `g` in Spark and is an error in Krishiv.
+
 ## PySpark's `VariantVal`
 
 Krishiv's Python `VariantVal` (`krishiv.sql.variant`) decodes a value as Spark's JVM `Variant` and `VariantUtil` do, so
@@ -590,9 +597,10 @@ encoded `BYTE_ARRAY` decimals and `FIXED_LEN_BYTE_ARRAY` decimals read as their 
 
 ## `VARIANT` inputs to Python functions
 
-Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv refuses it, also inside arrays, structs and
-maps, with `KRISHIV_UNSUPPORTED_FEATURE`: this covers Python UDFs, UDTFs, the pandas and Arrow functions and Python
-data source writes. Pass `to_json(v)` to the function and parse the text there.
+Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv does this for scalar Python UDFs, also the
+pandas and Arrow ones. It refuses a `VARIANT`, also inside arrays, structs and maps, with
+`KRISHIV_UNSUPPORTED_FEATURE` as the input of a UDTF, of a map, grouped, cogrouped, aggregate or window function and
+of a Python data source write. Pass `to_json(v)` to these and parse the text there.
 
 ## Parquet `VARIANT` annotation settings
 
@@ -627,6 +635,19 @@ A variant read from a shredded Parquet file (plain Parquet, Delta or Iceberg) is
 (the same `to_json`, the same types), but its bytes can differ: Spark keeps the file's dictionary, so the field ids
 differ where the order of keys does. The bytes show only where a client sees them, such as PySpark's `VariantVal`
 (`value`, `metadata`).
+
+## Shredded Iceberg `VARIANT` writes
+
+Krishiv shreds a `VARIANT` column of an Iceberg table when the table property `write.parquet.shred-variants` is
+true, inferring the schema from the first `write.parquet.variant-inference-buffer-size` rows as Iceberg 1.12 does.
+It differs from Spark with Iceberg 1.12 in layout only (the rows read the same in both engines):
+
+- the write option `shred-variants` and the session setting `spark.sql.iceberg.shred-variants` are not read, nor
+  are the write option and session setting for the inference buffer size;
+- a number narrower than its shredded column (an `int8` in a column inferred as `int64`) is widened into
+  `typed_value` and reads back with the column's type; Iceberg keeps it as it is in `value`;
+- time, UUID and nanosecond timestamp fields stay unshredded;
+- the files carry no bounds for shredded fields.
 
 ## Variant fields read in the scan, and which partitions raise
 
@@ -921,6 +942,14 @@ are `INTERNAL_ERROR` with Spark's text.
 (`system.capabilities`, `system.caches`, `system.queries`, `system.metrics`, among others); Spark has no such catalog and
 lists only `spark_catalog`. A declared catalog (`krishiv.catalog.<name>.*`, or Spark's `spark.sql.catalog.<name>`) appears in the list as well. The names
 `spark_catalog`, `system`, `delegation` and `vended` cannot be used for a declared catalog.
+
+## Row filters and column masks (Krishiv extension)
+
+Spark has no row filter or column mask of its own. When an access policy service answers a table read with one
+([Access control](../guides/access-control.md#row-filters-and-column-masks)), a query sees only the admitted rows and
+the masked values, `EXPLAIN` prints `SecurityBarrier [<table>]` in place of the plan below it, a statement that reads
+the table writes nothing, and an error the filter or a mask raises is `KRISHIV_INSUFFICIENT_PERMISSIONS`. A session
+without such a policy behaves as Spark does.
 
 ## `remote("local")` is not supported
 
@@ -1229,6 +1258,22 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
   a qualified name (`t.p`) and a struct field (`s.p`, a data column for delta-spark) are refused, and
   so is a string compared with a `TIMESTAMP` partition column, which delta-spark casts in
   `spark.sql.session.timeZone` (Krishiv's filter translation does not know the zone yet).
+- **Table properties of a create or replace.** Keys under `delta.` are checked and spelled as
+  delta-spark does (`DELTA_UNKNOWN_CONFIGURATION`), but the setting that error names,
+  `spark.databricks.delta.allowArbitraryProperties.enabled`, is not supported. The
+  `delta.autoOptimize*` properties are stored and not acted on: Krishiv runs no automatic
+  compaction. A value of theirs that is not a boolean fails with
+  `KRISHIV_INVALID_FORMAT_OPTION_VALUE`, where delta-spark raises Java's `IllegalArgumentException`.
+- **`OPTIMIZE` and `REORG`** (`tests/fixtures/delta-4.4.1/OPTIMIZE.json`). A bad value of
+  `spark.databricks.delta.optimize.{minFileSize,maxFileSize,maxDeletedRowsRatio,batchSize}` fails when
+  the statement runs, with delta-spark's error, where delta-spark fails at `SET`. `maxThreads` and
+  `repartition.enabled` are not read: files are compacted on up to 15 tasks at once.
+  `ZORDER BY` samples a group of files once, where delta-spark samples it for each column and again
+  for the output files, so on large tables the rows can be divided between files differently.
+  `spark.databricks.io.skipping.mdc.sortWithinFiles = true` and tables with row tracking are refused
+  by name.
+- **Liquid clustering** (`tests/fixtures/delta-4.4.1/OPTIMIZE.json`). `CREATE TABLE ... LOCATION` over
+  an existing table with `CLUSTER BY` and no column list is refused by name.
 - **Write options** (`tests/fixtures/delta-4.4.1/OPTIONS.json`). Values are checked as
   delta-spark checks them (`DELTA_ILLEGAL_OPTION`, `DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS`) and
   unknown names are accepted, as delta-spark only logs them; `userMetadata` and `mergeSchema`
@@ -1437,8 +1482,19 @@ these differences:
 - **`CANNOT_UP_CAST_DATATYPE` after a source column changed type.** The class, SQLSTATE and types are Spark's;
   the `expression` parameter is Krishiv's form of the dimension, where Spark qualifies its columns
   (`spark_catalog.default.t.k`).
-- **Not matched yet:** `DESCRIBE EXTENDED .. AS JSON` of a metric view (refused, as for every view: Krishiv does not
-  record the SQL configuration a view captures); a self-join of a metric view (Spark's
+- **Where a declared catalog's view finds its source.** Spark resolves the names in a metric view's source in the
+  reader's current catalog and schema, or, when an ordinary view reads the metric view, in that view's. Krishiv does
+  the same for a view in the session catalog. For a view kept by a declared catalog (`option.metricViewsUrl`) the
+  names are resolved where the view was created, so it reads the same table under any `USE`. When the catalog does
+  not return the sources it recorded, a bare name is looked up in the first schema of the creator's SQL path only: a
+  source the creator found in a later schema is then reported as not found, and a two-part name whose schema is named
+  like a file format (`json.events`) is read as files, where Spark looks for the table first. The functions the source calls are looked
+  up the same way, never among the reader's temporary functions: a view whose source calls a temporary function or a
+  function registered in the session can be created, as in Spark, but a read of it reports `UNRESOLVED_ROUTINE`
+  (`UNRESOLVABLE_TABLE_VALUED_FUNCTION` for a table function), also when the call is written `session.f()`.
+- **Not matched yet:** a declared catalog's metric view read in the body of a SQL function (`TABLE_OR_VIEW_NOT_FOUND`);
+  `DESCRIBE EXTENDED .. AS JSON` of a metric view (refused, as for every view: Krishiv does not record the SQL
+  configuration a view captures); a self-join of a metric view (Spark's
   `UNRESOLVED_COLUMN`, Krishiv's internal error); `WHERE measure(m)` under an aggregate (Spark's
   `MISSING_ATTRIBUTES.*`, Krishiv's `INVALID_WHERE_CONDITION`); the physical plan `EXPLAIN` prints.
 
@@ -1663,6 +1719,24 @@ Krishiv evaluates the short circuit lazily and answers the rows. The nightly exp
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
 
+## Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write
+
+Under `serializable` isolation Krishiv refuses two cases that Spark commits:
+
+- **The schema changed during the statement.** Krishiv then treats every file added meanwhile as a conflict. Spark keeps
+  the statement's condition and binds it by name to the new schema, which can miss a conflict when columns were renamed.
+- **A statement that changes nothing** (`WHERE false`). Spark's optimizer removes the scan and commits without the
+  check; Krishiv still checks, so the statement can fail against a concurrent append.
+
+Under both `serializable` and `snapshot` isolation Krishiv also refuses a third:
+
+- **A concurrent delete of rows outside the condition.** A copy-on-write `UPDATE` or `DELETE` fails with a commit
+  conflict when another writer meanwhile added an equality or position delete that applies to a file the statement
+  rewrites, even for rows its condition does not select. The rewrite copies those rows, so committing could bring them
+  back. Spark narrows this check by the condition.
+
+Run the statement again. The rows-changed count of a merge-on-read statement is reported as 0.
+
 ## Named arguments of functions that take none
 
 In `upper(str => lower(b => 'x'))` neither function takes named arguments. Spark's `NAMED_PARAMETERS_NOT_SUPPORTED`
@@ -1735,3 +1809,19 @@ what Spark 3.5.9, 4.0.0 and 4.1.0 return:
 
 Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
 result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.
+
+## The native Postgres reader (not reachable yet)
+
+The reader in `krishiv-connectors-jdbc` is not yet wired to `format("jdbc")`. Where it differs from Spark with pgjdbc:
+
+- These options and URL parameters are refused with `KRISHIV_UNSUPPORTED_FEATURE`: `service`, `sslfactory` other than
+  pgjdbc's own, `sslcert`, `sslkey`, `sslhostnameverifier`, `socketFactory`, `authenticationPluginClassName`,
+  `localSocketAddress`, `replication`, `targetServerType` other than `any`, `gssEncMode=require`,
+  `channelBinding=require`, `sslNegotiation=direct`, `convertBooleanToNumeric=true`, `keytab`, `principal`,
+  `connectionProvider` and `refreshKrb5Config`.
+- `sslmode=allow` tries TLS first, as `prefer` does.
+- `.pgpass` and `~/.postgresql` are not read, so `verify-ca` and `verify-full` need `sslrootcert`.
+- pgjdbc's timeouts (`connectTimeout`, `loginTimeout`, `socketTimeout`) and tuning properties have no effect.
+- The default `application_name` is `Krishiv`.
+- One server message, so one row, has a size limit set by the engine (128 MiB planned). A row over it fails with
+  `KRISHIV_JDBC_MESSAGE_TOO_LARGE`, although Spark can read it (Postgres allows a row of almost 1 GB).
