@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the protobuf extension registry.
+
 use super::*;
 use prost::Message as _;
 
