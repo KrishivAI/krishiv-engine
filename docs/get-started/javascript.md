@@ -95,6 +95,25 @@ settings and temporary views between calls. File paths are read by the server, n
   without a time zone is read as UTC.
 - Arrays and structs become JavaScript arrays and objects.
 
+The limit covers the memory the engine accounts for in its pool, not the whole process: resident memory also holds
+Node, V8 and the engine's own code and buffers, so it can be well above the limit. Leave room for that when sizing a
+container. One run of a grouping query over `range(n)` with `n` groups, read with `df.stream()`, measured with
+`js/scripts/memory-rss.mjs` on a loaded 24-core, 60 GB Linux machine (memory in MiB; `unset` is the default limit):
+
+| Groups | Limit | Seconds | Peak V8 heap | Peak pool | Peak resident |
+| --- | --- | --- | --- | --- | --- |
+| 1 million | unset | 0.8 | 12 | 95 | 268 |
+| 1 million | `2g` | 0.5 | 12 | 95 | 333 |
+| 1 million | `1g` | 0.4 | 12 | 95 | 331 |
+| 10 million | unset | 2.3 | 26 | 843 | 1062 |
+| 10 million | `2g` | 2.3 | 26 | 843 | 1137 |
+| 10 million | `1g` | 2.5 | 26 | 691 | 1134 |
+| 50 million | unset | 8.5 | 30 | 4385 | 3603 |
+| 50 million | `2g` | 17.9 | 31 | 2047 | 2369 |
+| 50 million | `1g` | 29.4 | 15 | 1024 | 1662 |
+
+The pool can report more than the resident memory, as in the 50 million row with no limit set.
+
 ## Errors and settings
 
 Engine failures are `KrishivError` values with `errorClass` and `sqlState`, the same
