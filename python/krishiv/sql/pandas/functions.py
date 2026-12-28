@@ -4,8 +4,9 @@
 # `_create_vectorized_udf` (lines 783-1031) unchanged but for their imports and the Connect branch.
 """``pyspark.sql.pandas.functions``: :func:`pandas_udf` and :func:`arrow_udf`.
 
-``krishiv.sql.udf`` lists the kinds the engine runs (``_RUNNABLE``, ``_RELATION_RUNNABLE``); a UDF of another
-kind is made as in Spark and raises ``NOT_IMPLEMENTED`` when called.
+The engine runs batched and scalar UDFs and, in an embedded session, scalar iterator, map, grouped map, cogrouped map
+and grouped aggregate UDFs. A UDF of a kind it does not run is made as in Spark and raises ``NOT_IMPLEMENTED``
+when called.
 """
 
 # ruff: noqa: SIM108, B028
