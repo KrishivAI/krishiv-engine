@@ -161,6 +161,14 @@ impl StreamSinkWriter for ForeachTask {
             .map(|()| none(&self.sink_id, epoch));
         ready(prepared).boxed()
     }
+
+    fn prepare_unassigned(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
+        if self.rows.is_empty() {
+            ready(Ok(none(&self.sink_id, epoch))).boxed()
+        } else {
+            self.prepare(epoch)
+        }
+    }
 }
 
 /// The user's batch function: the batch id and the epoch's rows.

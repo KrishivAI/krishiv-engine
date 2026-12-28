@@ -183,7 +183,7 @@ fn an_available_now_query_writes_its_rows_and_ends() {
     assert!(!q.is_active());
     assert!(q.exception().is_none());
     assert_eq!(*seen.lock().unwrap(), [(0, vec![1, 2, 3])]);
-    assert_eq!(q.explain(), "the plan");
+    assert_eq!(q.explain(), "== Physical Plan ==\nthe plan");
     let progress = q.last_progress().unwrap();
     assert_eq!(progress.batch_id, 0);
     assert_eq!(progress.num_input_rows(), 3);

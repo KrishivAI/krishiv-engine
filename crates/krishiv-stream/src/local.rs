@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -165,8 +166,10 @@ impl LocalQuery {
                 return Err(internal(format!("streaming task {id:?} is listed twice")));
             }
             let prepared = Arc::new(Mutex::new(Vec::new()));
+            let assigned = Arc::new(AtomicBool::new(true));
             let output = SinkOutput {
                 writer: self.sink.writer(&ctx)?,
+                assigned: Arc::clone(&assigned),
                 prepared: Arc::clone(&prepared),
             };
             let acks = LocalAcks {
@@ -176,7 +179,7 @@ impl LocalQuery {
             let step = BarrierStep::new(stages, WatermarkFrom::Record, ctx, contexts)?;
             let input = EpochSourceInput::new(
                 Arc::clone(&self.source),
-                ControlQueue(messages),
+                ControlQueue { messages, assigned },
                 Arc::clone(&self.clock),
             );
             let task = StreamTask::new(input, step, output, Arc::clone(&self.clock))
@@ -264,17 +267,29 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
 
 /// A task's control messages.
 #[derive(Debug)]
-struct ControlQueue(UnboundedReceiver<SourceControl>);
+struct ControlQueue {
+    messages: UnboundedReceiver<SourceControl>,
+    /// Whether the task's current epoch has a read unit, for its [`SinkOutput`]. The input reads
+    /// the next control message only after it gave out the epoch's barrier.
+    assigned: Arc<AtomicBool>,
+}
 
 impl ControlInput for ControlQueue {
     fn next(&mut self) -> BoxFuture<'_, Result<Option<SourceControl>, KrishivError>> {
-        Box::pin(async move { Ok(self.0.next().await) })
+        Box::pin(async move {
+            let control = self.messages.next().await;
+            if let Some(SourceControl::StartEpoch { units, .. }) = &control {
+                self.assigned.store(!units.is_empty(), Ordering::Release);
+            }
+            Ok(control)
+        })
     }
 }
 
 /// The end of a task's chain: rows go to the sink's writer, a barrier prepares its transaction.
 struct SinkOutput {
     writer: Box<dyn StreamSinkWriter>,
+    assigned: Arc<AtomicBool>,
     prepared: Arc<Mutex<Vec<PreparedTxn>>>,
 }
 
@@ -284,7 +299,11 @@ impl FrameOutput for SinkOutput {
             match frame {
                 StreamFrame::Data(batch) => self.writer.write(&batch).await,
                 StreamFrame::Barrier(barrier) => {
-                    let txn = self.writer.prepare(barrier.epoch).await?;
+                    let txn = if self.assigned.load(Ordering::Acquire) {
+                        self.writer.prepare(barrier.epoch).await?
+                    } else {
+                        self.writer.prepare_unassigned(barrier.epoch).await?
+                    };
                     lock(&self.prepared).push(txn);
                     Ok(())
                 }

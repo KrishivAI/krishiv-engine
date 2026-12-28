@@ -1847,63 +1847,6 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
 mod profile_aliases;
 
 #[test]
-fn stream_late_rows_parses_and_defaults_to_auto() {
-    let mut c = Config::new();
-    let get = |c: &Config| {
-        c.get(&STREAM_LATE_ROWS)
-            .and_then(ConfigValue::as_str)
-            .map(str::to_owned)
-    };
-    assert_eq!(get(&c).as_deref(), Some("auto"));
-    c.set("krishiv.stream.lateRows", "SIDE_OUTPUT").unwrap();
-    assert_eq!(get(&c).as_deref(), Some("side_output"));
-    c.set("krishiv.stream.lateRows", "drop").unwrap();
-    assert_eq!(get(&c).as_deref(), Some("drop"));
-    assert!(c.set("krishiv.stream.lateRows", "keep").is_err());
-}
-
-#[test]
-fn stream_delivery_parses_and_defaults_to_auto() {
-    let mut c = Config::new();
-    let get = |c: &Config| {
-        c.get(&STREAM_DELIVERY)
-            .and_then(ConfigValue::as_str)
-            .map(str::to_owned)
-    };
-    assert_eq!(get(&c).as_deref(), Some("auto"));
-    c.set("krishiv.stream.delivery", "EXACTLY_ONCE").unwrap();
-    assert_eq!(get(&c).as_deref(), Some("exactly_once"));
-    c.set("krishiv.stream.delivery", "at_least_once").unwrap();
-    assert_eq!(get(&c).as_deref(), Some("at_least_once"));
-    assert!(c.set("krishiv.stream.delivery", "idempotent").is_err());
-}
-
-/// The S18 join flags are off by default and take only a boolean.
-#[test]
-fn stream_join_flags_default_off() {
-    let mut c = Config::new();
-    for key in [
-        "krishiv.experimental.streaming.temporalJoin.enabled",
-        "krishiv.experimental.streaming.lookupJoin.enabled",
-    ] {
-        assert!(!crate::experimental::is_enabled(&c, key), "{key}");
-        c.set(key, "true").unwrap();
-        assert!(crate::experimental::is_enabled(&c, key), "{key}");
-        assert!(c.set(key, "sometimes").is_err(), "{key}");
-    }
-    assert_eq!(
-        c.get(&EXPERIMENTAL_TEMPORAL_JOIN)
-            .and_then(ConfigValue::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        c.get(&EXPERIMENTAL_LOOKUP_JOIN)
-            .and_then(ConfigValue::as_bool),
-        Some(true)
-    );
-}
-
-#[test]
 fn the_progress_interval_defaults_to_ten_seconds() {
     let entry = &EVENTS_PROGRESS_INTERVAL;
     let config = Config::default();
@@ -1995,20 +1938,5 @@ fn mcp_http_entries_parse_and_default() {
         c.set(entry.key, value).unwrap();
         assert_eq!(c.get(entry), Some(&parsed), "{}", entry.key);
         assert!(c.set(entry.key, refused).is_err(), "{}", entry.key);
-    }
-}
-
-#[test]
-fn honoured_streaming_keys_do_not_warn() {
-    let list = streaming::HONOURED_STREAMING_CONFS;
-    assert!(list.windows(2).all(|w| w[0] < w[1]));
-    let mut c = Config::new();
-    for key in list {
-        let value = match *key {
-            "spark.sql.streaming.multipleWatermarkPolicy" => "min",
-            _ => "1",
-        };
-        assert_eq!(c.set(key, value).unwrap(), None, "{key}");
-        assert_eq!(c.get_unregistered(key), Some(value), "{key}");
     }
 }

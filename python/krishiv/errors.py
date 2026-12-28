@@ -617,6 +617,7 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     ("INVALID_TIMEZONE", DateTimeException),
     # Streaming (Spark 4.3.0 runs): a failed query, a bad output mode, a month interval, an action on a stream.
     ("STREAM_FAILED", StreamingQueryException),
+    ("KRISHIV_STREAM_QUERY_NAME_ACTIVE", IllegalArgumentException),
     ("STREAMING_OUTPUT_MODE.INVALID", IllegalArgumentException),
     ("_LEGACY_ERROR_TEMP_3262", IllegalArgumentException),
     ("_LEGACY_ERROR_TEMP_3102", AnalysisException),

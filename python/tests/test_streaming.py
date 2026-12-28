@@ -370,7 +370,7 @@ def test_trigger_refusals(
         ),
         (lambda s, d: d.writeStream.queryName(""), errors.PySparkValueError, "VALUE_NOT_NON_EMPTY_STR"),
         (lambda s, d: s.readStream.load(" "), errors.PySparkValueError, "VALUE_NOT_NON_EMPTY_STR"),
-        (lambda s, d: s.readStream.table(1), errors.PySparkTypeError, "NOT_STR"),
+        (lambda s, d: s.readStream.table(1), errors.PySparkTypeError, "NOT_EXPECTED_TYPE"),
         (lambda s, d: s.streams.awaitAnyTermination(-1), errors.PySparkValueError, "VALUE_NOT_POSITIVE"),
         (lambda s, d: s.streams.awaitAnyTermination("x"), errors.PySparkValueError, "VALUE_NOT_POSITIVE"),
     ],

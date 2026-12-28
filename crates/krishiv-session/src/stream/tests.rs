@@ -534,7 +534,7 @@ fn the_newest_progress_reports_are_kept() {
     let last = q.last_progress().unwrap();
     assert_eq!((last.batch_id, last.batch_duration_ms), (2, 7));
     assert_eq!(last.run_id, q.run_id());
-    assert_eq!(q.explain(), "the plan");
+    assert_eq!(q.explain(), "== Physical Plan ==\nthe plan");
     let row = row(s.runtime(), "reports");
     assert_eq!(row.last_progress_ms, Some(1_007));
     assert_eq!(row.epoch_latency_ms, Some(7));

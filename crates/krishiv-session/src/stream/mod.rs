@@ -239,7 +239,7 @@ impl Inner {
         StreamFailed {
             id: self.id.clone(),
             run_id: self.run_id.clone(),
-            message: e.message().to_owned(),
+            message: cause_text(e),
         }
         .into()
     }
@@ -294,6 +294,16 @@ pub struct StreamingQueryProgress {
     pub sources: Vec<SourceProgress>,
     /// What the sink was given.
     pub sink: SinkProgress,
+}
+
+/// `e` as `STREAM_FAILED` quotes it: an error of a Spark class in full (`[CLASS] text SQLSTATE: x`),
+/// one of a Krishiv-only class as its text alone, since Spark's is a Java exception without a class.
+fn cause_text(e: &KrishivError) -> String {
+    if e.error_class().name().starts_with("KRISHIV_") {
+        e.message().to_owned()
+    } else {
+        e.to_string()
+    }
 }
 
 impl StreamingQueryProgress {
@@ -505,13 +515,12 @@ impl StreamingQuery {
         lock(&self.0.progress).back().cloned()
     }
 
-    /// The physical plan as text.
+    /// The physical plan as text, under Spark's header.
     #[must_use]
     pub fn explain(&self) -> String {
-        self.0
-            .plan
-            .get()
-            .cloned()
-            .unwrap_or_else(|| "No physical plan. Waiting for data.".to_owned())
+        self.0.plan.get().map_or_else(
+            || "No physical plan. Waiting for data.".to_owned(),
+            |plan| format!("== Physical Plan ==\n{plan}"),
+        )
     }
 }

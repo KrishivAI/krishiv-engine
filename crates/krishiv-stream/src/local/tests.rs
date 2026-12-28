@@ -19,7 +19,7 @@ use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::coordinator::store::MemoryCheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
-use crate::sinks::foreach::ForeachBatchSink;
+use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
@@ -327,6 +327,47 @@ async fn foreach_batch_runs_once_and_before_the_manifest() {
     let state = lock(&io.writer.state);
     assert_eq!(state.committed_through, Some(EpochId(0)));
     assert!(state.open.is_empty());
+}
+
+/// Notes the calls of a `foreach` writer.
+struct Calls(Arc<Mutex<Vec<String>>>);
+
+impl ForeachWriter for Calls {
+    fn open(&mut self, _partition: u32, epoch: u64) -> Result<bool, String> {
+        lock(&self.0).push(format!("open {epoch}"));
+        Ok(true)
+    }
+    fn process(&mut self, batch: &RecordBatch, row: usize) -> Result<(), String> {
+        let value = values(&[batch.slice(row, 1)]);
+        lock(&self.0).push(format!("process {value:?}"));
+        Ok(())
+    }
+    fn close(&mut self, error: Option<&str>) -> Result<(), String> {
+        lock(&self.0).push(format!("close {error:?}"));
+        Ok(())
+    }
+}
+
+/// Spark opens a writer once per partition of the epoch's input: the second task has none.
+#[tokio::test]
+async fn foreach_opens_no_writer_in_a_task_without_input() {
+    let setup = Setup::new();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&calls);
+    let sink = ForeachSink::new(
+        sink_id(),
+        Arc::new(move || Box::new(Calls(Arc::clone(&seen)))),
+    );
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = new_loop(&io);
+    setup.source.add(rows(&[1, 2])).unwrap();
+    run.run_epoch(10, &[]).await.unwrap();
+    let expected = ["open 0", "process [1]", "process [2]", "close None"];
+    assert_eq!(*lock(&calls), expected);
+
+    setup.source.add(rows(&[3])).unwrap();
+    run.run_epoch(20, &[]).await.unwrap();
+    assert_eq!(lock(&calls)[4..], ["open 1", "process [3]", "close None"]);
 }
 
 /// Records the commits it gets.

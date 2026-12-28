@@ -235,7 +235,7 @@ impl Launch {
     fn publish(&self, state: StreamState, error: Option<&KrishivError>) {
         self.update_row(|row| {
             row.state = state;
-            row.error = error.map(|e| e.message().to_owned());
+            row.error = error.map(super::cause_text);
         });
     }
 
@@ -323,7 +323,9 @@ where
         admit(state, &q, false)?;
     }
     let thread = std::thread::Builder::new()
-        .name(format!("krishiv-stream-{}", q.label().replace('\0', "?")));
+        .name(format!("krishiv-stream-{}", q.label().replace('\0', "?")))
+        // The thread plans and runs queries, `foreachBatch` code included.
+        .stack_size(krishiv_common::stack::BIG_STACK);
     let launch = Launch(Arc::clone(&q));
     launch.update_row(|_| {});
     let spawned = thread.spawn(move || run_thread(&launch, body));
@@ -448,7 +450,7 @@ fn finish(launch: &Launch, end: Result<DriveEnd, KrishivError>) {
     };
     launch.publish(state, error.as_ref());
     let message = match &error {
-        Some(e) => format!("Terminated with exception: {}", e.message()),
+        Some(e) => format!("Terminated with exception: {}", super::cause_text(e)),
         None => "Stopped".to_owned(),
     };
     launch.set_status(&message, false, false);
