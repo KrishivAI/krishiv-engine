@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The state of `RecomputePartitionsOp`: window functions and the ranking join (`NEAREST BY`), annotated
-//! `recompute_touched_groups(window_partition)` (0.4 row 3; pure: no state backend, no epochs).
+//! `recompute_touched_groups(window_partition)` (0.4 row 3; pure: no state backend, no epochs). A Python
+//! function over groups (`grouped_map`) has the same state: its groups are the partitions, and it may return
+//! any number of rows for one.
 //!
 //! A window writes every input row once, with the function's value, and one changed row can move the value of
 //! every row of its partition. So the operator keeps each partition's rows and evaluates the partitions a Δ

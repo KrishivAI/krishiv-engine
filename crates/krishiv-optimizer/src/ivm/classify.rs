@@ -257,6 +257,18 @@ impl<'a> Walk<'a> {
                 });
                 plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
             }
+            // A deterministic function over groups is called again with the rows of each touched group.
+            // Any other one keeps the full refresh of `node_op`: it could give an unchanged group new rows.
+            PlanNode::GroupMap { keys, udf, .. } if udf.deterministic => {
+                self.route(keys.iter().map(AsRef::as_ref));
+                self.annotations.push(AnnotatedNode {
+                    node: id,
+                    annotation: OperatorAnnotation::RecomputeTouchedGroups(
+                        RecomputeCause::GroupedMap,
+                    ),
+                });
+                plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
+            }
             PlanNode::PartialAggregate {
                 keys, aggregates, ..
             } => {

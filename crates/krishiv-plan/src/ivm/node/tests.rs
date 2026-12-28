@@ -250,9 +250,14 @@ fn shapes_the_operators_do_not_take_are_internal_errors() {
             Arc::clone(&agg),
             vec![delta_scan("t", None, 1), delta_scan("t", None, 1)],
         ),
-        // A window cause over an aggregate.
+        // A window or grouped-map cause over an aggregate.
         (
             IvmOp::RecomputeGroups(RecomputeCause::WindowPartition),
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1)],
+        ),
+        (
+            IvmOp::RecomputeGroups(RecomputeCause::GroupedMap),
             Arc::clone(&agg),
             vec![delta_scan("t", None, 1)],
         ),

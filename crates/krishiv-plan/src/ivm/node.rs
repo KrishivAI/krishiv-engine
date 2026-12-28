@@ -317,6 +317,12 @@ impl IvmPlan {
                 }
                 unary(op.name())?;
             }
+            IvmOp::RecomputeGroups(RecomputeCause::GroupedMap) => {
+                if !matches!(of.node, PlanNode::GroupMap { .. }) {
+                    return Err(shape("a grouped_map recompute maintains a grouped map"));
+                }
+                unary(op.name())?;
+            }
             IvmOp::IncAggregate | IvmOp::RecomputeGroups(_) => {
                 if !matches!(of.node, PlanNode::Aggregate { .. }) {
                     return Err(shape(format!("{} maintains an aggregate", op.name())));

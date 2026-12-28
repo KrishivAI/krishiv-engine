@@ -117,7 +117,7 @@ impl NonIncrementalOp {
             ),
             Self::PythonUdtf => (
                 "a Python table function that is not deterministic, or that reads a TABLE argument or \
-                 LATERAL columns, or mapInPandas, mapInArrow, applyInPandas or cogroup",
+                 LATERAL columns, or mapInPandas, mapInArrow or cogroup",
                 ACCEPT,
             ),
             Self::UnroutableKeyType => (
@@ -194,6 +194,7 @@ impl RecomputeCause {
             Self::WindowPartition => {
                 "a changed row can move the window function's value on every row of its partition"
             }
+            Self::GroupedMap => "the Python function can only be called with all rows of a group",
         }
     }
 }

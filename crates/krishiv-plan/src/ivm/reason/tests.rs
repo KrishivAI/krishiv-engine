@@ -449,4 +449,8 @@ fn the_words_for_an_aggregate_cause_are_pinned() {
         RecomputeCause::WindowPartition.plain_text(),
         "a changed row can move the window function's value on every row of its partition"
     );
+    assert_eq!(
+        RecomputeCause::GroupedMap.plain_text(),
+        "the Python function can only be called with all rows of a group"
+    );
 }
