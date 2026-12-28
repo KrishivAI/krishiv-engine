@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    Date32Type, Decimal128Type, Float32Type, Float64Type, Int32Type, Int64Type,
-    TimestampMicrosecondType,
+    Date32Type, Decimal32Type, Decimal64Type, Decimal128Type, Float32Type, Float64Type, Int32Type,
+    Int64Type, TimestampMicrosecondType,
 };
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType, Field, Fields, TimeUnit};
@@ -69,6 +69,12 @@ fn value(array: &dyn Array, i: usize) -> Value {
         DataType::Utf8View => json!(array.as_string_view().value(i)),
         DataType::Binary => hex(array.as_binary::<i32>().value(i)),
         DataType::BinaryView => hex(array.as_binary_view().value(i)),
+        DataType::Decimal32(..) => {
+            json!(array.as_primitive::<Decimal32Type>().value_as_string(i))
+        }
+        DataType::Decimal64(..) => {
+            json!(array.as_primitive::<Decimal64Type>().value_as_string(i))
+        }
         DataType::Decimal128(..) => {
             json!(array.as_primitive::<Decimal128Type>().value_as_string(i))
         }
@@ -158,7 +164,9 @@ fn iceberg_type(of: &DataType) -> Value {
         DataType::Utf8View => json!("string"),
         DataType::Binary | DataType::BinaryView => json!("binary"),
         DataType::Date32 => json!("date"),
-        DataType::Decimal128(p, s) => json!(format!("decimal({p}, {s})")),
+        DataType::Decimal32(p, s) | DataType::Decimal64(p, s) | DataType::Decimal128(p, s) => {
+            json!(format!("decimal({p}, {s})"))
+        }
         DataType::Timestamp(TimeUnit::Microsecond, zone) => {
             json!(if zone.is_some() {
                 "timestamptz"

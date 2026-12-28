@@ -158,6 +158,15 @@ pub(crate) fn file_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, Kr
             })?;
             Ok(field.with_data_type(arrow_schema::DataType::FixedSizeBinary(length)))
         }
+        // Spark names a map's repeated group `key_value` in the file.
+        Type::Map(_) => Ok(match field.data_type() {
+            arrow_schema::DataType::Map(entries, sorted) => {
+                let entries = entries.as_ref().clone().with_name("key_value");
+                let map = arrow_schema::DataType::Map(std::sync::Arc::new(entries), *sorted);
+                field.with_data_type(map)
+            }
+            _ => field,
+        }),
         _ => Ok(field),
     })
 }

@@ -13,9 +13,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::{
-    ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
-    Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, LargeBinaryArray,
-    LargeStringArray, StringArray, StringViewArray, TimestampMicrosecondArray, new_null_array,
+    ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Decimal32Array,
+    Decimal128Array, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array,
+    LargeBinaryArray, LargeStringArray, StringArray, StringViewArray, TimestampMicrosecondArray,
+    new_null_array,
 };
 use arrow_schema::{DataType, Field, TimeUnit};
 use krishiv_kernels::cast::{CastMode, CastOptions, FixedOffset, cast};
@@ -181,6 +182,23 @@ pub fn scalar_column(field: &Field, value: &ScalarValue, rows: usize) -> Result<
         S::Int64(v) => Arc::new(Int64Array::from(vec![*v; rows])),
         S::Float32(v) => Arc::new(Float32Array::from(vec![*v; rows])),
         S::Float64(v) => Arc::new(Float64Array::from(vec![*v; rows])),
+        S::Decimal128 {
+            unscaled,
+            precision,
+            scale,
+        } if matches!(target, DataType::Decimal32(_, s) if s == scale) => {
+            // The casts have no `Decimal32` target: build the column itself.
+            let DataType::Decimal32(width, _) = target else {
+                return Err(internal(format!("constant {value:?} is not a {target}")));
+            };
+            let narrow = i32::try_from(*unscaled)
+                .map_err(|_| internal(format!("constant {value:?} is not a {target}")))?;
+            let out = Decimal32Array::from(vec![narrow; rows])
+                .with_precision_and_scale(*width, *scale)
+                .and_then(|a| a.validate_decimal_precision(*width).map(|()| a))
+                .map_err(|e| internal(format!("constant {value:?} of {precision}: {e}")))?;
+            return Ok(Arc::new(out));
+        }
         S::Decimal128 {
             unscaled,
             precision,

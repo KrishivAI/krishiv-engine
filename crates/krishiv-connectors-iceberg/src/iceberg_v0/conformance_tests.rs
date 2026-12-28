@@ -13,9 +13,13 @@ use arrow_array::cast::AsArray;
 use arrow_array::types as at;
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType as A, TimeUnit};
-use iceberg::spec::{PrimitiveType, Type};
+use iceberg::spec::{NestedField, PrimitiveType, Type};
+use krishiv_exec::planner::TableProvider;
+use krishiv_types::{DataType, StructField, StructType};
 use serde_json::{Map, Value, json};
 
+use super::lineage::{LAST_UPDATED, LAST_UPDATED_FIELD_ID, ROW_ID, ROW_ID_FIELD_ID};
+use super::lineage_tests::Lineage;
 use super::provider_tests::{Env, env_in, session};
 use super::table::IcebergTable;
 use crate::plan::VersionSpec;
@@ -195,6 +199,17 @@ fn remove_time_column(env: &Env, metadata: &str, file: &Path) -> String {
     removed.unwrap()
 }
 
+/// `schema` followed by the two row lineage columns under their reserved ids.
+fn with_lineage_fields(schema: iceberg::spec::Schema) -> iceberg::spec::Schema {
+    let long = iceberg::spec::Type::Primitive(PrimitiveType::Long);
+    let fields = [
+        (ROW_ID_FIELD_ID, ROW_ID),
+        (LAST_UPDATED_FIELD_ID, LAST_UPDATED),
+    ]
+    .map(|(id, name)| Arc::new(NestedField::optional(id, name, long.clone())));
+    schema.into_builder().with_fields(fields).build().unwrap()
+}
+
 /// Every snapshot of the reference table `name`; the differences found.
 fn check(name: &str) -> Vec<String> {
     let root = fixtures().join("reference-tables");
@@ -252,9 +267,24 @@ fn check(name: &str) -> Vec<String> {
                 continue;
             }
         };
-        let session = session(vec![("t", read.schema.clone(), Arc::new(provider))]);
+        // The reference rows of a row-lineage table also hold `_row_id` and
+        // `_last_updated_sequence_number`, which only the lineage scan reads.
+        let lineage = snapshot["rows"][0]
+            .get(ROW_ID_FIELD_ID.to_string())
+            .is_some();
+        let mut columns = read.schema.fields().to_vec();
+        let mut schema = schema.as_ref().clone();
+        let provider: Arc<dyn TableProvider> = if lineage {
+            columns.push(StructField::new(ROW_ID, DataType::Long, true));
+            columns.push(StructField::new(LAST_UPDATED, DataType::Long, true));
+            schema = with_lineage_fields(schema);
+            Arc::new(Lineage(provider.lineage_scan().unwrap()))
+        } else {
+            Arc::new(provider)
+        };
+        let session = session(vec![("t", StructType::new(columns), provider)]);
         let mut actual = match session.run("SELECT * FROM t") {
-            Ok(batches) => rows(&batches, schema),
+            Ok(batches) => rows(&batches, &schema),
             Err(e) => {
                 differences.push(format!("{name}@{id}: {e}"));
                 continue;

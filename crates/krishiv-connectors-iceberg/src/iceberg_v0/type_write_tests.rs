@@ -26,7 +26,7 @@ use super::append_tests::{MAX, commit, ids, now};
 use super::data_file::{WrittenDataFile, data_file};
 use super::provider_tests::{Env, env, json_row, provider_session, render, session};
 use super::table::IcebergTable;
-use super::write::DEFAULT_MAX_OPEN_FILES;
+use super::write::{DEFAULT_MAX_OPEN_FILES, IcebergClustering};
 use super::write_tests::{local, parquet_files, write_all, writer};
 use crate::plan::VersionSpec;
 
@@ -323,6 +323,15 @@ fn files_and_refusals_are_sparks() {
         };
         let env = env();
         let (m, location) = create(&env, case);
+        // Spark writes this one; iceberg-rust 0.11 cannot (see
+        // `refuse_uuid_identity`), so it is refused before any file.
+        if name == "uuid identity partition" {
+            let result = IcebergClustering::new(&m).map(|_| ());
+            let error = result.expect_err(name).to_string();
+            assert!(error.contains("identity of a uuid column"), "{error}");
+            refused += 1;
+            continue;
+        }
         let batches = source(case, &m);
         let mut w = writer(&env, &m, DEFAULT_MAX_OPEN_FILES);
         if let Some(error) = case.get("error") {
@@ -369,5 +378,5 @@ fn files_and_refusals_are_sparks() {
         written += 1;
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
-    assert_eq!((written, refused), (14, 11), "cases");
+    assert_eq!((written, refused), (13, 12), "cases");
 }

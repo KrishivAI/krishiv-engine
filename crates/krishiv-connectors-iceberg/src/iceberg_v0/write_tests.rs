@@ -1070,8 +1070,8 @@ fn list_and_map_columns_of_a_sliced_batch() {
             ("xs".to_owned(), id("xs")),
             ("xs.list.element".to_owned(), element),
             ("m".to_owned(), id("m")),
-            ("m.entries.key".to_owned(), key),
-            ("m.entries.value".to_owned(), value),
+            ("m.key_value.key".to_owned(), key),
+            ("m.key_value.value".to_owned(), value),
         ]
     );
     let back = read(&files[0].location);

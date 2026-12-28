@@ -793,8 +793,34 @@ fn partition_plan(
         .default_partition_spec()
         .fields()
         .iter()
-        .map(|f| field_plan(schema, arrow, f.source_id, plan_transform(f.transform)))
+        .map(|f| {
+            let transform = plan_transform(f.transform);
+            refuse_uuid_identity(schema, f.source_id, transform)?;
+            field_plan(schema, arrow, f.source_id, transform)
+        })
         .collect()
+}
+
+/// iceberg-rust 0.11 cannot put a uuid partition value in a manifest (its
+/// Avro encoder writes bytes where the schema says uuid), so such a write is
+/// refused before any data file exists.
+fn refuse_uuid_identity(
+    schema: &SchemaRef,
+    source_id: i32,
+    transform: Transform,
+) -> Result<(), KrishivError> {
+    let uuid = schema.field_by_id(source_id).is_some_and(|f| {
+        matches!(
+            f.field_type.as_primitive_type(),
+            Some(iceberg::spec::PrimitiveType::Uuid)
+        )
+    });
+    if transform == Transform::Identity && uuid {
+        return Err(unsupported(
+            "writing an Iceberg table partitioned by the identity of a uuid column".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// `batch` under the table's Arrow schema `arrow` (field ids included).
