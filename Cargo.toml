@@ -73,6 +73,8 @@ unnested_or_patterns = "warn"
 # `default-features = false`; members opt in to features explicitly.
 # Unused entries cost nothing: they are not resolved or compiled.
 [workspace.dependencies]
+# Spark's `image` data source: PNG, JPEG, GIF, BMP and TIFF decoding, nothing else (krishiv-io).
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff"] }
 arrow-array = { version = "60", default-features = false }
 arrow-buffer = { version = "60", default-features = false }
 arrow-schema = { version = "60", default-features = false }

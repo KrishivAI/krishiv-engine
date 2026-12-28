@@ -346,6 +346,15 @@ fn spark_root(at: &LocatedPath) -> Option<(StoreId, Path, String)> {
     Some((at.store.clone(), at.path.clone(), root))
 }
 
+impl FileListing {
+    /// The URIs of the listed files (Spark's `inputFiles`), in listing order. No file is opened.
+    pub fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
+        self.files
+            .iter()
+            .map(|f| crate::operators::file_scan::spark_file_uri(f, &self.path_roots))
+    }
+}
+
 impl fmt::Debug for FileListing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FileListing")

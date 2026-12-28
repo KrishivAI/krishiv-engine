@@ -50,6 +50,14 @@ def approxQuantile(self, col: str | list[str] | tuple[str, ...], probabilities: 
 
 The approximate quantiles of numeric columns (see `DataFrameStatFunctions.approxQuantile`).
 
+### `asTable`
+
+```python
+def asTable(self) -> Any
+```
+
+This DataFrame as a table argument of a Python table function; refused, as the package has none yet.
+
 ### `cache`
 
 ```python
@@ -574,6 +582,33 @@ DataFrame.subtract : Similar to `exceptAll`, but eliminates duplicates.
 +---+---+
 ```
 
+### `executionInfo`
+
+```python
+@property
+def executionInfo(self) -> Any
+```
+
+Spark Connect only: raises `CLASSIC_OPERATION_NOT_SUPPORTED_ON_DF`, as a classic Spark frame does.
+
+### `exists`
+
+```python
+def exists(self) -> Column
+```
+
+Whether this DataFrame has a row, as a condition. It may read the columns of the DataFrame it is used in
+through `Column.outer`.
+
+**Examples**
+
+```python
+>>> from krishiv.sql import functions as F
+>>> named = spark.createDataFrame([("Bob",)], ["who"]).where(F.col("who") == F.col("name").outer())
+>>> df.where(named.exists()).collect()
+[Row(age=5, name='Bob')]
+```
+
 ### `explain`
 
 ```python
@@ -805,7 +840,10 @@ recorded hint.
 def inputFiles(self) -> list[str]
 ```
 
-Not available: the engine does not report the files a plan reads (`NOT_IMPLEMENTED`).
+The URIs of the files this DataFrame reads, each once (`file:///dir/f` for a local file).
+
+The files are listed, not read, and no filter prunes them. A cached DataFrame has none, and the files of
+Iceberg and Delta tables are not listed.
 
 ### `intersect`
 
@@ -886,6 +924,16 @@ def isEmpty(self) -> bool
 
 Whether this `DataFrame` has no rows.
 
+### `isLocal`
+
+```python
+def isLocal(self) -> bool
+```
+
+Whether `collect` and `take` run without executors, as Spark's `isLocal`: `True`
+for the result of a command (`spark.sql("SHOW TABLES")`) and for a query that is only a
+`VALUES` list. Any other DataFrame, one from `createDataFrame` too, gives `False`.
+
 ### `isStreaming`
 
 ```python
@@ -919,6 +967,24 @@ join type `how` (`inner` by default).
 >>> other = spark.createDataFrame([("Alice", "NL")], ["name", "country"])
 >>> df.join(other, on="name", how="left").orderBy("name").collect()
 [Row(name='Alice', age=2, country='NL'), Row(name='Bob', age=5, country=None)]
+```
+
+### `lateralJoin`
+
+```python
+def lateralJoin(self, other: DataFrame, on: Column | None=None, how: str | None=None) -> DataFrame
+```
+
+Joins each row with the rows `other` gives for it; `other` reads this DataFrame's columns through
+`Column.outer`. `how` is `inner` (the default), `cross` or `left_outer`.
+
+**Examples**
+
+```python
+>>> from krishiv.sql import functions as F
+>>> older = spark.range(1).select((F.col("age").outer() + 1).alias("next_age"))
+>>> df.lateralJoin(older).select("name", "next_age").orderBy("name").collect()
+[Row(name='Alice', next_age=3), Row(name='Bob', next_age=6)]
 ```
 
 ### `limit`
@@ -979,6 +1045,35 @@ def melt(self, ids: ColumnOrName | list[ColumnOrName] | tuple[ColumnOrName, ...]
 
 DataFrame.unpivot
 
+### `mergeInto`
+
+```python
+def mergeInto(self, table: str, condition: Column) -> MergeIntoWriter
+```
+
+Merges this `DataFrame`'s rows into the table `table`, as
+`pyspark.sql.DataFrame.mergeInto`: `condition` says when a source row matches a target
+row, the clauses of the returned writer what then happens.
+
+### `metadataColumn`
+
+```python
+def metadataColumn(self, colName: str) -> Column
+```
+
+The metadata column `colName` of this DataFrame, such as the `_metadata` struct of a DataFrame read from
+files: never a data column, and found after a `select` that left it out. A name that is not a metadata column
+is an analysis error when the DataFrame is used. Unlike in Spark, files with a data column `_metadata` have
+no metadata column.
+
+**Examples**
+
+```python
+>>> df.write.mode("overwrite").parquet("/tmp/krishiv-doc-metadata")  # doctest: +SKIP
+>>> files = spark.read.parquet("/tmp/krishiv-doc-metadata")  # doctest: +SKIP
+>>> files.select("name", files.metadataColumn("_metadata").file_name)  # doctest: +SKIP
+```
+
 ### `na`
 
 ```python
@@ -987,6 +1082,27 @@ def na(self) -> DataFrameNaFunctions
 ```
 
 Functionality for working with missing data (`DataFrameNaFunctions`).
+
+### `nearestByJoin`
+
+```python
+def nearestByJoin(self, other: DataFrame, rankingExpression: Column, numResults: int, mode: str, direction: str, *, joinType: str='inner') -> DataFrame
+```
+
+Joins each row with the `numResults` rows of `other` (1 to 100,000) nearest to it by
+`rankingExpression`. `direction` is `similarity` (the largest value is the nearest) or `distance` (the
+smallest is); `mode` is `exact` or `approx`, and both give the exact result; `joinType` is `inner` or
+`leftouter`, which keeps the rows without a match.
+
+**Examples**
+
+```python
+>>> from krishiv.sql import functions as F
+>>> sizes = spark.createDataFrame([("S", 1), ("M", 4), ("L", 9)], ["size", "fits"])
+>>> near = df.nearestByJoin(sizes, F.abs(df.age - sizes.fits), 1, "exact", "distance")
+>>> near.select("name", "size").orderBy("name").collect()
+[Row(name='Alice', size='S'), Row(name='Bob', size='M')]
+```
 
 ### `observe`
 
@@ -1079,6 +1195,17 @@ DataFrame[age: bigint, name: string]
 2
 ```
 
+### `plot`
+
+```python
+@property
+def plot(self) -> PySparkPlotAccessor
+```
+
+Plotting (`PySparkPlotAccessor`): `df.plot(kind="line", ...)` or `df.plot.line(...)`.
+
+Returns plotly figures; needs `plotly` and `pandas` (`krishiv[plotly]`).
+
 ### `printSchema`
 
 ```python
@@ -1162,6 +1289,15 @@ cols : str or `Column`
 
 `DataFrame`
     Repartitioned DataFrame.
+
+### `repartitionById`
+
+```python
+def repartitionById(self, numPartitions: int, partitionIdCol: ColumnOrName) -> DataFrame
+```
+
+Partitions by the id in `partitionIdCol`, an `int` column; accepted and ignored on one node,
+as `repartition`.
 
 ### `repartitionByRange`
 
@@ -1365,6 +1501,23 @@ a new `DataFrame` that represents the stratified sample
 **Notes**
 
 As Spark, each row draws `rand(seed)` and is kept when the draw is below its stratum's fraction.
+
+### `scalar`
+
+```python
+def scalar(self) -> Column
+```
+
+This DataFrame of one column as a value: `NULL` without a row, an error with more than one. It may
+read the columns of the DataFrame it is used in through `Column.outer`.
+
+**Examples**
+
+```python
+>>> from krishiv.sql import functions as F
+>>> df.where(F.col("age") == df.select(F.max("age")).scalar()).collect()
+[Row(age=5, name='Bob')]
+```
 
 ### `schema`
 
@@ -1693,6 +1846,20 @@ func : function
 |  2|    2|
 +---+-----+
 ```
+
+### `transpose`
+
+```python
+def transpose(self, indexColumn: ColumnOrName | None=None) -> DataFrame
+```
+
+Swaps rows and columns around `indexColumn` (default: the first column), as Spark 4.0's
+`transpose`: each index value becomes a column, in the order of the values, and each other
+column becomes a row named in the `key` column.
+
+Rows whose index value is null are left out. The other columns must share a common type
+(`TRANSPOSE_NO_LEAST_COMMON_TYPE`), and at most `spark.sql.transposeMaxValues` (500) rows are
+allowed (`TRANSPOSE_EXCEED_ROW_LIMIT`). The rows are read when `transpose` is called.
 
 ### `union`
 
@@ -2039,6 +2206,15 @@ Rename with an empty dictionary (no-op)
 +---+-----+
 ```
 
+### `withMetadata`
+
+```python
+def withMetadata(self, columnName: str, metadata: dict[str, Any]) -> DataFrame
+```
+
+This DataFrame with `metadata` as the metadata of the column `columnName`, in place of
+what the column had (its comment included). An unknown column is an analysis error.
+
 ### `withWatermark`
 
 ```python
@@ -2073,3 +2249,29 @@ def writeTo(self, table: str) -> DataFrameWriterV2
 
 Writes this `DataFrame`'s rows to the table `table`, as
 `pyspark.sql.DataFrame.writeTo`.
+
+### `zip`
+
+```python
+def zip(self, other: DataFrame) -> DataFrame
+```
+
+The columns of this DataFrame beside those of `other`, row by row (PySpark 4.3). Both must select from the
+same DataFrame.
+
+**Examples**
+
+```python
+>>> df.select("name").zip(df.select("age")).orderBy("name").collect()
+[Row(name='Alice', age=2), Row(name='Bob', age=5)]
+```
+
+### `zipWithIndex`
+
+```python
+def zipWithIndex(self, indexColName: str='index') -> DataFrame
+```
+
+Appends the column `indexColName` (`bigint`) numbering the rows `0, 1, ...` in the
+DataFrame's current row order, as Spark 4.2's `zipWithIndex`. A column that already has
+that name is kept.

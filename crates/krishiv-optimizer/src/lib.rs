@@ -1606,8 +1606,8 @@ fn restore_output(
     if !want.iter().all(|c| have.contains(&c.id)) {
         return root;
     }
-    Arc::new(LogicalPlan {
-        node: PlanNode::Project {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Project {
             input: root,
             exprs: want
                 .iter()
@@ -1617,9 +1617,9 @@ fn restore_output(
                     ))))
                 })
                 .collect(),
-        },
-        origin,
-    })
+        })
+        .with_origin(origin),
+    )
 }
 
 /// Folds the expressions of one relation. An aggregate grouping by

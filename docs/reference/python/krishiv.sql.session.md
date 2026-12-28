@@ -19,6 +19,14 @@ The catalog API, as `pyspark.sql.catalog.Catalog`; the lists are Python lists of
 `spark_catalog` is the only catalog this API lists or accepts; its `default` database holds the
 temporary views and the tables `CREATE TABLE` made.
 
+### `analyzeTable`
+
+```python
+def analyzeTable(self, tableName: str, noScan: bool=False) -> None
+```
+
+Computes table statistics (`ANALYZE TABLE ... COMPUTE STATISTICS`); `noScan` skips reading the data.
+
 ### `cacheTable`
 
 ```python
@@ -35,6 +43,14 @@ def clearCache(self) -> None
 ```
 
 Drops every cached relation: later actions run uncached.
+
+### `createDatabase`
+
+```python
+def createDatabase(self, dbName: str, ifNotExists: bool=False, properties: dict[str, str] | None=None) -> None
+```
+
+Creates a namespace (`CREATE NAMESPACE`); `properties` become its `WITH DBPROPERTIES`.
 
 ### `createExternalTable`
 
@@ -78,6 +94,14 @@ def databaseExists(self, dbName: str) -> bool
 
 Whether the database `dbName` exists.
 
+### `dropDatabase`
+
+```python
+def dropDatabase(self, dbName: str, ifExists: bool=False, cascade: bool=False) -> None
+```
+
+Drops a namespace (`DROP NAMESPACE`); `cascade` also drops its tables.
+
 ### `dropGlobalTempView`
 
 ```python
@@ -85,6 +109,14 @@ def dropGlobalTempView(self, viewName: str) -> bool
 ```
 
 Drops the global temporary view `viewName` (of `global_temp`); whether it existed.
+
+### `dropTable`
+
+```python
+def dropTable(self, tableName: str, ifExists: bool=False, purge: bool=False) -> None
+```
+
+Drops a persistent table (`DROP TABLE`); temporary views stay (`dropTempView`).
 
 ### `dropTempView`
 
@@ -94,6 +126,14 @@ def dropTempView(self, viewName: str) -> bool
 
 Drops the temporary view `viewName`; whether it existed.
 
+### `dropView`
+
+```python
+def dropView(self, viewName: str, ifExists: bool=False) -> None
+```
+
+Drops a persistent view (`DROP VIEW`).
+
 ### `functionExists`
 
 ```python
@@ -101,6 +141,14 @@ def functionExists(self, functionName: str, dbName: str | None=None) -> bool
 ```
 
 Whether the function `functionName` exists.
+
+### `getCreateTableString`
+
+```python
+def getCreateTableString(self, tableName: str, asSerde: bool=False) -> str
+```
+
+The `SHOW CREATE TABLE` DDL of a table or view; `asSerde` asks for the Hive serde form.
 
 ### `getDatabase`
 
@@ -125,6 +173,14 @@ def getTable(self, tableName: str) -> Table
 ```
 
 The table or view `tableName`; `TABLE_OR_VIEW_NOT_FOUND` when there is none.
+
+### `getTableProperties`
+
+```python
+def getTableProperties(self, tableName: str) -> dict[str, str]
+```
+
+The properties of the table or view (`SHOW TBLPROPERTIES`).
 
 ### `isCached`
 
@@ -169,6 +225,14 @@ def listFunctions(self, dbName: str | None=None, pattern: str | None=None) -> li
 The built-in and temporary functions and the stored ones of `dbName` (the current
 database when omitted), filtered by `pattern`.
 
+### `listPartitions`
+
+```python
+def listPartitions(self, tableName: str) -> list[TablePartition]
+```
+
+The partitions of `tableName` (`SHOW PARTITIONS`), each as its spec string.
+
 ### `listTables`
 
 ```python
@@ -179,6 +243,14 @@ The tables and views of `dbName` (default: the current database), filtered by `p
 
 Local temporary views are included in the current database, as in Spark; the tables that hold
 `createDataFrame` data are not.
+
+### `listViews`
+
+```python
+def listViews(self, dbName: str | None=None, pattern: str | None=None) -> list[Table]
+```
+
+The views of `dbName` (default: the current database), filtered by the `LIKE` `pattern`.
 
 ### `recoverPartitions`
 
@@ -240,6 +312,14 @@ def tableExists(self, tableName: str, dbName: str | None=None) -> bool
 
 Whether the table or view `tableName` exists (in `dbName` when given).
 
+### `truncateTable`
+
+```python
+def truncateTable(self, tableName: str) -> None
+```
+
+Removes all rows of a table (`TRUNCATE TABLE`); views are refused.
+
 ### `uncacheTable`
 
 ```python
@@ -271,7 +351,9 @@ The active session; fails with `NO_ACTIVE_OR_DEFAULT_SESSION` when there is none
 def addArtifacts(self, *path: str, pyfile: bool=False, archive: bool=False, file: bool=False) -> None
 ```
 
-Not available: artifacts belong to Spark Connect sessions (`NOT_IMPLEMENTED`).
+Not available: sending files to the Python workers (`NOT_IMPLEMENTED`). At most one of
+`pyfile`, `archive` and `file` may be true, as in Spark
+(`INVALID_MULTIPLE_ARGUMENT_CONDITIONS`).
 
 ### `addTag`
 
@@ -296,6 +378,14 @@ The catalog of temporary views, as `pyspark.sql.catalog.Catalog`.
 The embedded engine has no databases: every view is temporary and
 listed under the `default` database.
 
+### `clearProgressHandlers`
+
+```python
+def clearProgressHandlers(self) -> None
+```
+
+Spark Connect only (`ONLY_SUPPORTED_WITH_SPARK_CONNECT`).
+
 ### `clearTags`
 
 ```python
@@ -303,6 +393,15 @@ def clearTags(self) -> None
 ```
 
 Removes every tag of this thread.
+
+### `client`
+
+```python
+@property
+def client(self) -> Any
+```
+
+Spark Connect only: raises `ONLY_SUPPORTED_WITH_SPARK_CONNECT`, as a classic Spark session does.
 
 ### `conf`
 
@@ -317,7 +416,7 @@ def conf(self) -> RuntimeConfig
 def copyFromLocalToFs(self, local_path: str, dest_path: str) -> None
 ```
 
-Not available: artifacts belong to Spark Connect sessions (`NOT_IMPLEMENTED`).
+Spark Connect only (`ONLY_SUPPORTED_WITH_SPARK_CONNECT`).
 
 ### `createDataFrame`
 
@@ -516,6 +615,22 @@ def readStream(self) -> Any
 
 Not available: streaming reads are not part of 0.3 (`NOT_IMPLEMENTED`).
 
+### `registerProgressHandler`
+
+```python
+def registerProgressHandler(self, handler: Callable[..., None]) -> None
+```
+
+Spark Connect only (`ONLY_SUPPORTED_WITH_SPARK_CONNECT`).
+
+### `removeProgressHandler`
+
+```python
+def removeProgressHandler(self, handler: Callable[..., None]) -> None
+```
+
+Spark Connect only (`ONLY_SUPPORTED_WITH_SPARK_CONNECT`).
+
 ### `removeTag`
 
 ```python
@@ -586,10 +701,10 @@ def table(self, tableName: str) -> DataFrame
 
 ```python
 @property
-def tvf(self) -> Any
+def tvf(self) -> TableValuedFunction
 ```
 
-Not available: the `TableValuedFunction` namespace (`NOT_IMPLEMENTED`).
+The table-valued functions as methods that return a `DataFrame`: `spark.tvf.explode(...)`.
 
 ### `udf`
 

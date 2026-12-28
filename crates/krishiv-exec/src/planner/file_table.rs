@@ -313,9 +313,10 @@ impl TableProvider for FileTable {
     }
 
     /// Parquet files declare each row group's row count, so a scan that
-    /// reads no column still returns every row.
+    /// reads no column still returns every row; the `image` source is one row a file, whose
+    /// bytes it opens only for a query that reads the image (or drops invalid files).
     fn reads_rows_without_columns(&self) -> bool {
-        self.scan.format().name() == "parquet"
+        matches!(self.scan.format().name(), "parquet" | "image")
     }
 
     /// The format says whether its decoder reads variant extractions
@@ -344,6 +345,12 @@ impl FileTable {
     pub fn take_footers(&self) -> Option<Arc<MetadataPins>> {
         let mut footers = self.footers.lock().unwrap_or_else(PoisonError::into_inner);
         footers.own.take().or_else(|| footers.shared.upgrade())
+    }
+
+    /// The URI of each listed file, in listing order, as Spark's `Dataset.inputFiles` prints it:
+    /// `file:///dir/f` for a local file, the path quoted as `java.net.URI` quotes it.
+    pub fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
+        self.scan.file_uris()
     }
 
     /// The same table printing its files' `_metadata.file_path` under `roots` (see

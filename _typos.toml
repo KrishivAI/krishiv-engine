@@ -29,6 +29,9 @@ extend-exclude = [
     "python/krishiv/_udf/pandas_utils.py",
     "python/krishiv/_udf/typehints.py",
     "python/krishiv/_udf/loose_version.py",
+    # PySpark 4.2.1 `DataFrame.plot`, ported (NOTICE)
+    "python/krishiv/sql/plot/**",
+    "python/tests/test_plot.py",
     # the pool worker's symlink to `python/krishiv/_udf` (the same files by a second path)
     "crates/krishiv-udf-pool/worker/krishiv/_udf",
     "crates/krishiv-udf-pool/worker/krishiv/_udf/**",
@@ -98,3 +101,4 @@ selct = "selct"             # intentional misspelling in the syntax-error golden
 mor = "mor"                 # Iceberg merge-on-read tables `mor2`, `mor3` in the PR-53b round trip
 MOR = "MOR"                 # the merge-on-read table properties in gen_iceberg_roundtrip.py
 SCHEM = "SCHEM"             # the JDBC `TABLE_SCHEM` column of `DatabaseMetaData.getSchemas` (Flight SQL JDBC test)
+whis = "whis"               # PySpark's `DataFrame.plot.box` parameter name (whisker reach)

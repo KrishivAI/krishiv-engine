@@ -17,9 +17,10 @@ the entries hold rules and limits that the lines here leave out. Add or change a
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - Paths are relative to this crate
-- `src/plan.rs` relation nodes; `src/expr.rs` expression nodes
+- `src/plan.rs` relation nodes; `src/expr.rs` expression nodes (`ColumnRef::metadata`: `Dataset.metadataColumn`, hidden columns only)
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
+- `src/nearest_by.rs` `NearestBy` and `nearest_by_join`, the `NEAREST BY` join of SQL, DataFrame and Connect
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values
 - `src/encode.rs` canonical encoding and `StructuralHash`

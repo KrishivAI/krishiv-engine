@@ -47,6 +47,78 @@ impl QueryCatalog {
             .await
     }
 
+    /// The listing of one of [`Self::file_scans`]; `None` for a scan that lists no files.
+    /// No file is opened, beyond what inferring a schema reads.
+    async fn list_scan(
+        &self,
+        key: &FilesKey,
+        source: &ReadSource,
+        table: &SchemaRef,
+        partitions: Option<&krishiv_exec::files::KnownPartitions>,
+    ) -> Result<Option<Arc<krishiv_exec::files::FileListing>>, KrishivError> {
+        let ReadSource::Files {
+            format,
+            paths,
+            options,
+            schema,
+            ..
+        } = source
+        else {
+            return Ok(None);
+        };
+        let listing = match key {
+            FilesKey::Table(_) | FilesKey::Reference { known: true, .. } => {
+                let Some(partitions) = partitions else {
+                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                        feature: "reading a table with a partition outside its default \
+                                  directory (ADD PARTITION ... LOCATION, SET LOCATION)"
+                            .to_owned(),
+                    }
+                    .into());
+                };
+                match self.listed(key) {
+                    Some(listing) => listing,
+                    None => {
+                        self.files
+                            .listing_known(format, paths, options, Arc::clone(table), partitions)
+                            .await?
+                    }
+                }
+            }
+            // A user schema: its columns, then the partition columns under
+            // the paths (Spark 4.2.0's `userSpecifiedSchema`); nothing is
+            // inferred from the files' contents.
+            _ if schema.is_some() => {
+                self.files
+                    .listing_with_schema(format, paths, options, schema.as_ref())
+                    .await?
+            }
+            _ => match self.files.listing(format, paths, options).await {
+                Ok(listing) => listing,
+                // A view with declared columns over a directory with no file to infer from reads no
+                // rows, as an empty table of those columns does (not the inference error).
+                Err(e)
+                    if e.error_class()
+                        == krishiv_common::error::ErrorClass::UnableToInferSchema
+                        && matches!(key, FilesKey::View(_))
+                        && !table.fields().is_empty() =>
+                {
+                    self.files
+                        .listing_known(
+                            format,
+                            paths,
+                            options,
+                            Arc::clone(table),
+                            &KnownPartitions::default(),
+                        )
+                        .await?
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        Ok(Some(listing))
+    }
+
     /// Lists the files of every read by path and file view that the
     /// analyzed `plan` scans (subqueries included), and opens them as file
     /// tables for the planner. A read the analyzer listed keeps that
@@ -100,71 +172,11 @@ impl QueryCatalog {
                 Box::pin(self.scans.hudi.open_scanned(source, table)).await?;
                 continue;
             }
-            let ReadSource::Files {
-                format,
-                paths,
-                options,
-                schema,
-                ..
-            } = source
+            let Some(listing) = self
+                .list_scan(key, source, table, partitions.as_ref())
+                .await?
             else {
                 continue;
-            };
-            let listing = match key {
-                FilesKey::Table(_) | FilesKey::Reference { known: true, .. } => {
-                    let Some(partitions) = partitions else {
-                        return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                            feature: "reading a table with a partition outside its default \
-                                      directory (ADD PARTITION ... LOCATION, SET LOCATION)"
-                                .to_owned(),
-                        }
-                        .into());
-                    };
-                    match self.listed(key) {
-                        Some(listing) => listing,
-                        None => {
-                            self.files
-                                .listing_known(
-                                    format,
-                                    paths,
-                                    options,
-                                    Arc::clone(table),
-                                    partitions,
-                                )
-                                .await?
-                        }
-                    }
-                }
-                // A user schema: its columns, then the partition columns under
-                // the paths (Spark 4.2.0's `userSpecifiedSchema`); nothing is
-                // inferred from the files' contents.
-                _ if schema.is_some() => {
-                    self.files
-                        .listing_with_schema(format, paths, options, schema.as_ref())
-                        .await?
-                }
-                _ => match self.files.listing(format, paths, options).await {
-                    Ok(listing) => listing,
-                    // A view with declared columns over a directory with no file to infer from reads no
-                    // rows, as an empty table of those columns does (not the inference error).
-                    Err(e)
-                        if e.error_class()
-                            == krishiv_common::error::ErrorClass::UnableToInferSchema
-                            && matches!(key, FilesKey::View(_))
-                            && !table.fields().is_empty() =>
-                    {
-                        self.files
-                            .listing_known(
-                                format,
-                                paths,
-                                options,
-                                Arc::clone(table),
-                                &KnownPartitions::default(),
-                            )
-                            .await?
-                    }
-                    Err(e) => return Err(e),
-                },
             };
             let opened = open_table(
                 Arc::clone(&listing.format),
@@ -356,6 +368,33 @@ impl QueryCatalog {
                 )
             })
             .then(|| k.clone())
+    }
+
+    /// The URIs of the files the scans in `plan` list, each once, in the order the scans list them.
+    /// Subquery plans count; a table format's files (Iceberg, Delta) are not listed.
+    pub(crate) async fn input_files(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Vec<String>, KrishivError> {
+        // Listed, not opened: a file whose footer is unreadable (or one `ignoreCorruptFiles`
+        // drops from a scan) is still an input file, as in Spark.
+        self.check_reference_options(plan)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut uris = Vec::new();
+        for (key, source, table, _, partitions) in self.file_scans(plan) {
+            // A Delta table's files are its log's to name, not a listing of its path.
+            #[cfg(feature = "delta")]
+            if crate::delta::is_delta(&source) {
+                continue;
+            }
+            if let Some(listing) = self
+                .list_scan(&key, &source, &table, partitions.as_ref())
+                .await?
+            {
+                uris.extend(listing.file_uris().filter(|u| seen.insert(u.clone())));
+            }
+        }
+        Ok(uris)
     }
 
     /// The scans of files in `plan`: what each reads, and the columns the

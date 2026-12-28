@@ -50,16 +50,14 @@ fn bad_attribute_names_and_metadata_columns() {
     let metadata = expr(ExprType::UnresolvedAttribute(
         expression::UnresolvedAttribute {
             unparsed_identifier: "_metadata".into(),
-            plan_id: None,
+            plan_id: Some(3),
             is_metadata_column: Some(true),
         },
     ));
-    let e = err(&metadata);
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    let metadata = translate_expression(&metadata, &conf()).unwrap();
     assert!(
-        e.message().contains("is_metadata_column"),
-        "{}",
-        e.message()
+        matches!(&metadata.node, ExprNode::Column(c) if c.metadata && c.plan_id == Some(PlanId(3))),
+        "{metadata:?}"
     );
     // A metadata flag of false is the default.
     let plain = expr(ExprType::UnresolvedAttribute(
@@ -289,8 +287,11 @@ fn aliases() {
         "a AS x",
         "empty metadata is none"
     );
-    let e = err(&alias(&["x"], Some("{\"k\":1}")));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    let e = translate_expression(&alias(&["x"], Some("{\"k\":1}")), &conf()).unwrap();
+    assert!(
+        matches!(&e.node, ExprNode::Alias { expr, .. } if matches!(expr.node, ExprNode::WithMetadata { .. })),
+        "{e:?}"
+    );
     let e = err(&alias(&["x", "y"], None));
     assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
     assert!(e.message().contains("several names"), "{}", e.message());
