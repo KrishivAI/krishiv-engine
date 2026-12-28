@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::{Built, Instantiation};
 use crate::error::{Result, internal};
+use crate::operators::Repartition;
 use crate::physical::PhysNode;
 
 impl Instantiation<'_> {
@@ -21,7 +22,7 @@ impl Instantiation<'_> {
         request: &crate::physical::TableWriteRequest,
     ) -> Result<Built> {
         use crate::physical::TableWriteRequest;
-        let input = self.node(input)?;
+        let mut input = self.node(input)?;
         let want = request.input_schema();
         let same = input.schema.fields().len() == want.fields().len()
             && input
@@ -61,7 +62,18 @@ impl Instantiation<'_> {
         }
         let provider = self.worker.tables.provider(table)?;
         let sink = match request {
-            TableWriteRequest::Write(w) => provider.writer(w)?,
+            TableWriteRequest::Write(w) => {
+                // The table may ask for the rows of one partition on one driver.
+                if let Some(keys) = provider.write_clustering(w)? {
+                    input.node = Arc::new(Repartition {
+                        input: input.node,
+                        keys,
+                        schema: Arc::clone(&input.schema),
+                        spill: self.spill.clone(),
+                    });
+                }
+                provider.writer(w)?
+            }
             TableWriteRequest::RowLevel(r) => {
                 let table = provider.row_level(r.op).ok_or_else(|| {
                     krishiv_common::error::KrishivError::from(
