@@ -218,14 +218,17 @@ impl FormatFixture for VortexFixture {
     }
 
     fn supports(&self, dt: &DataType) -> bool {
-        // The Variant placeholder is told from a plain struct by its field's
-        // extension tag, which a Vortex file does not keep.
-        !matches!(dt, DataType::Struct(fields)
-        if fields.len() == 2
-            && fields.iter().all(|f| {
-                matches!(f.name().as_str(), "metadata" | "value")
-                    && matches!(f.data_type(), DataType::BinaryView)
-            }))
+        // vortex-spark refuses a VOID column, and so does the writer
+        // (`writer_tests.rs` checks the refusal). The Variant placeholder is
+        // told from a plain struct by its field's extension tag, which a
+        // Vortex file does not keep.
+        !matches!(dt, DataType::Null)
+            && !matches!(dt, DataType::Struct(fields)
+            if fields.len() == 2
+                && fields.iter().all(|f| {
+                    matches!(f.name().as_str(), "metadata" | "value")
+                        && matches!(f.data_type(), DataType::BinaryView)
+                }))
     }
 }
 

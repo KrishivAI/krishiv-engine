@@ -9,6 +9,8 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# Published with the engine: `krishiv-session` (published) has it as an optional dependency (owner 2026-12-28).
+publish = true
 
 [lints]
 workspace = true
@@ -17,28 +19,28 @@ workspace = true
 # Off by default (owner 2026-12-17, option B): Linux builds of `vortex-io` compile `custom-labels` (C++17 compiler and
 # libclang). Default workspace builds, hooks and CI jobs leave Vortex out; CI's `vortex` job builds the feature.
 vortex = [
-  "dep:arrow-array",
-  "dep:arrow-cast",
-  "dep:arrow-schema",
-  "dep:arrow-select",
-  "dep:bytes",
-  "dep:futures",
-  "dep:krishiv-common",
-  "dep:krishiv-io",
-  "dep:krishiv-types",
-  "dep:tracing",
-  "dep:vortex-array",
-  "dep:vortex-arrow",
-  "dep:vortex-btrblocks",
-  "dep:vortex-buffer",
-  "dep:vortex-edition",
-  "dep:vortex-error",
-  "dep:vortex-expr",
-  "dep:vortex-file",
-  "dep:vortex-io",
-  "dep:vortex-layout",
-  "dep:vortex-session",
-  "dep:vortex-temporal",
+    "dep:arrow-array",
+    "dep:arrow-cast",
+    "dep:arrow-schema",
+    "dep:arrow-select",
+    "dep:bytes",
+    "dep:futures",
+    "dep:krishiv-common",
+    "dep:krishiv-io",
+    "dep:krishiv-types",
+    "dep:tracing",
+    "dep:vortex-array",
+    "dep:vortex-arrow",
+    "dep:vortex-btrblocks",
+    "dep:vortex-buffer",
+    "dep:vortex-edition",
+    "dep:vortex-error",
+    "dep:vortex-expr",
+    "dep:vortex-file",
+    "dep:vortex-io",
+    "dep:vortex-layout",
+    "dep:vortex-session",
+    "dep:vortex-temporal",
 ]
 
 [dependencies]

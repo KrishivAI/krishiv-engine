@@ -124,7 +124,7 @@ fn the_engine_types_come_back_as_they_were() {
 #[test]
 fn a_file_without_rows_keeps_its_schema() {
     let none = batch(0);
-    let file = encode(&none.schema(), &[none.clone()]).unwrap();
+    let file = encode(&none.schema(), std::slice::from_ref(&none)).unwrap();
     let opened = Opened::new(file.bytes);
     assert_eq!(opened.meta.rows(), 0);
     assert_eq!(opened.meta.schema().fields().len(), 2);

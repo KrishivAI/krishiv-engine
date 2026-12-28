@@ -9,8 +9,10 @@ pub fn krishiv_format_vortex::VortexFormat::fmt(&self, &mut core::fmt::Formatter
 impl core::marker::Copy for krishiv_format_vortex::VortexFormat
 impl krishiv_io::format::FileFormat for krishiv_format_vortex::VortexFormat
 pub fn krishiv_format_vortex::VortexFormat::capabilities(&self, &krishiv_io::options::FormatOptions) -> krishiv_io::format::Capabilities
+pub fn krishiv_format_vortex::VortexFormat::check_read(&self, &dyn krishiv_io::format::FileMetadata, &krishiv_io::request::ScanRequest, &krishiv_io::options::FormatOptions) -> krishiv_io::error::FormatResult<()>
 pub fn krishiv_format_vortex::VortexFormat::check_write(&self, &arrow_schema::schema::SchemaRef, &krishiv_io::options::FormatOptions) -> krishiv_io::error::FormatResult<()>
 pub fn krishiv_format_vortex::VortexFormat::file_suffix(&self, &krishiv_io::options::FormatOptions) -> alloc::string::String
+pub fn krishiv_format_vortex::VortexFormat::infer_schema<'a>(&'a self, &'a krishiv_io::io::IoContext, &'a [krishiv_io::io::FileRef], &'a krishiv_io::options::FormatOptions) -> futures_core::future::BoxFuture<'a, krishiv_io::error::FormatResult<arrow_schema::schema::SchemaRef>>
 pub fn krishiv_format_vortex::VortexFormat::name(&self) -> &'static str
 pub fn krishiv_format_vortex::VortexFormat::open<'a>(&'a self, &'a krishiv_io::io::IoContext, alloc::sync::Arc<dyn krishiv_io::format::FileMetadata>, krishiv_io::format::UnitPlan, &'a krishiv_io::request::ScanRequest, &'a krishiv_io::options::FormatOptions) -> futures_core::future::BoxFuture<'a, krishiv_io::error::FormatResult<alloc::boxed::Box<dyn krishiv_io::format::Decoder>>>
 pub fn krishiv_format_vortex::VortexFormat::options(&self) -> &'static krishiv_io::options::OptionSchema
