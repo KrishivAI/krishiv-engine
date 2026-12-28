@@ -25,6 +25,8 @@ mod delta;
 pub use self::delta::{
     DeltaAttempt, DeltaCounts, KeyEncoder, MAX_DELTA_ATTEMPTS, MvDelta, commit_delta,
 };
+mod fence;
+pub use self::fence::{SINK_FENCE, SinkFence, StoredFence};
 mod writer;
 pub use self::writer::{SINK_WRITER, SinkLineage, SinkWriter, StoredWriter};
 
@@ -395,6 +397,7 @@ pub struct MvCommit {
     source_versions: BTreeMap<String, String>,
     max_attempts: usize,
     writer: Option<SinkLineage>,
+    fence: Option<SinkFence>,
 }
 
 impl MvCommit {
@@ -407,6 +410,7 @@ impl MvCommit {
             source_versions,
             max_attempts: MAX_DELTA_ATTEMPTS,
             writer: None,
+            fence: None,
         }
     }
 
@@ -423,6 +427,21 @@ impl MvCommit {
     #[must_use]
     pub fn writer(&self) -> Option<&SinkLineage> {
         self.writer.as_ref()
+    }
+
+    /// Records the start's writer token and generation in the table's state, and refuses the
+    /// commit when the table has seen a higher one (ADR 0085). Without it none is recorded or
+    /// checked.
+    #[must_use]
+    pub fn with_fence(mut self, fence: SinkFence) -> Self {
+        self.fence = Some(fence);
+        self
+    }
+
+    /// The start's writer token and generation.
+    #[must_use]
+    pub fn fence(&self) -> Option<&SinkFence> {
+        self.fence.as_ref()
     }
 
     /// Sets how many attempts [`commit_delta`] makes after lost races (at least 1): the commit
@@ -571,7 +590,9 @@ fn in_table(own: &OwnCommit, table_id: &str) -> bool {
 }
 
 /// [`mark_check`] of the sink's newest commit, after the check of its writer: a commit of
-/// another run is no replay, whatever its epoch.
+/// another run is no replay, whatever its epoch. A writer whose token that commit's tag refuses
+/// is told so here rather than answered with a no-op; the check that decides is the one inside
+/// the table's commit.
 async fn replayed<S: MvSink + ?Sized>(
     sink: &S,
     commit: &MvCommit,
@@ -582,6 +603,12 @@ async fn replayed<S: MvSink + ?Sized>(
         && let (Some(lineage), Some(stored)) = (commit.writer(), &own.writer)
     {
         lineage.admit(commit.mark(), table_id, stored)?;
+    }
+    if let Some(own) = own.as_ref().filter(|c| in_table(c, table_id))
+        && let Some(fence) = commit.fence()
+    {
+        let tag = own.tags.iter().find(|(key, _)| key == SINK_FENCE);
+        fence.admit_text(table_id, tag.map(|(_, text)| text.as_str()))?;
     }
     Ok(mark_check(own.as_ref(), table_id, commit.epoch()))
 }
