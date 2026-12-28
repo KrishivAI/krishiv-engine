@@ -314,7 +314,7 @@ impl UnityCatalog {
             if self.drop_one(
                 caller,
                 &schema,
-                &krishiv_types::fold_name(table),
+                &krishiv_types::fold_name(&table),
                 Some(by_rename),
             )? {
                 dropped.push(table);
