@@ -212,6 +212,24 @@ impl DataStreamReader {
         self.option("path", path).load()
     }
 
+    /// The row-level changes of the table `name` as a stream (Spark's `readStream.changes`),
+    /// which cannot be read yet.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let e = s.read_stream().changes("t").unwrap_err();
+    /// assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Always `KRISHIV_UNSUPPORTED_FEATURE`.
+    pub fn changes(self, name: &str) -> Result<DataFrame, KrishivError> {
+        Err(super::unsupported(format!(
+            "reading the changes of `{name}` as a stream (`readStream.changes`)"
+        )))
+    }
+
     /// The changes of a table as a stream (PySpark's `readStream.table`), or a temporary view over
     /// a stream.
     ///
