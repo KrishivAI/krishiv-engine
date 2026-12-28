@@ -105,6 +105,7 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
     stream.write_all(&out).await.unwrap();
     let mut query = String::new();
     let mut copying = false;
+    let mut busy = false;
     let mut out = Vec::new();
     while let Ok(kind) = stream.read_u8().await {
         let length = stream.read_u32().await.unwrap();
@@ -129,13 +130,10 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
                 copy_data(script, &mut out);
             }
             b'E' => frame(&mut out, b'C', b"OK\0"),
-            // A server busy with a `COPY` answers nothing else, so the `Close` of a
-            // dropped statement waits until the `COPY` is over.
-            b'C' if copying && !script.ends => {}
             b'C' => frame(&mut out, b'3', &[]),
             b'S' => {
-                // A `COPY` that runs and does not end has no `ReadyForQuery` yet; the
-                // `Sync` that ends its preparation does.
+                // A `COPY` that does not end has no `ReadyForQuery` yet. The `Sync` that only
+                // prepared it does: without one the driver gives the rows to that request.
                 if script.ends || !copying {
                     frame(&mut out, b'Z', b"T");
                 }
@@ -143,7 +141,12 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
             _ => break,
         }
         if matches!(kind, b'Q' | b'S') {
-            stream.write_all(&std::mem::take(&mut out)).await.unwrap();
+            let reply = std::mem::take(&mut out);
+            // A server busy in a `COPY` answers nothing that comes after it.
+            if !busy {
+                stream.write_all(&reply).await.unwrap();
+                busy = copying && !script.ends;
+            }
         }
     }
 }
