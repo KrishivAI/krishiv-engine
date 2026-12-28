@@ -20,7 +20,11 @@
 //!    matches.
 //! 3. **Multiple matches** per the table's [`CardinalityRule`]: Delta's
 //!    `DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE` unless the only `MATCHED` clause is
-//!    one unconditional `DELETE` (`MergeIntoCommandBase.scala:265-282`).
+//!    one unconditional `DELETE` (`MergeIntoCommandBase.scala:265-282`); Spark's
+//!    `MERGE_CARDINALITY_VIOLATION` with the same exemption, and none at all without a `MATCHED`
+//!    clause (`RewriteMergeIntoTable`, golden `tests/spark-golden/iceberg-oracle/merge.json`).
+//!    There a `NOT MATCHED BY SOURCE` statement writes a kept target row once per source row that
+//!    matches it, as Spark does.
 //! 4. **Rewrite**: the touched files joined to the source (keeping the target rows, and the
 //!    source rows when there are `NOT MATCHED` clauses: `writeAllChanges`), the rows the clauses
 //!    delete or no clause inserts dropped, every column the first firing clause's value (an
@@ -28,7 +32,8 @@
 //!    target's own, through `PhysNode::TableWrite` into the table's
 //!    [`rewriter`](RowLevelTable::rewriter). An insert-only `MERGE` (delta-spark's
 //!    `writeOnlyInserts`) writes the source rows no target row matches (a left anti join) and
-//!    touches no file.
+//!    touches no file; under Spark's rule it is an append, which no concurrent commit conflicts
+//!    with ([`RowLevelWrite::read`] is `None`).
 //!
 //! The counts of each kind of change go to the rewriter as options ([`COUNTS_OPTION`]), with the
 //! clauses ([`CLAUSES_OPTION`]) and the `ON` condition as written; the result is the table's
@@ -48,8 +53,7 @@
 //! lacks; another table refuses a `MERGE` that would add a column. `UPDATE SET *` keeps the
 //! target's struct fields the source lacks; an explicit assignment writes NULL to them.
 //!
-//! Not here yet: Spark's own `MERGE_CARDINALITY_VIOLATION` rule (a table with
-//! [`CardinalityRule::SparkMergeCardinality`] is refused until its oracle exists),
+//! Not here yet: a merge-on-read table under Spark's rule (refused),
 //! `spark.sql.caseSensitive = true` (refused), nested assignment keys and column defaults for an
 //! omitted `INSERT` column (its default, else `NULL`, is written).
 
@@ -67,8 +71,8 @@ use krishiv_common::error::{
 };
 use krishiv_exec::physical::{PhysNode, TableWriteRequest};
 use krishiv_exec::planner::{
-    CardinalityRule, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext, ReadFiles,
-    RowLevelCounts, RowLevelOperation, RowLevelWrite, TableProviderResolver as _,
+    CardinalityRule, INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext,
+    ReadFiles, RowLevelCounts, RowLevelOperation, RowLevelWrite, TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
@@ -289,13 +293,18 @@ impl Session {
         let is_delta = delta_root.is_some();
         #[cfg(not(feature = "delta"))]
         let is_delta = false;
-        // As `UPDATE` and `DELETE`: a session key is refused before anything runs (E34).
-        super::row_level::refuse_idempotency_key(&probe.env.config)?;
-        let rule = table.capabilities().cardinality;
-        if rule != CardinalityRule::DeltaWithUnconditionalDeleteExemption {
+        let caps = table.capabilities();
+        let mut key_options = std::collections::BTreeMap::new();
+        if caps.idempotent_commit {
+            super::row_level::apply_idempotency_key(&probe.env.config, &mut key_options)?;
+        } else {
+            super::row_level::refuse_idempotency_key(&probe.env.config)?;
+        }
+        // Spark's own rule: Delta's settings below do not apply to such a table.
+        let spark_rule = caps.cardinality == CardinalityRule::SparkMergeCardinality;
+        if spark_rule && caps.merge_on_read {
             return Err(KrishivUnsupportedFeature {
-                feature: "MERGE INTO a table with Spark's own multiple-match (cardinality) rule"
-                    .to_owned(),
+                feature: "MERGE INTO a table whose write.merge.mode is merge-on-read".to_owned(),
             }
             .into());
         }
@@ -311,7 +320,8 @@ impl Session {
             }
             .into());
         }
-        let evolve = m.with_schema_evolution || flag(AUTO_MERGE_CONF) == Some(true);
+        let evolve =
+            m.with_schema_evolution || (!spark_rule && flag(AUTO_MERGE_CONF) == Some(true));
         let columns: Vec<TableColumn> = probe
             .analyzed
             .output
@@ -411,7 +421,28 @@ impl Session {
             has(ClauseKind::NotMatched),
             has(ClauseKind::NotMatchedBySource),
         );
-        let insert_only = !matched && !by_source && flag(INSERT_ONLY_CONF) != Some(false);
+        let insert_only =
+            !matched && !by_source && (spark_rule || flag(INSERT_ONLY_CONF) != Some(false));
+
+        // A retry of a committed MERGE stops here: its source would join the merged table, where a
+        // row the first run inserted can match twice and fail the statement.
+        if let Some(key) = krishiv_exec::planner::idempotency_key_option(&key_options)
+            && table.has_idempotency_key(&key).await?
+        {
+            tracing::info!(
+                target: "krishiv::dml",
+                key = key.as_str(),
+                table = m.target.as_str(),
+                "MERGE skipped: the table already records its idempotency key"
+            );
+            return match table.output(&RowLevelCounts::affected(0)) {
+                Some(batch) => self
+                    .script_result(batch.schema(), vec![batch])
+                    .await
+                    .map(Some),
+                None => self.empty_frame().await.map(Some),
+            };
+        }
 
         // 1. The source: as it is (insert-only), a pinned snapshot, or a spilled copy
         // (`merge_source.rs`).
@@ -533,7 +564,7 @@ impl Session {
         };
         let scan_ms = find_started.elapsed().as_millis();
 
-        // 3. The multiple-match check (Delta's rule; an insert-only `MERGE` skips it).
+        // 3. The multiple-match check (an insert-only `MERGE` skips it).
         let exempt = {
             let mut m_clauses = resolved.iter().filter(|c| c.kind == ClauseKind::Matched);
             matches!(
@@ -541,7 +572,12 @@ impl Session {
                 (Some(c), None) if c.delete && c.condition.is_none()
             )
         };
+        // Spark checks the cardinality of `MATCHED` clauses only.
+        let exempt = exempt || (spark_rule && !matched);
         if found.multiple > 0 && !exempt {
+            if spark_rule {
+                return Err(krishiv_common::error::MergeCardinalityViolation {}.into());
+            }
             return Err(
                 krishiv_common::error::DeltaMultipleSourceRowMatchingTargetRowInMerge {
                     usage_reference: super::merge_checks::USAGE_REFERENCE.to_owned(),
@@ -639,6 +675,7 @@ impl Session {
             }
         };
         let analysis = rewrite.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = find_scan(physical.root(), &target_name)
             .ok_or_else(|| internal("a MERGE rewrite that reads no target".to_owned()))?;
@@ -646,6 +683,7 @@ impl Session {
         // is an assignment subquery's read of the table. The source is read before the rewrite (a
         // snapshot or a spilled copy), so its own plan is asked too.
         let source_analysis = source.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &source_analysis.analyzed)?;
         let rereads = |plan: &krishiv_plan::LogicalPlan, catalog: &crate::catalog::QueryCatalog| {
             #[cfg(feature = "delta")]
             if let Some(root) = &delta_root {
@@ -679,7 +717,11 @@ impl Session {
             found.touched.clone(),
             read_filter.clone(),
         )
-        .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
+        // Spark plans an insert-only `MERGE` as an append: no conflict check of its read.
+        .with_read(
+            (!(spark_rule && insert_only))
+                .then(|| ReadContext::new(read_filter, ReadFiles::Unknown)),
+        );
         request.write_id = Some(crate::session::job_uuid());
         if evolved.len() != columns.len()
             || evolved
@@ -741,10 +783,16 @@ impl Session {
                 .options
                 .insert(MERGE_ON_READ_OPTION.to_owned(), "true".to_owned());
         }
+        if spark_rule && insert_only {
+            request
+                .options
+                .insert(INSERT_ONLY_OPTION.to_owned(), "true".to_owned());
+        }
         for (k, v) in options {
             request.options.insert(k.to_owned(), v);
         }
-        request.options = super::row_level::with_conf_user_metadata(
+        request.options.extend(key_options);
+        request.options = super::row_level::with_conf_write_options(
             std::mem::take(&mut request.options),
             &analysis.env.config,
         );

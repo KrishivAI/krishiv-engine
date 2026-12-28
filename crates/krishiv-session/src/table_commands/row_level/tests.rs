@@ -722,8 +722,7 @@ fn merge_on_read_delete_records_positions_and_rewrites_nothing() {
         Some("t.id IN (2, 5, 6)"),
         vec![],
     );
-    // The hit count is not known before the commit.
-    assert_eq!(affected(&out), 0);
+    assert_eq!(affected(&out), 3);
     assert_eq!(files.ids(), [1, 3, 4, 7, 8, 9]);
     // The files keep their names: no copy-on-write swap.
     assert_eq!(files.names(), ["f0", "f1", "f2"]);
@@ -1753,6 +1752,32 @@ mod merge {
         .unwrap_err();
         assert!(e.message().contains("idempotencyKey"), "{e}");
         assert_eq!(files.commits.load(Ordering::Relaxed), 0);
+    }
+
+    /// E34: a table whose commit records a key gets the session's key in a MERGE's request.
+    #[test]
+    fn a_session_idempotency_key_reaches_a_merge_of_a_keyed_table() {
+        let files = Files::new();
+        files.idempotent.store(true, Ordering::Relaxed);
+        let (session, _) = session(&files);
+        session
+            .conf()
+            .set("krishiv.write.idempotencyKey", "job-1")
+            .unwrap();
+        try_merge(
+            &session,
+            statement(
+                SOURCE,
+                vec![clause(
+                    ClauseKind::Matched,
+                    None,
+                    ClauseAction::Update(vec![set("s", "src.s")]),
+                )],
+            ),
+        )
+        .unwrap();
+        let keys = files.keys.lock().unwrap().clone();
+        assert_eq!(keys, vec![Some("job-1".to_owned())]);
     }
 
     /// The class of the refusal of `clauses` over the test table (no table classes of its own,

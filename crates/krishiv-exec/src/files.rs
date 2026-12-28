@@ -42,9 +42,9 @@ use arrow_schema::{FieldRef, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    CannotMergeIncompatibleDataType, CannotMergeSchemas, ErrorClass,
-    FailedReadFileUnsupportedFileSystem, InvalidEmptyLocation, KrishivError,
-    KrishivUnsupportedFeature, PathNotFound, UnableToInferSchema,
+    CannotMergeIncompatibleDataType, CannotMergeSchemas, FailedReadFileUnsupportedFileSystem,
+    InvalidEmptyLocation, KrishivError, KrishivUnsupportedFeature, PathNotFound,
+    UnableToInferSchema,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{
@@ -62,13 +62,16 @@ use crate::operators::PathRoots;
 use crate::operators::spark_dir_text;
 use crate::ordered::in_order;
 
+mod descriptor;
 mod inference;
+mod left_out;
 mod local_url;
 mod nanos_pin;
 mod path_filters;
 mod user_schema;
 mod windows_path;
 use inference::scanned_files;
+use left_out::{LeftOut, committed_file_missing, gave_up, may_pass};
 pub use local_url::{file_display, file_url, native_path};
 use user_schema::{UserPartitions, check_user_schema, user_schema_columns};
 
@@ -369,6 +372,8 @@ pub struct FileReads {
     session: Arc<Config>,
     /// The session's Spark release has the nanosecond timestamp types (4.3 on).
     nanos_types_known: bool,
+    /// See [`FileReads::with_confined_local`].
+    confined_local: bool,
     listed: Mutex<Vec<(ReadKey, Arc<FileListing>)>>,
 }
 
@@ -397,6 +402,7 @@ impl FileReads {
             paths,
             session,
             nanos_types_known: true,
+            confined_local: false,
             listed: Mutex::new(Vec::new()),
         }
     }
@@ -868,8 +874,11 @@ impl FileReads {
         };
         // A log that appears while a read lists is not the reader's conflict: list again.
         let mut tries = 0;
+        let mut before: Option<String> = None;
         loop {
             let mut files = Vec::new();
+            // Each try counts the files it leaves out from the start.
+            let mode = &mode.with_left_out(Arc::default());
             let at = match &named {
                 Some(at) => self
                     .list_path(at, mode, missing_is_empty, &mut files)
@@ -878,13 +887,16 @@ impl FileReads {
                 None => self.list_glob(text, options, mode, &mut files).await,
             };
             match at {
-                Err(e)
-                    if e.error_class() == ErrorClass::KrishivConcurrentCommit
-                        && tries < READ_RELISTS =>
-                {
-                    tries += 1;
+                Ok(at) => {
+                    mode.left_out.warn(&at);
+                    return Ok((files, spark_root(&at)));
                 }
-                other => return Ok((files, spark_root(&other?))),
+                Err(e) if !may_pass(&e) => return Err(e),
+                Err(e) if tries < READ_RELISTS => {
+                    tries += 1;
+                    before = Some(e.to_string());
+                }
+                Err(e) => return Err(gave_up(text, before.as_deref(), e)),
             }
         }
     }
@@ -971,7 +983,6 @@ impl FileReads {
                 }
             }
         }
-        let mut found = 0_usize;
         for meta in self.io.list(&at.store, &at.path).await? {
             let below: Vec<String> = meta
                 .location
@@ -987,11 +998,13 @@ impl FileReads {
                     .collect();
                 let rel = all[(*root_depth).min(all.len())..].join("/");
                 if !files.contains_key(&rel) {
+                    let names: Vec<&str> = below.iter().map(String::as_str).collect();
+                    if mode.reads(&names) && (1..=names.len()).any(|n| glob.matches(&names[..n])) {
+                        mode.left_out.add(&meta.location);
+                    }
                     continue;
                 }
-                if expected.contains(&all) {
-                    found += 1;
-                }
+                expected.remove(&all);
             }
             // The file and each directory above it are candidates; a hidden name (`_krishiv_log`,
             // `.staging`) is never a root of its own, and nothing below one is a candidate.
@@ -1019,12 +1032,12 @@ impl FileReads {
             }
             .into());
         }
-        if found < expected.len() {
-            return Err(krishiv_common::error::KrishivConcurrentCommit {
-                root: at.display.clone(),
-                version: "the version this read started at".to_owned(),
-            }
-            .into());
+        if let Some(first) = expected.first() {
+            return Err(committed_file_missing(
+                &at,
+                &first[base..].join("/"),
+                expected.len(),
+            ));
         }
         if matched.is_empty() {
             return Err(PathNotFound {
@@ -1032,6 +1045,7 @@ impl FileReads {
             }
             .into());
         }
+        let under_log = outer.is_some();
         let inner = ListMode {
             recursive: mode.recursive,
             base: mode.base.clone(),
@@ -1039,6 +1053,12 @@ impl FileReads {
             skip_foreign_dirs: mode.skip_foreign_dirs,
             skip_all_dirs: mode.skip_all_dirs,
             ignore_invalid: mode.ignore_invalid,
+            // Under one log the listing above counted the files of every match already.
+            left_out: if under_log {
+                Arc::default()
+            } else {
+                Arc::clone(&mode.left_out)
+            },
         };
         let mut dirs = Vec::new();
         for (names, (path, file)) in matched {
@@ -1097,6 +1117,7 @@ impl FileReads {
             skip_foreign_dirs: false,
             skip_all_dirs: false,
             ignore_invalid: self.ignores_invalid_partition_paths(options),
+            left_out: Arc::default(),
         })
     }
 
@@ -1281,9 +1302,16 @@ impl FileReads {
             None if committed.is_some() => Vec::new(),
             None => return not_found(),
         };
-        let mut seen = 0;
-        let mut seen_inherited = 0;
+        // The listed files of the log that are there, as it names them.
+        let mut seen: HashSet<&str> = HashSet::new();
         let first_out = out.len();
+        let left_out = |meta: &ObjectMeta| {
+            let below: Vec<_> = meta.location.parts().skip(base).collect();
+            let names: Vec<&str> = below.iter().map(AsRef::as_ref).collect();
+            if mode.reads(&names) {
+                mode.left_out.add(&meta.location);
+            }
+        };
         let mut foreign_dir = false;
         let mut nested_partitions = false;
         for meta in listed {
@@ -1302,10 +1330,11 @@ impl FileReads {
                     .map(AsRef::as_ref)
                     .collect::<Vec<_>>()
                     .join("/");
-                if !files.contains_key(&rel) {
+                let Some((rel, _)) = files.get_key_value(&rel) else {
+                    left_out(&meta);
                     continue;
-                }
-                seen += 1;
+                };
+                seen.insert(rel);
             } else if let Some((root_base, files)) = &inherited {
                 // Below a logged directory a glob matched: only its committed files.
                 let rel = meta
@@ -1315,10 +1344,11 @@ impl FileReads {
                     .map(|p| p.as_ref().to_owned())
                     .collect::<Vec<_>>()
                     .join("/");
-                if !files.contains_key(&rel) {
+                let Some((rel, _)) = files.get_key_value(&rel) else {
+                    left_out(&meta);
                     continue;
-                }
-                seen_inherited += 1;
+                };
+                seen.insert(rel);
             }
             let dirs = below.len().saturating_sub(1);
             let names: Vec<String> = below[..dirs]
@@ -1364,32 +1394,28 @@ impl FileReads {
             }
             .into());
         }
-        let missing = match (&committed, &inherited) {
-            (Some(files), _) => seen < files.len(),
-            // The root's snapshot lists the files of this directory too: one that is gone (a
-            // concurrent overwrite deleted it) must not shrink the read silently.
+        // A committed file that is gone (another tool or a concurrent overwrite deleted it) must not
+        // shrink the read silently. The root's snapshot lists the files of a directory below it too.
+        let mut prefix = String::new();
+        let logged = match (&committed, &inherited) {
+            (Some(files), _) => Some(files),
             (None, Some((root_base, files))) => {
-                let mut prefix = at
-                    .path
-                    .parts()
-                    .skip(*root_base)
-                    .map(|p| p.as_ref().to_owned())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                if !prefix.is_empty() {
+                for part in at.path.parts().skip(*root_base) {
+                    prefix.push_str(part.as_ref());
                     prefix.push('/');
                 }
-                seen_inherited < files.keys().filter(|k| k.starts_with(&prefix)).count()
+                Some(files.as_ref())
             }
-            (None, None) => false,
+            (None, None) => None,
         };
-        if missing {
-            // A committed file is gone (a concurrent overwrite deleted it).
-            return Err(krishiv_common::error::KrishivConcurrentCommit {
-                root: at.display.clone(),
-                version: "the version this read started at".to_owned(),
-            }
-            .into());
+        let mut missing = logged
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .filter_map(|rel| Some((rel, rel.strip_prefix(&prefix)?)))
+            .filter(|(rel, _)| !seen.contains(rel.as_str()))
+            .map(|(_, below)| below);
+        if let Some(first) = missing.next() {
+            return Err(committed_file_missing(at, first, 1 + missing.count()));
         }
         Ok(())
     }
@@ -1550,6 +1576,7 @@ type Listed = (FileRef, Vec<Segment>);
 /// How a read lists files: `recursiveFileLookup` (every file below the
 /// paths, no partition discovery) and `basePath` (where partition discovery
 /// starts).
+#[derive(Clone)]
 struct ListMode {
     recursive: bool,
     base: Option<LocatedPath>,
@@ -1568,6 +1595,28 @@ struct ListMode {
     /// `ignoreInvalidPartitionPaths`: a directory that is not `name=value` beside partition
     /// directories is skipped without `CONFLICTING_DIRECTORY_STRUCTURES` (Spark 4.2.0).
     ignore_invalid: bool,
+    /// The data files this listing leaves out because the commit log does not list them.
+    left_out: Arc<LeftOut>,
+}
+
+impl ListMode {
+    /// This mode with the files it leaves out noted in `left_out`.
+    fn with_left_out(&self, left_out: Arc<LeftOut>) -> Self {
+        Self {
+            left_out,
+            ..self.clone()
+        }
+    }
+
+    /// Whether a read without a commit log would read the file at `names` (the parts below the
+    /// path read): neither hidden nor metadata, and in no directory this mode skips.
+    fn reads(&self, names: &[&str]) -> bool {
+        let dirs = &names[..names.len().saturating_sub(1)];
+        names.last().is_some_and(|n| is_data_path(n))
+            && !names.iter().any(|n| hidden(n))
+            && !(self.skip_all_dirs && !dirs.is_empty())
+            && (self.recursive || dirs.iter().all(|d| parse_segment(d).is_some()))
+    }
 }
 
 /// The partition columns of a permanent table and the partitions its
@@ -1790,6 +1839,14 @@ impl FileSchemaResolver for FileReads {
                 .await?;
             listing_columns(&listing)
         })
+    }
+
+    fn read_descriptor<'a>(
+        &'a self,
+        path: &'a str,
+        qualified: &'a OptionValue,
+    ) -> BoxFuture<'a, Result<Vec<u8>, KrishivError>> {
+        Box::pin(self.descriptor(path, qualified))
     }
 }
 

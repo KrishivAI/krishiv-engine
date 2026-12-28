@@ -72,7 +72,8 @@ impl Parser<'_> {
             }
         };
         let header_span = self.span_from(start);
-        let query = self.insert_query(false)?;
+        // Spark drops the alias of the rows.
+        let (query, _) = self.insert_rows(false)?;
         let span = self.span_from(start);
         self.command_end()?;
         Ok(Statement::InsertDirectory(Box::new(InsertDirectory {
@@ -216,13 +217,17 @@ impl Parser<'_> {
         clause_start: usize,
         multi: bool,
     ) -> PR<InsertClause> {
-        let with_schema_evolution =
-            if self.kw_at(0, "WITH") && self.kw_at(1, "SCHEMA") && self.kw_at(2, "EVOLUTION") {
-                self.pos += 3;
-                true
-            } else {
-                false
-            };
+        let old_grammar = self.opts.spark_4_1_grammar;
+        let with_schema_evolution = if !old_grammar
+            && self.kw_at(0, "WITH")
+            && self.kw_at(1, "SCHEMA")
+            && self.kw_at(2, "EVOLUTION")
+        {
+            self.pos += 3;
+            true
+        } else {
+            false
+        };
         let overwrite = if self.eat_kw("OVERWRITE") {
             true
         } else {
@@ -276,9 +281,12 @@ impl Parser<'_> {
             } else {
                 self.span_from(clause_start)
             };
-            let query = match paren_query {
-                Some(query) => query,
-                None => self.insert_query(multi)?,
+            let (query, query_alias) = match paren_query {
+                Some(query) => {
+                    let alias = self.insert_query_alias(&query)?;
+                    (query, alias)
+                }
+                None => self.insert_rows(multi)?,
             };
             return Ok(InsertClause {
                 overwrite,
@@ -295,6 +303,7 @@ impl Parser<'_> {
                 replace_using: None,
                 by_name,
                 query: Box::new(query),
+                query_alias,
                 head_span,
                 span: self.span_from(clause_start),
             });
@@ -302,19 +311,9 @@ impl Parser<'_> {
         // `INTO`: try a `REPLACE` variant first (an alias, `WITH (...)`
         // options and `BY NAME` may precede `REPLACE`).
         let save = self.checkpoint();
-        let target_alias: Option<Ident> = if self.eat_kw("AS") {
-            Some(self.any_ident()?)
-        } else if self.is_ident_at(0, true)
-            && (self.kw_at(1, "WITH") || self.kw_at(1, "BY") || self.kw_at(1, "REPLACE"))
-        {
-            // A bare alias only when something a replace head takes
-            // follows; otherwise the name stands alone.
-            Some(self.any_ident()?)
-        } else {
-            None
-        };
+        let target_alias = self.insert_target_alias()?;
         let target_options = self.table_options()?;
-        let by_name_before = if self.kw_at(0, "BY") && self.kw_at(1, "NAME") {
+        let by_name_before = if !old_grammar && self.kw_at(0, "BY") && self.kw_at(1, "NAME") {
             self.pos += 2;
             true
         } else {
@@ -363,7 +362,7 @@ impl Parser<'_> {
                 }
                 self.commit(save);
                 let head_span = self.span_from(clause_start);
-                let query = self.insert_query(multi)?;
+                let (query, query_alias) = self.insert_rows(multi)?;
                 return Ok(InsertClause {
                     overwrite: false,
                     with_schema_evolution,
@@ -379,13 +378,22 @@ impl Parser<'_> {
                     replace_using: None,
                     by_name: by_name_before,
                     query: Box::new(query),
+                    query_alias,
                     head_span,
                     span: self.span_from(clause_start),
                 });
             }
+            if old_grammar {
+                // Spark's older grammar knows `REPLACE WHERE` only.
+                let follows = self.name_here();
+                self.expect_kw_or_missing("WHERE", "'WHERE'", follows)?;
+            }
             if self.eat_kw("ON") {
                 let on_at = replace_kw_at + 1;
-                let replace_on = Some(self.expr()?);
+                self.in_replace_on = true;
+                let condition = self.expr();
+                self.in_replace_on = false;
+                let replace_on = Some(condition?);
                 if !by_name_before && self.kw_at(0, "BY") && self.kw_at(1, "NAME") {
                     self.pos = on_at;
                     self.far = on_at;
@@ -396,7 +404,7 @@ impl Parser<'_> {
                 }
                 self.commit(save);
                 let head_span = self.span_from(clause_start);
-                let query = self.insert_query(multi)?;
+                let (query, query_alias) = self.insert_rows(multi)?;
                 return Ok(InsertClause {
                     overwrite: false,
                     with_schema_evolution,
@@ -412,6 +420,7 @@ impl Parser<'_> {
                     replace_using: None,
                     by_name: by_name_before,
                     query: Box::new(query),
+                    query_alias,
                     head_span,
                     span: self.span_from(clause_start),
                 });
@@ -429,7 +438,7 @@ impl Parser<'_> {
                 }
                 self.commit(save);
                 let head_span = self.span_from(clause_start);
-                let query = self.insert_query(multi)?;
+                let (query, query_alias) = self.insert_rows(multi)?;
                 return Ok(InsertClause {
                     overwrite: false,
                     with_schema_evolution,
@@ -445,6 +454,7 @@ impl Parser<'_> {
                     replace_using,
                     by_name: by_name_before,
                     query: Box::new(query),
+                    query_alias,
                     head_span,
                     span: self.span_from(clause_start),
                 });
@@ -452,7 +462,8 @@ impl Parser<'_> {
             // `REPLACE` with nothing Spark takes: a syntax error here.
             return self.fail();
         }
-        self.restore(save);
+        // No `REPLACE` variant. A broken column list of an alias still says where Spark stopped.
+        self.restore_keeping_far(save);
         let target_options = self.table_options()?;
         let partition = if self.kw_at(0, "PARTITION") {
             Some(self.partition_spec()?)
@@ -497,9 +508,12 @@ impl Parser<'_> {
         } else {
             self.span_from(clause_start)
         };
-        let query = match paren_query {
-            Some(query) => query,
-            None => self.insert_query(multi)?,
+        let (query, query_alias) = match paren_query {
+            Some(query) => {
+                let alias = self.insert_query_alias(&query)?;
+                (query, alias)
+            }
+            None => self.insert_rows(multi)?,
         };
         Ok(InsertClause {
             overwrite: false,
@@ -516,9 +530,78 @@ impl Parser<'_> {
             replace_using: None,
             by_name,
             query: Box::new(query),
+            query_alias,
             head_span,
             span: self.span_from(clause_start),
         })
+    }
+
+    /// The target's alias before `REPLACE` (Spark 4.2): `AS t`, `t`, either with a column list
+    /// (which Spark refuses after parsing).
+    fn insert_target_alias(&mut self) -> PR<Option<TableAlias>> {
+        if self.opts.spark_4_1_grammar {
+            return Ok(None);
+        }
+        let start = self.start();
+        let checkpoint = self.checkpoint();
+        let explicit = self.eat_kw("AS");
+        if !explicit && !self.is_ident_at(0, true) {
+            self.commit(checkpoint);
+            return Ok(None);
+        }
+        let name = self.any_ident()?;
+        let columns = if self.sym_at(0, Sym::LParen) && !self.query_follows(1) {
+            match self.ident_list() {
+                Ok(columns) => columns,
+                // Not an alias (`VALUES (1)`), or a broken column list: Spark reports where that broke.
+                Err(Fail::Syntax) if !explicit => {
+                    self.restore_keeping_far(checkpoint);
+                    return Ok(None);
+                }
+                Err(fail) => return Err(fail),
+            }
+        } else {
+            Vec::new()
+        };
+        // A bare alias only when something a replace head takes follows; otherwise the name
+        // stands alone.
+        if !explicit && !self.any_kw_at(0, &["WITH", "BY", "REPLACE"]) {
+            self.restore(checkpoint);
+            return Ok(None);
+        }
+        self.commit(checkpoint);
+        Ok(Some(TableAlias {
+            name: Some(name),
+            columns,
+            span: self.span_from(start),
+        }))
+    }
+
+    /// [`insert_query`](Self::insert_query) and the alias after it.
+    fn insert_rows(&mut self, multi: bool) -> PR<(Query, Option<TableAlias>)> {
+        let query = self.insert_query(multi)?;
+        let alias = if multi {
+            None
+        } else {
+            self.insert_query_alias(&query)?
+        };
+        Ok((query, alias))
+    }
+
+    /// `[AS] s [(columns)]` after the rows of an insert (Spark 4.2), read only when the rows are
+    /// one parenthesized query: `(SELECT ..) AS s`, not `(SELECT ..) UNION (SELECT ..) AS s`.
+    fn insert_query_alias(&mut self, query: &Query) -> PR<Option<TableAlias>> {
+        let one_parenthesized = query.with.is_none()
+            && query.organization_span.is_none()
+            && query.windows.is_empty()
+            && matches!(query.body.kind, SetExprKind::Query(_));
+        if self.opts.spark_4_1_grammar
+            || !one_parenthesized
+            || (self.kw_at(0, "AS") && self.sym_at(1, Sym::LParen))
+        {
+            return Ok(None);
+        }
+        self.table_alias()
     }
 
     /// The rows of an insert clause: a query, or for a multi-table insert

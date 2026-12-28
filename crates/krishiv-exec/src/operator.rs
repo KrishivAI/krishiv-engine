@@ -491,6 +491,12 @@ pub trait Sink: Send + Sync {
     fn expect_ordered(&self, global: &GlobalState, member: u32, partitions: std::ops::Range<u32>) {
         let _ = (global, member, partitions);
     }
+    /// Before any driver starts: whether this sink's whole input is one
+    /// partition in Spark ([`Source::single_partition`], seen through the
+    /// operators and unions below; `numbering.rs`). Default: ignored.
+    fn expect_single_partition(&self, single: bool) {
+        let _ = single;
+    }
     /// This driver's next batches come from the morsel at claim ordinal
     /// `position` of its source (reported before the morsel's first batch).
     /// Default: ignored.

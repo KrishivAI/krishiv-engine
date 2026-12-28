@@ -337,7 +337,7 @@ impl TableProvider for NewDeltaTable {
             idempotency_key: request.idempotency_key(),
             reads_target: false,
             limits: RetryLimits::default(),
-            files: file_limits(request)?,
+            files: file_limits(&request.options)?,
             options: UserOptions::of(request),
         }))
     }
@@ -440,7 +440,7 @@ pub(crate) fn writer(
             .get(READS_TARGET_OPTION)
             .is_some_and(|v| v == "true"),
         limits,
-        files: file_limits(request)?,
+        files: file_limits(&request.options)?,
         options,
     }))
 }
@@ -473,6 +473,7 @@ pub(super) fn row_level_sink(
     write_id: String,
     idempotency_key: Option<String>,
     limits: RetryLimits,
+    files: FileLimits,
 ) -> Arc<dyn Sink> {
     let evolution = plan.evolution.clone();
     Arc::new(DeltaWriteSink {
@@ -482,7 +483,7 @@ pub(super) fn row_level_sink(
         idempotency_key,
         reads_target: true,
         limits,
-        files: FileLimits::default(),
+        files,
         options: UserOptions {
             evolution,
             ..UserOptions::default()
@@ -492,10 +493,11 @@ pub(super) fn row_level_sink(
 
 /// The file limits of a write: Delta's `maxRecordsPerFile` write option (`DeltaOptions`, case
 /// insensitive; read as a long, a value not above 0 is no limit) and the default target size.
-fn file_limits(request: &WriteRequest) -> Result<FileLimits, KrishivError> {
+pub(super) fn file_limits(
+    options: &std::collections::BTreeMap<String, String>,
+) -> Result<FileLimits, KrishivError> {
     let mut limits = FileLimits::default();
-    if let Some((key, raw)) = request
-        .options
+    if let Some((key, raw)) = options
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("maxRecordsPerFile"))
     {
