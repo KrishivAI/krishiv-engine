@@ -763,7 +763,7 @@ name = "test_vectorized_udf_struct_empty"
 status = "xfail"
 strict = false
 category = "engine-feature"
-reason = "struct<> (empty struct) type string is not parsed in the SCALAR_ITER subtest; the SCALAR one passes"
+reason = "struct<> (empty struct) type string is not parsed in either subtest; not strict because pytest reports the test itself as passed"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
@@ -878,32 +878,32 @@ file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udafs_with_variant_input"
 status = "xfail"
-category = "grouped-kind"
-reason = "grouped-aggregate pandas UDF (eval type 202) is out of scope (ADR 0022 section 1)"
+category = "engine-feature"
+reason = "VARIANT input to a Python function is not supported (KRISHIV_UNSUPPORTED_FEATURE)"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udafs_with_complex_variant_input"
 status = "xfail"
-category = "grouped-kind"
-reason = "grouped-aggregate pandas UDF (eval type 202) is out of scope (ADR 0022 section 1)"
+category = "engine-feature"
+reason = "VARIANT input to a Python function is not supported (KRISHIV_UNSUPPORTED_FEATURE)"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udafs_with_variant_output"
 status = "xfail"
-category = "grouped-kind"
-reason = "grouped-aggregate pandas UDF (eval type 202) is out of scope (ADR 0022 section 1)"
+category = "engine-feature"
+reason = "a VARIANT returned by a grouped-aggregate pandas UDF fails with MALFORMED_VARIANT"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udafs_with_complex_variant_output"
 status = "xfail"
-category = "grouped-kind"
-reason = "grouped-aggregate pandas UDF (eval type 202) is out of scope (ADR 0022 section 1)"
+category = "engine-feature"
+reason = "a VARIANT returned by a grouped-aggregate pandas UDF fails with MALFORMED_VARIANT"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
@@ -984,8 +984,8 @@ file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_scalar_iter_udf_init"
 status = "xfail"
-category = "iterator-kind"
-reason = "scalar iterator pandas UDF (eval type 204) is out of scope (ADR 0022 section 1)"
+category = "engine-feature"
+reason = "TaskContext.get is missing in the Python worker"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
@@ -1022,8 +1022,8 @@ file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_mixed_udf"
 status = "xfail"
-category = "iterator-kind"
-reason = "scalar iterator pandas UDF (eval type 204) is out of scope (ADR 0022 section 1)"
+category = "engine-feature"
+reason = "needs 8 Python UDF workers at once, more than one relation operator gets at the default krishiv.python.udf.threads (KRISHIV_PYTHON_WORKER_LIMIT)"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
@@ -1094,8 +1094,8 @@ file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_scalar_iter_pandas_udf_with_logging"
 status = "xfail"
-category = "iterator-kind"
-reason = "scalar iterator pandas UDF (eval type 204) is out of scope (ADR 0022 section 1)"
+category = "engine-feature"
+reason = "SparkSession.tvf is not implemented"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
