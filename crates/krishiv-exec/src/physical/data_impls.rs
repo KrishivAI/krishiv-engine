@@ -27,6 +27,7 @@ plan_data!(
     enum HashScheme {
         Unpinned,
         KeyGroupV1,
+        KeyGroupV2,
     }
 );
 plan_data!(enum Partitioning {
