@@ -192,9 +192,10 @@ impl Session {
             Some(a) => a,
             None => df.action_analysis().await?,
         };
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, quoted, Arc::clone(physical.schema()));
-        request.options = super::row_level::with_conf_user_metadata(options, &analysis.env.config);
+        request.options = super::row_level::with_conf_write_options(options, &analysis.env.config);
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
@@ -225,6 +226,7 @@ impl Session {
         replacing: Option<Replacing>,
     ) -> Result<(Scan, DataFrame, Option<Arc<crate::dataframe::Analysis>>), KrishivError> {
         let a = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &a.analyzed)?;
         let columns: Vec<TableColumn> = a
             .analyzed
             .output
@@ -333,6 +335,19 @@ impl Session {
         let qualified = self.qualify_path(path)?;
         let source = delta_source(&qualified);
         let env = self.query_env();
+        // A save needs both privileges, as a directory write does (`authorize_write_path`): they are
+        // checked before the store is opened.
+        self.authorize_write_options(options, &BTreeMap::new())
+            .await?;
+        self.authorize_qualified_root(
+            &qualified,
+            &[
+                krishiv_plan::analyzer::Privilege::Modify,
+                krishiv_plan::analyzer::Privilege::Create,
+            ],
+            krishiv_sql::StatementClass::Write,
+        )
+        .await?;
         let plain = plain_options(options)?;
         let exists = env.catalog.delta.exists(&source).await?;
         let opened = if exists {
@@ -359,13 +374,6 @@ impl Session {
         {
             return Err(replace_refused(quoted, "overwriteSchema"));
         }
-        let privileges: &[krishiv_plan::analyzer::Privilege] = if exists {
-            &[krishiv_plan::analyzer::Privilege::Modify]
-        } else {
-            &[krishiv_plan::analyzer::Privilege::Create]
-        };
-        self.authorize_qualified_root(&qualified, privileges, krishiv_sql::StatementClass::Write)
-            .await?;
         // Every save mode creates a table where there is none.
         if !exists {
             return self
@@ -718,6 +726,7 @@ impl Session {
             },
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,

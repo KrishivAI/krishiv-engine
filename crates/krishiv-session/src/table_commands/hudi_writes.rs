@@ -116,6 +116,7 @@ fn entry(path: &str, columns: &[TableColumn]) -> CatalogTable {
         incarnation: 0,
         data_version: 0,
         stamp: 0,
+        created_with_path: None,
     }
 }
 

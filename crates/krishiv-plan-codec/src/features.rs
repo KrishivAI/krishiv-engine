@@ -42,7 +42,7 @@ use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, is_moment};
 use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
-    StreamExchangePlan, TableWriteRequest,
+    TableWriteRequest,
 };
 use krishiv_exec::planner::{DELETE_WHERE_OPTION, TableBase, TableVersion, WriteMode};
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
@@ -159,6 +159,7 @@ registry! {
     (join_full_outer, JoinFullOuter, POST_MIGRATION_READER_VERSION, Semantic, "The `FULL_OUTER` hash join: both sides preserved, with no equivalent plan without it."),
     (join_single_match, JoinSingleMatch, POST_MIGRATION_READER_VERSION, Semantic, "The single-match flag of a `LeftOuter` hash join (a scalar subquery: more than one match per probe row is an error)."),
     (key_group_hash, KeyGroupHash, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges that route by key-group ranges of the routing hash `H_kg` version 1 (XXH64, seed 0, of the normalized key bytes, folded over several columns)."),
+    (key_group_hash_v2, KeyGroupHashV2, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges and stream exchanges with a key only version 2 of the routing hash `H_kg` covers (`time`, array, map, struct): version 1, bit for bit, on every other key."),
     (keyed_merge, KeyedMerge, POST_MIGRATION_READER_VERSION, Semantic, "The `KeyedMerge` node: of the versions of each row a merge-on-read table keeps, the one the format's rule chooses (Hudi)."),
     (kll_sketch_aggregates, KllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches KLL quantile aggregates (`kll_sketch_agg_bigint`, `_float`, `_double` with their folded k; `kll_merge_agg_*` with their folded k, if any): a sketch per group."),
     (lambda_functions, LambdaFunctions, POST_MIGRATION_READER_VERSION, Semantic, "Lambda expressions (`x -> body`) and variables: the bound bodies of higher-order function arguments (`transform`, `filter`, `exists`, `forall`)."),
@@ -170,6 +171,7 @@ registry! {
     (limit_offset, LimitOffset, 3, Semantic, "A `Limit` that skips leading rows (a nonzero offset)."),
     (local_relation_source, LocalRelationSource, POST_MIGRATION_READER_VERSION, Semantic, "A read of Arrow data held in the session's relation store (`ReadSource::Local`, Spark's `LocalRelation`), named by content hash; the data is not in the plan. A reader without it has no way to read the relation."),
     (map_key_dedup_policy, MapKeyDedupPolicy, POST_MIGRATION_READER_VERSION, Semantic, "The session's map-key dedup policy (`LAST_WIN`); without it a worker keeps the first value on duplicate map keys."),
+    (mode_built_values, ModeBuiltValues, POST_MIGRATION_READER_VERSION, Semantic, "`mode` of a struct or an array that the call itself makes (`mode(struct(a, b))`), with how it is made: Spark hashes it otherwise than one it reads, so another of the most frequent values can win a tie."),
     (mode_regr_bit_listagg_aggs, ModeRegrBitListaggAggs, POST_MIGRATION_READER_VERSION, Semantic, "The `mode`, regression (`regr_*`), bitwise (`bit_and`, `bit_or`, `bit_xor`), `listagg`/`string_agg` and `try_sum`/`try_avg` aggregates."),
     (moment_aggregates, MomentAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The moment aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, `skewness`, `kurtosis`, `corr`, `covar_samp`, `covar_pop`)."),
     (nested_literals, NestedLiterals, POST_MIGRATION_READER_VERSION, Semantic, "An array, map or struct literal value (`Literal::{Array, KeyValueMap, Struct}`). The literal's type is a nested type, so a plan with one lists `nested_types` too."),
@@ -261,6 +263,8 @@ pub enum Construct<'a> {
     AsOfLocalCheck(&'a str),
     /// An exchange's partitioning.
     Partitioning(&'a Partitioning),
+    /// The function a stream exchange routes by, which its key types decide.
+    StreamRouting(HashScheme),
     /// A window function.
     Window(&'a WindowFunction),
     /// A window function's frame.
@@ -673,10 +677,16 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             }
             JoinType::FullOuter => Some(Feature::JoinFullOuter),
         },
+        // The stream nodes came with version 1, so only version 2 is news.
+        Construct::StreamRouting(scheme) => match scheme {
+            HashScheme::Unpinned | HashScheme::KeyGroupV1 => None,
+            HashScheme::KeyGroupV2 => Some(Feature::KeyGroupHashV2),
+        },
         Construct::Partitioning(p) => match p {
             Partitioning::Hash { scheme, .. } => match scheme {
                 HashScheme::Unpinned => None,
                 HashScheme::KeyGroupV1 => Some(Feature::KeyGroupHash),
+                HashScheme::KeyGroupV2 => Some(Feature::KeyGroupHashV2),
             },
             Partitioning::Single
             | Partitioning::Broadcast
@@ -855,6 +865,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | AggregateFunction::ListAgg { .. }
             | AggregateFunction::TrySum
             | AggregateFunction::TryAvg => Some(Feature::ModeRegrBitListaggAggs),
+            AggregateFunction::ModeBuilt { .. } => Some(Feature::ModeBuiltValues),
             AggregateFunction::Percentile { .. }
             | AggregateFunction::PercentileApprox { .. }
             | AggregateFunction::PercentileDisc { .. }
@@ -1037,8 +1048,14 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .for_each(|field| visit_arrow_field(field, f));
         }
         // A stream exchange writes its schema, as an exchange source does.
-        PhysNode::StreamExchange(StreamExchangePlan { schema, .. })
-        | PhysNode::StreamExchangeSource { schema, .. } => schema
+        PhysNode::StreamExchange(x) => {
+            f(Construct::StreamRouting(x.scheme()));
+            x.schema
+                .fields()
+                .iter()
+                .for_each(|field| visit_arrow_field(field, f));
+        }
+        PhysNode::StreamExchangeSource { schema, .. } => schema
             .fields()
             .iter()
             .for_each(|field| visit_arrow_field(field, f)),
