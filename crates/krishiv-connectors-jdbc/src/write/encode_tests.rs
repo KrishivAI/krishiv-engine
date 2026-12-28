@@ -5,8 +5,9 @@ use super::*;
 use crate::clock::SparkLine;
 use arrow_array::builder::{Int32Builder, ListBuilder};
 use arrow_array::{
-    BinaryArray, Date32Array, Decimal128Array, Int8Array, Int64Array, ListArray, StringArray,
-    StringViewArray, Time64NanosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
+    Array, BinaryArray, Date32Array, Decimal32Array, Decimal64Array, Decimal128Array, Int8Array,
+    Int64Array, ListArray, StringArray, StringViewArray, Time64NanosecondArray,
+    TimestampMicrosecondArray, TimestampNanosecondArray,
 };
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 
@@ -80,6 +81,17 @@ fn decimals_dates_and_times_are_text() {
     let value = encoded(&decimals, &ColumnType::Decimal(10, 3), 0).unwrap();
     assert_eq!(value, text("-12.345"));
     assert!(matches!(value.encode_format(&Type::NUMERIC), Format::Text));
+    // `to_arrow` gives the narrow carriers up to precision 18.
+    let medium = Decimal64Array::from(vec![-12_345])
+        .with_precision_and_scale(10, 3)
+        .unwrap();
+    let small = Decimal32Array::from(vec![-12_345])
+        .with_precision_and_scale(9, 3)
+        .unwrap();
+    for (array, precision) in [(&medium as &dyn Array, 10), (&small, 9)] {
+        let value = encoded(array, &ColumnType::Decimal(precision, 3), 0);
+        assert_eq!(value, Ok(text("-12.345")));
+    }
 
     let dates = Date32Array::from(vec![0]);
     assert_eq!(

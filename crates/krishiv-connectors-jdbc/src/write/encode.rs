@@ -10,8 +10,9 @@ use std::error::Error;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    Date32Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
-    Int64Type, Time64NanosecondType, TimestampMicrosecondType, TimestampNanosecondType,
+    Date32Type, Decimal32Type, Decimal64Type, Decimal128Type, Float32Type, Float64Type, Int8Type,
+    Int16Type, Int32Type, Int64Type, Time64NanosecondType, TimestampMicrosecondType,
+    TimestampNanosecondType,
 };
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
@@ -211,9 +212,7 @@ pub fn parameter<'a>(
                 string(array, row).map(Parameter::Str)
             }
             ColumnType::Binary => bytes(array, row).map(Parameter::Bytes),
-            ColumnType::Decimal(..) => array
-                .as_primitive_opt::<Decimal128Type>()
-                .map(|a| Parameter::Text(a.value_as_string(row))),
+            ColumnType::Decimal(..) => decimal_text(array, row).map(Parameter::Text),
             ColumnType::Date => array
                 .as_primitive_opt::<Date32Type>()
                 .map(|a| Parameter::Text(clock.date_text(a.value(row)))),
@@ -318,9 +317,7 @@ fn push_element(
         ColumnType::Double => values
             .as_primitive_opt::<Float64Type>()
             .map(|a| a.value(row).to_string()),
-        ColumnType::Decimal(..) => values
-            .as_primitive_opt::<Decimal128Type>()
-            .map(|a| a.value_as_string(row)),
+        ColumnType::Decimal(..) => decimal_text(values, row),
         ColumnType::String | ColumnType::Char(_) | ColumnType::Varchar(_) => {
             push_quoted(text, string(values, row).ok_or(ElementError::Mismatch)?);
             return Ok(());
@@ -382,3 +379,17 @@ fn bytes(array: &dyn Array, row: usize) -> Option<&[u8]> {
 #[cfg(test)]
 #[path = "encode_tests.rs"]
 mod tests;
+
+/// The text of a decimal on any of the carriers the engine uses.
+fn decimal_text(array: &dyn Array, row: usize) -> Option<String> {
+    let wide = array.as_primitive_opt::<Decimal128Type>();
+    wide.map(|a| a.value_as_string(row))
+        .or_else(|| {
+            let medium = array.as_primitive_opt::<Decimal64Type>();
+            medium.map(|a| a.value_as_string(row))
+        })
+        .or_else(|| {
+            let small = array.as_primitive_opt::<Decimal32Type>();
+            small.map(|a| a.value_as_string(row))
+        })
+}

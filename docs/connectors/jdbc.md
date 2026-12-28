@@ -16,7 +16,7 @@ No release artifact has it yet: build the `krishiv` crate from source with the `
 ```rust
 df.write()
     .format("jdbc")
-    .option("url", "jdbc:postgresql://db.example.com:5432/shop?sslmode=verify-full")
+    .option("url", "jdbc:postgresql://db.example.com:5432/shop?sslmode=require")
     .option("dbtable", "public.orders")
     .option("user", "loader")
     .option("password", &password)
@@ -53,9 +53,10 @@ df.write()
 | `sessionInitStatement` | none | a statement run on each connection after it opens |
 
 Any other option is a connection property, as in Spark. `sslmode` takes `disable`, `allow`, `prefer`, `require`, `verify-ca` and
-`verify-full`; the default is `prefer`, or `verify-full` with `ssl=true`. **`prefer` accepts a connection without encryption: use
-`verify-full` for a server on another network.** `sslrootcert` is refused, because it would make the engine read a file of the
-machine it runs on.
+`verify-full`; the default is `prefer`, or `verify-full` with `ssl=true`. **The server's certificate cannot be checked yet:** the
+writer has no trust roots, so `verify-ca`, `verify-full` and `ssl=true` always fail. `require` encrypts without checking who
+answers, and `prefer` also accepts a connection without encryption. Do not write to a server over a network that you do not
+trust. `sslrootcert` is refused, because it would make the engine read a file of the machine it runs on.
 
 ## Column types
 

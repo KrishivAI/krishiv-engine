@@ -9,10 +9,13 @@
 //!     cargo nextest run -p krishiv-session --features jdbc --test jdbc_write_live --run-ignored only
 //! ```
 //!
-//! What the server holds is checked by the server: a `DO` block that raises is the
-//! `sessionInitStatement` of one more write.
+//! What the server holds is checked by the server, through the `psql` command that
+//! `KRISHIV_TEST_PSQL` names, such as
+//! `docker exec -i krishiv-postgres-test psql -U postgres -d krishiv`. It must reach
+//! the server of `KRISHIV_TEST_POSTGRES_URL`.
 #![cfg(test)]
-#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
+
+use std::process::Command;
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
@@ -45,26 +48,28 @@ fn write(
 }
 
 /// Fails unless the SQL `condition` is true on the server.
-fn check(s: &Session, condition: &str) -> Result<(), KrishivError> {
-    let block = format!(
-        "DO $$ BEGIN IF ({condition}) IS NOT TRUE THEN RAISE EXCEPTION 'not so'; END IF; END $$"
-    );
-    write(
-        s,
-        "SELECT 1 AS id",
-        "live_checks",
-        "append",
-        &[("sessionInitStatement", &block)],
-    )
+fn check(condition: &str) -> Result<(), String> {
+    let command = std::env::var("KRISHIV_TEST_PSQL").map_err(|e| e.to_string())?;
+    let mut words = command.split_whitespace();
+    let output = Command::new(words.next().unwrap_or_default())
+        .args(words)
+        .args(["-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c"])
+        .arg(format!("SELECT ({condition}) IS TRUE"))
+        .output()
+        .map_err(|e| e.to_string())?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() && said.trim() == "t" {
+        return Ok(());
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    Err(format!("not so: {said}{error}"))
 }
 
 #[test]
 #[ignore = "needs KRISHIV_TEST_POSTGRES_URL, an empty PostgreSQL server"]
 fn a_check_that_does_not_hold_fails() {
-    let s = Session::new().unwrap();
-    check(&s, "1 = 1").unwrap();
-    let error = check(&s, "1 = 2").unwrap_err().to_string();
-    assert!(error.contains("not so"), "{error}");
+    check("1 = 1").unwrap();
+    assert!(check("1 = 2").unwrap_err().starts_with("not so"));
 }
 
 #[test]
@@ -87,7 +92,7 @@ fn every_type_arrives() {
          CAST(NULL AS TIMESTAMP_NTZ), CAST(NULL AS ARRAY<INT>), CAST(NULL AS ARRAY<STRING>)";
     let query = format!("SELECT {values} UNION ALL {nulls}");
     write(&s, &query, "live_types", "overwrite", &[]).unwrap();
-    check(&s, "(SELECT count(*) FROM live_types) = 2").unwrap();
+    check("(SELECT count(*) FROM live_types) = 2").unwrap();
     for condition in [
         "b",
         "i1 = -128",
@@ -106,10 +111,9 @@ fn every_type_arrives() {
         "at = ARRAY['a,b', 'c\"d', NULL, 'NULL', '']",
     ] {
         let one = format!("(SELECT {condition} FROM live_types WHERE b IS NOT NULL)");
-        check(&s, &one).unwrap_or_else(|e| panic!("{condition}: {e}"));
+        check(&one).unwrap_or_else(|e| panic!("{condition}: {e}"));
     }
     check(
-        &s,
         "(SELECT num_nonnulls(b, i1, i2, i4, i8, f4, f8, n, t, y, d, ts, tn, ai, at) = 0 \
          FROM live_types WHERE b IS NULL)",
     )
@@ -122,10 +126,9 @@ fn the_modes_do_what_they_say() {
     let s = Session::new().unwrap();
     let table = "live_modes";
     let holds = |rows: &str| {
-        check(
-            &s,
-            &format!("(SELECT array_agg(id ORDER BY id) FROM {table}) = ARRAY[{rows}]"),
-        )
+        check(&format!(
+            "(SELECT array_agg(id ORDER BY id) FROM {table}) = ARRAY[{rows}]"
+        ))
         .unwrap_or_else(|e| panic!("{rows}: {e}"));
     };
     write(&s, "SELECT 0 AS id", table, "overwrite", &[]).unwrap();
@@ -156,11 +159,7 @@ fn the_modes_do_what_they_say() {
     )
     .unwrap();
     holds("6");
-    check(
-        &s,
-        "obj_description('live_modes'::regclass) = 'it''s \"kept\"'",
-    )
-    .unwrap();
+    check("obj_description('live_modes'::regclass) = 'it''s \"kept\"'").unwrap();
 }
 
 #[test]
@@ -180,7 +179,7 @@ fn a_refused_row_leaves_none_of_its_transaction() {
     .unwrap_err()
     .to_string();
     assert!(!error.contains("password"), "{error}");
-    check(&s, "(SELECT count(*) FROM live_refused) = 1").unwrap();
+    check("(SELECT count(*) FROM live_refused) = 1").unwrap();
 }
 
 #[test]
@@ -196,7 +195,6 @@ fn many_rows_arrive_once() {
     )
     .unwrap();
     check(
-        &s,
         "(SELECT count(*) = 50000 AND count(DISTINCT id) = 50000 AND bool_and(id::text = t) \
          FROM live_many)",
     )
