@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! OIDC access tokens (feature `oidc`; design §3.3): the signature check on aws-lc-rs, the JWK
-//! set cache and the thread that fetches it.
+//! OIDC access tokens (feature `oidc`; design §3.3): the JWK set cache and the thread that
+//! fetches it. The signature check is `krishiv_jose::verify_signature` (feature `verify`).
 //!
 //! - **Signatures.** RSASSA-PKCS1-v1_5 on 2048 to 8192 bit keys, and ECDSA P-256/P-384 with
 //!   fixed-width `r || s` (RFC 7518 §3.4). There is no `none` and no HMAC path, so an HS256
@@ -20,15 +20,15 @@
 use std::io::Read as _;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use aws_lc_rs::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use krishiv_common::error::KrishivError;
 use tokio::sync::oneshot;
 
 use super::AuthFailure;
-use super::jose::{self, Alg, ClaimRules, Identity, JoseError, Jwk, KeyMaterial};
+use super::jose::{self, Alg, ClaimRules, Identity, JoseError, Jwk, Jws, verify_signature};
 use super::oidc_config::OidcConfig;
+pub(crate) use super::revocations::unix_now;
 use super::secret_ref::invalid;
 
 /// The least time between two fetches asked for by unknown key ids (design §3.3 ⚗).
@@ -42,38 +42,6 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) trait KeySource: Send + 'static {
     /// The JWK set document's bytes. The error text is logged (it never holds a token).
     fn fetch(&mut self) -> Result<Vec<u8>, String>;
-}
-
-/// Whether `signature` over `input` verifies with `key` for `alg`. The key must fit `alg`
-/// ([`Jwk::fits`]); a key that does not never verifies.
-#[must_use]
-pub(crate) fn verify_signature(alg: Alg, key: &Jwk, input: &[u8], signature: &[u8]) -> bool {
-    if !key.fits(alg) {
-        return false;
-    }
-    match (&key.material, alg) {
-        (KeyMaterial::Rsa { n, e }, Alg::Rs256 | Alg::Rs384 | Alg::Rs512) => {
-            let params = match alg {
-                Alg::Rs256 => &signature::RSA_PKCS1_2048_8192_SHA256,
-                Alg::Rs384 => &signature::RSA_PKCS1_2048_8192_SHA384,
-                _ => &signature::RSA_PKCS1_2048_8192_SHA512,
-            };
-            RsaPublicKeyComponents { n, e }
-                .verify(params, input, signature)
-                .is_ok()
-        }
-        (KeyMaterial::Ec { point, .. }, Alg::Es256) => {
-            UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, point)
-                .verify(input, signature)
-                .is_ok()
-        }
-        (KeyMaterial::Ec { point, .. }, Alg::Es384) => {
-            UnparsedPublicKey::new(&signature::ECDSA_P384_SHA384_FIXED, point)
-                .verify(input, signature)
-                .is_ok()
-        }
-        _ => false,
-    }
 }
 
 /// The cached keys and when they may be fetched again on demand.
@@ -283,27 +251,8 @@ impl Oidc {
             Ok(jws) => jws,
             Err(e) => return refused(e),
         };
-        let alg = jws.header.alg;
-        if !self.algorithms.contains(&alg) {
-            return refused(JoseError::Invalid("algorithm not allowed"));
-        }
-        let (keys, fitting) = match self.jwks.lookup(jws.header.kid.as_deref(), alg, now) {
-            Lookup::Keys(keys, fitting) => (keys, fitting),
-            Lookup::Refresh if may_refresh => return Verified::Refresh,
-            Lookup::Refresh => {
-                self.request(None);
-                return Verified::Failed(AuthFailure::Unavailable);
-            }
-            Lookup::NoKeys => return Verified::Failed(AuthFailure::Unavailable),
-            Lookup::Unknown => return refused(JoseError::Invalid("unknown key")),
-            Lookup::Ambiguous => return refused(JoseError::Invalid("no kid and several keys")),
-        };
-        let signed = fitting
-            .iter()
-            .filter_map(|i| keys.get(*i))
-            .any(|k| verify_signature(alg, k, jws.signing_input, &jws.signature));
-        if !signed {
-            return refused(JoseError::Invalid("signature"));
+        if let Err(outcome) = self.check_signature(&jws, now, may_refresh) {
+            return *outcome;
         }
         let rules = ClaimRules {
             issuer: &self.issuer,
@@ -317,6 +266,67 @@ impl Oidc {
         match jose::check_claims(&jws.claims, &rules, unix_now) {
             Ok(identity) => Verified::Ok(identity),
             Err(e) => refused(e),
+        }
+    }
+
+    /// The issuer whose tokens this verifies.
+    pub(super) fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    /// The audience of the SQL surfaces.
+    pub(super) fn audience(&self) -> &str {
+        &self.audience
+    }
+
+    /// The claim that names the principal.
+    pub(super) fn principal_claim(&self) -> &str {
+        &self.principal_claim
+    }
+
+    /// The claim that lists the groups.
+    pub(super) fn role_claim(&self) -> &str {
+        &self.role_claim
+    }
+
+    /// Checks the algorithm and the signature of a parsed token against the issuer's keys, and nothing about its
+    /// claims: the caller applies its own claim rules. `Err` is the outcome to return ([`Verified::Refresh`] or
+    /// [`Verified::Failed`]).
+    pub(crate) fn check_signature(
+        &self,
+        jws: &Jws<'_>,
+        now: Instant,
+        may_refresh: bool,
+    ) -> Result<(), Box<Verified>> {
+        let alg = jws.header.alg;
+        if !self.algorithms.contains(&alg) {
+            return Err(Box::new(refused(JoseError::Invalid(
+                "algorithm not allowed",
+            ))));
+        }
+        let (keys, fitting) = match self.jwks.lookup(jws.header.kid.as_deref(), alg, now) {
+            Lookup::Keys(keys, fitting) => (keys, fitting),
+            Lookup::Refresh if may_refresh => return Err(Box::new(Verified::Refresh)),
+            Lookup::Refresh => {
+                self.request(None);
+                return Err(Box::new(Verified::Failed(AuthFailure::Unavailable)));
+            }
+            Lookup::NoKeys => return Err(Box::new(Verified::Failed(AuthFailure::Unavailable))),
+            Lookup::Unknown => return Err(Box::new(refused(JoseError::Invalid("unknown key")))),
+            Lookup::Ambiguous => {
+                return Err(Box::new(refused(JoseError::Invalid(
+                    "no kid and several keys",
+                ))));
+            }
+        };
+        let signed = fitting
+            .iter()
+            .filter_map(|i| keys.get(*i))
+            .any(|k| verify_signature(alg, k, jws.signing_input, &jws.signature));
+        if signed {
+            Ok(())
+        } else {
+            Err(Box::new(refused(JoseError::Invalid("signature"))))
         }
     }
 
@@ -359,16 +369,9 @@ fn refused(e: JoseError) -> Verified {
     tracing::debug!(target: "krishiv::auth", reason = %e, "OIDC token refused");
     Verified::Failed(match e {
         JoseError::Expired => AuthFailure::Expired,
-        JoseError::Invalid(_) => AuthFailure::Invalid,
+        // `Invalid`, and any refusal a later `krishiv-jose` adds: fail closed.
+        _ => AuthFailure::Invalid,
     })
-}
-
-/// Seconds since the Unix epoch now (0 before 1970, which no token is valid at).
-#[must_use]
-pub(crate) fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// The fetch thread: once at start, then every `every` and on request, until the verifier is

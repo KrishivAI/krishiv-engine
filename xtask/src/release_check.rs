@@ -132,6 +132,35 @@ pub(crate) fn js_versions(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The pure-Python packages that ship in lockstep with the engine: each one's `[project] version` and its exact
+/// `krishiv[dbapi]==` pin follow the workspace version.
+pub(crate) const PY_VERSION_FILES: &[&str] = &["integrations/krishiv-sqlalchemy/pyproject.toml"];
+
+/// The byte ranges of those two version numbers in such a `pyproject.toml`.
+pub(crate) fn python_version_spans(text: &str) -> Vec<(usize, usize)> {
+    const PIN: &str = "\"krishiv[dbapi]==";
+    let mut spans = Vec::new();
+    let mut in_project = false;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('[') {
+            in_project = line.trim() == "[project]";
+        }
+        if in_project {
+            if let Some((lo, hi)) = crate::release_bump::version_value(line) {
+                spans.push((start + lo, start + hi));
+            } else if let Some(at) = line.find(PIN) {
+                let lo = at + PIN.len();
+                if let Some(len) = line[lo..].find('"') {
+                    spans.push((start + lo, start + lo + len));
+                }
+            }
+        }
+        start += line.len();
+    }
+    spans
+}
+
 /// The npm scope of every package (the `@krishiv` scope belongs to someone else): the platform packages are
 /// `@krishivai/engine-<platform>`, one per `js/npm/<platform>`.
 pub(crate) const NPM_SCOPE: &str = "@krishivai";
@@ -400,6 +429,22 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         }
     }
 
+    for f in PY_VERSION_FILES {
+        if root.join(f).is_file() {
+            let text = read(f)?;
+            let found: Vec<&str> = python_version_spans(&text)
+                .into_iter()
+                .map(|(lo, hi)| &text[lo..hi])
+                .collect();
+            r.check(
+                found.len() == 2 && found.iter().all(|v| *v == current),
+                format!(
+                    "{f} version and krishiv pin are the workspace's {current} (found {found:?})"
+                ),
+            );
+        }
+    }
+
     if root.join("js/package.json").is_file() {
         let name =
             npm_name(&read("js/package.json")?).map_err(|e| format!("js/package.json: {e}"))?;
@@ -434,6 +479,12 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
             r.check(name == want, format!("{f} is {want} (found {name})"));
         }
     }
+
+    let expired = crate::patches::expired(root)?;
+    r.check(
+        expired.is_empty(),
+        format!("no [patch] entry is past its end date (ADR 0028; expired: {expired:?})"),
+    );
 
     let mut manifests = BTreeMap::new();
     let entries = std::fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;

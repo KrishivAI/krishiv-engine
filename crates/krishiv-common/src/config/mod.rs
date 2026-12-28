@@ -37,6 +37,7 @@ mod partition_types;
 mod registry;
 mod registry_join;
 mod scan_instance;
+mod spark_checked;
 mod spark_defaults;
 mod spark_empty_text;
 mod spark_errors;
@@ -61,6 +62,9 @@ pub use spark_defaults::{
     CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
 };
 pub use spark_empty_text::{EmptyRefusal, spark_empty_text};
+
+/// Spark's `DOCROOT`, the documentation address in error messages.
+pub const SPARK_DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
 
 /// Spark's `TIME` gate, `spark.sql.timeType.enabled` (default off): the
 /// analyzer and the CSV / JSON sources read it under this one name.
@@ -358,6 +362,16 @@ const DURATION_UNITS_US: &[(&str, u64)] = &[
     ("d", 86_400_000_000),
 ];
 
+/// Parses a byte count as Spark's `byteFromString` does for a [`ValueType::Size`] conf that has no
+/// registry entry: digits and an optional unit (`1g`, `512mb`), bytes without one.
+#[must_use]
+pub fn parse_byte_size(raw: &str) -> Option<u64> {
+    match ValueType::Size.parse(raw.trim()) {
+        Ok(ConfigValue::Size(n)) => Some(n),
+        _ => None,
+    }
+}
+
 /// Parses `<digits><unit>?` (unit ASCII case-insensitive), checking overflow.
 fn parse_with_unit(s: &str, units: &[(&str, u64)], default_unit: &str) -> Option<u64> {
     let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
@@ -595,6 +609,12 @@ impl Config {
     pub fn set(&mut self, key: &str, value: &str) -> Result<Option<ConfigWarning>, KrishivError> {
         if let Some(entry) = lookup(legacy::primary_key(key)) {
             let v = entry.parse(key, value)?;
+            // Spark's STRICT policy is not implemented; accepting it would store values ANSI allows (SC-04).
+            if entry.key == STORE_ASSIGNMENT_POLICY.key
+                && value.trim().eq_ignore_ascii_case("STRICT")
+            {
+                return Err(spark_checked::refusal(key, value, "ANSI"));
+            }
             self.values.insert(entry.key, v);
             self.texts.insert(entry.key, value.to_owned());
             Ok(None)
@@ -604,6 +624,7 @@ impl Config {
             }
             .into())
         } else {
+            spark_errors::check_unregistered(key, value)?;
             // A Spark legacy setting Krishiv does not honour: a Spark default changes nothing, any other value
             // asks for behaviour it does not have (P3 PR-05).
             if key.starts_with("spark.sql.legacy.") {
@@ -639,6 +660,10 @@ impl Config {
                     }
                     legacy::Verdict::Unknown => {}
                 }
+            }
+            if spark_checked::check(key, value)? {
+                self.unregistered.insert(key.to_owned(), value.to_owned());
+                return Ok(None);
             }
             // One warning per key: re-setting a key already seen stays silent.
             if self
@@ -717,6 +742,12 @@ impl Config {
             Some(text) => Some(text.clone()),
             None => self.get(entry).map(ToString::to_string),
         }
+    }
+
+    /// Stores `value` for an unregistered `key` as text, with no check and no warning: for a key that Krishiv
+    /// checks but the session's Spark version does not know, which that Spark takes with any value.
+    pub fn set_unchecked_text(&mut self, key: &str, value: &str) {
+        self.unregistered.insert(key.to_owned(), value.to_owned());
     }
 
     /// The unregistered keys with explicitly set values, in order.

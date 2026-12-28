@@ -44,7 +44,7 @@ impl Checker<'_> {
                 }
                 self.column_def(c, a.span)
             }),
-            AlterTableAction::DropColumns(columns) => {
+            AlterTableAction::DropColumns(columns, _) | AlterTableAction::ClusterBy(columns) => {
                 columns.iter().try_for_each(|c| self.column_name(c))
             }
             AlterTableAction::RenameColumn { from, to, .. } => {
@@ -131,7 +131,9 @@ impl Checker<'_> {
             | AlterTableAction::SetComment(_)
             | AlterTableAction::RecoverPartitions
             | AlterTableAction::CreateRef(_)
-            | AlterTableAction::DropRef { .. } => Ok(()),
+            | AlterTableAction::DropRef { .. }
+            | AlterTableAction::DropConstraint { .. } => Ok(()),
+            AlterTableAction::AddConstraint(c) => self.table_constraint(c),
             AlterTableAction::ReplaceColumns(columns) => {
                 columns.iter().try_for_each(|c| self.column_def(c, a.span))
             }

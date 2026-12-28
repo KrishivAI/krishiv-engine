@@ -83,7 +83,10 @@ impl Memory {
 }
 
 fn updated(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
-    let odd = two_times_of_a_column(
+    let refused = |spec: &UnboundPartitionSpec| {
+        two_times_of_a_column(spec) || void_under_a_column_name(meta, spec)
+    };
+    let odd = refused(
         &meta
             .default_partition_spec()
             .as_ref()
@@ -91,7 +94,7 @@ fn updated(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
             .into_unbound(),
     ) || updates
         .iter()
-        .any(|u| matches!(u, TableUpdate::AddSpec { spec } if two_times_of_a_column(spec)));
+        .any(|u| matches!(u, TableUpdate::AddSpec { spec } if refused(spec)));
     if odd {
         return updated_past_the_builder(meta, updates);
     }
@@ -100,6 +103,14 @@ fn updated(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
         b = u.apply(b).unwrap();
     }
     b.build().unwrap().metadata
+}
+
+/// Whether iceberg-rust's builder refuses a `void` field named as a column (a dropped v1 identity field); Java's
+/// catalogs take it.
+fn void_under_a_column_name(meta: &TableMetadata, spec: &UnboundPartitionSpec) -> bool {
+    spec.fields().iter().any(|f| {
+        f.transform == Transform::Void && meta.current_schema().field_by_name(&f.name).is_some()
+    })
 }
 
 /// Whether iceberg-rust's builder refuses the spec as redundant; Java's catalogs take it.
@@ -116,7 +127,7 @@ fn two_times_of_a_column(spec: &UnboundPartitionSpec) -> bool {
         .any(|f| time(f.transform) && !seen.insert(f.source_id))
 }
 
-/// `updated` for a table that has, or gets, a spec with two time transforms of one column. The builder checks the
+/// `updated` for a table that has, or gets, a spec the builder refuses. The builder checks the
 /// default spec whenever it builds, so it works on an unpartitioned stand-in, and the specs are written into the JSON
 /// form of its result.
 fn updated_past_the_builder(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
@@ -346,11 +357,11 @@ fn changes_of_action(action: &AlterTableAction, sql: &str) -> Option<Vec<TableCh
             .zip(positions)
             .map(|(def, position)| add(def, position.as_ref(), sql))
             .collect(),
-        AlterTableAction::DropColumns(columns) => columns
+        AlterTableAction::DropColumns(columns, if_exists) => columns
             .iter()
             .map(|c| TableChange::DeleteColumn {
                 path: path_of(c),
-                if_exists: false,
+                if_exists: *if_exists,
             })
             .collect(),
         AlterTableAction::RenameColumn { from, to, .. } => vec![TableChange::RenameColumn {

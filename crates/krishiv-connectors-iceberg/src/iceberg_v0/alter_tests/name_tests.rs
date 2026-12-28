@@ -152,7 +152,7 @@ fn a_void_field_gives_up_its_name_to_an_added_field() {
         "DROP PARTITION FIELD cat",
         "ADD PARTITION FIELD bucket(4, id) AS cat_1000",
         "DROP PARTITION FIELD cat_1000",
-        "ADD PARTITION FIELD bucket(8, id) AS cat",
+        "ADD PARTITION FIELD bucket(8, cat) AS cat",
     ]);
     // `cat` becomes `cat_1000`, which the next void field has, so that one moves on too.
     assert_eq!(
@@ -169,8 +169,8 @@ fn a_void_field_gives_up_its_name_to_an_added_field() {
 fn a_void_field_gives_up_its_name_to_a_renamed_field() {
     let fields = v1_fields(&[
         "DROP PARTITION FIELD cat",
-        "ADD PARTITION FIELD bucket(8, id) AS b",
-        "REPLACE PARTITION FIELD b WITH bucket(8, id) AS cat",
+        "ADD PARTITION FIELD bucket(8, cat) AS b",
+        "REPLACE PARTITION FIELD b WITH bucket(8, cat) AS cat",
     ]);
     assert_eq!(fields, ["1000 cat_1000 void", "1001 cat bucket[8]"]);
 }

@@ -386,8 +386,10 @@ fn under_a_barrier_the_source_is_not_asked_and_the_policy_filter_stays() {
     let f = fixture();
     let plan = f.plan_guarded("SELECT b FROM t WHERE a > 5");
     assert!(!decided(&plan), "{plan}");
-    assert!(has_filter(&plan), "{plan}");
-    assert!(!plan.to_string().contains("PushedFilters:"), "{plan}");
+    // The printed plan stops at the barrier, so the rows show that the engine filtered them.
+    let text = plan.to_string();
+    assert!(text.contains("SecurityBarrier"), "{text}");
+    assert!(!has_filter(&plan) && !text.contains("Scan"), "{text}");
     // `a` is 0..9 with 3 and 7 NULL: 6, 8 and 9 pass.
     assert_eq!(first_column(&plan), [60, 80, 90]);
     assert!(f.log.decides.lock().unwrap().is_empty());

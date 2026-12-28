@@ -258,11 +258,15 @@ fn check(version: u8, ops: &[Op]) {
     let mut seen: Vec<i64> = Vec::new();
     for op in ops {
         apply(&env, &catalog, op, &mut next_id, &seen);
-        if let Some(id) = catalog.metadata().current_snapshot_id()
-            && !seen.contains(&id)
-        {
-            seen.push(id);
+        // One operation may commit more than once (a compaction commits each file group).
+        let metadata = catalog.metadata();
+        let mut new = Vec::new();
+        let mut at = metadata.current_snapshot_id();
+        while let Some(id) = at.filter(|id| !seen.contains(id)) {
+            new.push(id);
+            at = metadata.snapshot_by_id(id).unwrap().parent_snapshot_id();
         }
+        seen.extend(new.into_iter().rev());
     }
     let Some(head) = catalog.metadata().current_snapshot_id() else {
         return;

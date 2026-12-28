@@ -21,6 +21,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::model::{ErrorBody, Format, Manifest, State};
+use super::remote::Stored;
 use crate::auth::SessionOwner;
 
 /// How long a finished statement's record is kept (ADR 0067 §2).
@@ -54,6 +55,8 @@ pub(crate) const MAX_KEYS_PER_CALLER: usize = 100_000;
 #[derive(Debug)]
 struct Keyed {
     id: String,
+    /// Who sent the key: the slot is shared by everyone under one cap, the answer is not.
+    owner: SessionOwner,
     fingerprint: u64,
     at: Instant,
 }
@@ -242,6 +245,20 @@ pub(crate) fn new_id() -> Result<String, KrishivError> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The id of statement `id`'s query in `system.queries`: the same 32 digits, in a UUID's groups
+/// (the engine names queries by UUIDs, ADR 0067 §3 a statement by its digits alone).
+#[must_use]
+pub(crate) fn query_id(id: &str) -> String {
+    let mut out = String::with_capacity(36);
+    for (i, c) in id.chars().enumerate() {
+        if matches!(i, 8 | 12 | 16 | 20) {
+            out.push('-');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     records: HashMap<String, Arc<Record>>,
@@ -314,7 +331,9 @@ impl Registry {
         if let Some(first) = inner.keyed.get(&slot) {
             if now.saturating_duration_since(first.at) < IDEMPOTENCY_TTL {
                 let id = first.id.clone();
-                if first.fingerprint != fingerprint {
+                if first.fingerprint != fingerprint
+                    || first.owner.statement_key() != owner.statement_key()
+                {
                     return Ok(Admitted::Conflict);
                 }
                 return Ok(match inner.records.get(&id).cloned() {
@@ -331,11 +350,12 @@ impl Registry {
             }
             .into());
         }
-        let record = self.admit_locked(&mut inner, owner, format)?;
+        let record = self.admit_locked(&mut inner, owner.clone(), format)?;
         inner.keyed.insert(
             slot,
             Keyed {
                 id: record.id.clone(),
+                owner,
                 fingerprint,
                 at: now,
             },
@@ -359,7 +379,8 @@ impl Registry {
         if now.saturating_duration_since(first.at) >= IDEMPOTENCY_TTL {
             return None;
         }
-        if first.fingerprint != fingerprint {
+        if first.fingerprint != fingerprint || first.owner.statement_key() != owner.statement_key()
+        {
             return Some(Admitted::Conflict);
         }
         Some(match inner.records.get(&first.id).cloned() {
@@ -472,19 +493,7 @@ impl Registry {
                         inner.active.remove(&key);
                     }
                 }
-                let done = inner.finished.entry(key).or_default();
-                done.push_back(record.id.clone());
-                let mut out = Vec::new();
-                while done.len() > self.finished_kept {
-                    if let Some(id) = done.pop_front() {
-                        out.push(id);
-                    }
-                }
-                for id in out {
-                    if let Some(r) = inner.records.remove(&id) {
-                        forgotten.push(r);
-                    }
-                }
+                forgotten = self.count_finished(&mut inner, key, record.id.clone());
             }
             first
         };
@@ -497,6 +506,71 @@ impl Registry {
             true,
             forgotten.iter().filter_map(|r| r.close_result()).collect(),
         )
+    }
+
+    /// Counts `id` as `key`'s newest finished statement and forgets the oldest past the limit,
+    /// returning their records.
+    fn count_finished(&self, inner: &mut Inner, key: SessionOwner, id: String) -> Vec<Arc<Record>> {
+        let done = inner.finished.entry(key).or_default();
+        done.push_back(id);
+        let over = done.len().saturating_sub(self.finished_kept);
+        let out: Vec<String> = done.drain(..over).collect();
+        out.iter()
+            .filter_map(|id| inner.records.remove(id))
+            .collect()
+    }
+
+    /// Whether `id` is a statement of this process, whoever its owner.
+    #[must_use]
+    pub(crate) fn knows(&self, id: &str) -> bool {
+        lock(&self.inner).records.contains_key(id)
+    }
+
+    /// Puts back a succeeded statement an earlier process uploaded, `age` after it finished.
+    /// `None` at shutdown; the record already there when another request restored it first
+    /// (the flag says whether this call added it). A record added counts among its caller's
+    /// finished statements as the newest; the results it pushed out of
+    /// [`FINISHED_KEPT_PER_CALLER`] are the caller's to remove.
+    pub(crate) fn restore(
+        &self,
+        id: &str,
+        owner: SessionOwner,
+        stored: Stored,
+        age: Duration,
+    ) -> Option<(Arc<Record>, bool, Vec<Removal>)> {
+        let mut inner = lock(&self.inner);
+        if inner.closed {
+            return None;
+        }
+        if let Some(there) = inner.records.get(id) {
+            return (there.owner.statement_key() == owner.statement_key())
+                .then(|| (Arc::clone(there), false, Vec::new()));
+        }
+        let now = Instant::now();
+        let format = stored.manifest.format;
+        let (state, _) = watch::channel(Snapshot {
+            state: State::Succeeded,
+            finished_at: Some(stored.finished_at),
+            finished: Some(now.checked_sub(age).unwrap_or(now)),
+            error: None,
+            result_bytes: stored.manifest.total_bytes(),
+            manifest: Some(Arc::new(stored.manifest)),
+        });
+        let record = Arc::new(Record {
+            id: id.to_owned(),
+            owner,
+            format,
+            created_at: stored.created_at,
+            state,
+            cancel: watch::Sender::new(false),
+            session: Mutex::new(None),
+        });
+        inner.records.insert(id.to_owned(), Arc::clone(&record));
+        let forgotten = self.count_finished(&mut inner, record.owner.cap_key(), id.to_owned());
+        drop(inner);
+        // Outside the map's lock (lock order: map, then record).
+        let removals = forgotten.iter().filter_map(|r| r.close_result()).collect();
+        Some((record, true, removals))
     }
 
     /// Admits nothing more (`KRISHIV_SERVER_DRAINING`), at shutdown: every statement admitted
@@ -512,7 +586,7 @@ impl Registry {
         inner
             .records
             .get(id)
-            .filter(|r| r.owner.cap_key() == owner.cap_key())
+            .filter(|r| r.owner.statement_key() == owner.statement_key())
             .cloned()
     }
 
@@ -605,6 +679,36 @@ mod tests {
     }
 
     #[test]
+    fn a_statement_belongs_to_the_full_caller_not_to_its_cap() {
+        let r = Registry::new(5);
+        let writable = owner("alice");
+        let mut reading = Authenticated::new(
+            Principal::new("alice", PrincipalKind::User),
+            Some(Role::Operator),
+            Method::Token,
+        );
+        reading.read_only = true;
+        let read_only = SessionOwner::of(&reading);
+        assert_eq!(writable.cap_key(), read_only.cap_key());
+        let now = Instant::now();
+        let Ok(Admitted::New(a)) =
+            r.admit_keyed(writable.clone(), Format::ArrowStream, "k", 1, now)
+        else {
+            panic!("a new key admits");
+        };
+        assert!(r.get(&a.id, &writable).is_some());
+        assert!(r.get(&a.id, &read_only).is_none());
+        assert!(matches!(
+            r.peek_keyed(&read_only, "k", 1, now),
+            Some(Admitted::Conflict)
+        ));
+        assert!(matches!(
+            r.admit_keyed(read_only, Format::ArrowStream, "k", 1, now),
+            Ok(Admitted::Conflict)
+        ));
+    }
+
+    #[test]
     fn ids_are_32_hex_digits_and_differ() {
         let a = new_id().unwrap();
         let b = new_id().unwrap();
@@ -614,6 +718,14 @@ mod tests {
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         );
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_query_id_is_the_statement_id_in_uuid_groups() {
+        assert_eq!(
+            query_id("00112233445566778899aabbccddeeff"),
+            "00112233-4455-6677-8899-aabbccddeeff"
+        );
     }
 
     #[test]
@@ -931,6 +1043,41 @@ mod tests {
             r.get(&other.id, &owner("bob")).is_some(),
             "another caller's count"
         );
+    }
+
+    /// A result restored from the object store counts toward its caller's limit (#1388).
+    #[test]
+    fn a_restored_record_is_evicted_like_any_finished_one() {
+        let r = Registry::with_finished_kept(5, 1);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(r.finish(&a, State::Succeeded, None, None, 10).is_empty());
+        let stored = Stored {
+            owner: "o".to_owned(),
+            role: None,
+            policy_version: 0,
+            created_at: SystemTime::now(),
+            finished_at: SystemTime::now(),
+            manifest: Manifest {
+                format: Format::ArrowStream,
+                columns: Vec::new(),
+                chunks: Vec::new(),
+            },
+        };
+        let id = new_id().unwrap();
+        let (restored, added, removals) = r
+            .restore(&id, owner("alice"), stored, Duration::ZERO)
+            .unwrap();
+        assert!(added);
+        assert_eq!(removals, [(a.id.clone(), 10)]);
+        assert!(r.get(&a.id, &owner("alice")).is_none());
+
+        let b = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert_eq!(
+            r.finish(&b, State::Succeeded, None, None, 1),
+            [(id.clone(), 0)]
+        );
+        assert!(r.get(&id, &owner("alice")).is_none());
+        assert_eq!(restored.snapshot().state, State::Closed);
     }
 
     #[tokio::test]
