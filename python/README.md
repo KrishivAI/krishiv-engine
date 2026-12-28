@@ -1,6 +1,6 @@
 # krishiv (Python)
 
-Python bindings for Krishiv. The native module is `krishiv._native`, built by
+Python bindings for Krishiv Data Engine. The native module is `krishiv._native`, built by
 the `krishiv-python` crate (PyO3 0.30) with maturin.
 
 ## Supported Python
