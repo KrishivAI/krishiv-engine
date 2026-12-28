@@ -43,7 +43,7 @@ use crate::decode_sketch::ThetaKind;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
-use crate::write_base::{decode_base, decode_read};
+use crate::write_base::{decode_base, decode_conflict, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
 use krishiv_exec::aggregate::KllType;
 
@@ -314,7 +314,7 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         .ok_or_else(|| corrupt("no expression environment"))?;
     // A writer sets the style only when it is not the default, and by its exact name.
     if let Some(style) = env.binary_output_style.as_deref()
-        && !matches!(style, "UTF-8" | "BASIC" | "BASE64" | "HEX")
+        && !crate::is_wire_binary_style(style)
     {
         return Err(corrupt("an unknown binary output style"));
     }
@@ -833,6 +833,8 @@ impl Decoder {
                 request.write_id.clone_from(&r.write_id);
                 request.base = decode_base(r.base.as_ref())?;
                 request.read = decode_read(r.read.as_ref(), |i| self.expr_ref(i))?;
+                (request.conflict_filter, request.conflict_columns) =
+                    decode_conflict(r, |i| self.expr_ref(i))?;
                 TableWriteRequest::RowLevel(request)
             }
         };

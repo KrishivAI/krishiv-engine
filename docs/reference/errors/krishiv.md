@@ -388,6 +388,14 @@ SQLSTATE `KD001`. Only operators see its details: a server sends a client the me
 <message>
 ~~~
 
+## KRISHIV_ICEBERG_METADATA_UNREADABLE
+
+SQLSTATE `22000`.
+
+~~~text
+The Iceberg metadata file <path> cannot be used: it <reason>. The catalog names this file as the table's current metadata. If the file is damaged, restore it or point the catalog at an earlier metadata file of the table.
+~~~
+
 ## KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED
 
 SQLSTATE `55000`.
@@ -513,7 +521,7 @@ The value <value> of the option <option> of the <format> data source is invalid:
 SQLSTATE `22023`.
 
 ~~~text
-The format string or its arguments are invalid: <reason>. Spark raises a Java `java.util.IllegalFormatException` here without an error class.
+The format string or its arguments are invalid: <reason>. Spark raises the Java `<exception>` here without an error class.
 ~~~
 
 ## KRISHIV_INVALID_OPERATION_TAG
@@ -594,6 +602,14 @@ SQLSTATE `22003`.
 
 ~~~text
 An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query.
+~~~
+
+## KRISHIV_JDBC_MESSAGE_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The Postgres server sent a message of <length> bytes, over the limit of <limit> bytes. One row is one message, so a row this large cannot be read.
 ~~~
 
 ## KRISHIV_JOIN_PARTITION_TOO_LARGE
@@ -690,6 +706,22 @@ SQLSTATE `42501`.
 
 ~~~text
 A read-only session runs read statements only; this statement is of class <statementClass>.
+~~~
+
+## KRISHIV_METRIC_VIEW_ALTER_AS
+
+SQLSTATE `0A000`.
+
+~~~text
+<viewName> is a metric view, and ALTER VIEW ... AS cannot change its definition. Use CREATE OR REPLACE VIEW ... WITH METRICS.
+~~~
+
+## KRISHIV_METRIC_VIEW_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
 ~~~
 
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
@@ -1156,6 +1188,14 @@ SQLSTATE `0A000`.
 The statement API cannot answer in <format>: <reason>.
 ~~~
 
+## KRISHIV_STATE_INSTANCE_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query needs <needed> state store instances, and this worker does not have that many free: it opens at most <limit> for all its queries together. Stop another query, raise "krishiv.state.maxInstancesPerWorker" (read when the process starts), start with a new checkpoint and fewer "spark.sql.shuffle.partitions", or run without a checkpoint location. A query restarted from its checkpoint keeps its partition count.
+~~~
+
 ## KRISHIV_STATE_KEY_TOO_LARGE
 
 SQLSTATE `54000`.
@@ -1284,6 +1324,14 @@ SQLSTATE `55000`.
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
 ~~~
 
+## KRISHIV_STREAM_SOURCE_CHANGED
+
+SQLSTATE `22000`.
+
+~~~text
+The streaming query refused to start: source <source> does not hold the data that checkpoint epoch <epoch> read: <reason>. The checkpoint's offsets belong to the old data, so the query would skip new rows without a sign. Start the query with a new checkpoint location. To continue from the stored offsets anyway, set the source option failOnDataLoss to false; rows may then be missed.
+~~~
+
 ## KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED
 
 SQLSTATE `55000`.
@@ -1298,6 +1346,38 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): it has the writer token <token>, and the location has already seen <maxToken>. A newer deployment of the query owns the location. Start with "krishiv.stream.writerToken" set to <maxToken> or more only if this deployment is the newest one.
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.REPLACED
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): a newer start or a fence with the writer token <maxToken> replaced this run, which has the token <token>. Nothing this run did since its last checkpoint counts. Stop this run; the newer one continues from that checkpoint.
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.SEALED
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): the location is sealed, because the query moved to another one. Start the query on its new checkpoint location.
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): the location has the writer token <maxToken>, and this start has none. Set "krishiv.stream.writerToken" to <maxToken> or more.
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE

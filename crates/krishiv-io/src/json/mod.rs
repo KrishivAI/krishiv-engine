@@ -16,6 +16,7 @@ mod count;
 mod decode;
 mod encode;
 mod infer;
+mod layout;
 mod moved;
 mod nested;
 mod options;
