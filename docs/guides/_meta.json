@@ -24,7 +24,7 @@
   "flight-sql": "Arrow Flight SQL",
   "mcp": "Query your data from an AI agent (MCP)",
   "mcp-http": "Serve MCP tools over HTTP",
-  "bi-tools": "BI and SQL tools: DBeaver and Apache Superset",
+  "bi-tools": "BI and SQL tools: DBeaver, Superset, Tableau and Power BI",
   "dbt": "Use dbt with Krishiv",
   "airflow": "Use Apache Airflow with Krishiv",
   "prefect": "Use Prefect with Krishiv",

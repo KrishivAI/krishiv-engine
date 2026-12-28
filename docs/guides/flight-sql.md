@@ -41,7 +41,7 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
         print(cur.fetch_arrow_table())
 ```
 
-To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md).
+To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md), which also covers Tableau and Power BI.
 
 ### The DB-API driver `krishiv.dbapi`
 

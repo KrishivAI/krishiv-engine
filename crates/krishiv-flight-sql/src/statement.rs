@@ -35,7 +35,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tonic::metadata::MetadataMap;
 use tonic::{Response, Status};
 
-use crate::call::{CallSession, shutting_down, traced};
+use crate::call::{CallSession, shutting_down, tagged, traced};
 use crate::cookies::{SessionCookie, session_cookie};
 use crate::encode::{RESPONSE_CONSUMER, encode_results};
 use crate::handles::HandleId;
@@ -473,8 +473,10 @@ impl FlightSqlServer {
         // the classification and runs once below, under the operation.
         let gate = entry.shared().await;
         let session = entry.session();
+        let options = tagged(QueryOptions::new().query_start(query_start), metadata)
+            .map_err(|e| op_failed(&op, &e))?;
         let classified = session
-            .sql_query_with(&sql, QueryOptions::new().query_start(query_start))
+            .sql_query_with(&sql, options)
             .await
             .map_err(|e| op_failed(&op, &e))?;
         let outcome = match classified {
@@ -491,6 +493,7 @@ impl FlightSqlServer {
                         .query_start(query_start),
                     metadata,
                 );
+                let options = tagged(options, metadata).map_err(|e| op_failed(&op, &e))?;
                 session
                     .sql_command_with(&sql, options)
                     .await
@@ -692,6 +695,7 @@ impl FlightSqlServer {
                         .admitted_before_drain(),
                     metadata,
                 );
+                let options = tagged(options, metadata).map_err(|e| op_failed(&op, &e))?;
                 let df = session
                     .sql_query_with(&payload.sql, options)
                     .await

@@ -6,7 +6,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::{ErrorClass, KrishivError, KrishivInvalidOperationTag};
+use krishiv_connect_server::operation::validate_tags;
 use krishiv_connect_server::{SessionEntry, SessionOwner};
 use krishiv_session::auth::{Authenticated, Surface};
 use krishiv_session::{QueryOptions, Transport};
@@ -103,6 +104,33 @@ impl Drop for CallSession {
 pub(crate) fn traced(options: QueryOptions, metadata: &MetadataMap) -> QueryOptions {
     let text = |name: &str| metadata.get(name).and_then(|v| v.to_str().ok());
     options.inbound_trace(text("traceparent"), text("baggage"))
+}
+
+/// The request header naming the query tags of the statements a call starts: a comma-separated
+/// list, as a tag holds no comma.
+const QUERY_TAGS_HEADER: &str = "x-krishiv-query-tags";
+
+/// `options` with the request's query tags, shown in `system.queries`, matched by resource-group
+/// selectors and by cancel by tag (ADR 0036 R4).
+///
+/// # Errors
+/// `KRISHIV_INVALID_OPERATION_TAG` for a tag Spark Connect's rules refuse (empty, too long, too
+/// many) or a header value that is not ASCII text.
+pub(crate) fn tagged(
+    options: QueryOptions,
+    metadata: &MetadataMap,
+) -> Result<QueryOptions, KrishivError> {
+    let mut tags = Vec::new();
+    for value in metadata.get_all(QUERY_TAGS_HEADER) {
+        let text = value.to_str().map_err(|_| KrishivInvalidOperationTag {
+            reason: format!("the {QUERY_TAGS_HEADER} header is not ASCII text"),
+        })?;
+        tags.extend(text.split(',').map(str::to_owned));
+    }
+    if tags.is_empty() {
+        return Ok(options);
+    }
+    Ok(options.tags(validate_tags(&tags)?.iter()))
 }
 
 /// The client's `user-agent`, shown as `system.sessions.client_type` (client-asserted).

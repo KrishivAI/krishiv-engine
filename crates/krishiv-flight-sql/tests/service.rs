@@ -47,6 +47,8 @@ mod ingest;
 mod metadata;
 #[path = "service/prepared.rs"]
 mod prepared;
+#[path = "service/query_tags.rs"]
+mod query_tags;
 #[path = "service/read_only.rs"]
 mod read_only;
 #[path = "service/revocation.rs"]
