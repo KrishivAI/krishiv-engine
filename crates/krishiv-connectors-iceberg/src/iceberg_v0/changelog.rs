@@ -8,6 +8,13 @@
 #[cfg(test)]
 #[cfg(unix)]
 mod history_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "P4-T025: the changelog rows feed the incremental-view source, a later step"
+    )
+)]
 pub(super) mod rows;
 #[cfg(test)]
 #[cfg(unix)]
