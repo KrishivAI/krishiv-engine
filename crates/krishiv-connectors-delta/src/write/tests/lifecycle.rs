@@ -14,7 +14,8 @@ use futures::FutureExt as _;
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::planner::WriteMode;
 
-use super::super::sink::{CheckpointSlot, ExactCheck, NewDeltaTable, checkpoints_skipped};
+use super::super::exact::ExactCheck;
+use super::super::sink::{CheckpointSlot, NewDeltaTable, checkpoints_skipped};
 use super::super::test_hooks::{self, Act, Point};
 use super::streaming::{data_files, new_table, wide_rows};
 use super::{Env, modes_schema};
