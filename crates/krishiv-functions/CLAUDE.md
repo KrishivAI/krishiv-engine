@@ -35,9 +35,9 @@ Spark-compatible function library: scalar, aggregate, window and generator funct
   surface-neutral `Param { name, kind, optional, default }` (`surfaces/mod.rs`); a back end per surface renders it
   (`surfaces/python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`; `surfaces/rust.rs`:
   `crates/krishiv-session/src/functions/generated/<module>.rs`, one builder per snake-case, non-deprecated row of an
-  implemented function, types per design D3, run through `rustfmt`, plus the test-only `dispatch.rs` that the session's
+  implemented function, types per design D3, run through `rustfmt`, plus the test-only `crates/krishiv-session/src/functions/generated/dispatch.rs` that the session's
   `functions/conformance.rs` (design D6) calls with each Spark function-matrix seed; `table.rs` `RUST_RENAMES` for
-  keyword names, `RUST_HAND_WRITTEN` for the builders `functions.rs` keeps; `surfaces/js.rs`:
+  keyword names, `RUST_HAND_WRITTEN` for the builders `crates/krishiv-session/src/functions.rs` keeps; `surfaces/js.rs`:
   `js/src/functions/generated/<module>.ts`, the same rows as camelCase builders of SQL text over the hand-written
   `js/src/functions/support.ts`). `table.rs` `EXCLUSIONS` lists, per
   surface, the registry names a surface does not generate, each with a reason (operators, internal names, generators and
