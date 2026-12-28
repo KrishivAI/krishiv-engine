@@ -43,8 +43,6 @@ krishiv-types = { path = "../crates/krishiv-types" }
 krishiv-udf-pool = { path = "../crates/krishiv-udf-pool" }
 krishiv-testkit = { path = "../crates/krishiv-testkit" }
 object_store = { version = "=0.14.2", default-features = false }
-serde = { version = "1.0.229", default-features = false, features = ["std"] }
-serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 tokio = { version = "1.53", default-features = false, features = ["io-util", "macros", "rt", "rt-multi-thread", "sync", "time"] }
 
 [[bin]]

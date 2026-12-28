@@ -2258,8 +2258,6 @@ dependencies = [
  "libfuzzer-sys",
  "object_store",
  "prost",
- "serde",
- "serde_json",
  "tokio",
  "url",
 ]
@@ -2463,6 +2461,7 @@ dependencies = [
  "krishiv-kernels",
  "krishiv-memory",
  "krishiv-types",
+ "serde",
 ]
 
 [[package]]
@@ -2498,10 +2497,12 @@ dependencies = [
  "krishiv-memory",
  "krishiv-plan-codec",
  "krishiv-state",
+ "krishiv-store",
  "krishiv-types",
  "object_store",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "thiserror",
  "uuid",
 ]
