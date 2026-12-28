@@ -177,6 +177,7 @@ fn query(kind: QueryEventKind) -> QueryEvent {
             task_id: None,
             attempt: None,
             worker_id: None,
+            owner: "someone@example.com".into(),
         },
         kind,
     }

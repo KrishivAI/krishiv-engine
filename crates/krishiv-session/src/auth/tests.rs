@@ -716,6 +716,12 @@ mod roles {
                 Some(Role::Viewer),
             ),
             (
+                system_table("query_history"),
+                Privilege::Select,
+                Some(Role::Viewer),
+            ),
+            (system_table("usage"), Privilege::Select, Some(Role::Viewer)),
+            (
                 system_table("CAPABILITIES"),
                 Privilege::Select,
                 Some(Role::Viewer),
