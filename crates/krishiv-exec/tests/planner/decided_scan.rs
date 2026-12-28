@@ -157,6 +157,7 @@ fn fixture() -> Fixture {
 fn scan_of_t() -> Scan {
     Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source: krishiv_plan::ReadSource::Table {
             time_travel: None,
             name: ["spark_catalog", "default", "t"]

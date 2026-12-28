@@ -99,6 +99,7 @@ fn plan_once(
             s.explain.drop_facts();
         }
     }
+    planner.warn_unused_approx(&planned.node, &shared);
     let plan = PhysicalPlan::new(
         planned.node,
         planned.schema,

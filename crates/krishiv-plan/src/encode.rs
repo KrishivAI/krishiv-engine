@@ -80,6 +80,7 @@ use crate::{
     YearMonthField,
 };
 
+mod approx_nearest;
 mod tags;
 mod time_travel;
 mod variant;
@@ -87,7 +88,7 @@ mod variant;
 pub(crate) use tags::{expr_tag, plan_tag};
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 16;
+pub const ENCODING_VERSION: u16 = 17;
 
 /// A 128-bit structural key of a plan or subtree: XXH3-128 over the
 /// canonical encoding (see the module docs). Equal plans, ignoring origins,
@@ -829,6 +830,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 output,
                 version,
                 variant_requests,
+                approx_nearest,
             }) => {
                 self.source(source);
                 self.len(output.len());
@@ -840,7 +842,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                         self.i64(v.0);
                     }
                 }
-                self.variant_requests(variant_requests);
+                self.scan_requests(variant_requests, *approx_nearest);
             }
             PlanNode::Project { exprs, .. } => {
                 self.exprs(exprs);

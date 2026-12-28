@@ -158,6 +158,34 @@ pub struct Scan {
     /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
     /// Empty unless the variant-pushdown rule rewrote the scan.
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// The query lets this read's vector top-k miss rows (the
+    /// `APPROX_NEAREST` hint, ADR 0047). It changes nothing for a table
+    /// without a vector index.
+    pub approx_nearest: Option<ApproxNearest>,
+}
+
+/// The `APPROX_NEAREST(<table>[, recall])` hint on a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ApproxNearest {
+    /// The bits of the recall asked for, so that a [`Scan`] stays `Eq`.
+    recall: Option<u64>,
+}
+
+impl ApproxNearest {
+    /// The hint with a target recall. `None` unless it is in `(0, 1]`.
+    #[must_use]
+    pub fn with_recall(recall: f64) -> Option<Self> {
+        (recall > 0.0 && recall <= 1.0).then(|| Self {
+            recall: Some(recall.to_bits()),
+        })
+    }
+
+    /// The share of the true nearest rows asked for; `None` leaves it to
+    /// the table's index.
+    #[must_use]
+    pub fn recall(self) -> Option<f64> {
+        self.recall.map(f64::from_bits)
+    }
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated

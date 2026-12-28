@@ -259,6 +259,22 @@ impl Session {
         self.create_temp_view(v, false, ids, Some(original)).await
     }
 
+    /// `plan` with its search calls rewritten, to see the tables they name in a string. A
+    /// view's checks read this one; a call that cannot be rewritten is left to the analysis.
+    pub(crate) fn with_searched_tables(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        parser: &krishiv_sql::ParserOptions,
+    ) -> Arc<LogicalPlan> {
+        #[cfg(feature = "lance")]
+        if let Ok(searched) = crate::lance::rewrite_searches(plan, parser, &self.catalog_names()) {
+            return searched;
+        }
+        #[cfg(not(feature = "lance"))]
+        let _ = parser;
+        Arc::clone(plan)
+    }
+
     /// `CREATE [OR REPLACE] [GLOBAL] TEMPORARY VIEW`: a global view lives in `global_temp`.
     pub(crate) async fn create_temp_view(
         &self,
@@ -309,17 +325,18 @@ impl Session {
         }
         let plan = krishiv_sql::lower_identified(&v.query, self.next_source_id(), false, ids)
             .map_err(|e| e.error)?;
+        let named = self.with_searched_tables(plan.root(), &env.parser);
         crate::catalog::check_view_cycle(
             &self.state.catalog,
             &key,
-            plan.root(),
+            &named,
             env.analysis.conf.case_sensitive,
             self.session_qualifier(),
         )?;
         // Taken before the analysis: what the view's names mean is what they mean now.
         let binding = ViewBinding::capture(
             &self.state.catalog,
-            plan.root(),
+            &named,
             env.analysis.conf.case_sensitive,
             env.sql_functions
                 .called_temporaries(plan.root(), self.state.profile),

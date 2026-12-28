@@ -449,6 +449,7 @@ fn target_scan(source: ReadSource, columns: &[TableColumn]) -> Scan {
         output: bound(columns),
         version: None,
         variant_requests: Vec::new(),
+        approx_nearest: None,
     }
 }
 

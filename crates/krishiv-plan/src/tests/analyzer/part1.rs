@@ -514,6 +514,7 @@ fn no_relation_bypasses_the_policy() {
     // is asked about first (`tests::files`).
     let file_scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source: ReadSource::Files {
             time_travel: None,
             format: "parquet".to_owned(),
@@ -1090,6 +1091,7 @@ fn unsupported_inputs_fail_explicitly() {
     }));
     let scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
         variant_requests: Vec::new(),
+        approx_nearest: None,
         source: ReadSource::Files {
             time_travel: None,
             format: "parquet".to_owned(),

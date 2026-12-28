@@ -60,6 +60,10 @@ name = "compare"
 harness = false
 
 [[bench]]
+name = "bm25"
+harness = false
+
+[[bench]]
 name = "cast"
 harness = false
 

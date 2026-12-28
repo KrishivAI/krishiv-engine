@@ -1697,6 +1697,10 @@ pub(crate) struct StoredViews<'a> {
     /// Whether a name is that of a file format, so that ``format.`path` `` can be a direct read of
     /// files (`None` where no declared view is expanded).
     pub(crate) file_format: Option<&'a dyn Fn(&str) -> bool>,
+    /// The declared catalogs, whose `lance_match`, `lance_match_phrase` and `lance_multi_match` a
+    /// view may call; none inside a function's body.
+    #[cfg(feature = "lance")]
+    pub(crate) search_catalogs: &'a [String],
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and

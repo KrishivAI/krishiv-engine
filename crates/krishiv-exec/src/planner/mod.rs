@@ -60,6 +60,7 @@ pub(crate) mod subquery;
 mod table;
 mod table_base;
 mod table_stats;
+mod vector_topk;
 mod window;
 mod write;
 

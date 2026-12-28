@@ -27,9 +27,21 @@ pub(crate) use declared::load as load_declared;
 #[cfg(feature = "lance")]
 pub(crate) use declared::missing_table;
 #[cfg(feature = "lance")]
+mod match_predicate;
+#[cfg(feature = "lance")]
 mod reads;
 #[cfg(feature = "lance")]
+mod search_args;
+#[cfg(feature = "lance")]
+mod text_search;
+#[cfg(feature = "lance")]
+mod vector_search;
+#[cfg(feature = "lance")]
 pub(crate) use reads::{LanceCache, LanceReads};
+#[cfg(feature = "lance")]
+pub(crate) use vector_search::lower_sql_calls;
+#[cfg(feature = "lance")]
+pub(crate) use vector_search::rewrite_calls as rewrite_searches;
 
 /// The data source name of Lance tables.
 pub(crate) const LANCE: &str = "lance";

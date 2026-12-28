@@ -25,7 +25,9 @@ use crate::table::LanceTable;
 
 mod spec;
 
-pub use spec::{Codes, Distance, Graph, IndexRequest, IndexSpec, VectorSpec};
+pub use spec::{
+    Codes, Distance, FullTextSpec, Graph, IndexRequest, IndexSpec, Tokenizer, VectorSpec,
+};
 
 /// One index of a table: a row of `SHOW INDEXES`, in lance-spark's column order.
 ///

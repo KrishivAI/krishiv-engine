@@ -960,9 +960,11 @@ fn scan_of(table: &str, cols: &[(u64, &str)], filter: Option<Expr>) -> PhysNode 
     use crate::physical::{ScanFilter, ScanId, ScanNode};
     PhysNode::Scan(ScanNode {
         decided: None,
+        vector_top_k: None,
         id: ScanId(0),
         scan: krishiv_plan::Scan {
             variant_requests: Vec::new(),
+            approx_nearest: None,
             source: krishiv_plan::ReadSource::Table {
                 time_travel: None,
                 name: table.split('.').map(str::to_owned).collect(),

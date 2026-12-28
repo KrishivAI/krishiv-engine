@@ -179,6 +179,7 @@ fn pushdowns(req: &ScanRequest) -> ScanPushdowns {
         partition_order: false,
         sorted_bounds: None,
         variant_requests: req.variant_requests.clone(),
+        vector_top_k: None,
     }
 }
 

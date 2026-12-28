@@ -76,6 +76,7 @@ mod decode_stream;
 mod decode_tail;
 mod decode_udt;
 mod decode_variant;
+mod decode_vector_topk;
 mod encode;
 mod encode_agg;
 mod encode_filter;
@@ -85,6 +86,7 @@ mod encode_sketch;
 mod encode_stream;
 mod encode_units;
 mod encode_variant;
+mod encode_vector_topk;
 mod error;
 pub mod features;
 /// The generated protobuf types of `krishiv.plan.v1`.

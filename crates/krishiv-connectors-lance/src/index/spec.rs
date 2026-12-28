@@ -2,7 +2,7 @@
 //! What a `CREATE INDEX` asks for: the method, the column and the options, checked before
 //! anything is read or written.
 //!
-//! `btree` and `zonemap` are lance-spark's methods. It has none for vectors, so the vector
+//! `btree`, `fts` and `zonemap` are lance-spark's methods. It has none for vectors, so the vector
 //! methods are ours: Lance's own names of its index types in lower case. An option that a method
 //! does not have is refused (lance-spark ignores it).
 
@@ -14,6 +14,7 @@ use krishiv_common::names::quote_parts;
 use lance_core::datatypes::{Field, Schema};
 
 use crate::alter::{field_at, refused, resolve};
+use crate::optimize::flag;
 use crate::table::{invalid, positive};
 
 /// A `CREATE INDEX` statement.
@@ -47,8 +48,55 @@ pub enum IndexSpec {
         /// `rows_per_zone`: rows of a zone.
         rows_per_zone: u64,
     },
+    /// `fts`: the words of a text column.
+    FullText(FullTextSpec),
     /// `ivf_*`: a vector column's nearest neighbours.
     Vector(VectorSpec),
+}
+
+/// The options of an `fts` index. The defaults are Lance's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FullTextSpec {
+    /// `base_tokenizer`: how text is cut into words.
+    pub tokenizer: Tokenizer,
+    /// `language`: of the stems and the stop words, by Lance's name.
+    pub language: &'static str,
+    /// `with_position`: keep where a word is, which a phrase search needs.
+    pub with_position: bool,
+    /// `max_token_length`: longer words are left out.
+    pub max_token_length: u32,
+    /// `lower_case`.
+    pub lower_case: bool,
+    /// `stem`: index the stem of a word.
+    pub stem: bool,
+    /// `remove_stop_words`.
+    pub remove_stop_words: bool,
+    /// `ascii_folding`: write accented letters without the accent.
+    pub ascii_folding: bool,
+    /// `block_size`: documents of a posting block, 128 or 256.
+    pub block_size: u32,
+}
+
+/// How an `fts` index cuts text into words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Tokenizer {
+    /// `simple`: at white space and punctuation.
+    Simple,
+    /// `whitespace`: at white space.
+    Whitespace,
+    /// `raw`: the whole text is one word.
+    Raw,
+    /// `ngram`: every run of letters of some lengths.
+    Ngram {
+        /// `min_ngram_length`.
+        min: u32,
+        /// `max_ngram_length`.
+        max: u32,
+        /// `prefix_only`: only the runs a word starts with.
+        prefix_only: bool,
+    },
 }
 
 /// The options of a vector index. The defaults are Lance's.
@@ -119,6 +167,27 @@ pub enum Codes {
     },
 }
 
+const LANGUAGES: [&str; 18] = [
+    "Arabic",
+    "Danish",
+    "Dutch",
+    "English",
+    "Finnish",
+    "French",
+    "German",
+    "Greek",
+    "Hungarian",
+    "Italian",
+    "Norwegian",
+    "Portuguese",
+    "Romanian",
+    "Russian",
+    "Spanish",
+    "Swedish",
+    "Tamil",
+    "Turkish",
+];
+
 impl IndexSpec {
     /// Checks `request` against the columns of its table.
     ///
@@ -134,7 +203,7 @@ impl IndexSpec {
             return refuse("with a name that starts with __lance");
         }
         let vector = vector_method(&method);
-        if vector.is_none() && !["btree", "zonemap"].contains(&method.as_str()) {
+        if vector.is_none() && !["btree", "fts", "zonemap"].contains(&method.as_str()) {
             return refuse(&format!("USING {}", request.method));
         }
         let [path] = request.columns.as_slice() else {
@@ -166,6 +235,11 @@ impl IndexSpec {
                 return column("a vector index needs an array of float or double of fixed length");
             };
             Self::Vector(VectorSpec::parse(dimension, graph, codes, &mut options)?)
+        } else if method == "fts" {
+            if steps.len() > 1 || !is_text(field) {
+                return column("a full-text index needs a top-level string column");
+            }
+            Self::FullText(FullTextSpec::parse(&mut options)?)
         } else if !is_ordered(field) {
             return column("its type has no order the index can use");
         } else if method == "btree" {
@@ -191,6 +265,77 @@ fn vector_method(method: &str) -> Option<(bool, &str)> {
     };
     let known = matches!(codes, "flat" | "sq" | "pq") || (codes == "rq" && !graph);
     known.then_some((graph, codes))
+}
+
+impl FullTextSpec {
+    fn parse(options: &mut Options) -> Result<Self, KrishivError> {
+        let base = options.take("base_tokenizer");
+        let with_position = options.flag("with_position", false)?;
+        let tokenizer = match base.as_deref().map(str::trim) {
+            None | Some("simple") => Tokenizer::Simple,
+            Some("whitespace") => Tokenizer::Whitespace,
+            Some("raw") => Tokenizer::Raw,
+            Some("ngram") => {
+                let min = options.number("min_ngram_length", 3)?;
+                let max = options.number("max_ngram_length", min.max(3))?;
+                if min > max {
+                    return Err(invalid(
+                        "max_ngram_length",
+                        &max.to_string(),
+                        "expected at least min_ngram_length",
+                    ));
+                }
+                if with_position {
+                    return Err(invalid(
+                        "with_position",
+                        "true",
+                        "the ngram tokenizer has no positions",
+                    ));
+                }
+                Tokenizer::Ngram {
+                    min,
+                    max,
+                    prefix_only: options.flag("prefix_only", false)?,
+                }
+            }
+            Some(other) => {
+                return Err(invalid(
+                    "base_tokenizer",
+                    other,
+                    "expected simple, whitespace, raw or ngram",
+                ));
+            }
+        };
+        let language = match options.take("language") {
+            None => "English",
+            Some(text) => *LANGUAGES
+                .iter()
+                .find(|l| l.eq_ignore_ascii_case(text.trim()))
+                .ok_or_else(|| {
+                    let names = format!("expected one of {}", LANGUAGES.join(", "));
+                    invalid("language", &text, &names)
+                })?,
+        };
+        let block_size = options.number("block_size", 128)?;
+        if ![128, 256].contains(&block_size) {
+            return Err(invalid(
+                "block_size",
+                &block_size.to_string(),
+                "expected 128 or 256",
+            ));
+        }
+        Ok(Self {
+            tokenizer,
+            language,
+            with_position,
+            max_token_length: options.number("max_token_length", 40)?,
+            lower_case: options.flag("lower_case", true)?,
+            stem: options.flag("stem", true)?,
+            remove_stop_words: options.flag("remove_stop_words", true)?,
+            ascii_folding: options.flag("ascii_folding", true)?,
+            block_size,
+        })
+    }
 }
 
 impl VectorSpec {
@@ -331,6 +476,10 @@ impl Options {
         N: std::str::FromStr + Default + PartialEq,
     {
         Ok(self.optional(key)?.unwrap_or(default))
+    }
+
+    fn flag(&mut self, key: &str, default: bool) -> Result<bool, KrishivError> {
+        self.take(key).map_or(Ok(default), |text| flag(key, &text))
     }
 
     fn bits(

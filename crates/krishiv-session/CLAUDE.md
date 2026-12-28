@@ -16,7 +16,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - Paths are relative to this crate
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
-- `src/session.rs` `Session` and the query pipeline entry
+- `src/session.rs` `Session` and the query pipeline entry; `session/run_query.rs` runs a planned query (admission, submit, the result stream)
 - `src/pipelines.rs` declarative pipelines: `Session::pipelines`, the `deploy` / `run` requests and plans
 - `tests/it.rs` the one integration-test binary
 - `src/runtime.rs` `EngineRuntime`: what one process shares — executor, memory root, spill directory
@@ -42,7 +42,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
 - `src/catalog/pinning.rs` pins the temporary views a stored plan reads to the definitions they have now
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``; ALTER with column mapping (`tests/delta_schema_evolution.rs` against `SCHEMA-EVOLUTION.json`)
-- `src/lance.rs` (feature `lance`, off by default) Lance tables read by path: `spark.read.format("lance").load(p)`; `lance/reads.rs` opens them before planning
+- `src/lance.rs` (feature `lance`, off by default) Lance tables read by path: `spark.read.format("lance").load(p)`; `lance/reads.rs` opens them before planning; `lance/vector_search.rs` rewrites `VECTOR_SEARCH(...)` into a read with a top-k, `lance/text_search.rs` `SEARCH(...)` and `HYBRID_SEARCH(...)` into scans that score by BM25
 - `src/lance/declared.rs` a declared catalog's table marked `table_type=lance` (`LoadedDeclared::lance(meta, location)`): columns and rows from the dataset at the location, no writes; refused by name without the feature
 - `src/table_commands/lance.rs` `CREATE TABLE .. USING lance LOCATION`, Lance temporary views and the refused Lance DDL; `located.rs` what it shares with `delta.rs`. A Lance table's columns come from its manifest (`QueryCatalog::manifest_meta`, `Session::with_manifest_columns`), never from the catalog's copy
 - `src/table_commands/lance_index.rs` `SHOW INDEXES` and `ALTER TABLE .. CREATE | DROP | OPTIMIZE INDEX` on Lance tables, refused by name on every other table

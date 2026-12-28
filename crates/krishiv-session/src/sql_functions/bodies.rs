@@ -277,6 +277,8 @@ impl QueryFunctions {
                     stored_body: stored_in.is_some(),
                     declared: None,
                     file_format: None,
+                    #[cfg(feature = "lance")]
+                    search_catalogs: &[],
                     namespace: stored_in
                         .clone()
                         .unwrap_or_else(|| self.catalog.current_namespace()),

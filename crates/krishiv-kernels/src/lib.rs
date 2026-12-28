@@ -38,6 +38,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod binary_style;
+pub mod bm25;
 pub mod cast;
 mod chunk;
 pub mod compare;

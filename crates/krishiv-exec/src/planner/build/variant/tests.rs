@@ -78,6 +78,7 @@ fn scan(requested: bool) -> Scan {
         source: ReadSource::files("parquet", Vec::new(), BTreeMap::new()),
         output: vec![v(), k()],
         version: None,
+        approx_nearest: None,
         variant_requests: if requested {
             vec![VariantRequest {
                 column: ColumnPath::new("v"),
