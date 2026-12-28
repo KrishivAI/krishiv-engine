@@ -1,5 +1,5 @@
 ---
-description: "Change data capture from PostgreSQL: what the connector does, what it creates on the server, and its limits."
+description: "Change data capture from PostgreSQL and MySQL: what the connectors do, what they need from the server, and their limits."
 ---
 
 # Change data capture
@@ -110,3 +110,45 @@ Names are case-insensitive. Sizes are whole numbers of bytes, without a unit. Al
 | `segmentLogBytes` | `67108864` (64 MiB) | The most log read into one segment, unless one transaction is larger |
 | `batchBytes` | `16777216` (16 MiB) | Write rows to a file when those in memory have this size |
 | `segmentLingerMs` | `1000` | The longest wait for a segment to fill, in milliseconds |
+
+## MySQL
+
+**Source: MySQL 8.0 and later, not reachable yet, and without a first copy.** The crate's cargo feature `mysql-cdc` reads the binary log. It has
+been tested against a simulated server only, not yet against a real one. MariaDB is refused.
+
+One reader follows the log for all watched tables of a server. Rows have the same three added columns as PostgreSQL's; `_unchanged` is always
+empty, because the log must hold full rows. An update that changes the key, and every update of a table without a key, arrives as a `delete` and
+an `insert`. `commit_ts` is the time of the event; never order by it.
+
+### What the MySQL server needs
+
+- `log_bin` on, `binlog_format = ROW`, `binlog_row_image = FULL`, `binlog_row_metadata = FULL`, and no `PARTIAL_JSON` in
+  `binlog_row_value_options`. A start with another value fails, with the statement to run. Krishiv never changes a setting.
+- A user with `REPLICATION SLAVE` and `REPLICATION CLIENT`, and `SELECT` on the tables. It signs in with `caching_sha2_password` or
+  `mysql_native_password`. The first needs TLS unless the server has the password in its cache.
+- InnoDB tables.
+- A log kept long enough. MySQL deletes old files by `binlog_expire_logs_seconds`, whether or not Krishiv has read them. On Amazon RDS, set
+  `binlog retention hours`; without it the files go at once.
+
+### What stops a MySQL table
+
+A stop is an error that names the table and the position. The other tables go on, unless the list says otherwise.
+
+| Event | Stops |
+|---|---|
+| `TRUNCATE`, `DROP`, `RENAME`, or dropping, truncating or exchanging a partition | the table |
+| A column dropped or renamed, unless `columnMapping` says where its values are; a changed type | the table |
+| `DROP DATABASE` | the watched tables in it |
+| A statement in the log that Krishiv does not know, or `LOAD DATA` logged as a statement | every watched table |
+| A prepared XA transaction, a partial JSON update, or a rollback after logged rows | the tables it touches |
+| A log file deleted before it was read | the tables that still need it |
+| Another server, missing GTID sets, a wrong checksum or an unreadable event | the reader, so every table |
+
+Changes made with `sql_log_bin = 0` are not in the log and cannot be seen. Rows that a foreign key's `CASCADE` or `SET NULL` changes are not in
+the log on every version; such a child table is refused unless you accept that.
+
+### MySQL types
+
+`TIME`, `GEOMETRY` and `VECTOR` columns, and date and time columns in the format from before MySQL 5.6.4, are refused with the name of the column.
+So are text columns in a character set other than `utf8mb4`, `utf8mb3`, `ascii`, `latin1` and `binary`. `BIGINT UNSIGNED` is `decimal(20,0)`.
+`TINYINT(1)` is a `tinyint`: the log does not tell it from other `TINYINT` columns. A zero date (`0000-00-00`) is an error.

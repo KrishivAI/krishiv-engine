@@ -9,8 +9,8 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
+use super::super::Lsn;
 use super::super::client::tests::{answer, done, refusal, signed_in};
-use super::super::lsn::Lsn;
 use super::super::slot::{ServerId, SlotKey};
 use super::*;
 

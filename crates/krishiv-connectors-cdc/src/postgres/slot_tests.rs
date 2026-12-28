@@ -325,7 +325,7 @@ async fn a_copy_that_starts_again_keeps_its_hold() {
     slot.join("b").await.unwrap();
     slot.copy_from("b", Lsn(300)).await.unwrap();
     slot.report("a", Lsn(500)).unwrap();
-    slot.advance();
+    slot.advance().await.unwrap();
     // The copy of `b` broke off, and so did the process.
     let mut slot = place.open(100).await.unwrap();
     slot.join("b").await.unwrap();

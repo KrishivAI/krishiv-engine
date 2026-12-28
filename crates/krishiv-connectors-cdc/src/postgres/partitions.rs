@@ -225,8 +225,8 @@ async fn had_rows<S: AsyncRead + AsyncWrite + Unpin>(
             return Ok(None);
         };
         let from = quoted(
-            &text(row, 0, "table's schema")?,
-            &text(row, 1, "table's name")?,
+            &required::<String>(row, 0, "table's schema")?,
+            &required::<String>(row, 1, "table's name")?,
         );
         let own = format!("tableoid = {}::pg_catalog.oid AND ", partition.id);
         answer = client.query(&older_sql(partition, &from, &own)).await;
