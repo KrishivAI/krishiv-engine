@@ -192,6 +192,19 @@ pub static STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT: ConfigEntry = per_query(
     None,
 );
 
+/// What a start does when an operator's definition changed since the checkpoint was written.
+pub static STREAM_RESTORE_ON_DEFINITION_CHANGE: ConfigEntry = per_query(
+    "krishiv.stream.restore.onDefinitionChange",
+    ValueType::Enum(&["spark", "error"]),
+    Some(ConfigValue::String(Cow::Borrowed("spark"))),
+    "What a query started through the Spark API does at start when a stateful operator's kind and \
+     schemas match its checkpoint but its definition does not (other functions, arguments, keys or \
+     inputs, for example `min` changed to `max`, or two aggregates that swapped places): `spark` \
+     restores the state as Spark does and logs a warning, so the query may continue from state \
+     that means something else; `error` refuses to start. Pipelines always refuse.",
+    None,
+);
+
 /// How much of the restored state a start verifies before the query runs.
 pub static STREAM_RECOVERY_VERIFY_STATE: ConfigEntry = per_query(
     "krishiv.stream.recovery.verifyState",

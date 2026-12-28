@@ -987,6 +987,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_STREAM_SOURCE_CHANGED" : {
+    "message" : [
+      "The streaming query refused to start: source <source> does not hold the data that checkpoint epoch <epoch> read: <reason>. The checkpoint's offsets belong to the old data, so the query would skip new rows without a sign. Start the query with a new checkpoint location. To continue from the stored offsets anyway, set the source option failOnDataLoss to false; rows may then be missed."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."

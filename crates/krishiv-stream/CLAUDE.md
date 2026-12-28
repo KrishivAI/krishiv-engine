@@ -16,7 +16,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
 - `context.rs`: `StreamTaskContext` (identity, generation, the run's `WriterId` that staged names carry, fixed confs, key-group range, exec `TaskContext`).
 - `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
-- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3).
+- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3);
+  `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2); `StagedCleanup` (`recover` deletes staged files only of the `writers` that started in this
   root, below the floor) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`).
@@ -60,11 +61,17 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   under `previous` (`Started::background`, `BackgroundCheck`: the manifests held until it passes, `run` over
   `FullCheckFiles`, `VerifiedFiles` kept across in-run retries; a bad file ends as `state_read_error`, `pending`);
   `Started::end_verify` gives the end record's `verify`.
+  `recovery/source_check.rs` (+ `recovery/source_check/tests.rs`): `SourceFacts`, a source with its identity and high
+  water, read anew by the caller for every start (`StatePlan::sources`); before state is opened, a source that holds
+  other data refuses the start (`KRISHIV_STREAM_SOURCE_CHANGED`), or with `may_lose()` gives the text of
+  `StateStart::source_warning`, for the run driver to log.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
   `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
   feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
-  of a start that restores nothing) and `open` -> `OpenState`; the checkpoint's partition count wins on a restart.
+  of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
+  definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a
+  restart.
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
   is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
   and writes their markers; at-least-once sinks left out; a damaged marker counts as absent and is not rewritten), the
@@ -77,12 +84,19 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `test-store` is for tests only.
 - `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
   `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`, `StoredOperator` and
-  `check_manifest_operators` (the manifest's operators in ordinal order; `LINEAGE_VERSION`); Spark 4.2.0 goldens
-  `tests/fixtures/spark-4.2.0/stream-state-schema.json`.
+  `check_manifest_operators` (the manifest's operators in ordinal order); Spark 4.2.0 goldens
+  `tests/fixtures/spark-4.2.0/stream-state-schema.json`. Two hashes of one version (`LINEAGE_VERSION`; the version
+  before is compared through `OperatorDescriptor::previous`): `lineage` (kind, sources, upstream, keys) and `detail`
+  (own functions, arguments, outputs). A pipeline (`Lineage`) pairs by pinned `name`, then by hashes, and refuses a
+  changed `detail`; a Spark-API query (`Ordinal`) ignores names, and a changed hash warns (`definition_changes`) or
+  refuses (`OnDefinitionChange`, `krishiv.stream.restore.onDefinitionChange`). `check_plan_names`: 1 to 128
+  characters, unique.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
-  as Spark's `DataType.json` strings), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
+  as Spark's `DataType.json` strings; `detail` required, `name` optional), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module.
+  `source_identities` and `high_water` are what each source held at the epoch's end offsets (no key when empty); the
+  run driver fills them.
 - `ttl.rs` (+ `ttl/tests.rs`): state TTL (S14): `StateTtl`, `TtlClock`, `TtlState` (expiry stamps, expiry index, read
   filter, sweep over a `StateHandle`); the manifest's operator entry holds the TTL, with the checkpoint-only plan
   feature `state-ttl` (`manifest::STATE_TTL_FEATURE`). `ttl/check.rs`: `TtlQuery` and `StateTtl::of_query`, the confs

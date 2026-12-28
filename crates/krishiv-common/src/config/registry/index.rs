@@ -954,6 +954,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LEGACY_VIEW_SCHEMA_COMPENSATION,
     ),
     (
+        "krishiv.stream.restore.onDefinitionChange",
+        &STREAM_RESTORE_ON_DEFINITION_CHANGE,
+    ),
+    (
         "spark.sql.files.supportSecondOffsetFormat",
         &IO_TEXT_SECOND_OFFSETS,
     ),

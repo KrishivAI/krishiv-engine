@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::StreamExt as _;
-use krishiv_common::config::STATE_MAX_INSTANCES_PER_WORKER;
 use krishiv_common::config::{Config, ConfigValue};
+use krishiv_common::config::{STATE_MAX_INSTANCES_PER_WORKER, STREAM_RESTORE_ON_DEFINITION_CHANGE};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
@@ -28,9 +28,13 @@ use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
 use krishiv_store::{ParsedUrl, StoreRegistry};
 use krishiv_types::stream::{EpochId, QueryId};
 
+use super::source_check::{SourceFacts, changed_sources, check_sources};
 use super::{StartChecks, Started, VerifyError};
 use crate::manifest::Manifest;
-use crate::plan_check::{Matching, OperatorDescriptor, check_manifest_operators};
+use crate::plan_check::{
+    Matching, OnDefinitionChange, OperatorDescriptor, check_manifest_operators, check_plan_names,
+    definition_changes,
+};
 
 /// State instances opened at the same time by one start.
 const OPEN_AT_ONCE: usize = 16;
@@ -214,11 +218,15 @@ pub struct StatePlan {
     pub matching: Matching,
     /// Whether the state schemas are compared (`spark.sql.streaming.stateStore.stateSchemaCheck`).
     pub schema_check: bool,
+    /// What a changed operator definition does to a restart of a Spark-API query.
+    pub on_definition_change: OnDefinitionChange,
     /// The partitions of a stateful operator (`spark.sql.shuffle.partitions`). A checkpoint's
     /// count wins over it.
     pub partitions: u32,
     /// What stands in the way of a fall-back.
     pub fall_back: FallBackFacts,
+    /// The query's sources with what they hold now; a restart compares them with the checkpoint's.
+    pub sources: Vec<SourceFacts>,
 }
 
 impl StatePlan {
@@ -339,6 +347,46 @@ impl StateStart {
         Ok(())
     }
 
+    /// The WARN text when a Spark-API query restored state whose operators are defined otherwise in
+    /// its plan; `None` without a difference or a restored checkpoint. A pipeline has none: it was
+    /// refused. The run driver logs it once per start.
+    #[must_use]
+    pub fn definition_warning(&self, started: &Started) -> Option<String> {
+        if self.plan.matching != Matching::Ordinal {
+            return None;
+        }
+        let manifest = started.restored.as_ref()?;
+        let changes = definition_changes(&manifest.operators, &self.plan.operators)?;
+        Some(format!(
+            "The query restored the state of checkpoint epoch {}, but its stateful operators may \
+             not compute what they did then ({changes}). As in Spark, the query continues with the \
+             old state. Set {} to error to refuse such a start.",
+            manifest.epoch.0, STREAM_RESTORE_ON_DEFINITION_CHANGE.key
+        ))
+    }
+
+    /// The WARN text when a source that may lose rows (`failOnDataLoss = false`) no longer holds
+    /// the data the restored checkpoint read; `None` without one. Any other source was refused.
+    /// The run driver logs it once per start.
+    ///
+    /// # Errors
+    /// When a source cannot decode its own stored identity or offset.
+    pub fn source_warning(&self, started: &Started) -> Result<Option<String>, KrishivError> {
+        let Some(manifest) = started.restored.as_ref() else {
+            return Ok(None);
+        };
+        let changed = changed_sources(&self.plan.sources, manifest)?;
+        Ok((!changed.is_empty()).then(|| {
+            format!(
+                "The query continues from the offsets of checkpoint epoch {}, but they belong to \
+                 data that is gone ({}). Rows may be missed. failOnDataLoss is false, so the query \
+                 starts.",
+                manifest.epoch.0,
+                changed.join("; ")
+            )
+        }))
+    }
+
     /// The operator id each plan operator restores from; `None` for a new one.
     fn restored_ids(
         &self,
@@ -350,6 +398,7 @@ impl StateStart {
             &self.plan.operators,
             self.plan.matching,
             self.plan.schema_check,
+            self.plan.on_definition_change,
         )? {
             if let Some(slot) = ids.get_mut(at) {
                 *slot = Some(id);
@@ -524,8 +573,10 @@ fn cannot_fall_back(epoch: EpochId, why: &str) -> KrishivError {
 }
 
 impl StartChecks for StateStart {
-    /// The plan check of D1 and D2, then the claim for the checkpoint's partition count.
+    /// The sources, the plan check of D1 and D2, then the claim for the checkpoint's partition
+    /// count.
     fn check_plan(&self, manifest: &Manifest) -> Result<(), KrishivError> {
+        check_sources(&self.plan.sources, manifest)?;
         let ids: Vec<_> = self
             .restored_ids(manifest)?
             .into_iter()
@@ -539,6 +590,7 @@ impl StartChecks for StateStart {
     }
 
     fn check_fresh(&self) -> Result<(), KrishivError> {
+        check_plan_names(&self.plan.operators)?;
         self.claim(self.plan.partitions)
     }
 
