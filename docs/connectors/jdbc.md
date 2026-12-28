@@ -125,6 +125,8 @@ Cancelling a write rolls back the transactions that are not committed. A cancel 
 
 Behind PgBouncer in transaction mode, set its `max_prepared_statements` above zero: the writer uses named prepared
 statements, and without the setting a write fails with SQLSTATE `26000` or `42P05`.
+Make its pool at least as large as the number of partitions written at once, since each holds a server connection
+until its transaction ends.
 
 ## Access and network rules
 
