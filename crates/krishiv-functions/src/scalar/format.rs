@@ -475,6 +475,27 @@ fn pad(s: String, spec: &Spec) -> String {
     }
 }
 
+/// [`pad`], noting `surrogate` (its offset in `s`) in `lone` at its offset in
+/// the padded text.
+fn pad_noting(
+    s: String,
+    spec: &Spec,
+    surrogate: Option<Surrogate>,
+    lone: &mut Vec<Surrogate>,
+) -> String {
+    let len = s.len();
+    let padded = pad(s, spec);
+    if let Some((at, unit)) = surrogate {
+        let shift = if spec.flags.left {
+            0
+        } else {
+            padded.len() - len
+        };
+        lone.push((shift + at, unit));
+    }
+    padded
+}
+
 fn mismatch(spec: &Spec, v: &Val) -> KrishivError {
     java(
         "IllegalFormatConversionException",
@@ -1066,23 +1087,63 @@ fn format_hex_float(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
     Ok(pad(out, spec))
 }
 
-fn truncate(mut s: String, precision: Option<usize>) -> String {
-    if let Some(p) = precision
-        && let Some((at, _)) = s.char_indices().nth(p)
-    {
-        s.truncate(at);
+/// A UTF-16 surrogate that stands alone in one argument's text: the byte
+/// offset of its `?` and the code unit. [`join_surrogates`] pairs it with a
+/// neighbour once the whole row is assembled.
+type Surrogate = (usize, u16);
+
+/// `s` cut to `precision` UTF-16 units, as Java's `substring` does: a cut
+/// inside a supplementary character keeps its high surrogate, returned
+/// beside the text, which ends in `?` for it.
+fn truncate(mut s: String, precision: Option<usize>) -> (String, Option<u16>) {
+    let Some(p) = precision else { return (s, None) };
+    let mut units = 0;
+    let cut = s.char_indices().find_map(|(at, c)| {
+        let before = units;
+        units += c.len_utf16();
+        (units > p).then_some((at, c, before < p))
+    });
+    let Some((at, c, splits)) = cut else {
+        return (s, None);
+    };
+    s.truncate(at);
+    let high = splits.then(|| c.encode_utf16(&mut [0; 2])[0]);
+    if high.is_some() {
+        s.push('?');
     }
-    s
+    (s, high)
 }
 
-fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
+/// Replaces the `??` of each high surrogate directly followed by a low one
+/// with the character they encode. Any other surrogate stays `?`, as Spark's
+/// UTF-8 encoding of the Java result writes it.
+fn join_surrogates(out: &mut String, lone: &[Surrogate]) {
+    // Backwards, so that earlier offsets stay valid. A unit is high or low,
+    // never both, so no two pairs overlap.
+    for pair in lone.windows(2).rev() {
+        let [(at, high), (next, low)] = *pair else {
+            continue;
+        };
+        if next == at + 1
+            && (0xD800..=0xDBFF).contains(&high)
+            && (0xDC00..=0xDFFF).contains(&low)
+            && let Some(Ok(c)) = char::decode_utf16([high, low]).next()
+        {
+            out.replace_range(at..=next, c.encode_utf8(&mut [0; 4]));
+        }
+    }
+}
+
+/// One argument's text under `spec`; a surrogate that stands alone in it is
+/// added to `lone`, at its offset in the returned string.
+fn format_one(v: &Val, spec: &Spec, lone: &mut Vec<Surrogate>) -> Result<String, KrishivError> {
     if spec.conv == 's' {
         // `printString`: `#` needs a `Formattable`, which no argument is.
         spec.bad_flags("#")?;
     }
     if matches!(v, Val::Null) && !matches!(spec.conv, 'b' | 's') {
         // Java prints `null` for any other conversion.
-        let t = truncate("null".to_owned(), spec.precision);
+        let (t, _) = truncate("null".to_owned(), spec.precision);
         return Ok(pad(if spec.upper { t.to_uppercase() } else { t }, spec));
     }
     match spec.conv {
@@ -1098,20 +1159,25 @@ fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
             } else {
                 text_of(v)
             };
-            let t = truncate(text, spec.precision);
-            Ok(pad(if spec.upper { t.to_uppercase() } else { t }, spec))
+            let (t, high) = truncate(text, spec.precision);
+            let t = if spec.upper { t.to_uppercase() } else { t };
+            // The cut surrogate's `?` is the last byte of the text.
+            let high = high.map(|unit| (t.len() - 1, unit));
+            Ok(pad_noting(t, spec, high, lone))
         }
         'c' => {
             let Val::Int(n, 8 | 16 | 32) = v else {
                 return Err(mismatch(spec, v));
             };
+            // A lone surrogate is a code point to Java.
+            let surrogate = u16::try_from(*n)
+                .ok()
+                .filter(|unit| (0xD800..=0xDFFF).contains(unit));
             let c = u32::try_from(*n)
                 .ok()
-                // A lone surrogate is a code point to Java, and Spark's UTF-8
-                // encoding of the result writes it as `?`.
-                .and_then(|u| match u {
-                    0xD800..=0xDFFF => Some('?'),
-                    _ => char::from_u32(u),
+                .and_then(|u| match surrogate {
+                    Some(_) => Some('?'),
+                    None => char::from_u32(u),
                 })
                 .ok_or_else(|| {
                     java(
@@ -1124,7 +1190,8 @@ fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
                     )
                 })?;
             let t = c.to_string();
-            Ok(pad(if spec.upper { t.to_uppercase() } else { t }, spec))
+            let t = if spec.upper { t.to_uppercase() } else { t };
+            Ok(pad_noting(t, spec, surrogate.map(|unit| (0, unit)), lone))
         }
         'd' | 'o' | 'x' => format_integer(v, spec),
         'f' => format_fixed(v, spec),
@@ -1169,6 +1236,7 @@ fn parse(fmt: &str) -> Result<Vec<Piece>, KrishivError> {
 fn apply(pieces: &[Piece], args: &[Val]) -> Result<String, KrishivError> {
     let mut out = String::new();
     let (mut next, mut last) = (0usize, None::<usize>);
+    let mut lone = Vec::new();
     for piece in pieces {
         let spec = match piece {
             Piece::Text(text) => {
@@ -1209,11 +1277,15 @@ fn apply(pieces: &[Piece], args: &[Val]) -> Result<String, KrishivError> {
         };
         let v = args.get(idx).ok_or_else(missing)?;
         last = Some(idx);
-        out.push_str(&format_one(v, spec)?);
+        let mut noted = Vec::new();
+        let text = format_one(v, spec, &mut noted)?;
+        lone.extend(noted.iter().map(|&(at, unit)| (out.len() + at, unit)));
+        out.push_str(&text);
         if out.len() > MAX_ROW {
             return Err(too_big(out.len()));
         }
     }
+    join_surrogates(&mut out, &lone);
     Ok(out)
 }
 
@@ -1703,8 +1775,21 @@ mod tests {
         assert!(f("%d %q", &[s("x")]).contains("Conversion = 'q'"));
         assert!(f("%2$s %<s %s %s", &[s("x")]).contains("Format specifier '%2$s'"));
         assert!(f("%5t", &[i(1)]).contains("Conversion = 't'"));
-        assert_eq!(f("%c%C", &[i(0xD800), i(0xDFFF)]), "??");
         assert!(f("%c", &[i(0x11_0000)]).starts_with("ERR"));
+        // Java's result is UTF-16: a pair assembled from two specifiers (or a
+        // cut string and a `%c`) is one character (Java 17).
+        let (high, low) = (i(0xD83D), i(0xDE00));
+        let pair = [high.clone(), low.clone()];
+        assert_eq!(f("%c%c", &pair), "\u{1F600}");
+        assert_eq!(f("a%2c%-2cb", &pair), "a \u{1F600} b");
+        assert_eq!(f("%c-%c", &pair), "?-?");
+        assert_eq!(f("%-2c%c", &pair), "? ?");
+        assert_eq!(f("%c%2c", &pair), "? ?");
+        assert_eq!(f("%c%c", &[low.clone(), high]), "??");
+        assert_eq!(f("%c%C", &[i(0xD800), i(0xDFFF)]), "\u{103FF}");
+        assert_eq!(f("%1$c%2$c%1$c", &pair), "\u{1F600}?");
+        assert_eq!(f("%.1s|%2.1s|", &[s("\u{1F600}"), s("\u{1F600}")]), "?| ?|");
+        assert_eq!(f("%.1s%c", &[s("\u{1F600}"), low]), "\u{1F600}");
         assert_eq!(
             f(
                 "%e|%g|%.3g",
