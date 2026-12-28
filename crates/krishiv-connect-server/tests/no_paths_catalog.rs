@@ -179,7 +179,7 @@ fn sql_root(text: &str) -> pb::Plan {
     }
 }
 
-/// The rows of the Arrow batches of a result.
+/// The `(id, name)` rows of the Arrow batches of a result, sorted.
 fn id_names(responses: &[pb::ExecutePlanResponse]) -> Vec<(i64, String)> {
     let mut out = Vec::new();
     for response in responses {
@@ -201,6 +201,7 @@ fn id_names(responses: &[pb::ExecutePlanResponse]) -> Vec<(i64, String)> {
     out
 }
 
+/// The rows of the Arrow batches of a result.
 fn rows(responses: &[pb::ExecutePlanResponse]) -> i64 {
     responses
         .iter()
