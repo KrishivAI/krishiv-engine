@@ -1803,7 +1803,7 @@ SparkSession.@property def dataSource(self) -> DataSourceRegistration
 SparkSession.@property def profile(self) -> Profile
 SparkSession.@property def read(self) -> DataFrameReader
 SparkSession.@property def readStream(self) -> Any
-SparkSession.@property def sparkContext(self) -> Any
+SparkSession.@property def sparkContext(self) -> SparkContext
 SparkSession.@property def streams(self) -> Any
 SparkSession.@property def tvf(self) -> Any
 SparkSession.@property def udf(self) -> UDFRegistration
@@ -1811,7 +1811,7 @@ SparkSession.@property def udtf(self) -> Any
 SparkSession.@property def version(self) -> str
 SparkSession.Builder.def __init__(self) -> None
 SparkSession.Builder.def appName(self, name: str) -> SparkSession.Builder
-SparkSession.Builder.def config(self, key: str | None=None, value: Any=None, *, conf: None=None, map: dict[str, Any] | None=None) -> SparkSession.Builder
+SparkSession.Builder.def config(self, key: str | None=None, value: Any=None, *, conf: SparkConf | None=None, map: dict[str, Any] | None=None) -> SparkSession.Builder
 SparkSession.Builder.def create(self) -> SparkSession
 SparkSession.Builder.def enableHiveSupport(self) -> SparkSession.Builder
 SparkSession.Builder.def getOrCreate(self) -> SparkSession

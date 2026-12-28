@@ -130,9 +130,9 @@ note = "Refused as NOT_IMPLEMENTED when embedded."
 
 [[surface]]
 group = "Not covered"
-name = "RDD API, `SparkContext`, `SparkConf` and broadcast variables"
+name = "RDD API, broadcast variables and accumulators"
 status = "not yet"
-note = "The Python package has no `sparkContext`, `rdd` or `SparkConf`; use DataFrames and SQL."
+note = "Use DataFrames and SQL. `SparkConf` and `sparkContext` are stand-ins for setup code only (see the known differences)."
 
 [[surface]]
 group = "Not covered"
