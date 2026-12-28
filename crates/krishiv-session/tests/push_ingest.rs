@@ -349,3 +349,53 @@ fn only_monitor_sees_the_calls_of_others() {
     assert!(block_on(listed(&user("eve", Role::Viewer))).is_empty());
     assert_eq!(block_on(listed(&user("root", Role::Admin))).len(), 2);
 }
+
+#[test]
+fn a_stream_keeps_the_table_it_was_opened_on() {
+    let (s, dir) = table();
+    let sql = async |sql: &str| s.sql(sql).await.unwrap().collect().await.unwrap();
+    block_on(async {
+        sql("CREATE DATABASE other").await;
+        let elsewhere = dir.path().join("other");
+        sql(&format!(
+            "CREATE TABLE other.t (id INT) USING delta LOCATION '{}'",
+            elsewhere.display()
+        ))
+        .await;
+        let mut a = open(&s, "a").await;
+        let _clock = a.join(LONG, u64::MAX);
+        sql("USE other").await;
+        append(&mut a, vec![1], 1).await.unwrap();
+        sql("USE default").await;
+    });
+    assert_eq!(commits(dir.path()), [vec![mark("a", 1)]]);
+    assert_eq!(ids(&s), [1]);
+}
+
+#[test]
+fn a_new_call_ends_one_that_waits_for_its_commit() {
+    let (s, dir) = table();
+    block_on(async {
+        let (mut old, mut b) = (open(&s, "a").await, open(&s, "b").await);
+        let _clocks = (old.join(LONG, u64::MAX), b.join(LONG, u64::MAX));
+        // The older call has handed its rows in and waits for `b`, which sends none.
+        let (handed_in, after) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(handed_in.send(()));
+        });
+        let (waited, mut new) = futures::join!(append(&mut old, vec![9], 9), async {
+            after.await.unwrap();
+            open(&s, "a").await
+        });
+        assert_eq!(
+            waited.unwrap_err().error_class(),
+            ErrorClass::KrishivIngestFenced
+        );
+        drop(b);
+        drop(old);
+        append(&mut new, vec![1], 1).await.unwrap();
+    });
+    assert_eq!(commits(dir.path()), [vec![mark("a", 1)]]);
+    assert_eq!(ids(&s), [1]);
+}

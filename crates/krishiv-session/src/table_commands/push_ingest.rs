@@ -52,7 +52,11 @@ pub enum PushStart {
 #[derive(Debug)]
 pub struct PushIngest {
     session: Session,
+    /// The table as the caller named it, which errors name.
     target: IngestTarget,
+    /// The table's name as resolved at open, quoted: what every later read and write names, so a
+    /// change of the current catalog or database does not move the stream to another table.
+    table: String,
     stream: String,
     /// The schema of the caller's batches.
     schema: SchemaRef,
@@ -136,6 +140,7 @@ impl PushIngest {
         let group = Group {
             session: self.session.clone(),
             target: self.target.clone(),
+            table: self.table.clone(),
             stream: self.stream.clone(),
             schema: Arc::clone(&self.schema),
             matched: self.matched.clone(),
@@ -175,6 +180,7 @@ impl Drop for PushIngest {
 struct Group {
     session: Session,
     target: IngestTarget,
+    table: String,
     stream: String,
     schema: SchemaRef,
     matched: Vec<TableColumn>,
@@ -218,23 +224,30 @@ impl Group {
             return Ok(None);
         }
         let (done, landed) = oneshot::channel();
+        let superseded = fenced(&self.target, &self.stream, self.committed);
         member.submit(Submission {
             rows: table.file().num_rows(),
-            table: Arc::new(table),
+            spilled: Arc::new(table),
             session: self.session,
             target: self.target,
+            table: self.table,
             stream: self.stream,
             schema: self.schema,
             matched: self.matched,
             committed: self.committed,
             last,
-            over: self.over,
+            over: self.over.clone(),
             record: self.record,
             done,
         });
-        let landed = landed.await.map_err(|_| {
-            crate::session::internal("a push ingest commit ended without a result".to_owned())
-        })?;
+        // A newer call ends this one while it waits for the others of its commit. The commit
+        // leaves out a group nobody waits for, and the newer call waits for one that runs.
+        let landed = match select(landed, Box::pin(taken_over(self.over))).await {
+            Either::Left((landed, _)) => landed.map_err(|_| {
+                crate::session::internal("a push ingest commit ended without a result".to_owned())
+            })?,
+            Either::Right(_) => Err(superseded),
+        };
         landed.map(Some)
     }
 }
@@ -277,10 +290,11 @@ impl Session {
         columns_of(&schema)?;
         let session = self.clone();
         self.on_executor(async move {
-            let mut found = session.push_table(&target, &stream).await?;
+            let mut found = session.push_table(&target.quoted(), &stream).await?;
+            let table = krishiv_common::names::quote_parts(&found.name);
             let listed = session.state.runtime.ingest_streams.open(
                 &session.state.principal,
-                krishiv_common::names::quote_parts(&found.name),
+                table.clone(),
                 &stream,
             );
             let lane = session
@@ -288,15 +302,14 @@ impl Session {
                 .runtime
                 .pushes
                 .lane(std::mem::take(&mut found.name));
-            let (call, took_over) = Call::open(&lane, &stream);
-            // A call whose connection broke is gone from the lane, but its commit may still run.
-            if took_over || lane.is_busy() {
-                lane.settled().await;
-                found = session
-                    .push_table(&target, &stream)
-                    .await
-                    .inspect_err(|e| listed.record().failed(e))?;
-            }
+            let (call, _) = Call::open(&lane, &stream);
+            // A commit may have run, or be running, since the read above (of an older call, or of
+            // one whose connection broke): read the mark again once none is.
+            lane.settled().await;
+            found = session
+                .push_table(&table, &stream)
+                .await
+                .inspect_err(|e| listed.record().failed(e))?;
             if start == PushStart::Resume && found.mark.is_none() {
                 let lost = KrishivError::from(KrishivIngestMarkLost {
                     table_name: target.quoted(),
@@ -309,6 +322,7 @@ impl Session {
             Ok(PushIngest {
                 session,
                 target,
+                table,
                 stream,
                 schema,
                 matched: found.columns,
@@ -325,12 +339,11 @@ impl Session {
     /// The target's columns and mark now, after the access check of an `INSERT` into it.
     pub(super) async fn push_table(
         &self,
-        target: &IngestTarget,
+        quoted: &str,
         stream: &str,
     ) -> Result<Found, KrishivError> {
         let env = self.query_env();
-        let quoted = target.quoted();
-        if let Some(parts) = self.writer_declared_parts(&quoted, &env)? {
+        if let Some(parts) = self.writer_declared_parts(quoted, &env)? {
             let text = format!(
                 "INSERT INTO {} SELECT 1",
                 krishiv_common::names::quote_parts(&parts)
@@ -340,19 +353,23 @@ impl Session {
             let class = krishiv_sql::classify(&statement);
             self.authorize_statement(&statement, class, &env).await?;
             let declared = self.load_declared_target(&parts, &env).await?;
-            self.ensure_declared_writable(&declared, &env).await?;
+            // Opened and looked up at the version the catalog has now: Iceberg's REST and SQL
+            // catalogs give a table's snapshot as its version.
+            let loaded = self.load_declared_target(&declared.parts, &env).await?;
+            let (name, version) = (loaded.meta.ident.parts(), loaded.meta.version);
+            env.catalog.open_write_target(&name, version).await?;
             let provider = env
                 .catalog
-                .declared_provider(&declared.meta.ident.parts(), None)
+                .declared_provider(&name, version)
                 .filter(|p| p.capabilities().ingest_marks)
-                .ok_or_else(|| unsupported(&quoted))?;
+                .ok_or_else(|| unsupported(quoted))?;
             return Ok(Found {
-                name: declared.meta.ident.parts(),
+                name,
                 mark: provider.ingest_mark(stream).await?,
-                columns: declared.meta.columns.clone(),
+                columns: loaded.meta.columns.clone(),
             });
         }
-        let name = self.writer_table_name(&quoted, &env)?;
+        let name = self.writer_table_name(quoted, &env)?;
         self.authorize_table_write(&name, false, &env).await?;
         let table = self.table_for_write(&name, "INSERT", &env)?;
         #[cfg(feature = "delta")]
@@ -373,7 +390,7 @@ impl Session {
         }
         #[cfg(not(feature = "delta"))]
         let _ = table;
-        Err(unsupported(&quoted))
+        Err(unsupported(quoted))
     }
 }
 

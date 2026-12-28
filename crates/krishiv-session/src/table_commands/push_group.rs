@@ -76,11 +76,6 @@ pub(super) struct Lane {
 }
 
 impl Lane {
-    /// Whether a commit runs, so that a mark read before now may be old.
-    pub(super) fn is_busy(&self) -> bool {
-        self.turn.try_lock().is_err()
-    }
-
     /// Waits for the commit that runs. The later ones refuse the groups of calls that were taken
     /// over before now.
     pub(super) async fn settled(&self) {
@@ -371,7 +366,10 @@ type Landed = Result<(u64, i64), KrishivError>;
 #[derive(Debug)]
 pub(super) struct Submission {
     pub(super) session: Session,
+    /// The table as the caller named it, which errors name.
     pub(super) target: IngestTarget,
+    /// The resolved name the groups are checked against and written to.
+    pub(super) table: String,
     pub(super) stream: String,
     pub(super) schema: SchemaRef,
     /// The table's columns when the stream was opened.
@@ -379,7 +377,7 @@ pub(super) struct Submission {
     pub(super) committed: Option<i64>,
     pub(super) last: i64,
     pub(super) rows: u64,
-    pub(super) table: Arc<SpilledTable>,
+    pub(super) spilled: Arc<SpilledTable>,
     /// Whether a newer call has the stream id ([`Call::watch`]).
     pub(super) over: watch::Receiver<bool>,
     pub(super) record: Arc<Record>,
@@ -394,7 +392,7 @@ impl Submission {
             return Err(fenced(&self.target, &self.stream, self.committed));
         }
         let mark = IngestMark::new(&self.stream, self.committed, self.last)?;
-        let now = self.session.push_table(&self.target, &self.stream).await?;
+        let now = self.session.push_table(&self.table, &self.stream).await?;
         let quoted = self.target.quoted();
         mark.check(now.mark, &quoted)?;
         let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
@@ -416,7 +414,7 @@ impl Submission {
         // Fenced: the mark there is another call's, even when it is the same number.
         error.error_class() != ErrorClass::KrishivIngestFenced
             && matches!(
-                self.session.push_table(&self.target, &self.stream).await,
+                self.session.push_table(&self.table, &self.stream).await,
                 Ok(now) if now.mark == Some(self.last)
             )
     }
@@ -498,9 +496,9 @@ async fn write(groups: &[(Submission, IngestMark)]) -> Result<(), KrishivError> 
         return Ok(());
     };
     let marks = IngestMarks::new(groups.iter().map(|(_, mark)| mark.clone()).collect())?;
-    let tables: Vec<_> = groups.iter().map(|(s, _)| Arc::clone(&s.table)).collect();
+    let tables: Vec<_> = groups.iter().map(|(s, _)| Arc::clone(&s.spilled)).collect();
     let columns = columns_of(&first.schema)?;
-    let quoted = first.target.quoted();
+    let quoted = first.table.clone();
     let session = first.session.clone();
     first
         .session

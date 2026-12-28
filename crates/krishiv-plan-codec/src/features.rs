@@ -1016,7 +1016,9 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 f(Construct::TableWriteBase);
             }
             if let TableWriteRequest::Write(w) = request
-                && w.options.contains_key(INGEST_MARK_OPTION)
+                && w.options
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(INGEST_MARK_OPTION))
             {
                 f(Construct::IngestMark);
             }

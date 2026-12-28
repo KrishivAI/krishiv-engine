@@ -3742,6 +3742,22 @@ fn an_append_with_an_ingest_mark_needs_its_feature() {
     };
     assert_eq!(missing, vec!["ingest_mark".to_owned()]);
     assert_eq!(decode(&bytes).unwrap(), root);
+    // The write reads its options whatever their case, so the feature is listed for any.
+    let mut upper = root.root().clone();
+    let PhysNode::TableWrite {
+        request: krishiv_exec::physical::TableWriteRequest::Write(w),
+        ..
+    } = &mut upper
+    else {
+        panic!("{upper:?}");
+    };
+    w.options = w
+        .options
+        .iter()
+        .map(|(k, v)| (k.to_ascii_uppercase(), v.clone()))
+        .collect();
+    let listed = krishiv_plan_codec::features::plan_features(&plan_of(upper));
+    assert!(listed.contains(&Feature::IngestMark), "{listed:?}");
     let features = message("table_write").features;
     assert!(
         !features.contains(&"ingest_mark".to_owned()),
