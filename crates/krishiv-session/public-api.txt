@@ -2425,6 +2425,7 @@ pub fn krishiv_session::pipeline_graph::PipelineStart::fmt(&self, &mut core::fmt
 pub struct krishiv_session::pipeline_graph::RegisteredGraph
 pub krishiv_session::pipeline_graph::RegisteredGraph::flows: alloc::vec::Vec<krishiv_session::pipeline_graph::GraphFlow>
 pub krishiv_session::pipeline_graph::RegisteredGraph::sinks: alloc::vec::Vec<krishiv_session::pipeline_graph::GraphSink>
+pub krishiv_session::pipeline_graph::RegisteredGraph::sql_conf: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub krishiv_session::pipeline_graph::RegisteredGraph::tables: alloc::vec::Vec<krishiv_session::pipeline_graph::GraphTable>
 pub krishiv_session::pipeline_graph::RegisteredGraph::views: alloc::vec::Vec<krishiv_session::pipeline_graph::GraphView>
 impl core::clone::Clone for krishiv_session::pipeline_graph::RegisteredGraph
@@ -4004,7 +4005,6 @@ pub fn krishiv_session::Session::conf(&self) -> krishiv_session::RuntimeConf
 pub fn krishiv_session::Session::drop_temp_view(&self, &str) -> bool
 pub fn krishiv_session::Session::expr(&self, &str) -> core::result::Result<krishiv_session::Column, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::memory_reserved(&self) -> usize
-pub fn krishiv_session::Session::metrics(&self) -> krishiv_exec::metrics::registry::MetricsSnapshot
 pub fn krishiv_session::Session::new() -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::range(&self, i64, i64, i64, core::option::Option<u32>) -> krishiv_session::DataFrame
 pub fn krishiv_session::Session::read(&self) -> krishiv_session::DataFrameReader
@@ -4056,6 +4056,8 @@ impl krishiv_session::Session
 pub async fn krishiv_session::Session::estimate_sql(&self, &str) -> core::result::Result<core::option::Option<krishiv_session::Estimate>, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::ingest(&self, krishiv_session::IngestTarget, arrow_schema::schema::SchemaRef, impl futures_core::stream::Stream<Item = core::result::Result<arrow_array::record_batch::RecordBatch, krishiv_common::error::KrishivError>> + core::marker::Send + 'static) -> core::result::Result<u64, krishiv_common::error::KrishivError>
+impl krishiv_session::Session
+pub fn krishiv_session::Session::metrics(&self) -> krishiv_exec::metrics::registry::MetricsSnapshot
 impl krishiv_session::Session
 pub fn krishiv_session::Session::pipelines(&self) -> krishiv_session::pipelines::Pipelines<'_>
 impl krishiv_session::Session
