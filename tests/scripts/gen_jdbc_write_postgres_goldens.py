@@ -231,7 +231,7 @@ class Server:
                 if found and "pg_catalog" not in found[1]:
                     case = {"text": found[1]}
                     if "detail" in entry:
-                        case["parameters"] = re.sub("^[Pp]arameters: ", "", entry["detail"])
+                        case["parameters"] = re.sub("^parameters: ", "", entry["detail"], flags=re.IGNORECASE)
                     out.append(case)
             if done:
                 return out
