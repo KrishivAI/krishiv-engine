@@ -146,3 +146,14 @@ def test_add_py_file_fails_as_add_artifacts_does() -> None:
     sc.stop()
     with pytest.raises(PySparkNotImplementedError, match="NOT_IMPLEMENTED"):
         SparkContext(pyFiles=["x.py"])
+
+
+def test_a_context_made_before_the_session_is_the_sessions_context() -> None:
+    conf = SparkConf().setAppName("ctx").setMaster("local[2]").set("spark.x.a", "1")
+    sc = SparkContext(conf=conf)
+    spark = SparkSession.builder.config("spark.x.b", "2").appName("builder").getOrCreate()
+    assert spark.sparkContext is sc
+    # Spark 4.2.0: the session sees both settings; the context keeps its own name and settings.
+    assert (sc.appName, spark.conf.get("spark.app.name")) == ("ctx", "builder")
+    assert (spark.conf.get("spark.x.a"), spark.conf.get("spark.x.b")) == ("1", "2")
+    assert (sc.getConf().get("spark.x.a"), sc.getConf().get("spark.x.b")) == ("1", None)
