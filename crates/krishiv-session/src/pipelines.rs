@@ -22,6 +22,8 @@ use krishiv_types::StructType;
 
 use crate::{Principal, Session};
 
+pub mod checks;
+
 /// The parts of a dataset's name, catalog first.
 pub type DatasetName = Vec<String>;
 
@@ -495,12 +497,14 @@ impl Pipelines<'_> {
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE`: not implemented yet.
+    /// `KRISHIV_PIPELINE_CHECK_INVALID`: a member declares a check that is not valid.
+    /// `KRISHIV_UNSUPPORTED_FEATURE`: deploying is not implemented yet.
     #[expect(
         clippy::unused_async,
         reason = "the deploy reads and writes the catalog"
     )]
-    pub async fn deploy(&self, _request: DeployRequest) -> Result<DeployPlan, KrishivError> {
+    pub async fn deploy(&self, request: DeployRequest) -> Result<DeployPlan, KrishivError> {
+        check_member_checks(&request.graph)?;
         Err(unsupported("deploying a declarative pipeline"))
     }
 
@@ -516,6 +520,25 @@ impl Pipelines<'_> {
     ) -> Result<PipelineRun, KrishivError> {
         Err(unsupported("running a declarative pipeline"))
     }
+}
+
+/// Refuses a member whose `krishiv.check.*` properties are not valid.
+fn check_member_checks(graph: &PipelineGraph) -> Result<(), KrishivError> {
+    for member in &graph.members {
+        let dataset = member.name.join(".");
+        let found = checks::checks_from_properties(&dataset, &member.table_properties, false)?;
+        if let (MemberKind::TemporaryView | MemberKind::Sink, Some(check)) =
+            (member.kind, found.first())
+        {
+            return Err(krishiv_common::error::KrishivPipelineCheckInvalid {
+                check: check.name.clone(),
+                dataset,
+                reason: "only materialized views and streaming tables take checks".to_owned(),
+            }
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn unsupported(feature: &str) -> KrishivError {
@@ -566,5 +589,31 @@ mod tests {
         // The bytes of the relation, as a derived `Debug` would list them.
         assert!(!text.contains("104, 117"), "{text}");
         assert!(text.contains("token"), "{text}");
+    }
+
+    #[test]
+    fn a_member_check_that_is_not_valid_is_refused() {
+        let graph = |kind, action: &str| {
+            let mut member = MemberSpec::new(vec!["d".to_owned()], kind);
+            member.table_properties = BTreeMap::from([
+                ("krishiv.check.c.expr".to_owned(), "id > 0".to_owned()),
+                ("krishiv.check.c.action".to_owned(), action.to_owned()),
+            ]);
+            PipelineGraph {
+                members: vec![member],
+            }
+        };
+        for (kind, action) in [
+            (MemberKind::MaterializedView, "ignore"),
+            (MemberKind::TemporaryView, "warn"),
+            (MemberKind::Sink, "warn"),
+        ] {
+            let error = check_member_checks(&graph(kind, action)).unwrap_err();
+            assert_eq!(
+                error.error_class(),
+                krishiv_common::error::ErrorClass::KrishivPipelineCheckInvalid
+            );
+        }
+        check_member_checks(&graph(MemberKind::StreamingTable, "warn")).unwrap();
     }
 }

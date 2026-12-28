@@ -772,6 +772,22 @@ SQLSTATE `53400`.
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
 ~~~
 
+## KRISHIV_PIPELINE_CHECK_FAILED
+
+SQLSTATE `23514`.
+
+~~~text
+The pipeline check <check> of dataset <dataset> failed for <failed> of <total> rows. Nothing was written. Fix the rows or change the action of the check.
+~~~
+
+## KRISHIV_PIPELINE_CHECK_INVALID
+
+SQLSTATE `42000`.
+
+~~~text
+The pipeline check <check> of dataset <dataset> is not valid: <reason>.
+~~~
+
 ## KRISHIV_PREPARED_COMMIT_CORRUPT
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
