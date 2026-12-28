@@ -3,7 +3,7 @@
 
 mod descriptors;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -103,6 +103,24 @@ pub(super) struct Bindings {
     /// Spark's search path, for `TABLE_OR_VIEW_NOT_FOUND` and
     /// `UNRESOLVED_ROUTINE`.
     pub(super) search_path: String,
+}
+
+impl Bindings {
+    /// The tables and views the catalogs have, less those only a definer view's text reads.
+    pub(super) fn found(&self) -> BTreeSet<TableIdent> {
+        let tables = self.tables.values().filter_map(|t| match t {
+            BoundTable::Found { securable, .. } => Some(securable),
+            BoundTable::Files(_) | BoundTable::Missing => None,
+        });
+        tables
+            .chain(self.scans.values())
+            .filter(|i| !self.definer_only.contains(i))
+            .filter_map(|&i| match self.securables.get(i) {
+                Some((Securable::Table(t) | Securable::View(t), _)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 pub(super) fn addr<T: ?Sized>(p: &T) -> usize {
