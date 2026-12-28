@@ -113,7 +113,7 @@ impl Fixture {
         self.env.rt.block_on(sink.append(commit, "t", head, rows))
     }
 
-    fn commit_append(
+    pub(super) fn commit_append(
         &self,
         sink: &IcebergMvTable,
         commit: &MvCommit,

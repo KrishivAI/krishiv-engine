@@ -11,6 +11,8 @@
 //! divergence, left out: `SELECT NOT * NULL FROM t` (Spark: the alias `NULL`; Krishiv's parser takes no reserved
 //! bare alias before `FROM`, a gap of every select item, #1200).
 
+#![cfg(feature = "lower")]
+
 use krishiv_common::error::ErrorClass;
 use krishiv_plan::analyzer::testing::{block_on, context};
 use krishiv_plan::analyzer::{

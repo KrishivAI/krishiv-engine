@@ -10,7 +10,7 @@ use arrow_schema::{DataType as ArrowType, Field, Fields, Schema, SchemaRef, Time
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{
-    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall,
+    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, BuiltValue, UdafCall,
 };
 use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
@@ -1795,6 +1795,21 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "aggregate_mode_built",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    unsorted_map_keys_from: None,
+                    group_by: vec![0],
+                    aggregates: mode_built_exprs(),
+                    distinct: vec![false; 2],
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
+                },
+            },
+        ),
+        (
             "aggregate_percentiles",
             PhysNode::Aggregate {
                 input: boxed(scan()),
@@ -2306,18 +2321,22 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
         (
             "nested_loop_existence",
             PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
                 probe: boxed(scan()),
                 build: boxed(PhysNode::OneRow),
                 join_type: JoinType::Existence,
+                marks: None,
                 residual: Some(residual()),
             }),
         ),
         (
             "nested_loop_join",
             PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
                 probe: boxed(scan()),
                 build: boxed(PhysNode::OneRow),
                 join_type: JoinType::LeftSemi,
+                marks: None,
                 residual: Some(residual()),
             }),
         ),
@@ -2403,6 +2422,19 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 partitioning: Partitioning::Hash {
                     keys: vec![1, 0],
                     scheme: HashScheme::KeyGroupV1,
+                },
+                filters: Vec::new(),
+            }),
+        ),
+        (
+            "exchange_hash_key_group_v2",
+            PhysNode::Exchange(ExchangePlan {
+                schema: None,
+                id: ExchangeId(16),
+                input: boxed(scan()),
+                partitioning: Partitioning::Hash {
+                    keys: vec![1, 0],
+                    scheme: HashScheme::KeyGroupV2,
                 },
                 filters: Vec::new(),
             }),
@@ -2495,12 +2527,50 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             }),
         ),
         (
+            "stream_exchange_nested_key",
+            PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(5),
+                input: boxed(scan()),
+                keys: vec![0],
+                schema: Arc::new(Schema::new(vec![Field::new(
+                    "k",
+                    ArrowType::Struct(vec![Field::new("x", ArrowType::Int32, true)].into()),
+                    true,
+                )])),
+            }),
+        ),
+        (
             "stream_exchange_source",
             PhysNode::StreamExchangeSource {
                 edge: EdgeId(3),
                 keys: vec![1, 0],
                 schema: schema(),
             },
+        ),
+        (
+            "nested_loop_split",
+            PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
+                probe: boxed(scan()),
+                build: boxed(PhysNode::ExchangeSource {
+                    id: ExchangeId(19),
+                    partitioning: Partitioning::Broadcast,
+                    schema: schema(),
+                }),
+                join_type: JoinType::FullOuter,
+                marks: Some(krishiv_exec::physical::MarksId(2)),
+                residual: Some(residual()),
+            }),
+        ),
+        (
+            "unmatched_build",
+            PhysNode::UnmatchedBuild(krishiv_exec::physical::UnmatchedBuildPlan {
+                marks: krishiv_exec::physical::MarksId(2),
+                join_type: JoinType::RightOuter,
+                exchange: ExchangeId(19),
+                probe_schema: schema(),
+                build_schema: schema(),
+            }),
         ),
     ]
 }
@@ -3659,9 +3729,11 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
         },
     );
     let residual_join = PhysNode::NestedLoopJoin(NestedLoopPlan {
+        probe_schema: None,
         probe: boxed(scan()),
         build: boxed(PhysNode::OneRow),
         join_type: JoinType::Inner,
+        marks: None,
         residual: Some(Residual {
             layout: vec![AttrId(1), AttrId(5)],
             conjuncts: vec![call(Builtin::IsNull, vec![geometry], DataType::Boolean)],
@@ -4022,6 +4094,36 @@ fn interval_percentiles() -> AggregateExpr {
         mask: None,
         element: Some(Arc::new(element)),
     }
+}
+
+/// `mode` of a struct made of a column, an empty array and a literal, and of
+/// a literal. The types are nested, so the case uses `nested_types` too.
+pub(crate) fn mode_built_exprs() -> Vec<AggregateExpr> {
+    let item = Arc::new(Field::new("element", ArrowType::Int32, true));
+    let array = ArrowType::List(item);
+    let record = ArrowType::Struct(Fields::from(vec![
+        Field::new("a", ArrowType::Int32, true),
+        Field::new("b", array.clone(), true),
+        Field::new("c", array.clone(), true),
+    ]));
+    let parts = vec![
+        BuiltValue::Read,
+        BuiltValue::Parts(Vec::new()),
+        BuiltValue::Literal,
+    ];
+    let of = |value, arg_type| AggregateExpr {
+        function: AggregateFunction::ModeBuilt { value },
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    vec![
+        of(BuiltValue::Parts(parts), record),
+        of(BuiltValue::Literal, array),
+    ]
 }
 
 /// The `listagg` aggregate of this change: it carries its delimiter and

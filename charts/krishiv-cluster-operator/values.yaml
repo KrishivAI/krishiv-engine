@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+# Install the krishiv-crds chart first. The operator runs the KrishivClusters of the release's namespace; install this
+# chart once in each namespace that has clusters. For more than one install in a namespace, give each its own `name` and
+# `clusterLabel`: no cluster may be run by two of them.
+
+# The name of the Deployment, the ServiceAccount, the roles and the Lease.
+name: krishiv-cluster-operator
+# Run only the clusters with this label, as KEY=VALUE. Required with another `name`. Without it the operator runs every
+# cluster of the namespace.
+clusterLabel: ""
+
+image:
+  repository: ghcr.io/krishivai/krishiv-cluster-operator
+  # The operator's version. Default: the version of a released chart; required with a chart from the repository.
+  tag: ""
+  pullPolicy: IfNotPresent
+# Names of Secrets for a private registry, as [{ name: ... }].
+imagePullSecrets: []
+
+# Where the servers' images are; a cluster's `version` is the tag.
+serverImageRepository: ghcr.io/krishivai/krishiv
+
+# Settings under `krishiv.auth.` that a cluster's `settings` may have; all others under it are refused. Each is a name,
+# a start of names (`krishiv.auth.roles.*`) or a name with its only value (`krishiv.auth.clientCertificates=optional`).
+# Whoever may write a KrishivCluster can then change who signs in to it. Tokens can never be allowed.
+allowedSettings: []
+# Keys of labels copied from a KrishivCluster to its pod and its Services.
+copiedLabels: []
+# What a cluster's `image` may start with, such as `registry.example.com/krishiv`; an entry ends at a part of the name.
+# Empty allows every image. `serverImageRepository` is always allowed.
+allowedImages: []
+# Refuse a cluster with an older `version`, such as 0.4.0. Empty allows every version.
+lowestVersion: ""
+# Refuse a cluster that names a Secret or ConfigMap not called `<cluster>-<word>`. Set it where the people who may write
+# a KrishivCluster may not read every Secret of the namespace.
+bindNames: false
+
+# One works at a time, by a Lease. A second one takes over sooner when a node is lost.
+replicas: 1
+
+# A ClusterRole that may read the one KrishivCluster definition, so that the operator refuses to start on an older one.
+# Without it the operator warns and skips that check; everything else needs only a Role.
+clusterRole: true
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 128Mi }

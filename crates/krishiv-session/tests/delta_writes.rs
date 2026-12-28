@@ -691,6 +691,26 @@ fn a_new_table_round_trips() {
     );
 }
 
+/// delta-spark runs REPLACE WHERE on a Delta table; the engine does not yet, so it refuses with an
+/// engine class (never Spark's `UNSUPPORTED_FEATURE.TABLE_OPERATION`, which would claim Spark refuses).
+#[test]
+fn replace_where_into_a_delta_table_is_an_engine_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE rw (id BIGINT, v STRING) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    let e = run(
+        &s,
+        "INSERT INTO rw REPLACE WHERE id = 1 SELECT CAST(1 AS BIGINT), 'x'",
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+}
+
 /// An `INSERT` whose rows read a file table (a frame analyzed afresh by each action) writes into
 /// the Delta table it opened: the target is opened in the analysis that is planned. An append of
 /// no rows commits nothing.
@@ -1040,6 +1060,95 @@ fn max_records_per_file_reaches_a_catalog_append() {
     assert_eq!(rows(), 15);
 }
 
+/// `spark.sql.files.maxRecordsPerFile` limits the files of every Delta write
+/// (`MAX-RECORDS-CONF.json`): CTAS, `INSERT`, `INSERT OVERWRITE`, `UPDATE`, `DELETE` and
+/// `MERGE`; 0 and below are no limit, and a writer's own `maxRecordsPerFile` wins.
+#[test]
+fn max_records_per_file_setting_limits_every_delta_write() {
+    const CONF: &str = "spark.sql.files.maxRecordsPerFile";
+    let oracle: Value =
+        serde_json::from_slice(&std::fs::read(fixtures().join("MAX-RECORDS-CONF.json")).unwrap())
+            .unwrap();
+    let added = |dir: &Path| {
+        let mut records: Vec<u64> = last_commit(dir)
+            .iter()
+            .filter_map(|a| a["add"]["stats"].as_str())
+            .map(|stats| {
+                let stats: Value = serde_json::from_str(stats).unwrap();
+                stats["numRecords"].as_u64().unwrap()
+            })
+            .collect();
+        records.sort_unstable();
+        Value::from(records)
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    // A session of its own per step, its rows in one partition as the oracle's were.
+    let start = |name: &str, rows: Option<u64>| {
+        let s = Session::builder()
+            .config("spark.sql.shuffle.partitions", "1")
+            .build()
+            .unwrap();
+        run(
+            &s,
+            "CREATE TEMPORARY VIEW src AS SELECT id FROM range(0, 10, 1, 1)",
+        )
+        .unwrap();
+        let dir = tmp.path().join(name);
+        if let Some(rows) = rows {
+            let path = dir.to_string_lossy();
+            run(
+                &s,
+                &format!("CREATE TABLE mrc (id BIGINT) USING delta LOCATION '{path}'"),
+            )
+            .unwrap();
+            if rows > 0 {
+                run(
+                    &s,
+                    &format!("INSERT INTO mrc SELECT id FROM src WHERE id < {rows}"),
+                )
+                .unwrap();
+            }
+        }
+        (s, dir)
+    };
+    let steps = oracle["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 8);
+    for step in steps {
+        let name = step["step"].as_str().unwrap();
+        let (s, dir) = start(name, step["rows"].as_u64());
+        s.conf().set(CONF, step["conf"].as_str().unwrap()).unwrap();
+        let sql = step["sql"]
+            .as_str()
+            .unwrap()
+            .replace("{t}", "mrc")
+            .replace("{path}", &dir.to_string_lossy());
+        run(&s, &sql).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(added(&dir), step["added"], "{name}");
+        let ids: Vec<Value> = query(&s, "SELECT id FROM mrc ORDER BY id")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[0].clone())
+            .collect();
+        assert_eq!(Value::from(ids), step["ids"], "{name}");
+    }
+    for (option, files) in oracle["append_option"].as_object().unwrap() {
+        let (s, dir) = start(&format!("option-{option}"), Some(0));
+        s.conf().set(CONF, "3").unwrap();
+        block_on(
+            block_on(s.sql("SELECT id FROM src"))
+                .unwrap()
+                .write()
+                .format("delta")
+                .mode("append")
+                .option("maxRecordsPerFile", option)
+                .save_as_table("mrc"),
+        )
+        .unwrap();
+        assert_eq!(&added(&dir), files, "option {option}");
+    }
+}
+
 /// E34: a retried `INSERT` under the same `krishiv.write.idempotencyKey` appends once (a `txn`
 /// action in the first commit); the next key appends again.
 #[test]
@@ -1263,6 +1372,31 @@ fn a_keyed_save_as_table_creation_is_retried_once() {
         query(&s, "SELECT a FROM keyed_t ORDER BY a"),
         serde_json::json!([[1], [2]])
     );
+}
+
+/// The `path` a table was created with names it again; another `path` is another table's.
+#[test]
+fn a_second_save_as_table_with_the_same_path_appends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let append = |value: i32, dir: &str| {
+        block_on(
+            block_on(s.sql(&format!("SELECT CAST({value} AS INT) AS a")))
+                .unwrap()
+                .write()
+                .format("delta")
+                .mode("append")
+                .option("path", tmp.path().join(dir).to_string_lossy().as_ref())
+                .save_as_table("pathed_t"),
+        )
+    };
+    append(1, "t").unwrap();
+    append(2, "t").unwrap();
+    let rows = || query(&s, "SELECT a FROM pathed_t ORDER BY a");
+    assert_eq!(rows(), serde_json::json!([[1], [2]]));
+    let e = append(3, "other").unwrap_err();
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1160");
+    assert_eq!(rows(), serde_json::json!([[1], [2]]));
 }
 
 #[test]
