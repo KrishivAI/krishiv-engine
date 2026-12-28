@@ -39,6 +39,7 @@ fn registry(name: &str) -> FunctionId {
     FunctionId::Registry {
         name: name.to_owned(),
         id: 0,
+        arg_names: Vec::new(),
     }
 }
 
