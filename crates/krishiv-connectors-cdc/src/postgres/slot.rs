@@ -19,6 +19,7 @@ use krishiv_stream::checkpoint_root::CheckpointRoot;
 use serde::{Deserialize, Serialize};
 
 use super::Lsn;
+use super::partitions::Partitions;
 
 const KIND: &str = "postgres-slot";
 const FORMAT_VERSION: u16 = 1;
@@ -80,6 +81,9 @@ pub struct SlotRecord {
     pub confirmed: Lsn,
     /// The tables, by source key.
     pub tables: BTreeMap<String, TableState>,
+    /// For each partitioned table, the partitions the target has right.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub partitions: BTreeMap<String, Partitions>,
 }
 
 /// Why the slot cannot be used, or a table cannot go on.
@@ -200,6 +204,7 @@ impl Slot {
             server,
             confirmed,
             tables: BTreeMap::new(),
+            partitions: BTreeMap::new(),
         };
         let mut this = Self {
             root,
@@ -257,6 +262,25 @@ impl Slot {
     #[must_use]
     pub fn record(&self) -> &SlotRecord {
         &self.record
+    }
+
+    /// The number of the newest file of the record.
+    #[must_use]
+    pub fn file(&self) -> u64 {
+        // A `Slot` exists only after its first file was written or read.
+        self.next.saturating_sub(1)
+    }
+
+    /// The position up to which `table` is durable in its target: its last report. An attached table that has not
+    /// reported since the start is at least at the end of its copy and at the confirmed position. `None` for a table
+    /// that is being copied, is detached or is not in the set.
+    #[must_use]
+    pub fn position(&self, table: &str) -> Option<Lsn> {
+        match *self.record.tables.get(table)? {
+            TableState::Attached { start } => Some(self.durable(table, start)),
+            TableState::Stopped { position } => Some(position),
+            TableState::Joining { .. } | TableState::Detached => None,
+        }
     }
 
     /// Whether `table` can go on from `position`, its last durable one. `flushed` is the server's
@@ -381,6 +405,31 @@ impl Slot {
         self.set(table, TableState::Attached { start }).await
     }
 
+    /// Records the partitions that the target of `table` has right: those of its copy
+    /// ([`TableCopy::partitions`](super::copy::TableCopy::partitions)) before it is attached, and later what
+    /// [`compare`](super::partitions::compare) settled or the user accepted. A new copy starts without them.
+    ///
+    /// # Errors
+    /// [`SlotError::State`] when the table has no copy, [`SlotError::Store`] when the write fails.
+    pub async fn keep_partitions(
+        &mut self,
+        table: &str,
+        partitions: Partitions,
+    ) -> Result<(), SlotError> {
+        match self.record.tables.get(table) {
+            None | Some(TableState::Detached | TableState::Joining { start: None, .. }) => {
+                return Err(self.state_error(table, "keep its partitions"));
+            }
+            Some(_) => {}
+        }
+        if self.record.partitions.get(table) == Some(&partitions) {
+            return Ok(());
+        }
+        let mut record = self.record.clone();
+        record.partitions.insert(table.to_owned(), partitions);
+        self.write(record).await
+    }
+
     /// Records that the query of `table` stopped on an error. The slot waits for the table at its
     /// last reported position. When it has not reported since the start, that is the end of its copy or
     /// the confirmed position, whichever is later.
@@ -392,9 +441,8 @@ impl Slot {
         let Some(&TableState::Attached { start }) = self.record.tables.get(table) else {
             return Err(self.state_error(table, "stop"));
         };
-        let position = self.reported.get(table).copied();
         // Changes from before the end of the copy are in the copy: they must not be read again.
-        let position = position.unwrap_or(self.record.confirmed.max(start));
+        let position = self.durable(table, start);
         self.set(table, TableState::Stopped { position }).await
     }
 
@@ -423,6 +471,12 @@ impl Slot {
         }
     }
 
+    /// Where an attached table is, whose copy ended at `start`.
+    fn durable(&self, table: &str, start: Lsn) -> Lsn {
+        let reported = self.reported.get(table).copied();
+        reported.unwrap_or(self.record.confirmed.max(start))
+    }
+
     fn check_gap(&self, table: &str, position: Lsn) -> Result<(), SlotError> {
         if position < self.record.confirmed {
             return Err(SlotError::Gap {
@@ -448,6 +502,9 @@ impl Slot {
 
     async fn set(&mut self, table: &str, state: TableState) -> Result<(), SlotError> {
         let mut record = self.record.clone();
+        if let TableState::Joining { .. } | TableState::Detached = state {
+            record.partitions.remove(table);
+        }
         record.tables.insert(table.to_owned(), state);
         self.write(record).await?;
         // A report counts for one stay in the set.

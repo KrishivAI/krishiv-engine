@@ -523,7 +523,7 @@ async fn a_dropped_column_stops_its_table_until_the_user_says_so() {
     let source = run.reader.source(SourceId(0), 1, schema).await.unwrap();
     let new = source.with_columns(mapping(&[("v", None)])).unwrap();
     let rows = batches(&new, 111, 121).await.unwrap();
-    assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
     let v = |b: &RecordBatch| b.column_by_name("v").unwrap().null_count();
     assert_eq!(rows.iter().map(v).sum::<usize>(), 1);
 }
@@ -734,4 +734,27 @@ async fn a_file_that_cannot_be_deleted_is_tried_again() {
     let status = run.reader.status().await;
     assert_eq!((status.delete_error, status.spool_bytes), (None, 0));
     assert_eq!(place.files().await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_table_that_joins_holds_the_log() {
+    let mut place = Place::new();
+    let mut run = place.run(START, LIMITS).await;
+    run.relations().await;
+    assert!(run.reader.join("t1").await.is_err(), "it is attached");
+    run.reader.join("t3").await.unwrap();
+    assert!(run.reader.attach("t3").await.is_err(), "it has no copy");
+    run.transaction(110, &[(1, "1")]).await;
+    run.one.committed(&offsets(111)).await.unwrap();
+    run.two.committed(&offsets(111)).await.unwrap();
+    // The others go on; the server keeps what the new table may need.
+    assert_eq!(run.reader.status().await.confirmed, Lsn(START));
+
+    assert!(run.reader.copy_from("t3", Lsn(START - 1)).await.is_err());
+    run.reader.copy_from("t3", Lsn(105)).await.unwrap();
+    run.reader.attach("t3").await.unwrap();
+    run.transaction(120, &[(1, "2")]).await;
+    run.one.committed(&offsets(121)).await.unwrap();
+    run.two.committed(&offsets(121)).await.unwrap();
+    assert!(run.reader.status().await.confirmed <= Lsn(105));
 }
