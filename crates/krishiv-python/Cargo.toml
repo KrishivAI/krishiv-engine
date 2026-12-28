@@ -78,6 +78,7 @@ pyo3 = { workspace = true, features = ["macros"] }
 mimalloc = { workspace = true, optional = true, features = ["local_dynamic_tls"] }
 # `mi_collect`, the pressure release hook of the module's mimalloc (`src/lib.rs`).
 libmimalloc-sys = { workspace = true, optional = true, features = ["extended"] }
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 # The local Connect server's Python UDF worker pool (QA2-4): Linux only, like the pool itself.
 [target.'cfg(target_os = "linux")'.dependencies]

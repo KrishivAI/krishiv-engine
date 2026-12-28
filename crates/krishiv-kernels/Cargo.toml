@@ -35,6 +35,7 @@ thiserror.workspace = true
 icu_collator = { workspace = true, optional = true }
 icu_locale_core = { workspace = true, optional = true }
 icu_casemap = { workspace = true, optional = true }
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [features]
 # ICU collations (UNICODE, en, sv, ..., with _CI/_AI): ICU4X data compiled in (ADR 0043). Additive; without it ICU names are unsupported.

@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 thiserror.workspace = true
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock.workspace = true

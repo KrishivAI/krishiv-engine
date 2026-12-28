@@ -36,6 +36,7 @@ serde_json = { workspace = true, features = ["std"] }
 # The `mcp_stdio` conformance shim serves stdio from a plain binary (not a
 # test harness), so its stdout carries only JSON-RPC.
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [dev-dependencies]
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }

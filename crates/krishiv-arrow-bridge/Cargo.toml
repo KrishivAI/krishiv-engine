@@ -18,3 +18,6 @@ arrow-schema = { workspace = true, features = ["ffi"] }
 arrow-array-58 = { workspace = true, features = ["ffi"] }
 arrow-schema-58 = { workspace = true, features = ["ffi"] }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
+
+[dev-dependencies]

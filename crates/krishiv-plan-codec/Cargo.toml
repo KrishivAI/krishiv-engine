@@ -24,6 +24,7 @@ krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 prost = { workspace = true, features = ["derive", "std"] }
 thiserror.workspace = true
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [dev-dependencies]
 krishiv-kernels = { path = "../krishiv-kernels" }
