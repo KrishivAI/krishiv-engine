@@ -166,7 +166,11 @@ fn an_unknown_answer_then_a_concurrent_dv_keeps_the_files() {
     let after = catalog.state();
     catalog.restore(before);
     let cat = Arc::clone(&catalog);
-    *f.before_load.lock().unwrap() = Some(Box::new(move || cat.restore(after)));
+    let faults = Arc::clone(&f);
+    // The load before the first request passes; the probe's load sees the other writer.
+    *f.before_load.lock().unwrap() = Some(Box::new(move || {
+        *faults.before_load.lock().unwrap() = Some(Box::new(move || cat.restore(after)));
+    }));
     let err = mor
         .run(vec![Task {
             deletes: ids,

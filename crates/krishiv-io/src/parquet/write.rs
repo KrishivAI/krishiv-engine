@@ -496,6 +496,7 @@ fn plain_field(field: &FieldRef) -> FieldRef {
         DataType::Struct(c) => DataType::Struct(c.iter().map(plain_field).collect()),
         DataType::List(e) => DataType::List(plain_field(e)),
         DataType::LargeList(e) => DataType::LargeList(plain_field(e)),
+        DataType::FixedSizeList(e, n) => DataType::FixedSizeList(plain_field(e), *n),
         DataType::Map(e, sorted) => DataType::Map(plain_field(e), *sorted),
         t => t.clone(),
     };

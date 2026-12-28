@@ -21,10 +21,11 @@ use krishiv_common::error::{KrishivError, UnsupportedFeatureTableOperation};
 
 use super::files::FileLimits;
 use super::sink::{Failure, NewTable, Planned, create_builder, ready};
+use crate::clustering;
 use crate::commit::replace::{
     Capture, KeptMetadata, ProtocolSummary, ReplaceBuild, ReplaceCommitter, ReplaceState,
 };
-use crate::commit::{StagedRemoves, WRITE_ID_TAG, winner};
+use crate::commit::{StagedRemoves, WRITE_ID_TAG, winner, with_record_counts};
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_create, check_write};
@@ -87,7 +88,13 @@ impl Replace {
         let snapshot = self.old.snapshot();
         let config = snapshot.table_configuration();
         let read = config.metadata();
-        let what = if config.column_mapping_mode() != ColumnMappingMode::None {
+        let clustered = config
+            .protocol()
+            .writer_features()
+            .is_some_and(|f| f.iter().any(|f| f.to_string() == "clustering"));
+        let what = if clustered {
+            Some("liquid clustering")
+        } else if config.column_mapping_mode() != ColumnMappingMode::None {
             Some("column mapping")
         } else if snapshot.table_properties().enable_change_data_feed == Some(true) {
             Some("change data feed enabled")
@@ -139,6 +146,20 @@ pub(super) fn plan_replace(
             .writer_features
             .is_some_and(|f| f.iter().any(|f| f == "allowColumnDefaults"));
     super::sink::check_defaults(new, column_defaults)?;
+    let clustered = WriteProtocol::of(snapshot)
+        .read
+        .writer_features
+        .is_some_and(|f| f.iter().any(|f| f == "clustering"));
+    if clustered && !new.partition_columns.is_empty() {
+        return Err(UnsupportedFeatureTableOperation {
+            table_name: name.to_owned(),
+            operation: format!(
+                "{} with PARTITIONED BY on a liquid-clustered Delta table",
+                rep.operation(false)
+            ),
+        }
+        .into());
+    }
     let ict = snapshot.table_properties().enable_in_commit_timestamps == Some(true)
         || new
             .properties
@@ -156,13 +177,20 @@ pub(super) fn plan_replace(
     }
     let kept = rep.kept()?;
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
+    // A replace without the clause leaves the old table's domain behind: it says so itself.
+    let unclusters = new.cluster_by.is_empty()
+        && clustering::read(e, snapshot)
+            .map_err(|err| kernel(&err))?
+            .is_some_and(|c| !c.is_empty());
     let state = ReplaceState::new(
         e.table_root().clone(),
         snapshot.version(),
         ProtocolSummary::of_snapshot(snapshot),
         new.description.clone(),
+        crate::properties::stored(&new.properties),
         column_defaults,
         kept,
+        unclusters,
     );
     if landed_at(e, state.version(), write_id, name)? {
         return Ok(Planned::Landed);
@@ -255,7 +283,9 @@ pub(super) fn commit_replace(
         .map_err(|err| not_committed(kernel(&err)))?;
     for r in &removes {
         let rows = FilteredEngineData::try_new(
-            Box::new(KrishivEngineData::new(r.scan_rows.clone())),
+            Box::new(KrishivEngineData::new(
+                with_record_counts(&r.scan_rows).map_err(not_committed)?,
+            )),
             r.selection.clone(),
         )
         .map_err(|err| not_committed(kernel(&err)))?;
@@ -350,9 +380,13 @@ fn parameters(rep: &Replace) -> Result<Vec<(String, Option<String>)>, KrishivErr
             return Ok(out);
         }
     };
+    let cluster_by: Vec<String> = rep.new.cluster_by.iter().map(|c| c.join(".")).collect();
     Ok(vec![
         partition_by,
-        ("clusterBy".to_owned(), Some("[]".to_owned())),
+        (
+            "clusterBy".to_owned(),
+            Some(clustering::cluster_by(&cluster_by)),
+        ),
         ("description".to_owned(), None),
         ("isManaged".to_owned(), Some(managed.to_string())),
         (

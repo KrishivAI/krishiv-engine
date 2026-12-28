@@ -410,7 +410,7 @@ impl Session {
             evolve,
             parser: &probe.env.parser,
         };
-        let probe_join = checks.on(&empty_target, &probe_source, &m.on).await?;
+        let (probe_join, conflict) = checks.on(&empty_target, &probe_source, &m.on).await?;
         let (resolved, value_types) = checks
             .clauses(&m.clauses, &empty_target, &probe_source, &probe_join)
             .await?;
@@ -705,11 +705,6 @@ impl Session {
         } else {
             Some(Arc::new(on_of(&m.on, &probe.env.parser)?))
         };
-        #[cfg(test)]
-        super::row_level::tests::READ_FILTERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((m.target.clone(), read_filter.is_some()));
         let mut request = RowLevelWrite::new(
             RowLevelOperation::Merge,
             m.target.clone(),
@@ -722,6 +717,16 @@ impl Session {
             (!(spark_rule && insert_only))
                 .then(|| ReadContext::new(read_filter, ReadFiles::Unknown)),
         );
+        request = conflict.on(request, by_source || rereads_target);
+        #[cfg(test)]
+        super::row_level::tests::READ_FILTERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                m.target.clone(),
+                request.read_filter.is_some(),
+                request.conflict_filter.is_some(),
+            ));
         request.write_id = Some(crate::session::job_uuid());
         if evolved.len() != columns.len()
             || evolved
