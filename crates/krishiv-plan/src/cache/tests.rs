@@ -1251,3 +1251,47 @@ fn column_names_each_field_changes_the_hash_alone() {
         assert_ne!(hash(base), hash(other), "{what}");
     }
 }
+
+#[test]
+fn the_shape_of_a_plan_ignores_frame_offsets_and_keeps_the_bound_kinds() {
+    use crate::{
+        FrameBound, FrameUnits, NullOrdering, SortDirection, SortOrder, WindowExpr, WindowFrame,
+        WindowSpec, WindowSpecRef,
+    };
+    let window = |lower: FrameBound, upper: FrameBound| {
+        let e = Expr::new(ExprNode::Window(WindowExpr {
+            function: rcol(1, "a"),
+            window: WindowSpecRef::Spec(WindowSpec {
+                partition_by: vec![],
+                order_by: vec![SortOrder {
+                    expr: rcol(1, "a"),
+                    direction: SortDirection::Ascending,
+                    nulls: NullOrdering::NullsFirst,
+                }],
+                frame: Some(WindowFrame {
+                    units: FrameUnits::Rows,
+                    lower,
+                    upper,
+                }),
+            }),
+        }));
+        project(scan(&[1], &["a"]), &[Arc::new(e)])
+    };
+    let offset = |v: i32| FrameBound::Offset(Arc::new(Expr::literal(Literal::Integer(v))));
+    let one = window(offset(-1), FrameBound::CurrentRow);
+    let two = window(offset(-2), FrameBound::CurrentRow);
+    assert_eq!(shape(&one), shape(&two));
+    let hash = |p: &LogicalPlan| normalized_plan_hash(&Plan::try_new(p.clone()).unwrap());
+    assert_ne!(hash(&one), hash(&two));
+    assert_ne!(
+        shape(&one),
+        shape(&window(
+            FrameBound::UnboundedPreceding,
+            FrameBound::CurrentRow
+        ))
+    );
+    assert_ne!(
+        shape(&one),
+        shape(&window(offset(-1), FrameBound::UnboundedFollowing))
+    );
+}

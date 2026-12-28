@@ -255,6 +255,17 @@ impl Encoder {
         self.text(&s);
     }
 
+    /// A window frame bound. A shape writes its offset as an expression, so that the literals in it are left out.
+    fn frame_bound(&mut self, b: &crate::FrameBound, bias: u64) {
+        match b {
+            crate::FrameBound::Offset(e) if self.shape => {
+                self.tag("offset");
+                self.expr(e, bias);
+            }
+            _ => self.debug(b),
+        }
+    }
+
     fn bound(&mut self, c: &BoundColumn, bias: u64) {
         let id = self.remap(c.id, bias);
         self.num(id);
@@ -617,8 +628,8 @@ impl Encoder {
                         self.flag(s.frame.is_some());
                         if let Some(f) = &s.frame {
                             self.debug(&f.units);
-                            self.debug(&f.lower);
-                            self.debug(&f.upper);
+                            self.frame_bound(&f.lower, bias);
+                            self.frame_bound(&f.upper, bias);
                         }
                     }
                     crate::WindowSpecRef::Named(n) => {
