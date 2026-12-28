@@ -16,7 +16,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
 - `context.rs`: `StreamTaskContext` (identity, generation, the run's `WriterId` that staged names carry, fixed confs, key-group range, exec `TaskContext`).
 - `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
-- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3).
+- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3);
+  `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2); `StagedCleanup` (`recover` deletes staged files only of the `writers` that started in this
   root, below the floor) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`).
@@ -60,6 +61,10 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   under `previous` (`Started::background`, `BackgroundCheck`: the manifests held until it passes, `run` over
   `FullCheckFiles`, `VerifiedFiles` kept across in-run retries; a bad file ends as `state_read_error`, `pending`);
   `Started::end_verify` gives the end record's `verify`.
+  `recovery/source_check.rs` (+ `recovery/source_check/tests.rs`): `SourceFacts`, a source with its identity and high
+  water, read anew by the caller for every start (`StatePlan::sources`); before state is opened, a source that holds
+  other data refuses the start (`KRISHIV_STREAM_SOURCE_CHANGED`), or with `may_lose()` gives the text of
+  `StateStart::source_warning`, for the run driver to log.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
   `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
   feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
@@ -90,6 +95,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   as Spark's `DataType.json` strings; `detail` required, `name` optional), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module.
+  `source_identities` and `high_water` are what each source held at the epoch's end offsets (no key when empty); the
+  run driver fills them.
 - `ttl.rs` (+ `ttl/tests.rs`): state TTL (S14): `StateTtl`, `TtlClock`, `TtlState` (expiry stamps, expiry index, read
   filter, sweep over a `StateHandle`); the manifest's operator entry holds the TTL, with the checkpoint-only plan
   feature `state-ttl` (`manifest::STATE_TTL_FEATURE`). `ttl/check.rs`: `TtlQuery` and `StateTtl::of_query`, the confs

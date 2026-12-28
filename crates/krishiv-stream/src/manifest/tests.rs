@@ -7,7 +7,8 @@ use std::sync::Arc;
 use krishiv_exec::exchange::stream::InputState;
 use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
-    EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, WatermarkId,
+    EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId,
+    WatermarkId,
 };
 
 use super::*;
@@ -103,6 +104,8 @@ pub(crate) fn sample() -> Manifest {
         next_operator_id: 6,
         engine_version: "0.4.0-test".to_owned(),
         plan_features: ["limit_offset".to_owned(), "window".to_owned()].into(),
+        source_identities: BTreeMap::from([(SourceId(0), SourceIdentity::new(1, &[7, 0xfe]))]),
+        high_water: BTreeMap::from([(split(0, "topic-0"), SourceOffset::new(1, &[2, 0]))]),
     }
 }
 
@@ -188,6 +191,17 @@ fn round_trip() {
     assert!(text.contains(
         "\"engine_version\":\"0.4.0-test\",\"plan_features\":[\"limit_offset\",\"window\"]"
     ));
+}
+
+/// A manifest whose sources have neither an identity nor a high water offset names neither.
+#[test]
+fn absent_source_facts_write_no_key() {
+    let mut m = sample();
+    m.source_identities.clear();
+    m.high_water.clear();
+    let text = String::from_utf8(m.encode(W).unwrap()).unwrap();
+    assert!(!text.contains("source_identities") && !text.contains("high_water"));
+    assert_eq!(Manifest::decode(text.as_bytes()).unwrap(), m);
 }
 
 /// `sample()` with a one hour event time TTL on operator 5, and the plan feature of it.
@@ -436,6 +450,8 @@ fn assert_refused(f: impl FnOnce(&mut serde_json::Value), why: &str) {
 fn a_repeated_entry_in_any_list_is_refused() {
     for list in [
         "source_offsets",
+        "source_identities",
+        "high_water",
         "state",
         "sinks",
         "watermarks",

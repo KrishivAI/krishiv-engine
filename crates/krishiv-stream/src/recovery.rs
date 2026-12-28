@@ -12,6 +12,7 @@ mod replay;
 mod sinks;
 #[cfg(feature = "slatedb")]
 mod slate;
+mod source_check;
 mod start;
 mod state;
 pub(crate) mod token;
@@ -24,6 +25,7 @@ pub use operator::{
 };
 pub use replay::{ConfSource, Replay, ReplayError, ReplayFiles, StoredRecord, plan_replay};
 pub use sinks::{PlanSinks, SinkLedger, manifest_offsets};
+pub use source_check::SourceFacts;
 pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
     start_named,

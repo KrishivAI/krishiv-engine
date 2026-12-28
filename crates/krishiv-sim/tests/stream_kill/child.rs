@@ -318,6 +318,8 @@ impl CheckpointWriter for Io {
             next_operator_id: 1,
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: BTreeSet::new(),
+            source_identities: BTreeMap::new(),
+            high_water: BTreeMap::new(),
         })
     }
 
@@ -407,6 +409,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         on_definition_change: OnDefinitionChange::Spark,
         partitions: PARTITIONS,
         fall_back: FallBackFacts::default(),
+        sources: Vec::new(),
     };
     let checks = StateStart::new(state.clone(), plan, InstanceBudget::new(1024), pool, None);
     let started = start(&log, &start_config(&state), &checks).await.unwrap();

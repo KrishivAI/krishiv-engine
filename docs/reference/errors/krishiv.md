@@ -1236,6 +1236,14 @@ SQLSTATE `22023`.
 requirement failed: the batch duration should not be negative
 ~~~
 
+## KRISHIV_STREAM_SOURCE_CHANGED
+
+SQLSTATE `22000`.
+
+~~~text
+The streaming query refused to start: source <source> does not hold the data that checkpoint epoch <epoch> read: <reason>. The checkpoint's offsets belong to the old data, so the query would skip new rows without a sign. Start the query with a new checkpoint location. To continue from the stored offsets anyway, set the source option failOnDataLoss to false; rows may then be missed.
+~~~
+
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
 
 SQLSTATE `54000`.

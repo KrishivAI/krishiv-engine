@@ -24,6 +24,7 @@ use crate::manifest::tests::sample;
 use crate::plan_check::{LINEAGE_VERSION, OperatorKind, StoredOperator};
 use crate::record::tests::record;
 use crate::record::{RecordHeader, encode_record, record_path};
+use crate::recovery::source_check::tests::{Broker, store_facts};
 use crate::recovery::{StartConfig, WriterClaim, start};
 
 const W: WriterId = WriterId([9; 16]);
@@ -54,6 +55,7 @@ fn plan(partitions: u32) -> StatePlan {
         on_definition_change: OnDefinitionChange::Spark,
         partitions,
         fall_back: FallBackFacts::default(),
+        sources: Vec::new(),
     }
 }
 
@@ -360,6 +362,64 @@ async fn a_restart_keeps_the_partition_count_of_the_checkpoint() {
             })
         );
         assert_eq!(rows(&open, 1).await, expected(before, 1));
+    }
+}
+
+/// F23: a restart over a topic created again is refused, though an older checkpoint exists; the
+/// refusal opens no state. With `failOnDataLoss = false` it starts and warns.
+#[tokio::test]
+async fn a_source_with_other_data_refuses_or_warns() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let log = log().await;
+    let checks = starting(&state, plan(4), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    assert_eq!(checks.source_warning(&started).unwrap(), None, "fresh");
+    let mut open = checks.open(&started).await.unwrap();
+    // The older checkpoint is of the topic as it is now, so only a fall-back could start from it.
+    for (epoch, topic_id) in [(1, 2), (2, 1)] {
+        let snapshots = commit(&mut open, epoch).await;
+        let mut m = manifest(epoch, started.generation, 4, snapshots);
+        store_facts(&mut m, topic_id, 5);
+        append(&log, &m).await;
+    }
+    drop(open.close().await);
+
+    for (topic_id, may_lose, starts, warns) in [
+        (2, false, false, false),
+        (2, true, true, true),
+        (1, false, true, false),
+    ] {
+        let broker = Broker {
+            topic_id,
+            end: 9,
+            may_lose,
+        };
+        let plan = StatePlan {
+            sources: vec![
+                SourceFacts::read(Arc::new(broker), "Kafka[t]")
+                    .await
+                    .unwrap(),
+            ],
+            ..plan(4)
+        };
+        let checks = starting(&state, plan, &budget, &pool);
+        let r = start(&log, &config(&state), &checks).await;
+        if !starts {
+            assert_eq!(class(&r), Some(ErrorClass::KrishivStreamSourceChanged));
+            assert_eq!(budget.reserved(), 0);
+            continue;
+        }
+        let started = r.unwrap();
+        assert_eq!(started.restored.as_ref().map(|m| m.epoch), Some(EpochId(2)));
+        let warning = checks.source_warning(&started).unwrap();
+        assert_eq!(warning.is_some(), warns, "{warning:?}");
+        if let Some(text) = warning {
+            assert!(
+                text.contains("epoch 2") && text.contains("Kafka[t]"),
+                "{text}"
+            );
+        }
     }
 }
 
