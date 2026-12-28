@@ -56,7 +56,9 @@ impl crate::Session {
     ///
     /// # Errors
     /// The returned function fails with `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE` on
-    /// a circular reference.
+    /// a circular reference, `KRISHIV_SUBSTITUTION_LIMIT` when the expansion passes a
+    /// limit, and with the error of a configuration lookup (an unset typed Spark entry
+    /// is `INVALID_CONF_VALUE`).
     #[cfg(feature = "unstable-ir")]
     pub fn variable_substituter(
         &self,

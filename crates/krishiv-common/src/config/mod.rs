@@ -497,12 +497,11 @@ pub struct ConfigEntry {
 
 impl ConfigEntry {
     /// Parses `raw` as this entry's type. `key` is the key as the user
-    /// wrote it, used in the error message; a Spark key's error is Spark's
-    /// `INVALID_CONF_VALUE`.
+    /// wrote it, used in the error message.
     ///
     /// # Errors
-    /// The value is not valid for the entry's type: Spark keys give Spark's
-    /// `INVALID_CONF_VALUE` classes, others `KRISHIV_INVALID_CONFIG_VALUE`.
+    /// The value is not valid for the entry's type: Spark's error class where Spark
+    /// has one for the key and value, otherwise `KRISHIV_INVALID_CONFIG_VALUE`.
     pub fn parse(&self, key: &str, raw: &str) -> Result<ConfigValue, KrishivError> {
         self.value_type.parse(raw).map_err(|reason| {
             spark_errors::spark_error(key, raw, self.value_type).unwrap_or_else(|| {
