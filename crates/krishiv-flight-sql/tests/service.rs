@@ -54,6 +54,8 @@ mod push_ingest;
 mod read_only;
 #[path = "service/revocation.rs"]
 mod revocation;
+#[path = "service/row_policies.rs"]
+mod row_policies;
 #[path = "service/served_environment.rs"]
 mod served_environment;
 #[path = "service/session_open.rs"]

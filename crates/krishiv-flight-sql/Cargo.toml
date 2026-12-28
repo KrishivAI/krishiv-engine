@@ -35,6 +35,8 @@ tracing.workspace = true
 [dev-dependencies]
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = ["delta"] }
+# The row filter and column mask of `tests/service/row_policies.rs` (E14).
+krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time"] }
 tonic = { workspace = true, features = ["channel", "server", "router", "codegen"] }
