@@ -113,6 +113,23 @@ pub(crate) fn with_conf_write_options(
     options
 }
 
+/// `options` with the session's `spark.sql.iceberg.distribution-mode` as `distribution-mode`
+/// when they name none: the write option wins over the conf, which wins over the table's
+/// `write.distribution-mode`.
+pub(crate) fn with_conf_distribution_mode(
+    mut options: std::collections::BTreeMap<String, String>,
+    conf: &krishiv_common::config::Config,
+) -> std::collections::BTreeMap<String, String> {
+    if !options
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("distribution-mode"))
+        && let Some(v) = crate::conf::get(conf, "spark.sql.iceberg.distribution-mode")
+    {
+        options.insert("distribution-mode".to_owned(), v);
+    }
+    options
+}
+
 /// A column of the statement's `SET` list: the column and the value's SQL text (`None`:
 /// `DEFAULT`).
 #[derive(Debug, Clone)]
@@ -517,6 +534,7 @@ impl Session {
             key_options,
         } = run;
         let analysis = rewrite.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root())
             .ok_or_else(|| internal("a row-level rewrite that reads no table".to_owned()))?;
@@ -806,6 +824,7 @@ impl Session {
             .filter(crate::functions::expr_with(hit, parser)?)
             .select(select);
         let analysis = frame.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root())
             .ok_or_else(|| internal("a row-level change that reads no table".to_owned()))?;
@@ -872,6 +891,7 @@ impl Session {
             .alias(alias)
             .select_expr(&texts)?;
         let analysis = probe.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let deterministic = match &analysis.analyzed.plan.root().node {
             krishiv_plan::PlanNode::Project { exprs, .. } => exprs
                 .last()

@@ -120,6 +120,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`${env:NAME}` and `${system:NAME}` in a server's SQL stay as written](../concepts/known-differences.md#envname-and-systemname-in-a-servers-sql-stay-as-written) |
 | [`${key}` of an unset typed Spark key under the 3.5 profile](../concepts/known-differences.md#key-of-an-unset-typed-spark-key-under-the-35-profile) |
 | [A second catalog, `system`, next to `spark_catalog`](../concepts/known-differences.md#a-second-catalog-system-next-to-spark_catalog) |
+| [Row filters and column masks (Krishiv extension)](../concepts/known-differences.md#row-filters-and-column-masks-krishiv-extension) |
 | [`remote("local")` is not supported](../concepts/known-differences.md#remotelocal-is-not-supported) |
 | [A declared schema on a Delta read](../concepts/known-differences.md#a-declared-schema-on-a-delta-read) |
 | [Tags and global views](../concepts/known-differences.md#tags-and-global-views) |
@@ -147,6 +148,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Spark settings that are refused, or accepted without effect](../concepts/known-differences.md#spark-settings-that-are-refused-or-accepted-without-effect) |
 | [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
 | [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
+| [The native Postgres reader (not reachable yet)](../concepts/known-differences.md#the-native-postgres-reader-not-reachable-yet) |
 
 ## Where it runs
 

@@ -40,6 +40,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.network.timeout", &NETWORK_TIMEOUT),
     ("krishiv.resultCache.ttl", &RESULT_CACHE_TTL),
     ("krishiv.sql.defaultPath", &SQL_DEFAULT_PATH),
+    ("krishiv.stream.delivery", &STREAM_DELIVERY),
+    ("krishiv.stream.lateRows", &STREAM_LATE_ROWS),
     ("krishiv.stream.stateTtl", &STREAM_STATE_TTL),
     ("krishiv.ui.allowedHosts", &UI_ALLOWED_HOSTS),
     ("spark.sql.timestampType", &SQL_TIMESTAMP_TYPE),
@@ -494,6 +496,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.legacy.codingErrorAction",
         &LEGACY_CODING_ERROR_ACTION,
+    ),
+    (
+        "krishiv.connect.inflightDecodeBytes",
+        &CONNECT_INFLIGHT_DECODE_BYTES,
     ),
     (
         "krishiv.connect.session.idleTimeout",
@@ -1151,6 +1157,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.catalog.delegation.maxExchangesPerMinute",
         &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
+    ),
+    (
+        "krishiv.connect.maxConcurrentAnalysesPerPrincipal",
+        &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
     ),
     (
         "krishiv.connect.session.planCompression.threshold",

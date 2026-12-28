@@ -584,6 +584,7 @@ impl<'a> Eval<'a> {
                 // IDs are the values of the attributes the document's DTD declares `ID`. A node-set argument
                 // names the IDs in each node's string-value, anything else those in its string.
                 let mut found = Vec::new();
+                let value = self.eval(&args[0], cx)?;
                 // One string at a time: together the string-values of nested nodes can be very large.
                 let mut look_up = |text: &str| -> Res<()> {
                     for id in text
@@ -595,7 +596,7 @@ impl<'a> Eval<'a> {
                     }
                     Ok(())
                 };
-                match self.eval(&args[0], cx)? {
+                match value {
                     Val::Nodes(nodes) => {
                         for n in nodes {
                             look_up(&self.sv(n)?)?;
