@@ -28,7 +28,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_connectors_delta::write::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
-use krishiv_plan::analyzer::TableColumn;
+use krishiv_plan::analyzer::{Privilege, Securable, TableColumn};
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 
 use super::column_mapping::{Assigned, write_lineage};
@@ -200,7 +200,22 @@ impl Session {
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
-        let mut stream = Box::pin(self.run(&plan, &analysis.env)).await?;
+        // A frame's write by path is in no statement, so no check of one listed it.
+        let listed = analysis.env.used.writes_a_path()
+            || crate::session::command_uses().is_some_and(|u| u.writes_a_path());
+        let path = quoted
+            .strip_prefix("delta.`")
+            .and_then(|q| q.strip_suffix('`'))
+            .filter(|_| !listed)
+            .map(|q| Securable::Path(OptionValue::from_user("path", q.replace("``", "`"))));
+        let env = match path {
+            Some(path) => Arc::new(crate::session::QueryEnv {
+                used: Arc::new(analysis.env.used.with_write(&path, Privilege::Modify)),
+                ..(*analysis.env).clone()
+            }),
+            None => Arc::clone(&analysis.env),
+        };
+        let mut stream = Box::pin(self.run(&plan, &env)).await?;
         while let Some(batch) = stream.next().await {
             batch?;
         }

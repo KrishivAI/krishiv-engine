@@ -145,3 +145,22 @@ fn files_written_to_a_path_are_one_run_sent_after_their_commit() {
     assert_eq!(names(read, "inputs"), [out.as_str()]);
     assert!(names(read, "outputs").is_empty());
 }
+
+#[test]
+fn a_frame_saved_as_delta_by_path_names_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out").display().to_string();
+    let (events, _) = lineage_of(dir.path(), |s| {
+        let df = block_on(s.sql("SELECT 1 AS a")).unwrap();
+        block_on(df.write().format("delta").save(&out)).unwrap();
+        block_on(df.write().format("delta").mode("append").save(&out)).unwrap();
+    });
+    let ends: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["eventType"] == "COMPLETE")
+        .collect();
+    assert_eq!(ends.len(), 2, "{events:#?}");
+    for write in ends {
+        assert_eq!(names(write, "outputs"), [out.as_str()]);
+    }
+}

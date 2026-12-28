@@ -164,6 +164,35 @@ pub(crate) fn global() -> &'static Arc<ResultCache> {
     GLOBAL.get_or_init(Arc::default)
 }
 
+/// The heap size of the reads an entry keeps.
+fn reads_bytes(reads: &[SecurableRef]) -> usize {
+    let text = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    reads
+        .iter()
+        .map(|r| {
+            size_of::<SecurableRef>()
+                + r.kind.len()
+                + r.name.len()
+                + r.privilege.len()
+                + r.columns
+                    .iter()
+                    .map(|c| size_of::<String>() + c.len())
+                    .sum::<usize>()
+                + [&r.catalog, &r.schema, &r.table, &r.format]
+                    .into_iter()
+                    .chain([
+                        &r.table_uuid,
+                        &r.snapshot_id,
+                        &r.reference,
+                        &r.outcome,
+                        &r.location,
+                    ])
+                    .map(text)
+                    .sum::<usize>()
+        })
+        .sum()
+}
+
 impl ResultCache {
     /// The generation to take before a query is analyzed.
     pub(crate) fn generation(&self) -> u64 {
@@ -235,7 +264,10 @@ impl ResultCache {
         reads: Arc<[SecurableRef]>,
     ) -> bool {
         // An empty result still costs its entry: bounded by the cap, the count stays bounded.
-        let bytes = bytes.max(ENTRY_OVERHEAD);
+        // What the entry keeps of the query's reads is held with its rows.
+        let bytes = bytes
+            .saturating_add(reads_bytes(&reads))
+            .max(ENTRY_OVERHEAD);
         if bytes > max_bytes {
             return false;
         }
