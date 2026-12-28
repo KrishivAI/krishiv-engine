@@ -112,6 +112,8 @@ impl Build {
         path: &str,
     ) -> Result<Vec<u8>, String> {
         let mut taken: Vec<String> = Vec::new();
+        // Looked up in a set: a schema can have thousands of fields.
+        let mut folds = std::collections::HashSet::new();
         for f in fields.fields() {
             let column = format!("{path}.{}", f.name());
             if !is_identifier(f.name()) {
@@ -120,7 +122,7 @@ impl Build {
                 ));
             }
             // proto3 refuses two fields with one camel-case (JSON) name.
-            if taken.iter().any(|t| folded(t) == folded(f.name())) {
+            if !folds.insert(folded(f.name())) {
                 return Err(format!(
                     "`{column}`: another field has this name, ignoring case and `_`"
                 ));
