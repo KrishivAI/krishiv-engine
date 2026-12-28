@@ -1,0 +1,413 @@
+{
+ "format_version": 1,
+ "spark_version": "4.1.0",
+ "generator": "tests/scripts/gen_table_constraint_goldens.py",
+ "cases": [
+  {
+   "sql": "CREATE TABLE t1 (id INT, CHECK (id > 0)) USING parquet",
+   "table": "t1",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t2 (id INT CHECK (id > 0)) USING parquet",
+   "table": "t2",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t3 (id INT, CONSTRAINT c CHECK (id > 0)) USING parquet",
+   "table": "t3",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t4 (id INT, CONSTRAINT c CHECK (id > 0) NOT ENFORCED) USING parquet",
+   "table": "t4",
+   "ok": false,
+   "error_class": "UNSUPPORTED_CONSTRAINT_CHARACTERISTIC",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "characteristic": "NOT ENFORCED",
+    "constraintType": "CHECK"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t5 (id INT, CONSTRAINT c CHECK (id > 0) ENFORCED) USING parquet",
+   "table": "t5",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t6 (id INT PRIMARY KEY) USING parquet",
+   "table": "t6",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t7 (id INT NOT NULL PRIMARY KEY) USING parquet",
+   "table": "t7",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t8 (id INT, PRIMARY KEY (id)) USING parquet",
+   "table": "t8",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t9 (id INT, CONSTRAINT p PRIMARY KEY (id) NOT ENFORCED) USING parquet",
+   "table": "t9",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t10 (id INT, PRIMARY KEY (id) RELY) USING parquet",
+   "table": "t10",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t11 (id INT, PRIMARY KEY (id) ENFORCED) USING parquet",
+   "table": "t11",
+   "ok": false,
+   "error_class": "UNSUPPORTED_CONSTRAINT_CHARACTERISTIC",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "characteristic": "ENFORCED",
+    "constraintType": "PRIMARY KEY"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t12 (id INT UNIQUE) USING parquet",
+   "table": "t12",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t13 (id INT, UNIQUE (id)) USING parquet",
+   "table": "t13",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t14 (id INT REFERENCES other(id)) USING parquet",
+   "table": "t14",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t15 (id INT, FOREIGN KEY (id) REFERENCES other(id)) USING parquet",
+   "table": "t15",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t16 (id INT, CHECK (nope > 0)) USING parquet",
+   "table": "t16",
+   "ok": false,
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sql_state": "42703",
+   "message_parameters": {
+    "objectName": "`nope`",
+    "proposal": "`id`"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t17 (id INT, CHECK (id)) USING parquet",
+   "table": "t17",
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "sqlExpr": "\"CONSTRAINT null CHECK (id)\"",
+    "paramIndex": "first",
+    "inputSql": "\"id\"",
+    "inputType": "\"INT\"",
+    "requiredType": "\"BOOLEAN\""
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t18 (id INT, CHECK (rand() > 0)) USING parquet",
+   "table": "t18",
+   "ok": false,
+   "error_class": "NON_DETERMINISTIC_CHECK_CONSTRAINT",
+   "sql_state": "42621",
+   "message_parameters": {
+    "checkCondition": "rand() > 0"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t19 (id INT, CONSTRAINT c CHECK (id > 0), CONSTRAINT c CHECK (id > 1)) USING parquet",
+   "table": "t19",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t20 (id INT PRIMARY KEY, PRIMARY KEY (id)) USING parquet",
+   "table": "t20",
+   "ok": false,
+   "error_class": "MULTIPLE_PRIMARY_KEYS",
+   "sql_state": "42P16",
+   "message_parameters": {
+    "columns": "(id), (id)"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE t21 (id INT, CHECK (id > 0))",
+   "table": "t21",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t22 (id INT PRIMARY KEY)",
+   "table": "t22",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t23 (id INT, CHECK (id > 0)) USING json",
+   "table": "t23",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE t24 (id INT PRIMARY KEY) USING json",
+   "table": "t24",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE base (id INT, CHECK (id > 0)) USING parquet",
+   "table": "base",
+   "ok": false,
+   "error_class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+   "sql_state": "42P07",
+   "message_parameters": {
+    "relationName": "`spark_catalog`.`default`.`base`"
+   },
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE IF NOT EXISTS base (id INT, CHECK (id > 0)) USING parquet",
+   "table": "base",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE OR REPLACE TABLE base (id INT, CHECK (id > 0)) USING parquet",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "tableName": "`spark_catalog`.`default`.`base`",
+    "operation": "REPLACE TABLE"
+   },
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE cx (CHECK (id > 0)) USING parquet AS SELECT 1 AS id",
+   "table": "cx",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE cy (id INT, CHECK (id > 0)) USING parquet AS SELECT 1 AS id",
+   "table": "cy",
+   "ok": false,
+   "error_class": "_LEGACY_ERROR_TEMP_0035",
+   "sql_state": null,
+   "message_parameters": {
+    "message": "Schema may not be specified in a Create Table As Select (CTAS) statement"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE EXTERNAL TABLE ce (id INT, CHECK (id > 0)) USING parquet LOCATION '/tmp/ce'",
+   "table": "ce",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT c CHECK (id > 0)",
+   "table": "base",
+   "ok": false,
+   "error_class": null,
+   "sql_state": null,
+   "message_parameters": {},
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CHECK (id > 0)",
+   "table": "base",
+   "ok": false,
+   "error_class": null,
+   "sql_state": null,
+   "message_parameters": {},
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT c CHECK (nope > 0)",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sql_state": "42703",
+   "message_parameters": {
+    "objectName": "`nope`",
+    "proposal": "`id`"
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT p PRIMARY KEY (id)",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "tableName": "`spark_catalog`.`default`.`base`",
+    "operation": "table constraint"
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT u UNIQUE (id)",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "tableName": "`spark_catalog`.`default`.`base`",
+    "operation": "table constraint"
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT f FOREIGN KEY (id) REFERENCES other(id)",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "tableName": "`spark_catalog`.`default`.`base`",
+    "operation": "table constraint"
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base DROP CONSTRAINT c",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "tableName": "`spark_catalog`.`default`.`base`",
+    "operation": "table constraint"
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base DROP CONSTRAINT IF EXISTS c",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "tableName": "`spark_catalog`.`default`.`base`",
+    "operation": "table constraint"
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE nope ADD CONSTRAINT c CHECK (id > 0)",
+   "table": "nope",
+   "ok": false,
+   "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sql_state": "42P01",
+   "message_parameters": {
+    "relationName": "`nope`"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE ue (id INT, UNIQUE (id) ENFORCED) USING parquet",
+   "table": "ue",
+   "ok": false,
+   "error_class": "UNSUPPORTED_CONSTRAINT_CHARACTERISTIC",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "characteristic": "ENFORCED",
+    "constraintType": "UNIQUE"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE un (id INT, UNIQUE (id) NOT ENFORCED) USING parquet",
+   "table": "un",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "CREATE TABLE fe (id INT, FOREIGN KEY (id) REFERENCES o(id) ENFORCED) USING parquet",
+   "table": "fe",
+   "ok": false,
+   "error_class": "UNSUPPORTED_CONSTRAINT_CHARACTERISTIC",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "characteristic": "ENFORCED",
+    "constraintType": "FOREIGN KEY"
+   },
+   "exists": false
+  },
+  {
+   "sql": "CREATE TABLE fn (id INT REFERENCES o(id) NOT ENFORCED) USING parquet",
+   "table": "fn",
+   "ok": true,
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base ADD CONSTRAINT u UNIQUE (id) ENFORCED",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNSUPPORTED_CONSTRAINT_CHARACTERISTIC",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "characteristic": "ENFORCED",
+    "constraintType": "UNIQUE"
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base DROP CONSTRAINT c RESTRICT",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "tableName": "`spark_catalog`.`default`.`base`",
+    "operation": "table constraint"
+   },
+   "exists": true
+  },
+  {
+   "sql": "ALTER TABLE base DROP CONSTRAINT IF EXISTS c CASCADE",
+   "table": "base",
+   "ok": false,
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sql_state": "0A000",
+   "message_parameters": {
+    "tableName": "`spark_catalog`.`default`.`base`",
+    "operation": "table constraint"
+   },
+   "exists": true
+  }
+ ]
+}

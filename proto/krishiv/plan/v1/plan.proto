@@ -225,7 +225,24 @@ message Node {
     StreamDistinctNode stream_distinct = 41;
     // feature: ivm_v1
     StreamAggregateNode stream_recompute_groups = 42;
+    // feature: nested_loop_split
+    UnmatchedBuildNode unmatched_build = 43;
   }
+}
+
+// feature: nested_loop_split
+// The build rows of a split nested-loop join, chosen by the OR of the
+// bitmaps its local tasks published: a leaf reading the join's broadcast
+// exchange again, in exchange order.
+message UnmatchedBuildNode {
+  uint64 marks = 1;
+  JoinType join_type = 2;
+  // The join's broadcast build exchange.
+  uint64 exchange = 3;
+  // The join's probe columns (Arrow IPC `Schema` flatbuffer).
+  bytes probe_schema = 4;
+  // The exchange's columns (Arrow IPC `Schema` flatbuffer).
+  bytes build_schema = 5;
 }
 
 // feature: table_write
@@ -1134,6 +1151,9 @@ enum AggregateFunction {
   AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE = 73;
   // feature: product_aggregate
   AGGREGATE_FUNCTION_PRODUCT = 74;
+  // `mode` of a struct or an array that the call makes: how is in `mode_value`.
+  // feature: mode_built_values
+  AGGREGATE_FUNCTION_MODE_BUILT = 75;
 }
 
 enum AggregateInput {
@@ -1202,6 +1222,30 @@ message AggregateExpr {
   // feature: approx_top_k_aggregates (the approx_top_k family only: `maxItemsTracked`, 1 to 1000000; -1 for a
   // combine without one).
   int32 top_k_max_items = 24;
+  // feature: mode_built_values (`mode_built` only: how its value is made, never READ itself).
+  // In preorder: each entry is followed by its parts.
+  repeated ModeValue mode_value = 25;
+}
+
+// feature: mode_built_values
+enum ModeValueKind {
+  MODE_VALUE_KIND_UNSPECIFIED = 0;
+  // Not a struct or an array, or one read from a column.
+  MODE_VALUE_KIND_READ = 1;
+  // A literal struct or array.
+  MODE_VALUE_KIND_LITERAL = 2;
+  // A struct or an array made of `parts`.
+  MODE_VALUE_KIND_PARTS = 3;
+}
+
+// How the value of a `mode` is made in its call: Spark hashes a struct or an
+// array it has just made otherwise than one it reads. One entry of
+// `AggregateExpr.mode_value`; a flat table, so decoding does not recurse.
+// feature: mode_built_values
+message ModeValue {
+  ModeValueKind kind = 1;
+  // How many parts follow, one a field or an element; 0 unless PARTS.
+  uint32 parts = 2;
 }
 
 // The call of a session aggregate UDF: its implementation by name and
@@ -1400,6 +1444,14 @@ message NestedLoopJoinNode {
   uint32 build = 2;
   JoinType join_type = 3;
   optional Residual residual = 4;
+  // feature: nested_loop_split
+  // The local half of a split join: the build-match bitmap it publishes
+  // instead of emitting build rows.
+  optional uint64 marks = 5;
+  // ignorable: the planner's probe columns of a join that returns build
+  // rows (Arrow IPC `Schema` flatbuffer); a reader without it learns them
+  // by instantiating.
+  optional bytes probe_schema = 6;
 }
 
 message JoinFilter {
@@ -1523,7 +1575,7 @@ message Partitioning {
 
 message HashPartitioning {
   repeated uint64 keys = 1;
-  // feature: key_group_hash (when not UNPINNED)
+  // feature: key_group_hash (V1), key_group_hash_v2 (V2)
   // The routing function. Absent in plans written before it was named.
   HashScheme scheme = 2;
 }
@@ -1537,6 +1589,10 @@ enum HashScheme {
   // Key-group ranges of the routing hash H_kg version 1: XXH64, seed 0, of
   // the normalized key bytes, folded over several key columns.
   HASH_SCHEME_KEY_GROUP_V1 = 1;
+  // feature: key_group_hash_v2
+  // Version 2: version 1, bit for bit, on the keys version 1 covers, and also
+  // TIME, array, map and struct keys. Written only for such a key.
+  HASH_SCHEME_KEY_GROUP_V2 = 2;
 }
 
 message RangePartitioning {

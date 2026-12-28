@@ -1275,6 +1275,37 @@ async fn a_script_runs_as_one_statement() {
     assert_eq!(s["result"]["rows"], json!([[2]]));
 }
 
+/// E3: the id a caller is given names its query in `system.queries`, for a query and a script.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_id_is_its_query_id() {
+    let api = api();
+    for text in ["SELECT 41 + 1", "BEGIN SELECT 43; END"] {
+        let s = submit(
+            &api,
+            OPERATOR,
+            json!({"statement": text, "wait_timeout": 30}),
+        )
+        .await
+        .json();
+        assert_eq!(s["state"], "succeeded", "{s}");
+        let q = submit(
+            &api,
+            OPERATOR,
+            json!({
+                "statement": "SELECT DISTINCT replace(query_id, '-', '') FROM system.queries \
+                              WHERE query_text = :text",
+                "parameters": {"text": text},
+                "format": "json",
+                "wait_timeout": 30,
+            }),
+        )
+        .await
+        .json();
+        assert_eq!(q["state"], "succeeded", "{q}");
+        assert_eq!(q["result"]["rows"], json!([[s["statement_id"]]]), "{q}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tags_reach_system_queries() {
     let api = api();
@@ -2454,6 +2485,19 @@ async fn a_kept_result_is_read_after_a_restart_by_its_owner_only() {
     let other = get(&second, ADMIN, &result, Some(ARROW)).await;
     assert_eq!(other.status, StatusCode::FORBIDDEN);
     assert_eq!(error_class(&other), "KRISHIV_STATEMENT_ACCESS_DENIED");
+    assert_eq!(second.api.stored_bytes(), 0);
+    // The same principal asking read-only is another caller too.
+    let other = call_with(
+        &second,
+        "GET",
+        &result,
+        Some(OPERATOR),
+        Some(ARROW),
+        &[("x-krishiv-read-only", "true")],
+        None,
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::FORBIDDEN);
     assert_eq!(second.api.stored_bytes(), 0);
 
     let status = get(&second, OPERATOR, &format!("{BASE}/{id}"), None)

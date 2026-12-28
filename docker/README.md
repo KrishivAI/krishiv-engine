@@ -2,7 +2,7 @@
 
 `docker/Dockerfile` builds `krishiv` with the server, Spark Connect, Arrow Flight SQL, the web console, Delta
 and Iceberg tables and the cloud object stores
-(`--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest`) on
+(`--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs`) on
 `gcr.io/distroless/cc-debian12`: glibc and CA certificates, with no shell and no package manager.
 It runs as uid/gid 10001 (never root), exposes two ports and has a `HEALTHCHECK` (`krishiv health`, which asks `/healthz`).
 
@@ -31,6 +31,14 @@ docker buildx build -f docker/Dockerfile -t krishiv:debug \
 docker run --rm -it --entrypoint /busybox/sh krishiv:debug
 ```
 
+Every published tag also exists as a `-debug` tag (`ghcr.io/krishivai/krishiv:<version>-debug`, `:latest-debug`):
+the same image on that base.
+
+Release binaries for Linux are stripped. The line tables of `krishiv-linux-aarch64` are a separate release asset,
+`krishiv-linux-aarch64.debug`: put it beside the binary (gdb, lldb and perf find it through the binary's debuglink),
+or use `perf report --symfs`/`addr2line -e krishiv-linux-aarch64.debug <address>`. The x86-64 binaries
+(`krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`) have no `.debug` asset yet.
+
 ## Licenses
 
 Krishiv's `LICENSE` and `NOTICE`, and `THIRD-PARTY-NOTICES.txt` (every third-party crate linked into the binary,
@@ -55,7 +63,8 @@ Clients connect with `sc://localhost:15002/;use_ssl=true;token=change-me-to-32-o
 
 The key must not be readable by group or others (a token file is copied, so its mode does not matter). To configure authentication yourself (several
 tokens, OIDC, client certificates) pass your own `--conf krishiv.auth.*` or `krishiv.server.tls.*` settings after
-`server` (also `--conf=...` and `spark.connect.authenticate.*`): the entrypoint adds nothing but `--host 0.0.0.0` (pass your own `--host` to override). The health check probes port 8080, so keep the admin port. `.github/scripts/docker-smoke.sh` runs the one-variable start with PySpark 4.x
+`server` (also `--conf=...` and `spark.connect.authenticate.*`): the entrypoint adds nothing but `--host 0.0.0.0` (pass your own `--host` to override).
+With `KRISHIV_KEEP_SECURITY=true` it still adds its token and certificate, before your settings. `KRISHIV_SETTINGS_FILE` names a file with more settings, one `KEY=VALUE` a line (`#` starts a comment line); a setting on the command line wins over the file's. With `KRISHIV_SETTINGS_ALLOWED` set, even to nothing, the file may set authentication, TLS and the shutdown time only as that variable lists, one `NAME`, `NAME=VALUE` or `PREFIX.*` a line, and never a token. `KRISHIV_TLS_NAMES` adds comma-separated names to the generated certificate. The health check probes port 8080, so keep the admin port. `.github/scripts/docker-smoke.sh` runs the one-variable start with PySpark 4.x
 on both architectures in CI.
 
 For a throwaway loopback-only run, publish no port and use `docker exec`, or run `--network host` with

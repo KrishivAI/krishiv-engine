@@ -94,6 +94,8 @@ pub struct Permit {
     /// return freed memory (`krishiv_exec::idle`). Set by the session, never
     /// by a controller; placeholders and controller-built permits hold none.
     run: Option<krishiv_exec::QueryRun>,
+    /// The query counted as the runtime's work, from before its wait for admission. Set as `run` is.
+    work: Option<crate::WorkGuard>,
     limits: QueryLimits,
 }
 
@@ -107,6 +109,7 @@ impl Permit {
             priority: None,
             class: None,
             run: None,
+            work: None,
             limits: QueryLimits::default(),
         }
     }
@@ -121,6 +124,7 @@ impl Permit {
             priority: None,
             class: None,
             run: None,
+            work: None,
             limits: QueryLimits::default(),
         }
     }
@@ -199,6 +203,12 @@ impl Permit {
     /// This permit counting its query as running until it drops.
     pub(crate) fn with_run(mut self, run: krishiv_exec::QueryRun) -> Self {
         self.run = Some(run);
+        self
+    }
+
+    /// This permit holding its query's count as work until it drops.
+    pub(crate) fn with_work(mut self, work: crate::WorkGuard) -> Self {
+        self.work = Some(work);
         self
     }
 

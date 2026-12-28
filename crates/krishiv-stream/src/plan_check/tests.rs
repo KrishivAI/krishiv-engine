@@ -264,11 +264,6 @@ fn nested_schemas_follow_the_nullability_rule() {
     );
 }
 
-/// D2: `stateSchemaCheck = false`, (long, long) read as (long, double) is refused at `open`.
-#[test]
-#[ignore = "skeleton: needs the operator open path (S2)"]
-fn no_check_still_refuses_a_changed_type_at_open() {}
-
 /// `check_manifest_operators` puts stored operators in ordinal order, returns their ids, and under
 /// lineage matching refuses a lineage another version computed.
 #[test]
@@ -294,6 +289,7 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 1,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: dedupe(7),
+                ttl: None,
             },
         ),
         (
@@ -302,6 +298,7 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 0,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: agg(8),
+                ttl: None,
             },
         ),
     ]);

@@ -13,8 +13,9 @@ pub mod memory;
 #[cfg(feature = "slatedb")]
 pub mod slate;
 pub mod snapshot;
+pub mod wide;
 
-pub use backend::{StateBackend, StateHandle};
+pub use backend::{StateBackend, StateHandle, SweepReport};
 pub use key::{KeyRef, MAX_KEY_BYTES};
 pub use memory::MemoryBackend;
 #[cfg(feature = "slatedb")]
