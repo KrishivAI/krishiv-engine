@@ -95,6 +95,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.python.udf.threads", &PYTHON_UDF_THREADS),
     ("krishiv.query.maxScanBytes", &QUERY_MAX_SCAN_BYTES),
     ("krishiv.sql.exchange.reuse", &EXCHANGE_REUSE),
+    ("krishiv.stream.writerToken", &STREAM_WRITER_TOKEN),
     ("spark.sql.session.timeZone", &SESSION_TIME_ZONE),
     ("spark.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.advisor.skew.factor", &ADVISOR_SKEW_FACTOR),
@@ -392,6 +393,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.storeAssignmentPolicy",
         &STORE_ASSIGNMENT_POLICY,
+    ),
+    (
+        "krishiv.stream.stateFormatUpgrade",
+        &STREAM_STATE_FORMAT_UPGRADE,
     ),
     (
         "krishiv.system.queryText.literals",
@@ -956,6 +961,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.legacy.viewSchemaCompensation",
         &LEGACY_VIEW_SCHEMA_COMPENSATION,
+    ),
+    (
+        "krishiv.stream.restore.onDefinitionChange",
+        &STREAM_RESTORE_ON_DEFINITION_CHANGE,
     ),
     (
         "spark.sql.files.supportSecondOffsetFormat",
