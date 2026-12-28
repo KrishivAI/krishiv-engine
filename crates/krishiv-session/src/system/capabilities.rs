@@ -215,7 +215,7 @@ mod tests {
     fn stored_formats_are_reported_with_what_this_build_reads() {
         // Literals on purpose: a format change must be seen here and in the documentation.
         for (name, written, detail) in [
-            ("event", "1.2", ""),
+            ("event", "1.3", ""),
             ("explain_verbose", "1", "reads=1-1"),
             ("grants", "1", "reads=1-1"),
             ("plan", "5", "epoch=1;reads_epochs=0-1"),

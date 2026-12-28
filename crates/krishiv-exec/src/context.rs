@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -256,6 +257,9 @@ pub struct QueryContext {
     /// a dropped stream or a failure is not a cancellation to time.
     cancelled_at: OnceLock<Instant>,
     metrics: Mutex<QueryMetrics>,
+    /// The drivers' busy time so far, in nanoseconds: `metrics` gets a driver's share only when
+    /// it ends.
+    busy_ns: AtomicU64,
     /// When execution started (the runner sets it): pipeline times are
     /// offsets from it.
     epoch: OnceLock<Instant>,
@@ -282,6 +286,21 @@ pub struct QueryContext {
     /// Blocking closures in flight; the query ends only once they have.
     blocking: AtomicUsize,
     blocking_idle: Event,
+}
+
+/// A running query's usage counters ([`QueryContext::live_counters`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveCounters {
+    /// Time since execution started, `None` before it did.
+    pub elapsed: Option<Duration>,
+    /// Time the drivers have spent running.
+    pub busy: Duration,
+    /// Spill files written.
+    pub spill_files: u64,
+    /// Bytes written to spill files.
+    pub spill_bytes: u64,
+    /// The most memory the query has reserved.
+    pub peak_memory: u64,
 }
 
 /// One instance of an observation's node and the partial states of its
@@ -484,6 +503,7 @@ impl QueryContext {
             cancel_error: OnceLock::new(),
             cancelled_at: OnceLock::new(),
             metrics: Mutex::new(QueryMetrics::default()),
+            busy_ns: AtomicU64::new(0),
             epoch: OnceLock::new(),
             threads: Mutex::new(BTreeMap::new()),
             spills: Mutex::new(BTreeMap::new()),
@@ -820,6 +840,35 @@ impl QueryContext {
     /// Where `op`'s consumers count their spill files.
     pub(crate) fn spill_stats(&self, op: OperatorId) -> Arc<SpillStats> {
         Arc::clone(lock(&self.spills).entry(op).or_default())
+    }
+
+    /// The counters that are current while the query runs. Once it has finished, `elapsed` is its
+    /// recorded wall time, so a reading is never above the final figure while the client is still
+    /// reading the result.
+    #[must_use]
+    pub fn live_counters(&self) -> LiveCounters {
+        let (spill_files, spill_bytes) = lock(&self.spills)
+            .values()
+            .fold((0_u64, 0_u64), |(f, b), s| {
+                (f.saturating_add(s.files()), b.saturating_add(s.bytes()))
+            });
+        let ended = lock(&self.metrics).wall_time;
+        LiveCounters {
+            elapsed: self
+                .epoch
+                .get()
+                .map(|e| if ended.is_zero() { e.elapsed() } else { ended }),
+            busy: Duration::from_nanos(self.busy_ns.load(Ordering::Relaxed)),
+            spill_files,
+            spill_bytes,
+            peak_memory: self.pool.peak_reserved() as u64,
+        }
+    }
+
+    /// Adds one scheduling quantum of a driver to the live busy time.
+    pub(crate) fn add_busy(&self, slice: Duration) {
+        let ns = u64::try_from(slice.as_nanos()).unwrap_or(u64::MAX);
+        self.busy_ns.fetch_add(ns, Ordering::Relaxed);
     }
 
     pub(crate) fn merge_metrics(&self, f: impl FnOnce(&mut QueryMetrics)) {

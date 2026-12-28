@@ -811,6 +811,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "aggregate_vectors"
             | "aggregate_mode_regr_bit_listagg"
             | "aggregate_listagg"
+            | "aggregate_mode_built"
             | "aggregate_moments"
             | "aggregate_any_value"
             | "aggregate_max_min_by"
@@ -1114,6 +1115,49 @@ fn a_corrupt_listagg_is_refused() {
         &edit(&|a| a.args.clear()),
         "another argument count than its orders",
     );
+}
+
+#[test]
+fn a_corrupt_built_mode_is_refused() {
+    use pb::ModeValueKind as Value;
+    use pb::node::Kind;
+    let edit = |f: &dyn Fn(&mut pb::AggregateExpr)| {
+        let mut m = message("aggregate_mode_built");
+        for node in &mut m.nodes {
+            if let Some(Kind::Aggregate(a)) = &mut node.kind {
+                a.aggregates.iter_mut().for_each(f);
+            }
+        }
+        m
+    };
+    let entry = |kind: Value, parts: u32| pb::ModeValue {
+        kind: kind as i32,
+        parts,
+    };
+    let of = |nodes: Vec<pb::ModeValue>| edit(&move |a| a.mode_value.clone_from(&nodes));
+    corrupt(&of(Vec::new()), "without its value");
+    corrupt(&of(vec![entry(Value::Read, 0)]), "a value that is read");
+    corrupt(&of(vec![entry(Value::Unspecified, 0)]), "an unknown kind");
+    let unknown = pb::ModeValue { kind: 99, parts: 0 };
+    corrupt(&of(vec![unknown]), "an unknown kind");
+    // Only a value made of parts has them.
+    corrupt(&of(vec![entry(Value::Literal, 1)]), "with parts");
+    corrupt(&of(vec![entry(Value::Parts, u32::MAX)]), "ends early");
+    corrupt(&of(vec![entry(Value::Literal, 0); 2]), "left over");
+    corrupt(
+        &edit(&|a| a.function = pb::AggregateFunction::Mode as i32),
+        "a built mode value on another function",
+    );
+    // Its parts are those of its type, and nest to a limit.
+    let nested = |levels: usize| {
+        let mut nodes = vec![entry(Value::Parts, 1); levels];
+        nodes.push(entry(Value::Read, 0));
+        of(nodes)
+    };
+    corrupt(&nested(1), "its type cannot have");
+    corrupt(&nested(32), "its type cannot have");
+    corrupt(&nested(33), "nests too deeply");
+    corrupt(&nested(100_000), "nests too deeply");
 }
 
 #[test]

@@ -27,6 +27,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/action.rs` the cancellation of an action before its query exists
 - `src/history.rs` the runtime-wide `system.queries` rows, the public `QueryId` and `QueryOptions`
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`
+- `src/events/http.rs` (feature `events-http`) the HTTP sender of the event file (EN-B1, experimental)
 - `src/partition_advice.rs` partition advice from the persisted history
 - `src/profile_history.rs` the persisted query history
 - `src/sessions.rs` the runtime's session registry
@@ -55,6 +56,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/view_session_refs.rs` the objects of the session a permanent view may not reference
 - `src/dataframe.rs` DataFrame transformations and async actions
 - `src/functions/generated/` the generated builders, re-exported from `functions`
+- `src/progress.rs` `progress` samples of running queries (`LiveProbe`, `LiveUsage`, the sampler thread)
 - `src/query_fold.rs` the bookkeeping around one running query
 - `src/admission.rs` the admission seam: `AdmissionController::admit(&QueryRequest) -> Permit` asked once per query in `run_on_query_logged`
 - `src/store_catalog.rs` `StoreCatalog`: the in-memory `CatalogStore` as a `krishiv_plan` `Catalog` and `CatalogWrite`
@@ -86,6 +88,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/files.rs` a managed table's directory
 - `src/table_commands/assign.rs` an `INSERT`'s column matching, `can_store` and `overflow_in_table_insert`
+- `src/table_commands/change_column.rs` `ALTER COLUMN` on a file-source table, and `refuse_constraint`
 - `src/char_write.rs` the write side of `CHAR(n)` / `VARCHAR(n)` columns and `output_columns`
 - `src/result_cache.rs` the result cache of an engine runtime
 - `src/dataframe.rs` `DataFrameWriter` and `DataFrameWriterV2`

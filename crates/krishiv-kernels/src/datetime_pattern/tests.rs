@@ -220,6 +220,20 @@ fn legacy_formatter_decides_the_error_class() {
         "INCONSISTENT_BEHAVIOR_CROSS_VERSION.DATETIME_WEEK_BASED_PATTERN"
     );
     assert_eq!(class("A"), "INVALID_DATETIME_PATTERN.ILLEGAL_CHARACTER");
+    // A week-based letter wins over an earlier unsupported one in the same unquoted run, not in a later run.
+    for zone in ["Ae", "America/New_York", "Europe/Paris"] {
+        assert_eq!(
+            class(zone),
+            "INCONSISTENT_BEHAVIOR_CROSS_VERSION.DATETIME_WEEK_BASED_PATTERN"
+        );
+    }
+    for p in ["A''e", "yyyy'e'A", "Asia/Kolkata"] {
+        assert_eq!(
+            class(p),
+            "INVALID_DATETIME_PATTERN.ILLEGAL_CHARACTER",
+            "{p}"
+        );
+    }
     assert_eq!(
         class("yyyy-MM ]"),
         "INCONSISTENT_BEHAVIOR_CROSS_VERSION.DATETIME_PATTERN_RECOGNITION"
