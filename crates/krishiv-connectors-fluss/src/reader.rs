@@ -25,6 +25,8 @@ use crate::source::{Shared, is_gone};
 const BATCH_ROWS: usize = 8192;
 /// About how much one request brings.
 const FETCH_BYTES: i32 = 8 << 20;
+/// The most one request asks for: what fits in an answer the connection accepts.
+const MAX_FETCH_BYTES: i32 = 255 << 20;
 /// How long a server waits for the first new row.
 const WAIT: Duration = Duration::from_millis(500);
 
@@ -42,6 +44,8 @@ pub(crate) struct BucketReader {
     position: Position,
     /// Batches that were fetched and not decoded.
     fetched: Bytes,
+    /// The bytes to ask for, more than usual after the server cut the first batch.
+    budget: i32,
     /// Decoded rows; the first one has the offset of `position`.
     rows: Option<RecordBatch>,
 }
@@ -56,6 +60,7 @@ impl BucketReader {
             to,
             position,
             fetched: Bytes::new(),
+            budget: FETCH_BYTES,
             rows: None,
         })
     }
@@ -78,11 +83,11 @@ impl BucketReader {
                     None => return self.dropped(),
                 },
             };
-            let (table, at) = (&self.shared.table, self.position.offset);
+            let (table, at) = (self.shared.table(), self.position.offset);
             let fetched = self
                 .shared
                 .client
-                .fetch(table, &bucket, at, FETCH_BYTES, WAIT);
+                .fetch(&table, &bucket, at, self.budget, WAIT);
             match fetched.await {
                 Ok(Fetched::Records(records)) if records.is_empty() => {
                     if self.to.is_none() {
@@ -94,7 +99,12 @@ impl BucketReader {
                 Ok(Fetched::Records(records)) => {
                     self.fetched = records;
                     let before = self.position;
-                    if !self.decode().await? && self.position == before {
+                    if self.decode().await? || self.position != before {
+                        self.budget = FETCH_BYTES;
+                    } else if self.budget < MAX_FETCH_BYTES {
+                        // The first batch is larger than the request: ask for more.
+                        self.budget = self.budget.saturating_mul(2).min(MAX_FETCH_BYTES);
+                    } else {
                         let e = FlussError::Protocol("the server sent no whole batch");
                         return Err(client_error("read the table's log", &e));
                     }
@@ -168,10 +178,8 @@ impl BucketReader {
     }
 
     async fn look_up(&self, bucket: &Bucket, lookup: Lookup) -> Result<i64> {
-        let found = self
-            .shared
-            .client
-            .offset(&self.shared.table, bucket, lookup);
+        let table = self.shared.table();
+        let found = self.shared.client.offset(&table, bucket, lookup);
         found
             .await
             .map_err(|e| client_error("look up an offset", &e))

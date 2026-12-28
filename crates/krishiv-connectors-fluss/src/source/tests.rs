@@ -266,6 +266,35 @@ async fn a_table_made_again_is_read_from_its_first_row() {
 }
 
 #[tokio::test]
+async fn a_table_made_again_during_a_query_follows_the_data_loss_option() {
+    let fake = six().await;
+    let strict = open(&fake, &[EARLIEST]).await.unwrap();
+    let lenient = open(&fake, &[EARLIEST, MAY_LOSE]).await.unwrap();
+    let start = begin(&strict, true).await.unwrap();
+    let start = end(&strict, &start).await;
+    end(&lenient, &start).await;
+    fake.create("db.t", table(&[], 1));
+    fake.append("db.t", None, 0, 1, &[(100, None)]);
+    let error = strict.splits().await.unwrap_err();
+    assert_eq!(error.error_class(), DATA_LOSS, "{error}");
+    lenient.splits().await.unwrap();
+    let end = end(&lenient, &start).await;
+    assert_eq!(ids(&read(&lenient, &start, &end).await.unwrap()), [100]);
+    assert!(lenient.data_lost());
+}
+
+#[tokio::test]
+async fn a_batch_larger_than_one_request_is_read() {
+    let fake = Fake::with_table(1).await;
+    let name = "x".repeat(9 << 20);
+    fake.append("db.t", None, 0, 1, &[(1, Some(&name))]);
+    let source = open(&fake, &[EARLIEST]).await.unwrap();
+    let start = begin(&source, true).await.unwrap();
+    let end = end(&source, &start).await;
+    assert_eq!(ids(&read(&source, &start, &end).await.unwrap()), [1]);
+}
+
+#[tokio::test]
 async fn a_moved_leader_is_looked_up_again() {
     let fake = six().await;
     let source = open(&fake, &[EARLIEST]).await.unwrap();

@@ -45,7 +45,8 @@ struct Version {
 pub(crate) struct Shared {
     pub(crate) client: Client,
     pub(crate) options: FlussOptions,
-    pub(crate) table: Table,
+    /// Replaced when the table is made again and the query may lose rows.
+    table: Mutex<Arc<Table>>,
     partitioned: bool,
     /// The columns when the query opened the table. Later ones are not read.
     columns: Columns,
@@ -128,10 +129,10 @@ impl Shared {
             .collect();
         Ok(Self {
             client,
-            table: Table {
+            table: Mutex::new(Arc::new(Table {
                 path: options.table.clone(),
                 id,
-            },
+            })),
             options,
             partitioned: !description.partition_key.is_empty(),
             columns: description.columns,
@@ -142,9 +143,52 @@ impl Shared {
         })
     }
 
+    /// The table the query reads now.
+    pub(crate) fn table(&self) -> Arc<Table> {
+        Arc::clone(&lock(&self.table))
+    }
+
+    /// Goes over to the table that has the name of the one the query reads and another id, when the query may lose
+    /// rows. `error` is what stays wrong when there is no such table.
+    async fn made_again(&self, error: FlussError) -> Result<()> {
+        let old = self.table();
+        let look = async {
+            let info = self.client.table(&old.path).await?;
+            Ok::<_, FlussError>((info.table_id, Description::parse(&info.table_json)?))
+        };
+        let failed = |e| client_error("list the buckets of the table", &e);
+        let (id, description) = look.await.map_err(failed)?;
+        if id == old.id {
+            return Err(failed(error));
+        }
+        let split = lock(&self.listed).keys().next().cloned();
+        let wanted = format!("the table with the id {}", old.id);
+        let available = format!("the table was made again and has the id {id}");
+        self.data_loss(split.as_deref().unwrap_or("0"), &wanted, &available)?;
+        let partitioned = !description.partition_key.is_empty();
+        if description.columns != self.columns || partitioned != self.partitioned {
+            return Err(failed(FlussError::Unsupported(
+                "the table was made again with other columns; restart the query".to_owned(),
+            )));
+        }
+        lock(&self.versions).clear();
+        lock(&self.listed).clear();
+        *lock(&self.table) = Arc::new(Table {
+            path: old.path.clone(),
+            id,
+        });
+        Ok(())
+    }
+
     /// Lists the buckets of the table.
     pub(crate) async fn list(&self) -> Result<Vec<String>> {
-        let found = buckets(&self.client, &self.table).await;
+        let mut found = buckets(&self.client, &self.table()).await;
+        if let Err(e) = &found
+            && e.code() == Some(TABLE_NOT_EXIST)
+        {
+            self.made_again(e.clone()).await?;
+            found = buckets(&self.client, &self.table()).await;
+        }
         let found = found.map_err(|e| client_error("list the buckets of the table", &e))?;
         let found: BTreeMap<_, _> = found.into_iter().map(|b| (split_name(&b), b)).collect();
         let names = found.keys().cloned().collect();
@@ -167,7 +211,7 @@ impl Shared {
         bucket
             .partition
             .as_ref()
-            .map_or(self.table.id, |(id, _)| *id)
+            .map_or_else(|| self.table().id, |(id, _)| *id)
     }
 
     pub(crate) fn data_lost(&self) -> bool {
@@ -202,8 +246,9 @@ impl Shared {
     ) -> Result<Position> {
         let bucket = self.bucket(split).await?;
         let bucket = bucket.ok_or_else(|| internal("a Fluss split has no bucket"))?;
+        let table = self.table();
         let find = async |lookup| {
-            let found = self.client.offset(&self.table, &bucket, lookup).await;
+            let found = self.client.offset(&table, &bucket, lookup).await;
             found.map_err(|e| client_error("look up an offset", &e))
         };
         let offset = match start {
@@ -211,7 +256,7 @@ impl Shared {
             Start::Latest => find(Lookup::Latest).await?,
             Start::Time(ms) => {
                 let since = Lookup::Since(*ms);
-                match self.client.offset(&self.table, &bucket, since).await {
+                match self.client.offset(&table, &bucket, since).await {
                     Ok(offset) => offset,
                     // The server refuses a time that has not come yet.
                     Err(e) if e.code() == Some(INVALID_TIMESTAMP) => find(Lookup::Latest).await?,
@@ -240,7 +285,8 @@ impl Shared {
             self.data_loss(split, &wanted(), "the partition was dropped")?;
             return Ok(from);
         };
-        let find = async |lookup| self.client.offset(&self.table, &bucket, lookup).await;
+        let table = self.table();
+        let find = async |lookup| self.client.offset(&table, &bucket, lookup).await;
         let log = self.log_id(&bucket);
         let found = async {
             // The reader reports a log that was made again, and begins it at its first row.
@@ -307,7 +353,7 @@ impl Shared {
         if let Some(version) = lock(&self.versions).get(&id) {
             return Ok(Arc::clone(version));
         }
-        let columns = Columns::parse(&self.client.schema(&self.table.path, id).await?)?;
+        let columns = Columns::parse(&self.client.schema(&self.table().path, id).await?)?;
         let version = Arc::new(Version::new(&self.columns, &columns)?);
         lock(&self.versions).insert(id, Arc::clone(&version));
         Ok(version)

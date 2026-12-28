@@ -288,7 +288,7 @@ pub(crate) async fn read(
                             (split.as_str().to_owned(), *id, name.map(str::to_owned))
                         }));
                     }
-                    SplitEvent::End => break,
+                    SplitEvent::End | SplitEvent::SplitEnd => break,
                     SplitEvent::Idle | SplitEvent::Watermark(_) => {}
                 }
             }
@@ -562,6 +562,8 @@ fn fetch(state: &mut State, call: &FetchLogRequest) -> FetchLogResponse {
                     for batch in log.batches.iter().filter(|b| b.next > wanted.fetch_offset) {
                         records.put_slice(&batch.bytes);
                     }
+                    // As a server that cuts the answer where the budget ends.
+                    records.truncate(usize::try_from(wanted.max_fetch_bytes).unwrap());
                     answer.high_watermark = Some(log.end());
                     answer.log_start_offset = Some(log.start);
                     answer.records = Some(records.freeze());
