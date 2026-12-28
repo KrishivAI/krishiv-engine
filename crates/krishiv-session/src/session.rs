@@ -396,8 +396,16 @@ impl SessionBuilder {
     /// # Errors
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
     /// cannot start.
-    pub fn build(self) -> Result<Session, KrishivError> {
-        let (runtime, config) = match self.runtime {
+    pub fn build(mut self) -> Result<Session, KrishivError> {
+        for (key, value) in &self.pairs {
+            crate::conf::check_message_format(key, value, self.profile)?;
+        }
+        // Kept from the typed config: the profile's Spark may not know the key.
+        let untyped: Vec<(String, String)> = self
+            .pairs
+            .extract_if(.., |(k, _)| crate::conf::unknown_to(k, self.profile))
+            .collect();
+        let (runtime, mut config) = match self.runtime {
             Some(runtime) => {
                 if self.executor.is_some() {
                     return Err(krishiv_common::error::CannotModifyStaticConfig {
@@ -414,6 +422,9 @@ impl SessionBuilder {
                 (runtime, config)
             }
         };
+        for (key, value) in &untyped {
+            config.set_unchecked_text(key, value);
+        }
         if self.grants.is_some() && self.policy.is_none() {
             return Err(krishiv_common::error::KrishivInvalidConfigValue {
                 value: "grants".to_owned(),
@@ -432,7 +443,19 @@ impl SessionBuilder {
             mode: SessionMode::Full,
             managed: None,
         };
+        // With declared catalogs an unknown default already stopped the runtime.
+        let declared: Vec<String> = runtime
+            .catalogs
+            .declarations()
+            .map(|d| d.name.clone())
+            .collect();
         let session = Session::on_runtime(runtime, config, parts);
+        if let Some(name) = session.conf().get(crate::conf::DEFAULT_CATALOG)
+            && !name.eq_ignore_ascii_case(crate::catalog::CATALOG)
+            && !declared.iter().any(|c| c.eq_ignore_ascii_case(&name))
+        {
+            return Err(crate::conf::default_catalog_not_found(&name));
+        }
         if let Some(source) = self.source.as_deref() {
             session.state.activity.set_client(Some(source), None, None);
         }
@@ -1179,6 +1202,7 @@ impl Session {
             crate::system::Sources {
                 memory: Arc::clone(&self.state.memory),
                 queries: Arc::clone(&self.state.queries),
+                records: Arc::clone(&self.state.runtime.records),
                 io: Arc::clone(&self.state.io),
                 relations: Arc::clone(&self.state.cache),
                 metrics: Arc::clone(&self.state.runtime.metrics),
@@ -1448,6 +1472,8 @@ impl Session {
                 .feed_conflict_failure(env, &views, !expansion.definers.is_empty(), e)
                 .await;
         }
+        // The stored views the bodies of SQL functions read get the same checks; a failure is the call's.
+        Box::pin(self.prepare_function_bodies(&expansion.plan, env)).await;
         // `SQL SECURITY DEFINER` views (P3-T062 §2.4): the reader may read the view (asked above);
         // its text is read with its definer's rights, and the reader's analysis skips what it reads.
         let definers = std::mem::take(&mut expansion.definers);
@@ -1581,7 +1607,7 @@ impl Session {
         // here an `AnalyzePlan` must not write the catalog (a viewer has `Browse` only and no side effects).
         // It returns the evolved schema all the same, and the next ordinary query stores it.
         if env.analysis.mode == krishiv_plan::analyzer::AnalysisMode::Execute {
-            for (found, changed) in synced {
+            for (found, changed) in synced.into_iter().chain(env.sql_functions.take_evolved()) {
                 crate::store::CatalogStore::replace_table(
                     &*self.state.catalog.store,
                     &found,
@@ -1750,10 +1776,13 @@ impl Session {
             self.state.runtime.metrics.query_begin(query.class());
         }
         let row_id = log_id.clone();
-        // A definer's plan the principal may not see stays out of its profile (review M2).
+        // A definer's plan the principal may not see stays out of its profile (review M2), and so
+        // does a read through a row filter or column mask (E14): its counters and totals count
+        // the rows the policy hides.
         let withheld = env
             .withhold_profile
-            .load(std::sync::atomic::Ordering::Acquire);
+            .load(std::sync::atomic::Ordering::Acquire)
+            || !physical.guarded().is_empty();
         let mut pending = PendingFold(
             Some(QueryFold {
                 query: Arc::clone(&query),
@@ -1779,14 +1808,17 @@ impl Session {
             }),
             None,
         );
+        if let Some(fold) = &pending.0 {
+            let probe = fold.start.live_probe(&query, withheld);
+            self.state.queries.set_live(&row_id, probe);
+        }
         held.bound();
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
         self.attach(&query, &row_id, &env.config, limits.max_execution_time)?;
         // Before any task reads: every byte from here on counts toward `maxScanBytes`.
         self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
-        // A plan the wire format cannot carry fails as a submit failure does:
-        // its row records the error.
+        // A plan the wire format cannot carry fails as a submit failure: its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
             Ok(decoded) => {
                 let physical = decoded.as_ref().unwrap_or(physical);

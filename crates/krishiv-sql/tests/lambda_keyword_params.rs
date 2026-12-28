@@ -5,6 +5,7 @@
 //! shape, `SELECT transform(array(1), <lambda>)` parses, and the lowered
 //! body holds as many column references to the keyword (the analyzer's
 //! lambda variables) as Spark's `AstBuilder` made lambda variables.
+#![cfg(feature = "lower")]
 #![expect(clippy::panic, reason = "test code")]
 
 use std::sync::Arc;
