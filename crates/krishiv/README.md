@@ -2,7 +2,7 @@
 
 **The compute engine for machine-generated data: run Spark SQL and DataFrames embedded, vectorized on Arrow, no JVM.**
 
-Krishiv runs inside your process: no cluster and no JVM. Queries follow Spark's SQL and DataFrame semantics and
+Krishiv Data Engine runs inside your process: no cluster and no JVM. Queries follow Spark's SQL and DataFrame semantics and
 error classes, execute vectorized on Apache Arrow, and return Arrow record batches.
 
 ```bash

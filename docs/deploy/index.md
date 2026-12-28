@@ -72,6 +72,9 @@ read by the server itself and never become session configuration):
   release binary and the Docker image up to 0.3.2 were built without it and refuse these settings at start-up.
   With `krishiv.compute.id` set, a token whose audience is `krishiv:cmp:<that id>` is accepted too (a token bound
   to this compute); the `audience` setting itself may not start with `krishiv:cmp:`.
+  The issuer is an `https://` URL, or a plain name such as `platform` when `krishiv.auth.oidc.jwksUri` is set.
+  Write the `https://` of a URL issuer: a bare host name counts as a plain name, and tokens that carry the URL are then
+  refused. `krishiv.auth.impersonation.assertion.issuer` follows the same rule with its own `jwksUri`.
 - **Client certificates:** `krishiv.auth.clientCertificates` (`optional` or `required`), `krishiv.auth.clientCa`,
   `krishiv.auth.mtls.principalFrom`, and the role lists `krishiv.auth.roles.*`.
 

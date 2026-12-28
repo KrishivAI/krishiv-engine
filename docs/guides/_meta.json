@@ -31,6 +31,7 @@
   "metadata-answers": "Counts and bounds from table metadata",
   "delta-dml": "Changing rows in a Delta table",
   "asof-join": "As-of joins",
+  "openlineage": "OpenLineage events",
   "python-udf-tenants": "Python UDFs per tenant",
   "vector-search": "Vector search with SQL",
   "python-table-functions": "Python table functions",

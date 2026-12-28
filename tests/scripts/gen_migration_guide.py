@@ -80,8 +80,8 @@ def render() -> str:
         "",
         "## Step 2: find the functions your code calls",
         "",
-        "Search your project for the function names in the tables below. The `krishiv check-compat` scanner that "
-        "automates this (see [check-compat](check-compat.md)).",
+        "Search your project for the function names in the tables below. `krishiv check-compat` "
+        "automates this search (see [check-compat](check-compat.md)).",
         "",
         f"## Spark functions Krishiv does not run yet ({len(missing)})",
         "",
@@ -111,8 +111,8 @@ def render() -> str:
         "## Where it runs",
         "",
         "Krishiv has three deployment modes: embedded (in your Python process, as above), single-node and distributed.",
-        "Single-node, one `krishiv server` process that PySpark and other clients reach over Spark Connect, is in "
-        "development: 0.2 has the server's web UI and admin API, not Spark Connect. "
+        "Single-node, one `krishiv server` process that PySpark and other clients reach over Spark Connect, "
+        "runs today; distributed does not yet. "
         "See [Deployment](../deploy/index.md).",
         "",
         "## Step 3: check the result",

@@ -25,8 +25,9 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | ORC | yes | no | yes (stripes) | — | [ORC](orc.md) |
 | XML | yes | yes | no | none | [XML](xml.md) |
 | Excel (Krishiv extension) | yes | no | no (a workbook is read whole) | n/a | [Excel](excel.md) |
+| LibSVM | yes | yes | yes, when uncompressed | none | [LibSVM](libsvm.md) |
 
-**Not available.** The other Spark file sources (`image`, `libsvm`) are recognised by name and refused with
+**Not available.** Spark's `image` source is recognised by name and refused with
 `KRISHIV_UNSUPPORTED_FEATURE`; an ORC write is refused the same way; any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather)
 reader in 0.3 (Arrow IPC and your own formats can be read through a [Python data source](../connectors/python-data-sources.md)).
 JDBC is not available either: see [Connectors](../connectors/index.md#not-available-in-03).
@@ -74,6 +75,14 @@ a user schema sets them. Filters on partition columns skip whole directories.
 df.write.mode("overwrite").partitionBy("region").parquet("out/")
 spark.read.parquet("out/").filter("region = 'east'").count()
 ```
+
+## Output of a Spark streaming sink
+
+A Spark Structured Streaming file sink records the files it committed in a `_spark_metadata` directory inside its output. A batch read of that directory reads the files the log lists and no others, as Spark does, so what a failed or repeated micro-batch left behind is not read. This applies when the read names that one directory, not a glob or several paths.
+
+A missing batch of the log, or a listed file that is gone, fails the read. To read every data file in the directory instead, set `spark.sql.streaming.fileStreamSink.ignoreMetadata` to `true`.
+
+Krishiv differs from Spark in three places: a file listed twice is read once; in partitioned output, an entry that points outside the directory is skipped; and a plain file named `_spark_metadata` is ignored.
 
 ## Compression
 

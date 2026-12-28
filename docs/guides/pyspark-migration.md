@@ -33,7 +33,7 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 ## Step 2: find the functions your code calls
 
-Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this (see [check-compat](check-compat.md)).
+Search your project for the function names in the tables below. `krishiv check-compat` automates this search (see [check-compat](check-compat.md)).
 
 ## Spark functions Krishiv does not run yet (8)
 
@@ -90,6 +90,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Grouping a `session_window` column](../concepts/known-differences.md#grouping-a-session_window-column) |
 | [`session_window` over a string time column](../concepts/known-differences.md#session_window-over-a-string-time-column) |
 | [Filters move below only their deterministic prefix](../concepts/known-differences.md#filters-move-below-only-their-deterministic-prefix) |
+| [Chained Python UDFs](../concepts/known-differences.md#chained-python-udfs) |
 | [PySpark's `VariantVal`](../concepts/known-differences.md#pysparks-variantval) |
 | [`mapInPandas` and `mapInArrow` results unlike the declared schema](../concepts/known-differences.md#mapinpandas-and-mapinarrow-results-unlike-the-declared-schema) |
 | [`arrow_udf` results that are not a `pyarrow.Array`](../concepts/known-differences.md#arrow_udf-results-that-are-not-a-pyarrowarray) |
@@ -101,6 +102,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`VARIANT` inputs to Python functions](../concepts/known-differences.md#variant-inputs-to-python-functions) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
 | [Bytes of a shredded `VARIANT` read back](../concepts/known-differences.md#bytes-of-a-shredded-variant-read-back) |
+| [Shredded Iceberg `VARIANT` writes](../concepts/known-differences.md#shredded-iceberg-variant-writes) |
 | [Variant fields read in the scan, and which partitions raise](../concepts/known-differences.md#variant-fields-read-in-the-scan-and-which-partitions-raise) |
 | [Temporary views whose names differ only in case](../concepts/known-differences.md#temporary-views-whose-names-differ-only-in-case) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
@@ -145,15 +147,17 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 | [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
+| [Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write](../concepts/known-differences.md#conflicts-of-an-iceberg-delete-or-update-with-a-concurrent-write) |
 | [Named arguments of functions that take none](../concepts/known-differences.md#named-arguments-of-functions-that-take-none) |
 | [Spark settings that are refused, or accepted without effect](../concepts/known-differences.md#spark-settings-that-are-refused-or-accepted-without-effect) |
 | [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
 | [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
+| [The native Postgres reader (not reachable yet)](../concepts/known-differences.md#the-native-postgres-reader-not-reachable-yet) |
 
 ## Where it runs
 
 Krishiv has three deployment modes: embedded (in your Python process, as above), single-node and distributed.
-Single-node, one `krishiv server` process that PySpark and other clients reach over Spark Connect, is in development: 0.2 has the server's web UI and admin API, not Spark Connect. See [Deployment](../deploy/index.md).
+Single-node, one `krishiv server` process that PySpark and other clients reach over Spark Connect, runs today; distributed does not yet. See [Deployment](../deploy/index.md).
 
 ## Step 3: check the result
 

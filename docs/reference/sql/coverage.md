@@ -14,7 +14,7 @@ Each count is one function, argument position and argument type, run against a r
 
 | Spark | Works | Spark refuses too | Krishiv gap | Not implemented | Matching |
 |---|---:|---:|---:|---:|---:|
-| 3.5.9 | 6160 | 6873 | 331 | 147 | 96.4% |
+| 3.5.9 | 6160 | 6875 | 329 | 147 | 96.4% |
 | 4.0.5 | 6877 | 8027 | 320 | 294 | 96.0% |
 | 4.1.4 | 7060 | 8394 | 525 | 294 | 94.9% |
 | 4.2.1 | 7106 | 8902 | 602 | 294 | 94.6% |
@@ -41,7 +41,7 @@ Each count is one function, argument position and argument type, run against a r
 | misc | 212 | 247 | 1 | 126 | 78.3% |
 | operators | 91 | 52 | 4 | 0 | 97.2% |
 | predicate | 423 | 288 | 22 | 0 | 96.9% |
-| string | 2004 | 731 | 90 | 21 | 96.0% |
+| string | 2004 | 733 | 88 | 21 | 96.1% |
 | struct | 124 | 57 | 0 | 0 | 100.0% |
 | table | 27 | 33 | 3 | 0 | 95.2% |
 | url | 45 | 60 | 0 | 0 | 100.0% |

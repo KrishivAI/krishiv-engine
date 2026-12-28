@@ -14,7 +14,7 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 
 | Method | REST | What it does |
 |---|---|---|
-| `GetVersion` | `GET /version` | the server version and the API revision |
+| `GetVersion` | `GET /version` | the server version, the API revision and `member_id` (`krishiv.server.memberId`, empty when not set) |
 | `GetCapabilities` | `GET /capabilities` | the same rows as `system.capabilities` ([System tables](system-tables.md)) |
 | `ListSessions` | `GET /sessions` | the open client sessions |
 | `KillSession` | `POST /sessions/{session_id}:kill` | end a session and cancel its queries |

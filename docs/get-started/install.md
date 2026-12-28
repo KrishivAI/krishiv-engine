@@ -84,8 +84,7 @@ it starts; see [Securing a single-node server](../deploy/single-node-server-secu
 Each release attaches the `krishiv` binary to its [GitHub release](https://github.com/KrishivAI/krishiv-engine/releases),
 with a `.sha256` file for each, an SBOM and a build provenance attestation.
 
-From 0.3.1 the quickest way is the install script (until that release, krishiv.ai does not serve it; download by
-hand as below). It picks the build for your machine (Linux x86-64 and aarch64, macOS arm64 and, when the release has it, x86-64; on
+The quickest way is the install script. It picks the build for your machine (Linux x86-64 and aarch64, macOS arm64 and, when the release has it, x86-64; on
 x86-64 Linux the `krishiv-compat` build when the CPU lacks AVX2), downloads it and `SHA256SUMS` from the release, checks the
 checksum and only then installs `krishiv` into `~/.local/bin`:
 
@@ -173,18 +172,16 @@ The default `cargo install krishiv-cli` build has no `krishiv server` and no web
 
 ## Platforms and versions
 
-<!-- PLATFORMS: the table states what the RC acceptance run passed; Windows x86-64 and macOS x86-64 are in only if their CI jobs pass. -->
-
 | Platform | Python wheel | CLI binary | Docker |
 |---|---|---|---|
 | Linux x86-64, glibc | yes | yes | yes |
 | Linux x86-64, musl (Alpine) | yes | no | yes |
 | Linux aarch64, glibc | yes | yes | yes |
 | macOS arm64 | yes | yes | no |
-| macOS x86-64 | pending | pending | no |
-| Windows x86-64 | pending | pending | no |
+| macOS x86-64 | no | no | no |
+| Windows x86-64 | no (use WSL2) | no (use WSL2) | no |
 
-Python 3.11 to 3.14 on every platform with a wheel. A platform marked pending ships only if its release checks pass.
+Python 3.11 to 3.14 on every platform with a wheel. On Windows, install the Linux build inside WSL2.
 
 ## What each artifact includes
 

@@ -1,6 +1,6 @@
 # krishiv-cli
 
-The `krishiv` command-line binary of [Krishiv](https://krishiv.ai), the compute engine for machine-generated data: Spark SQL and DataFrames
+The `krishiv` command-line binary of [Krishiv Data Engine](https://krishiv.ai), the compute engine for machine-generated data: Spark SQL and DataFrames
 without the JVM. `cargo install krishiv-cli` builds the embedded CLI; `krishiv server` needs features, for example
 `--features ui,flight-sql,connect,cloud,delta,catalog-iceberg-rest`. The prebuilt binaries on the
 [releases page](https://github.com/KrishivAI/krishiv-engine/releases) include all of these. To use the engine from Rust

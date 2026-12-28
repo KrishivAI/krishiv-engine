@@ -262,7 +262,7 @@ fn folded(part: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         part.to_owned()
     } else {
-        part.to_lowercase()
+        krishiv_types::fold_name(part)
     }
 }
 

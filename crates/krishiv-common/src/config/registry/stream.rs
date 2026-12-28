@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The config entries of the streaming runtime: the credit budget of a
 //! stream receiver and the largest frame a sender cuts (S0 §1.3, S3), the
-//! adaptive epoch's ceiling and switch (S3-B), unaligned checkpoints, and the
+//! adaptive epoch's ceiling and switch (S3-B), late rows, delivery, unaligned checkpoints, and the
 //! entries read when a streaming query starts: checkpoint retention and the
 //! recovery rules of its start (S0 §5.4, §5.5; design 0.4-S6-S7 D3-D5), each
 //! fixed for the query when it starts (a later `SET` applies to the next start).
@@ -53,6 +53,43 @@ pub static STREAM_MAX_FRAME_BYTES: ConfigEntry = ConfigEntry {
           into frames of at most this size, or of the credit the receiver granted when that \
           is smaller. Must be at least `krishiv.stream.minInputBytes`. Fixed for a run when \
           it starts.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.stream.lateRows`.
+pub static STREAM_LATE_ROWS: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.lateRows",
+    value_type: ValueType::Enum(&["auto", "drop", "side_output"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("auto"))),
+    doc: "What a stateful streaming operator does with a row that arrives at or below the \
+          watermark. Every late row is counted per operator either way (`system.streams` \
+          `late_rows_dropped`). `drop` drops it, as Spark does. `side_output` also writes it to \
+          the table `<target>__late` beside the query's target, with the columns `_epoch`, \
+          `_operator` and `_watermark_us` added. `auto` is `side_output` for pipelines and \
+          incremental views and `drop` for Spark-API (`writeStream`) queries, which keep \
+          Spark's behaviour unless this is set. No streaming operator reads this key yet, so \
+          setting it has no effect.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.stream.delivery`.
+pub static STREAM_DELIVERY: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.delivery",
+    value_type: ValueType::Enum(&["auto", "exactly_once", "at_least_once"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("auto"))),
+    doc: "The delivery guarantee a streaming query asks of its sinks. The sink option \
+          `krishiv.delivery` sets it for one sink and wins over this key. `auto` takes what the \
+          sink provides: `exactly_once` for the two-phase-commit sinks (Iceberg, Delta), \
+          `at_least_once` for the others (Kafka, `foreach`, `foreachBatch`, console, memory). \
+          `exactly_once` on a sink that provides only at-least-once delivery fails the query at \
+          start. `at_least_once` is a lower bound: a two-phase-commit sink still commits exactly \
+          once.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
@@ -155,6 +192,19 @@ pub static STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT: ConfigEntry = per_query(
     None,
 );
 
+/// What a start does when an operator's definition changed since the checkpoint was written.
+pub static STREAM_RESTORE_ON_DEFINITION_CHANGE: ConfigEntry = per_query(
+    "krishiv.stream.restore.onDefinitionChange",
+    ValueType::Enum(&["spark", "error"]),
+    Some(ConfigValue::String(Cow::Borrowed("spark"))),
+    "What a query started through the Spark API does at start when a stateful operator's kind and \
+     schemas match its checkpoint but its definition does not (other functions, arguments, keys or \
+     inputs, for example `min` changed to `max`, or two aggregates that swapped places): `spark` \
+     restores the state as Spark does and logs a warning, so the query may continue from state \
+     that means something else; `error` refuses to start. Pipelines always refuse.",
+    None,
+);
+
 /// How much of the restored state a start verifies before the query runs.
 pub static STREAM_RECOVERY_VERIFY_STATE: ConfigEntry = per_query(
     "krishiv.stream.recovery.verifyState",
@@ -204,6 +254,32 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
      of a retry.",
     None,
 );
+/// The writer token of a start: orders the starts of one query across processes.
+pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
+    "krishiv.stream.writerToken",
+    ValueType::PositiveInt,
+    None,
+    "A number that whoever starts a streaming query raises with every new deployment of it. The \
+     checkpoint location stores the highest one it has seen: a start with a lower number is \
+     refused, and an older run of the query stops at its next checkpoint. An equal number is a \
+     restart of the same deployment. Once a location has a token, every start needs one. Unset, \
+     the later of two runs replaces the earlier one, as in Spark.",
+    None,
+);
+
+/// Whether a start may raise the format of the files in its checkpoint location.
+pub static STREAM_STATE_FORMAT_UPGRADE: ConfigEntry = per_query(
+    "krishiv.stream.stateFormatUpgrade",
+    ValueType::Enum(&["allow", "refuse"]),
+    None,
+    "Whether a streaming query may start on a checkpoint location whose files are in an older \
+     format than this build writes. After such a start the older build cannot use the location \
+     again. `refuse` stops the start before it writes anything, naming both versions; copy the \
+     location and start on the copy instead. Unset, a start with `krishiv.stream.writerToken` \
+     uses `refuse` and one without uses `allow`.",
+    None,
+);
+
 /// The interval between a continuous query's barriers (S0 §2.4, S2 §4.3).
 pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.epochInterval",

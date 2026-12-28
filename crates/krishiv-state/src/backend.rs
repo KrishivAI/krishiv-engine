@@ -15,6 +15,7 @@ use krishiv_types::stream::EpochId;
 
 use crate::key::{KeyRef, MAX_KEY_BYTES, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::verify::{VerifyDepth, VerifyError};
 
 /// Result alias for this crate.
 pub type Result<T, E = KrishivError> = std::result::Result<T, E>;
@@ -22,15 +23,27 @@ pub type Result<T, E = KrishivError> = std::result::Result<T, E>;
 /// A state backend (`Memory` now, `SlateDb` in S6).
 pub trait StateBackend: Send + Sync + fmt::Debug {
     /// Opens the state of `ns` for the key groups `groups` (`end <= KEY_GROUPS`): empty when
-    /// `from` is `None`, else as `from` left it. This is the only restore path. `generation` is the
-    /// query generation of the task that opens it: [`sweep`](Self::sweep) goes by it.
+    /// `from` is empty, else as the snapshots `from` left it. This is the only restore path.
+    /// `generation` is the query generation of the task that opens it: [`sweep`](Self::sweep) goes by it.
+    ///
+    /// A rescale passes several snapshots. They must be of one epoch, own disjoint key groups and
+    /// together cover `groups`; each gives its part of `groups`, and one that owns none of them
+    /// is checked but not read. Anything else is an error, never a partly empty state.
     fn open<'a>(
         &'a self,
         ns: &'a StateNamespace,
         generation: u32,
         groups: Range<u32>,
-        from: Option<&'a StateSnapshot>,
+        from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>>;
+
+    /// Checks that `snapshot` can be restored, reading as much as `depth` says. It opens no
+    /// instance and writes nothing, so it is safe beside a live writer.
+    fn verify<'a>(
+        &'a self,
+        snapshot: &'a StateSnapshot,
+        depth: VerifyDepth,
+    ) -> BoxFuture<'a, Result<(), VerifyError>>;
 
     /// Removes the durable state of generations below `generation` that none of `retained` (the
     /// snapshots of every retained checkpoint) names and nothing named still reads. Call it only once
@@ -102,6 +115,13 @@ pub trait StateHandle: Send {
     /// The epochs are the snapshots' own, so the checkpoint of epoch `e` must name the snapshot committed at
     /// `e`: a handle commits in every epoch, also without changes, and never reports an older snapshot again.
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()>;
+
+    /// Closes the handle and waits until its background work has stopped. Uncommitted writes are
+    /// lost. Dropping a handle closes it too, without waiting.
+    fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
+        drop(self);
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// `INTERNAL_ERROR`, for a broken engine invariant.
