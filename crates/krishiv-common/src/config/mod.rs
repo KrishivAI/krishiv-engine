@@ -508,8 +508,11 @@ pub struct ConfigEntry {
 
 impl ConfigEntry {
     /// Parses `raw` as this entry's type. `key` is the key as the user
-    /// wrote it, used in the error message; a Spark key's error is Spark's
-    /// `INVALID_CONF_VALUE`.
+    /// wrote it, used in the error message.
+    ///
+    /// # Errors
+    /// The value is not valid for the entry's type: Spark's error class where Spark
+    /// has one for the key and value, otherwise `KRISHIV_INVALID_CONFIG_VALUE`.
     pub fn parse(&self, key: &str, raw: &str) -> Result<ConfigValue, KrishivError> {
         self.value_type.parse(raw).map_err(|reason| {
             spark_errors::spark_error(key, raw, self.value_type).unwrap_or_else(|| {
@@ -590,6 +593,9 @@ impl Config {
 
     /// Builds a config from key/value pairs, collecting warnings. Stops at
     /// the first error.
+    ///
+    /// # Errors
+    /// The first error of [`Self::set`].
     pub fn from_pairs<I, K, V>(pairs: I) -> Result<(Self, Vec<ConfigWarning>), KrishivError>
     where
         I: IntoIterator<Item = (K, V)>,
@@ -606,6 +612,11 @@ impl Config {
 
     /// Sets `key` (a `krishiv.*` key, a Spark alias or another key) to
     /// `value`. On error the config is unchanged.
+    ///
+    /// # Errors
+    /// An invalid value; an unknown `krishiv.*` key (`KRISHIV_UNKNOWN_CONFIG`); a
+    /// refused `spark.sql.legacy.*` setting (`KRISHIV_UNSUPPORTED_FEATURE`); or a
+    /// legacy boolean setting given a non-boolean. Other unknown keys only warn.
     pub fn set(&mut self, key: &str, value: &str) -> Result<Option<ConfigWarning>, KrishivError> {
         if let Some(entry) = lookup(legacy::primary_key(key)) {
             let v = entry.parse(key, value)?;
