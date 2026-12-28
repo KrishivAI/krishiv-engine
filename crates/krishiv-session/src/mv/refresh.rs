@@ -298,7 +298,7 @@ impl Session {
         }
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let df = self.mv_frame(&entry.definition.query).await?;
+        let df = self.mv_frame(&entry.definition.query).await?.refreshing();
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;
@@ -318,10 +318,10 @@ impl Session {
                 data_time_us,
             });
         }
-        // The rows are recorded as the sources' versions, so no cached relation may stand in. They go to
+        // The rows are recorded as the sources' versions, so no cached relation may stand in:
+        // `refreshing` above keeps the frame off the relation cache and the result cache. They go to
         // the view and not to the client, so no result cap applies.
-        let (schema, rows, reservation) =
-            mv_rows(df.uncached().internal(), &self.state.memory).await?;
+        let (schema, rows, reservation) = mv_rows(df.internal(), &self.state.memory).await?;
         let count = rows.iter().map(|b| b.num_rows() as u64).sum();
 
         let source = crate::table_commands::delta_source(&location);

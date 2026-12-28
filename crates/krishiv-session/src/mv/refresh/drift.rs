@@ -71,7 +71,7 @@ impl Side {
         let mut stream = self
             .frame
             .clone()
-            .uncached()
+            .refreshing()
             .internal()
             .execute_stream()
             .await?;

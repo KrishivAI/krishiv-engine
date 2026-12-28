@@ -265,10 +265,10 @@ pub struct DataFrame {
     /// row-level command's find query, a script's intermediate result): its rows never reach a
     /// caller, so a resource group's result caps do not apply ([`Self::internal`]).
     internal: bool,
-    /// Whether the frame leaves the relation cache alone ([`Self::uncached`]).
-    uncached: bool,
     /// Where the runs of a table write's frame leave their `system.queries` row id ([`count::WriteRow`]).
     write_row: Option<count::RowSlot>,
+    /// Whether the frame recomputes a materialized view ([`Self::refreshing`]).
+    refreshing: bool,
 }
 
 impl fmt::Debug for DataFrame {
@@ -300,8 +300,8 @@ impl DataFrame {
             statement_spans: false,
             keep: Vec::new(),
             internal: false,
-            uncached: false,
             write_row: None,
+            refreshing: false,
         }
     }
 
@@ -315,13 +315,23 @@ impl DataFrame {
         self
     }
 
-    /// This frame reading its sources and never the relation cache or the result cache: it neither
-    /// takes cached rows nor fills a registration or a result entry. For rows that are stored with the source
-    /// versions they came from: a cached relation may be older than the version a table has now.
-    #[cfg(feature = "delta")]
-    pub(crate) fn uncached(mut self) -> Self {
-        self.uncached = true;
+    /// This frame as the recompute of a materialized view: the rows a limit keeps among tied ones
+    /// are those a refresh from changes keeps ([`Session::physical_refresh`]), and no cached
+    /// relation or result, which may hold another choice, is read or filled. The rows are stored
+    /// with the source versions they came from, and a cached relation may also be older than the
+    /// version a table has now.
+    #[cfg_attr(
+        not(feature = "delta"),
+        expect(dead_code, reason = "only a refresh into a Delta table calls it")
+    )]
+    pub(crate) fn refreshing(mut self) -> Self {
+        self.refreshing = true;
         self
+    }
+
+    /// Whether [`Self::refreshing`] was called on this frame or the one it derives from.
+    pub(crate) fn is_refreshing(&self) -> bool {
+        self.refreshing
     }
 
     /// Whether [`Self::internal`] was called on this frame or the one it derives from.
@@ -369,8 +379,8 @@ impl DataFrame {
             statement_spans: false,
             keep: self.keep.clone(),
             internal: self.internal,
-            uncached: self.uncached,
             write_row: None,
+            refreshing: self.refreshing,
         }
     }
 
@@ -1339,20 +1349,17 @@ impl DataFrame {
         a: &Arc<Analysis>,
         reads: bool,
     ) -> Result<(crate::session::Planned, CacheFill), KrishivError> {
-        if !self.uncached {
+        if !self.refreshing {
             self.session.register_pending_caches().await;
             self.session.fill_registered_subtrees(&a.analyzed).await;
         }
         let key = crate::cache::key_of(a.analyzed.plan.root(), &a.analyzed);
         let hit = self.session.state.cache.lookup(&key).is_some();
         let mut lease = SnapshotLease::default();
-        let substituted = if self.uncached {
-            Ok((None, SnapshotLease::default()))
-        } else {
-            self.cache_substituted(a)
-        };
+        let substituted = (!self.refreshing).then(|| self.cache_substituted(a));
         let planned = match substituted {
-            Ok((owned, held)) => {
+            None => self.session.physical_refresh(&a.analyzed, &a.env).await,
+            Some(Ok((owned, held))) => {
                 lease = held;
                 let analyzed = owned.as_ref().unwrap_or(&a.analyzed);
                 if reads {
@@ -1361,7 +1368,7 @@ impl DataFrame {
                     self.session.physical(analyzed, &a.env).await
                 }
             }
-            Err(error) => Err(error),
+            Some(Err(error)) => Err(error),
         };
         let physical = match planned {
             Ok((_, physical)) => physical,
@@ -1379,7 +1386,7 @@ impl DataFrame {
         };
         // A second run of the analysis plans into the same warnings: the first ones stay.
         let _ = a.ran.set(physical.warnings().to_vec());
-        let claim = if hit || self.uncached {
+        let claim = if hit || self.refreshing {
             None
         } else {
             self.session.state.cache.claim_fill(&key)
