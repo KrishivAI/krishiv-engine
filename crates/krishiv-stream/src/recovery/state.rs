@@ -408,7 +408,8 @@ impl StateStart {
     }
 
     /// Every instance to open: the operator's states over the partitions' key groups, with the
-    /// snapshot each restores.
+    /// snapshot each restores. A state the stored operator does not declare starts empty; one it
+    /// declares must have its snapshots.
     fn openings<'m>(
         &self,
         ids: &[(StateOperatorId, bool)],
@@ -417,14 +418,19 @@ impl StateStart {
     ) -> Result<Vec<Opening<'m>>, KrishivError> {
         let mut openings = Vec::new();
         for (op, (id, restored)) in self.plan.operators.iter().zip(ids) {
+            let stored = manifest
+                .filter(|_| *restored)
+                .and_then(|m| Some((m, m.operators.get(id)?)));
             for name in op.states.keys() {
+                // States pair by name (`plan_check`): one the stored operator has not is new.
+                let from =
+                    stored.filter(|(_, operator)| operator.descriptor.states.contains_key(name));
                 let name: Arc<str> = Arc::from(name.as_str());
                 for p in 0..partitions {
                     let groups = key_group_range(p, partitions);
-                    let from = match manifest {
-                        Some(m) if *restored => Some(snapshot_of(m, *id, &name, &groups)?),
-                        _ => None,
-                    };
+                    let from = from
+                        .map(|(m, _)| snapshot_of(m, *id, &name, &groups))
+                        .transpose()?;
                     openings.push(Opening {
                         ns: StateNamespace {
                             query: self.plan.query,

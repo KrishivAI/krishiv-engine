@@ -59,6 +59,15 @@ fn plan(partitions: u32) -> StatePlan {
     }
 }
 
+/// [`plan`] whose operator has the further state `added`.
+fn plan_with_added_state(partitions: u32) -> StatePlan {
+    let mut plan = plan(partitions);
+    let states = &mut plan.operators[0].states;
+    let schemas = states[OperatorDescriptor::DEFAULT_STATE].clone();
+    states.insert("added".to_owned(), schemas);
+    plan
+}
+
 fn stateless_plan() -> StatePlan {
     StatePlan {
         operators: Vec::new(),
@@ -525,6 +534,32 @@ fn a_manifest_without_a_partitions_snapshot_is_refused_by_name() {
     assert_eq!(class(&r), Some(ErrorClass::InternalError));
 }
 
+/// Codex on #1631: the plan check takes a state the stored operator has not as new, so it needs no
+/// snapshot; the stored operator's own states still do.
+#[test]
+fn a_state_added_to_a_stored_operator_needs_no_snapshot() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let checks = starting(&state, plan_with_added_state(4), &budget, &pool);
+    let m = manifest(3, 0, 4, made_up(4));
+    checks.check_plan(&m).unwrap();
+    let openings = checks
+        .openings(&[(StateOperatorId(0), true)], 4, Some(&m))
+        .unwrap();
+    assert_eq!(openings.len(), 8);
+    for o in &openings {
+        let stored = &*o.ns.name == OperatorDescriptor::DEFAULT_STATE;
+        assert_eq!(o.from.is_some(), stored, "{}", o.ns.name);
+    }
+    let mut short = made_up(4);
+    short.remove(2);
+    let message = message(checks.check_plan(&manifest(3, 0, 4, short)));
+    assert!(
+        message.contains("has no snapshot of state `default`"),
+        "{message}"
+    );
+}
+
 #[cfg(feature = "test-store")]
 mod restart;
 
@@ -618,6 +653,35 @@ mod durable {
         let open = checks.open(&started).await.unwrap();
         assert_eq!(rows(&open, 1).await, expected(4, 1));
         assert_eq!(budget.reserved(), 4);
+        drop(open.close().await);
+        assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// A restart whose operator has a further state: the stored one keeps its rows, the new one is
+    /// empty and takes writes.
+    #[tokio::test]
+    async fn a_restart_with_an_added_state_opens_it_empty() {
+        let (_, state) = durable();
+        let (budget, pool) = (InstanceBudget::new(8), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        append(&log, &manifest(1, started.generation, 4, snapshots)).await;
+        drop(open.close().await);
+
+        let checks = starting(&state, plan_with_added_state(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        // The handles are in name order: `added`, then `default`.
+        let empty = vec![None; 4];
+        assert_eq!(rows(&open, 1).await, [empty, expected(4, 1)].concat());
+        assert_eq!(commit(&mut open, 2).await.len(), 8);
+        assert_eq!(
+            rows(&open, 2).await,
+            [expected(4, 2), expected(4, 2)].concat()
+        );
         drop(open.close().await);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
