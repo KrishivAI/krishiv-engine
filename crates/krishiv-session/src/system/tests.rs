@@ -146,6 +146,7 @@ fn capabilities_has_one_row_per_fact() {
         krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
     let sources = Sources {
         queries: Arc::new(QueryLog::default()),
+        records: Arc::default(),
         io: krishiv_io::IoScheduler::new(krishiv_io::IoConfig::default()),
         relations: crate::cache::RelationCache::new(&memory),
         metrics: Arc::new(krishiv_exec::MetricsRegistry::new()),

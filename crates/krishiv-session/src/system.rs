@@ -43,7 +43,7 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 15] = [
+const TABLES: [&str; 17] = [
     "capabilities",
     "caches",
     "catalogs",
@@ -56,9 +56,11 @@ const TABLES: [&str; 15] = [
     "pipeline_runs",
     "pipelines",
     "queries",
+    "query_history",
     "resource_groups",
     "sessions",
     "streams",
+    "usage",
 ];
 
 /// The names of the tables of the catalog.
@@ -129,12 +131,16 @@ pub(crate) enum Kind {
     Hints,
     TextList,
     MemberRuns,
+    /// `ARRAY<STRUCT<kind: STRING, name: STRING, privilege: STRING, columns: ARRAY<STRING>>>`.
+    Objects,
 }
 
 /// A table's columns: `(name, kind, nullable)`.
 fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
     use Kind::{Buckets, Double, Flag, Hints, Int, IntList, Labels, Long, Text, Time};
     Some(match table.to_ascii_lowercase().as_str() {
+        "query_history" => crate::records::query_history::layout(),
+        "usage" => crate::records::usage::layout(),
         "capabilities" => vec![
             ("worker_id", Text, false),
             ("kind", Text, false),
@@ -284,6 +290,7 @@ pub(crate) fn columns(table: &str) -> Option<Vec<TableColumn>> {
                     Kind::Hints => columns::hints_type(),
                     Kind::TextList => columns::text_list_type(),
                     Kind::MemberRuns => columns::member_runs_type(),
+                    Kind::Objects => columns::objects_type(),
                 },
                 nullable,
                 char_varchar: None,
@@ -511,6 +518,12 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     if table.eq_ignore_ascii_case("resource_groups") {
         return crate::system_groups::columns(sources);
     }
+    if table.eq_ignore_ascii_case("query_history") {
+        return crate::records::query_history::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("usage") {
+        return crate::records::usage::columns(sources);
+    }
     if table.eq_ignore_ascii_case("catalogs") {
         return crate::system_catalogs::columns(sources);
     }
@@ -633,6 +646,8 @@ pub(crate) struct Sources {
     pub(crate) memory: Arc<dyn MemoryPool>,
     /// The queries the session ran.
     pub(crate) queries: Arc<QueryLog>,
+    /// The runtime's record store (`system.query_history` and `system.usage`).
+    pub(crate) records: Arc<crate::records::RecordStore>,
     /// The I/O scheduler: the file-metadata cache and the request counters.
     pub(crate) io: Arc<krishiv_io::IoScheduler>,
     /// The relation cache.
@@ -658,6 +673,7 @@ pub(crate) struct Sources {
 }
 
 pub(crate) use crate::monitor::Monitor;
+pub(crate) use columns::no_objects;
 
 /// Most tags a session carries, and the longest key and value.
 pub(crate) const MAX_TAGS: usize = 32;
@@ -1362,6 +1378,7 @@ pub(crate) fn provider(
                     Kind::Hints => columns::hints_type().to_arrow(),
                     Kind::TextList => columns::text_list_type().to_arrow(),
                     Kind::MemberRuns => columns::member_runs_type().to_arrow(),
+                    Kind::Objects => columns::objects_type().to_arrow(),
                 };
                 Field::new(*name, ty, *nullable)
             })
@@ -1456,6 +1473,8 @@ impl Catalog for SystemCatalog {
             }
             if [
                 "queries",
+                "query_history",
+                "usage",
                 "operators",
                 "sessions",
                 "streams",
@@ -1542,7 +1561,7 @@ impl QueryRow {
 }
 
 /// The heap a row's per-location counts hold.
-fn location_bytes_heap(entries: &[krishiv_io::LocationBytes]) -> usize {
+pub(crate) fn location_bytes_heap(entries: &[krishiv_io::LocationBytes]) -> usize {
     entries
         .iter()
         .map(|e| {

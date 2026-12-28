@@ -556,6 +556,7 @@ fn stand_in(name: &DatasetName, schema: &StructType) -> Result<CatalogTable, Kri
         layout: TableLayout::default(),
         column_stats: BTreeMap::new(),
         collation: None,
+        created_with_path: None,
         incarnation: 0,
         data_version: 0,
         stamp: 0,

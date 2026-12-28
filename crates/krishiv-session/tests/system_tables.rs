@@ -762,14 +762,16 @@ fn show_tables_in_system_lists_the_tables() {
             "pipeline_runs",
             "pipelines",
             "queries",
+            "query_history",
             "resource_groups",
             "sessions",
-            "streams"
+            "streams",
+            "usage"
         ]
     );
     assert_eq!(
         column_of(&s, "SHOW TABLES IN SYSTEM LIKE 'q*'", 1),
-        ["queries"]
+        ["queries", "query_history"]
     );
     // `system` is still not a database of the session catalog.
     let dbs = column_of(&s, "SHOW DATABASES", 0);
@@ -1022,9 +1024,11 @@ fn use_system_shows_no_default_database() {
             "pipeline_runs",
             "pipelines",
             "queries",
+            "query_history",
             "resource_groups",
             "sessions",
-            "streams"
+            "streams",
+            "usage"
         ]
     );
 }

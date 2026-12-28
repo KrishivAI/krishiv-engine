@@ -190,12 +190,12 @@ pub static MCP_LIMITS_PER_TOKEN: ConfigEntry = ConfigEntry {
 /// The write tools the MCP endpoint offers over HTTP.
 pub static MCP_HTTP_WRITE_TOOLS: ConfigEntry = ConfigEntry {
     key: "krishiv.mcp.http.writeTools",
-    group: ConfigGroup::Security,
     value_type: ValueType::String,
     default: None,
     doc: "The write tools the MCP endpoint offers over HTTP, separated by commas. The one tool there is: `run_write`, which runs an `INSERT INTO` or a `CREATE TABLE ... AS SELECT` with the caller's own privileges, after the caller confirmed its plan. Unset: MCP callers only read.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };

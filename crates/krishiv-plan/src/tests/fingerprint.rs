@@ -181,6 +181,8 @@ fn fingerprint_changes_on_each_result_affecting_conf_flag() {
         prioritize_ordinal_in_sort,
         optimize_one_row_subquery,
         insert_map_sort_in_distinct,
+        elt_output_as_string,
+        json_ignore_null_fields,
     );
     // One analyzed plan under every conf: only what the fingerprint writes differs.
     let ctx = context(catalog(ab(), None), ResolutionConf::default());
