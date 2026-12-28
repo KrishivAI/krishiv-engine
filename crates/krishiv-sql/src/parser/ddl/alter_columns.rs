@@ -50,11 +50,6 @@ impl Parser<'_> {
         })
     }
 
-    /// Whether an `ADD` is followed by a table constraint.
-    pub(super) fn at_table_constraint(&self) -> bool {
-        self.any_kw_at(0, &["CONSTRAINT", "PRIMARY", "FOREIGN", "CHECK", "UNIQUE"])
-    }
-
     /// What `read` reads or, when that is a syntax error, what `other` reads from the same place.
     fn first_that_reads<T>(
         &mut self,

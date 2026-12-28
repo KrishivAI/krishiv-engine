@@ -105,10 +105,10 @@ impl Session {
             .into());
         }
         // ALTER TABLE resolves a table only, so its path has no `system.builtin` (Spark's goldens);
-        // a `CHECK` constraint's table is a relation to Spark.
+        // `ADD CONSTRAINT` lists the whole path.
         let path = if operation == "COMMENT ON TABLE"
             || (operation.starts_with("ALTER TABLE")
-                && operation != super::alter_columns::ADD_CHECK)
+                && operation != super::alter_columns::ADD_CONSTRAINT)
         {
             self.table_search_path()
         } else {

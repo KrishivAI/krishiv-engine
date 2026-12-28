@@ -52,6 +52,8 @@ impl SqlFrontend for Frontend {
             o.time_travel_at_syntax,
             o.cross_join,
             o.adjacent_quoted_literals,
+            o.operator_pipe_syntax,
+            o.named_function_arguments,
         ]
         .iter()
         .fold(0, |acc, b| acc << 1 | u64::from(*b));

@@ -725,7 +725,7 @@ impl Accumulator {
                     "an aggregate UDF where the session's UDFs are not available".to_owned(),
                 ));
             }
-            (f @ (F::Mode | F::ModeMin | F::ModeMax), _) => {
+            (f @ (F::Mode | F::ModeBuilt { .. } | F::ModeMin | F::ModeMax), _) => {
                 Kind::Mode(ModeAcc::new(expr.arg_type.clone(), f)?)
             }
             (F::ListAgg { delimiter, orders }, _) => {
@@ -794,13 +794,14 @@ impl Accumulator {
 
     /// The accumulator of an aggregation, not of a window frame: Spark runs
     /// it in two phases, which decides its pick among the tied values of
-    /// `mode` and, before 4.3, the moments of an overflowing mean; the other
-    /// aggregates ignore it.
+    /// `mode`, cuts a Tuple sketch to its nominal size and, before 4.3, keeps the moments of an
+    /// overflowing mean; the other aggregates ignore it.
     #[must_use]
     pub(crate) fn in_phases(mut self) -> Self {
         match &mut self.kind {
             Kind::Mode(m) => m.in_phases(),
             Kind::Moments(m) => m.in_phases(),
+            Kind::TupleSketch(t) => t.in_phases(),
             _ => {}
         }
         self
@@ -963,6 +964,12 @@ impl Accumulator {
             | Kind::TupleSketch(_)
             | Kind::Udf(_) => Vec::new(),
         }
+    }
+
+    /// Whether making its result may wait for another reader's (a large
+    /// replay of `mode`): a job for the blocking pool, not a worker.
+    pub(crate) fn takes_turns(&self) -> bool {
+        matches!(&self.kind, Kind::Mode(m) if m.takes_turns())
     }
 
     /// Bytes held.

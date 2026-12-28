@@ -54,7 +54,7 @@ impl Checker<'_> {
             AlterTableAction::AlterColumns { changes, .. } => changes
                 .iter()
                 .try_for_each(|c| self.column_change(c, a.span)),
-            AlterTableAction::AddConstraint(constraint) => self.added_constraint(constraint),
+            AlterTableAction::AddConstraint(constraint) => self.table_constraint(constraint),
             AlterTableAction::SetTblProperties(properties)
             | AlterTableAction::SetSerdeProperties(properties) => {
                 self.property_list(properties, true, a.span)?;
@@ -169,26 +169,5 @@ impl Checker<'_> {
             Some(ChangeColumnAction::After(column)) => self.column_name(column),
             _ => Ok(()),
         }
-    }
-
-    /// An `ADD CONSTRAINT`: a `CHECK`'s condition, and that it is not `NOT ENFORCED`.
-    fn added_constraint(&self, constraint: &TableConstraint) -> R {
-        let TableConstraintKind::Check(condition) = &constraint.kind else {
-            return Ok(());
-        };
-        self.expr(condition)?;
-        if constraint
-            .characteristics
-            .contains(&ConstraintCharacteristic::Enforced(false))
-        {
-            return Err(at(
-                UnsupportedConstraintCharacteristic {
-                    characteristic: "NOT ENFORCED".to_owned(),
-                    constraint_type: "CHECK".to_owned(),
-                },
-                constraint.span,
-            ));
-        }
-        Ok(())
     }
 }

@@ -25,7 +25,7 @@ use krishiv_common::error::{
     ExceptNestedColumnInvalidType, ExceptOverlappingColumns, FailedFunctionCall,
     FailedToParseTooComplex, FieldNotFound, GroupByPosOutOfRange, InternalError,
     InvalidAggregateFilterNotBoolean, InvalidExtractBaseFieldType, InvalidExtractFieldType,
-    InvalidSqlSyntaxFunctionWithUnsupportedSyntax,
+    InvalidOptionsNonMapFunction, InvalidSqlSyntaxFunctionWithUnsupportedSyntax,
     InvalidSubqueryExpressionScalarSubqueryReturnMoreThanOneOutputColumn,
     InvalidUsageOfStarOrRegex, InvalidUsageOfStarWithTableIdentifierInCount,
     InvalidWithinGroupExpressionDistinctUnsupported,
@@ -33,10 +33,10 @@ use krishiv_common::error::{
     InvalidWithinGroupExpressionMismatchWithDistinctInputUnsafeCast,
     InvalidWithinGroupExpressionWithinGroupMissing, InvalidWithinGroupExpressionWrongNumOrderings,
     KrishivError, KrishivUnsupportedFeature, LegacyErrorTemp1104, NamedParametersNotSupported,
-    NestedAggregateFunction, NonFoldableArgument, RequiredParameterNotFound, UnexpectedInputType,
-    UnexpectedPositionalArgument, UnrecognizedParameterName, UnresolvedColumnWithSuggestion,
-    UnresolvedColumnWithoutSuggestion, UnresolvedRoutine, UnsupportedGroupingExpression,
-    WrongNumArgsWithSuggestion, WrongNumArgsWithoutSuggestion,
+    NestedAggregateFunction, NonFoldableArgument, NullMapKey, RequiredParameterNotFound,
+    UnexpectedInputType, UnexpectedPositionalArgument, UnrecognizedParameterName,
+    UnresolvedColumnWithSuggestion, UnresolvedColumnWithoutSuggestion, UnresolvedRoutine,
+    UnsupportedGroupingExpression, WrongNumArgsWithSuggestion, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_common::stack::on_big_stack;
 use krishiv_types::{ArrayType, DataType, DecimalType, StructField, StructType};

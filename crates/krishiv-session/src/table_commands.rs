@@ -1691,6 +1691,9 @@ impl Session {
             }
         } else if matches!(a.action, AlterTableAction::SetComment(_)) {
             "COMMENT ON TABLE"
+        } else if matches!(a.action, AlterTableAction::AddConstraint(_)) {
+            // Its own operation also gives the missing table the full search path (Spark 4.2.0).
+            alter_columns::ADD_CONSTRAINT
         } else {
             let stored = self.state.catalog.store.table(&name.namespace, &name.name);
             // A temporary view and a missing table are refused by the action; a stored table is not.

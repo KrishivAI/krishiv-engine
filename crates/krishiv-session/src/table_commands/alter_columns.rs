@@ -7,8 +7,8 @@ use krishiv_sql::ast::{Expr, ExprKind, HiveColumnChange, TableConstraint, TableC
 
 use super::*;
 
-/// The operation of `ADD [CONSTRAINT name] CHECK (..)`, whose table is looked up on the full search path.
-pub(super) const ADD_CHECK: &str = "ALTER TABLE ... ADD CHECK";
+/// The operation of `ADD [CONSTRAINT name] ..`, whose table is looked up on the full search path.
+pub(super) const ADD_CONSTRAINT: &str = "ALTER TABLE ... ADD CONSTRAINT";
 
 /// What an `ALTER TABLE ... CHANGE | ALTER COLUMN` asks for.
 pub(super) enum ColumnChange {
@@ -105,11 +105,7 @@ pub(super) fn view_operation(action: &AlterTableAction) -> Option<&'static str> 
             "ALTER TABLE ... ALTER COLUMN"
         }),
         AlterTableAction::DropConstraint { .. } => Some("ALTER TABLE ... DROP CONSTRAINT"),
-        // Spark reads the table of a `CHECK` as a relation: a view fails there without an error class.
-        AlterTableAction::AddConstraint(c) if matches!(c.kind, TableConstraintKind::Check(_)) => {
-            Some(ADD_CHECK)
-        }
-        AlterTableAction::AddConstraint(_) => Some("ALTER TABLE ... ADD CONSTRAINT"),
+        AlterTableAction::AddConstraint(_) => Some(ADD_CONSTRAINT),
         _ => None,
     }
 }
@@ -199,7 +195,8 @@ impl Session {
     }
 
     /// The refusal of `ADD CONSTRAINT` on a session-catalog table. Before Spark 4.1 the parser refuses the
-    /// statement; 4.1 resolves the columns of a `CHECK` first.
+    /// statement. 4.1 resolves the columns of a `CHECK` first and then fails without an error class, where
+    /// Krishiv gives 4.2's error.
     pub(super) fn add_constraint_refusal(
         &self,
         table: &CatalogTable,
@@ -208,9 +205,11 @@ impl Session {
     ) -> KrishivError {
         if self.state.profile < SparkProfile::V4_2
             && let TableConstraintKind::Check(e) = &constraint.kind
-            && let Err(unresolved) = check_columns(table, e, env)
         {
-            return unresolved;
+            return match check_columns(table, e, env) {
+                Err(unresolved) => unresolved,
+                Ok(()) => table_operation(&error_name(table), "ADD CONSTRAINT"),
+            };
         }
         self.constraint_refusal(table, "ADD CONSTRAINT")
     }
