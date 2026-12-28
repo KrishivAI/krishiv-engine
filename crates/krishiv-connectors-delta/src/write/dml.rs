@@ -388,6 +388,7 @@ impl RowLevelTable for DeltaRowLevel {
             write_id,
             request.idempotency_key(),
             self.table.retry_limits(),
+            super::sink::file_limits(&request.options)?,
         ))
     }
 

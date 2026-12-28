@@ -648,6 +648,94 @@ const SQL_KEYWORDS_4_3: &[(&str, bool)] = &[
     ("WIDTH", false),
 ];
 
+/// Keywords that are also a whole operand or its last word: literals, functions without
+/// parentheses, types, interval units and common column names. Sorted for binary search.
+const OPERAND_KEYWORDS: &[&str] = &[
+    "BIGINT",
+    "BINARY",
+    "BOOLEAN",
+    "BYTE",
+    "CHAR",
+    "CHARACTER",
+    "CURRENT_DATABASE",
+    "CURRENT_DATE",
+    "CURRENT_PATH",
+    "CURRENT_SCHEMA",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_USER",
+    "DATA",
+    "DATE",
+    "DAY",
+    "DAYS",
+    "DEC",
+    "DECIMAL",
+    "DOUBLE",
+    "END",
+    "FALSE",
+    "FLOAT",
+    "HOUR",
+    "HOURS",
+    "INT",
+    "INTEGER",
+    "KEY",
+    "LEVEL",
+    "LOCALTIME",
+    "LONG",
+    "MICROSECOND",
+    "MICROSECONDS",
+    "MILLISECOND",
+    "MILLISECONDS",
+    "MINUTE",
+    "MINUTES",
+    "MONTH",
+    "MONTHS",
+    "NAME",
+    "NANOSECOND",
+    "NANOSECONDS",
+    "NULL",
+    "NUMERIC",
+    "QUARTER",
+    "REAL",
+    "SECOND",
+    "SECONDS",
+    "SESSION_USER",
+    "SHORT",
+    "SMALLINT",
+    "STRING",
+    "TIME",
+    "TIMESTAMP",
+    "TIMESTAMP_LTZ",
+    "TIMESTAMP_NTZ",
+    "TINYINT",
+    "TRUE",
+    "TYPE",
+    "UNKNOWN",
+    "USER",
+    "VALUE",
+    "VARCHAR",
+    "VARIANT",
+    "VERSION",
+    "WEEK",
+    "WEEKS",
+    "YEAR",
+    "YEARS",
+];
+
+/// Whether an operand can end with `word`: any name that is no keyword, and the keywords that
+/// stand for a value or a type. Other keywords may be names too; for them the answer is no.
+pub(crate) fn keyword_ends_operand(word: &str) -> bool {
+    let mut buf = [0; 24];
+    let Some(up) = upper(word, &mut buf) else {
+        return true;
+    };
+    // `REGEXP` and `RLIKE` are operators that `sql_keywords()` does not list.
+    OPERAND_KEYWORDS.binary_search(&up).is_ok()
+        || !(matches!(up, "REGEXP" | "RLIKE")
+            || SQL_KEYWORDS.binary_search_by(|(k, _)| k.cmp(&up)).is_ok()
+            || SQL_KEYWORDS_4_3.iter().any(|(k, _)| *k == up))
+}
+
 /// The rows of `sql_keywords()`: `(keyword, reserved)` with `reserved`
 /// honoring `enforce_reserved` (as Spark's `SqlKeywords` does: reserved
 /// only when ANSI reserved keywords are enforced). `spark_4_3` adds the
@@ -671,6 +759,7 @@ mod tests {
     #[test]
     fn tables_are_sorted_for_binary_search() {
         assert!(KEYWORDS.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(OPERAND_KEYWORDS.is_sorted());
     }
 
     /// The reserved and strict-non-reserved classes are Spark's grammar's

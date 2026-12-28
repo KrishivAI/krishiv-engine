@@ -133,7 +133,11 @@ impl Session {
         // ALTER TABLE and OPTIMIZE resolve a table only, so their path has no `system.builtin` (Spark's goldens).
         let path = if matches!(
             operation,
-            "ALTER TABLE" | "COMMENT ON TABLE" | "OPTIMIZE" | "REORG"
+            "ALTER TABLE"
+                | "ALTER TABLE ... DROP CONSTRAINT"
+                | "COMMENT ON TABLE"
+                | "OPTIMIZE"
+                | "REORG"
         ) {
             self.table_search_path()
         } else {
