@@ -336,7 +336,7 @@ fn every_command_has_its_class() {
             CommandType::PipelineCommand(Box::new(pb::PipelineCommand {
                 command_type: Some(PipelineCommandType::StartRun(Default::default())),
             })),
-            Check::SideEffect,
+            Check::PipelineRun,
         ),
         (
             CommandType::ExecuteExternalCommand(Box::default()),
