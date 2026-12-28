@@ -315,6 +315,66 @@ fn granting_needs_the_grant_option_and_never_exceeds_it() {
 }
 
 #[test]
+fn a_data_only_session_changes_no_grants_or_roles() {
+    let w = World::new();
+    let root = w.admin();
+    table(&w, "t");
+    ok(&root, "CREATE ROLE analysts");
+    ok(&root, "GRANT SELECT ON t TO user:ana");
+    ok(&root, "GRANT ROLE analysts TO user:ana");
+    let state = || (grants_on(&w, "t"), ok(&root, "SHOW GRANTS TO user:ana"));
+    let before = state();
+    let s = root.new_data_only_session_with_profile(root.spark_profile());
+    for sql in [
+        "GRANT MODIFY ON t TO user:bob",
+        "REVOKE SELECT ON t FROM user:ana",
+        "CREATE ROLE other",
+        "DROP ROLE analysts",
+        "GRANT ROLE analysts TO user:bob",
+        "REVOKE ROLE analysts FROM user:ana",
+        "EXECUTE IMMEDIATE 'GRANT MODIFY ON t TO user:bob'",
+        "BEGIN GRANT MODIFY ON t TO user:bob; END",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_IMPERSONATION_DATA_ONLY",
+            "{sql}: {e}"
+        );
+        assert_eq!(state(), before, "{sql}");
+    }
+    // It still reads and writes data, and sees grants.
+    ok(&s, "SELECT * FROM t");
+    ok(&s, "SHOW GRANTS");
+    // The role `other` was never made, and `analysts` was not dropped.
+    ok(&root, "CREATE ROLE other");
+    ok(&root, "DROP ROLE analysts");
+
+    // Nor may a user who is no admin pass on what a grant option or ownership lets them grant.
+    ok(&root, "GRANT CREATE ON SCHEMA default TO user:ana");
+    ok(&root, "GRANT SELECT ON t TO user:ana WITH GRANT OPTION");
+    let ana = w.user("ana");
+    ok(&ana, "CREATE TABLE own (id INT) USING parquet");
+    let s = ana.new_data_only_session_with_profile(ana.spark_profile());
+    for (table, sql) in [
+        ("t", "GRANT SELECT ON t TO user:bob"),
+        ("own", "GRANT SELECT ON own TO user:bob"),
+    ] {
+        let before = grants_on(&w, table);
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_IMPERSONATION_DATA_ONLY",
+            "{sql}: {e}"
+        );
+        assert_eq!(grants_on(&w, table), before, "{sql}");
+        // The same statement works in the user's normal session.
+        ok(&ana, sql);
+        assert_ne!(grants_on(&w, table), before, "{sql}");
+    }
+}
+
+#[test]
 fn the_creator_owns_and_a_drop_takes_the_grants_with_it() {
     let w = World::new();
     let (root, ana, bob) = (w.admin(), w.user("ana"), w.user("bob"));

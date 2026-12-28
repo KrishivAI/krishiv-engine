@@ -74,6 +74,30 @@ pub(super) fn hints_type() -> DataType {
     )
 }
 
+/// `ARRAY<STRUCT<kind: STRING, name: STRING, privilege: STRING, columns: ARRAY<STRING>>>`: the objects a
+/// statement read or wrote.
+pub(super) fn objects_type() -> DataType {
+    use krishiv_types::{ArrayType, StructField, StructType};
+    let names = DataType::Array(ArrayType::new(DataType::String, false).into());
+    DataType::Array(
+        ArrayType::new(
+            DataType::Struct(StructType::new([
+                StructField::new("kind", DataType::String, false),
+                StructField::new("name", DataType::String, false),
+                StructField::new("privilege", DataType::String, false),
+                StructField::new("columns", names, true),
+            ])),
+            false,
+        )
+        .into(),
+    )
+}
+
+/// `rows` rows of [`objects_type`], all NULL.
+pub(crate) fn no_objects(rows: usize) -> ArrayRef {
+    arrow_array::new_null_array(&objects_type().to_arrow(), rows)
+}
+
 /// One advisor hint of a finished query, as `system.queries.hints` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HintRow {

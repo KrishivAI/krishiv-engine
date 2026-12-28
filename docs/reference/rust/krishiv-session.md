@@ -714,6 +714,7 @@ pub struct Authenticated {
     pub read_only: bool,
     pub no_paths: bool,
     pub program: Option<ConfirmedProgram>,
+    pub data_only: bool,
 }
 ```
 
@@ -729,6 +730,7 @@ pub struct Authenticated {
 | `read_only` | `bool` | Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped<br>in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for<br>less than its role allows. |
 | `no_paths` | `bool` | Whether the caller asked for a session that runs reads, writes and DDL under its grants but<br>uses no path and no client code (WR-1). A read-only request wins over it. |
 | `program` | `Option<ConfirmedProgram>` | The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions<br>that the platform's access check confirms. |
+| `data_only` | `bool` | Whether the operator lets this impersonated caller work with data only<br>(`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session<br>refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role. |
 
 ##### Implementations
 
@@ -748,6 +750,11 @@ pub struct Authenticated {
   pub fn with_read_only(self: Self, read_only: bool) -> Self { /* ... */ }
   ```
   This result asking for a read-only session when `read_only` is true.
+
+- ```rust
+  pub fn with_data_only(self: Self, data_only: bool) -> Self { /* ... */ }
+  ```
+  This result bound to a data-only session when `data_only` is true ([`Self::data_only`]).
 
 - ```rust
   pub fn with_no_paths(self: Self, no_paths: bool) -> Self { /* ... */ }
@@ -1191,7 +1198,7 @@ pub use impersonation::is_name;
 #### Re-export `Alg`
 
 ```rust
-pub use jose::Alg;
+pub use krishiv_jose::Alg;
 ```
 
 #### Re-export `ClientCertificates`
@@ -1252,6 +1259,30 @@ pub use program::ConfirmedProgram;
 
 ```rust
 pub use program::ProgramRoles;
+```
+
+#### Re-export `Revoke`
+
+```rust
+pub use revocations::Revoke;
+```
+
+#### Re-export `RevokeError`
+
+```rust
+pub use revocations::RevokeError;
+```
+
+#### Re-export `RevokedEntry`
+
+```rust
+pub use revocations::RevokedEntry;
+```
+
+#### Re-export `RevokedKind`
+
+```rust
+pub use revocations::RevokedKind;
 ```
 
 #### Re-export `RolePolicy`
@@ -3874,7 +3905,9 @@ What is not carried: error messages and credentials (the error *class* only), an
 the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
 says for `system.queries`, then cut to `krishiv.events.textMaxBytes`.
 
-Not built yet (design §6, §3.2, §4.2): `Progress` samples, `AuditEvent`s, the OTLP logs sink, `reads` /
+A running query also sends `Progress` usage samples (EN-B2, the `progress` module).
+
+Not built yet (design §6, §3.2, §4.2): `AuditEvent`s, the OTLP logs sink, `reads` /
 `writes` / `profile` on a finished query, store request counters in the usage record.
 
 ```rust
@@ -4023,6 +4056,7 @@ pub struct QueryRef {
     pub task_id: Option<u32>,
     pub attempt: Option<u32>,
     pub worker_id: Option<String>,
+    // Some fields omitted
 }
 ```
 
@@ -4042,6 +4076,7 @@ pub struct QueryRef {
 | `task_id` | `Option<u32>` | The task (partition) of that stage; `None` as `stage_id`. |
 | `attempt` | `Option<u32>` | The task's attempt; `None` as `stage_id`. |
 | `worker_id` | `Option<String>` | The worker that emitted the event; `None` in-process. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -4823,7 +4858,8 @@ combines those records (one, with `worker_id` `None`, in-process) member by memb
 and `spill_files` are summed; `peak_memory_bytes`, `wall_ns` and `queued_ns` take the maximum (a peak and
 two times of the whole query, which workers' records overlap); `window_start_ms` takes the minimum and
 `window_end_ms` the maximum; `record_id` is per record (the query's key is `(session_id, query_id)`), and
-every other member is the same in all of a query's records. A null member counts as absent. The end
+every other member is the same in all of a query's records. `bytes_by_location` entries with the same
+`location`, `cloud` and `region` add up (and are folded again past [`krishiv_io::MAX_LOCATIONS`]). A null member counts as absent. The end
 figures are the usage of a `Finished` event or of a `Cancelled` one, whichever ended the query.
 
 ```rust
@@ -4848,6 +4884,7 @@ pub struct UsageRecord {
     pub rows_read: Option<i64>,
     pub files_read: Option<i64>,
     pub bytes_written: Option<i64>,
+    pub bytes_by_location: Vec<LocationBytes>,
     pub rows_written: Option<i64>,
     pub files_written: Option<i64>,
     pub spill_bytes: Option<i64>,
@@ -4881,6 +4918,7 @@ pub struct UsageRecord {
 | `rows_read` | `Option<i64>` | Rows its scans produced. |
 | `files_read` | `Option<i64>` | Files its scans opened. |
 | `bytes_written` | `Option<i64>` | Bytes it wrote. |
+| `bytes_by_location` | `Vec<LocationBytes>` | What `bytes_scanned` and `bytes_written` moved, per storage location; at most<br>[`krishiv_io::MAX_LOCATIONS`] named entries and one for the rest. Block-cache hits and<br>shuffle are not included. |
 | `rows_written` | `Option<i64>` | Rows its write sinks took. |
 | `files_written` | `Option<i64>` | Files it wrote. |
 | `spill_bytes` | `Option<i64>` | Bytes spilled. |
@@ -5564,6 +5602,14 @@ How long dropping a bus waits for each sink to drain.
 
 ```rust
 pub const SHUTDOWN_FLUSH: std::time::Duration = _;
+```
+
+### Re-exports
+
+#### Re-export `LocationBytes`
+
+```rust
+pub use krishiv_io::LocationBytes;
 ```
 
 ## Module `functions`
@@ -11125,8 +11171,9 @@ pub fn escape_text(s: &str) -> String { /* ... */ }
 #### Function `render_error`
 
 Renders an engine error as one JSON object: the error class, SQLSTATE,
-single-line message, and the SQL span as `position` plus `query_id`
-when known. Never echoes secrets: pass the redacted SQL text.
+single-line message, the messages of its causes as `caused_by` (nearest
+first, absent without one, in the form a client may see), and the SQL span as `position` plus
+`query_id` when known. Never echoes secrets: pass the redacted SQL text.
 
 ```rust
 pub fn render_error(error: &krishiv_common::error::KrishivError, source: Option<&ErrorSource<'_>>, query_id: Option<&str>) -> String { /* ... */ }
@@ -11417,6 +11464,12 @@ pub use system::capabilities;
 
 ```rust
 pub use system::register_build_features;
+```
+
+### Re-export `register_format`
+
+```rust
+pub use system::register_format;
 ```
 
 ### Re-export `register_surface`
@@ -11942,4 +11995,10 @@ pub use udfs::SessionFunctions;
 
 ```rust
 pub use window::WindowSpec;
+```
+
+### Re-export `WorkGuard`
+
+```rust
+pub use work_clock::WorkGuard;
 ```

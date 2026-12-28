@@ -58,8 +58,114 @@ fn a_logged_overwrite_sweeps_unlogged_files_of_a_killed_write_and_the_old_marker
         .unwrap();
     let stale = &old.log.as_ref().unwrap().stale;
     assert!(
-        stale.iter().any(|p| p.as_ref().contains("job-2")),
+        stale.iter().any(|s| s.path.as_ref().contains("job-2")),
         "{stale:?}"
+    );
+}
+
+/// Writes `batch`, partitioned by its last columns `partitions`, through `w` and commits it.
+fn commit_partitioned(env: &Env, w: DirectoryWrite, batch: &RecordBatch, partitions: &[&str]) {
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    let format: Arc<dyn FileFormat> = Arc::new(ParquetFormat);
+    let columns = batch.num_columns();
+    env.rt.block_on(async {
+        let pool: Arc<dyn krishiv_memory::MemoryPool> =
+            krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+        let id = pool.register("write", None);
+        let mut options = w.write_options(0);
+        options.partition_by = (columns - partitions.len()..columns).collect();
+        options.partition_names = partitions.iter().map(|&p| p.to_owned()).collect();
+        let mut writer = FileWriter::new(
+            &env.io,
+            Arc::clone(&format),
+            &batch.schema(),
+            o.clone(),
+            options,
+            krishiv_memory::Reservation::new(pool, id),
+        )
+        .unwrap();
+        writer.write(batch).await.unwrap();
+        let files = writer.finish().await.unwrap();
+        w.commit(&env.io, format.as_ref(), batch.schema(), &o, files)
+            .await
+            .unwrap();
+    });
+}
+
+/// A logged dynamic overwrite sweeps an old unlogged file only in a partition it writes: Spark 4.2.0
+/// keeps the files of every other partition (and of the root), logged or not.
+#[test]
+fn a_logged_dynamic_overwrite_keeps_unlogged_files_of_partitions_it_does_not_write() {
+    let env = Env::memory();
+    env.write_logged("t", SaveMode::Append, "job-1", 2, true);
+    for f in ["t/p=p1/x.parquet", "t/p=p2/y.parquet", "t/z.parquet"] {
+        env.put(f);
+    }
+    let w = env
+        .begin_dynamic("t", SaveMode::Overwrite, "job-2", true)
+        .unwrap()
+        .unwrap()
+        .partitioned(true);
+    let w = env
+        .rt
+        .block_on(w.with_grace(chrono::Duration::zero()).logged(&env.io))
+        .unwrap();
+    commit_partitioned(&env, w, &part_batch(&[7], &["p2"]), &["p"]);
+    let names = env.names("t");
+    assert!(names.contains(&"t/p=p1/x.parquet".to_owned()), "{names:?}");
+    assert!(names.contains(&"t/z.parquet".to_owned()), "{names:?}");
+    assert!(!names.contains(&"t/p=p2/y.parquet".to_owned()), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("t/p=p2/part-") && n.contains("job-2")),
+        "{names:?}"
+    );
+    // The appended root file stays in the log next to the new partition file.
+    assert_eq!(env.visible("t").len(), 2);
+}
+
+/// With two partition columns only the leaf directory written is swept: its siblings and the
+/// directory above it keep their old unlogged files.
+#[test]
+fn a_logged_dynamic_overwrite_sweeps_only_the_leaf_partitions_it_writes() {
+    let env = Env::memory();
+    env.write_logged("t", SaveMode::Append, "job-1", 2, true);
+    let kept = [
+        "t/a=1/b=3/sibling.parquet",
+        "t/a=1/above.parquet",
+        "t/a=2/b=2/other.parquet",
+    ];
+    for f in kept {
+        env.put(f);
+    }
+    env.put("t/a=1/b=2/old.parquet");
+    let w = env
+        .begin_dynamic("t", SaveMode::Overwrite, "job-2", true)
+        .unwrap()
+        .unwrap()
+        .partitioned(true);
+    let w = env
+        .rt
+        .block_on(w.with_grace(chrono::Duration::zero()).logged(&env.io))
+        .unwrap();
+    let ints = |v: i32| Arc::new(Int32Array::from(vec![v])) as arrow_array::ArrayRef;
+    let batch =
+        RecordBatch::try_from_iter([("id", ints(7)), ("a", ints(1)), ("b", ints(2))]).unwrap();
+    commit_partitioned(&env, w, &batch, &["a", "b"]);
+    let names = env.names("t");
+    for f in kept {
+        assert!(names.contains(&f.to_owned()), "{f}: {names:?}");
+    }
+    assert!(
+        !names.contains(&"t/a=1/b=2/old.parquet".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("t/a=1/b=2/part-") && n.contains("job-2")),
+        "{names:?}"
     );
 }
 

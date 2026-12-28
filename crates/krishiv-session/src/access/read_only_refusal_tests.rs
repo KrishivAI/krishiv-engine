@@ -324,3 +324,54 @@ fn a_session_derived_from_a_built_ins_only_one_stays_built_ins_only() {
         assert_eq!(d.is_data_only(), is_data_only, "{how}");
     }
 }
+
+#[test]
+fn a_session_derived_from_a_built_ins_only_no_paths_one_keeps_both_limits() {
+    use crate::session::SessionMode;
+    use krishiv_common::principal::{Principal, PrincipalKind};
+    let base = Session::new().unwrap();
+    let user = || Principal::new("grace", PrincipalKind::User);
+    let policy = || std::sync::Arc::clone(&base.state.policy);
+    let profile = base.spark_profile();
+    let s = base.new_built_ins_only_no_paths_session_as_with_profile(user(), policy(), profile);
+    let data_only = s.new_data_only_session_with_profile(profile);
+    let reads = base.new_read_only_session_as_with_profile(user(), policy(), profile);
+    let (no_paths, read_only) = (SessionMode::NoPathsBuiltins, SessionMode::ReadOnlyBuiltins);
+    for (how, d, mode, is_data_only) in [
+        ("as", s.new_session_as(user(), policy()), no_paths, false),
+        (
+            "no-paths as",
+            s.new_no_paths_session_as_with_profile(user(), policy(), profile),
+            no_paths,
+            false,
+        ),
+        (
+            "no-paths",
+            s.new_no_paths_session_with_profile(profile),
+            no_paths,
+            false,
+        ),
+        (
+            "read-only as",
+            s.new_read_only_session_as_with_profile(user(), policy(), profile),
+            read_only,
+            false,
+        ),
+        (
+            "data-only as",
+            data_only.new_session_as(user(), policy()),
+            no_paths,
+            true,
+        ),
+        ("data-only", data_only, no_paths, true),
+        (
+            "from a read-only session",
+            reads.new_built_ins_only_no_paths_session_as_with_profile(user(), policy(), profile),
+            read_only,
+            false,
+        ),
+    ] {
+        assert_eq!(d.state.mode, mode, "{how}");
+        assert_eq!(d.is_data_only(), is_data_only, "{how}");
+    }
+}
