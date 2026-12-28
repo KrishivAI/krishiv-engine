@@ -412,6 +412,15 @@ pub struct RowLevelWriteRequest {
     /// As `TableWriteRequest.read`.
     #[prost(message, optional, tag = "9")]
     pub read: ::core::option::Option<ReadContext>,
+    /// feature: table_write_conflict
+    /// The resolved condition the commit's conflict check reads (an expression table index);
+    /// absent: every row was read. Never without `conflict_columns`.
+    #[prost(uint32, optional, tag = "10")]
+    pub conflict_filter: ::core::option::Option<u32>,
+    /// feature: table_write_conflict
+    /// The target's columns as `conflict_filter` reads them, matched by id, under the table's names.
+    #[prost(message, repeated, tag = "11")]
+    pub conflict_columns: ::prost::alloc::vec::Vec<BoundColumn>,
 }
 /// feature: table_write_base
 /// The table state a write was planned against (commit protocol §4).
@@ -1761,7 +1770,7 @@ pub mod partitioning {
 pub struct HashPartitioning {
     #[prost(uint64, repeated, tag = "1")]
     pub keys: ::prost::alloc::vec::Vec<u64>,
-    /// feature: key_group_hash (when not UNPINNED)
+    /// feature: key_group_hash (V1), key_group_hash_v2 (V2)
     /// The routing function. Absent in plans written before it was named.
     #[prost(enumeration = "HashScheme", tag = "2")]
     pub scheme: i32,
@@ -3406,6 +3415,10 @@ pub enum HashScheme {
     /// Key-group ranges of the routing hash H_kg version 1: XXH64, seed 0, of
     /// the normalized key bytes, folded over several key columns.
     KeyGroupV1 = 1,
+    /// feature: key_group_hash_v2
+    /// Version 2: version 1, bit for bit, on the keys version 1 covers, and also
+    /// TIME, array, map and struct keys. Written only for such a key.
+    KeyGroupV2 = 2,
 }
 impl HashScheme {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -3416,6 +3429,7 @@ impl HashScheme {
         match self {
             Self::Unpinned => "HASH_SCHEME_UNPINNED",
             Self::KeyGroupV1 => "HASH_SCHEME_KEY_GROUP_V1",
+            Self::KeyGroupV2 => "HASH_SCHEME_KEY_GROUP_V2",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3423,6 +3437,7 @@ impl HashScheme {
         match value {
             "HASH_SCHEME_UNPINNED" => Some(Self::Unpinned),
             "HASH_SCHEME_KEY_GROUP_V1" => Some(Self::KeyGroupV1),
+            "HASH_SCHEME_KEY_GROUP_V2" => Some(Self::KeyGroupV2),
             _ => None,
         }
     }

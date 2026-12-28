@@ -680,6 +680,8 @@ impl Session {
                     )
                 }),
             Statement::Truncate(t) => self.exec_truncate(&t, query).await,
+            Statement::Optimize(o) => Box::pin(self.exec_optimize(&o, query)).await,
+            Statement::Reorg(r) => Box::pin(self.exec_reorg(&r, query)).await,
             Statement::Script(c) => {
                 let off =
                     crate::conf::get(&self.state.conf.snapshot(), "spark.sql.scripting.enabled")
@@ -1392,13 +1394,15 @@ impl Session {
         .await
     }
 
-    /// The body of [`Self::analyze_in_keyed`], inside its stage.
-    async fn analyze_in_stage(
+    /// One round of [`Self::analyze_in_stage`]; `None` when it found a declared metric view.
+    async fn analyze_in_round(
         &self,
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
         text: Option<&RedactedSql>,
-    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
+    ) -> Result<Option<(AnalyzedPlan, Vec<crate::catalog::Keep>)>, KrishivError> {
+        let known = env.catalog.declared_loads().views_found();
+        let found = || env.catalog.declared_loads().views_found() > known;
         // A store setting this session redirected (endpoint, region, account) could send the
         // server's credentials to another host:
         // asked once per analysis, before any table or file is read (P3-T067b).
@@ -1411,6 +1415,12 @@ impl Session {
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
+        let file_format = |name: &str| {
+            env.analysis
+                .files
+                .as_ref()
+                .is_some_and(|f| f.source_kind(name) == krishiv_plan::analyzer::SourceKind::File)
+        };
         let mut expansion = crate::catalog::expand_views(
             &self.state.catalog,
             plan,
@@ -1443,6 +1453,8 @@ impl Session {
                     )
                 }),
                 stored_body: false,
+                declared: Some(env.catalog.declared_views()),
+                file_format: Some(&file_format),
             }),
         )?;
         #[cfg(feature = "delta")]
@@ -1499,13 +1511,15 @@ impl Session {
             env.withhold_profile
                 .store(true, std::sync::atomic::Ordering::Release);
         }
-        // Every permanent view's text, kept by identity: nothing of the reading session resolves in
-        // it (review r5 Z1, Z2).
+        // Every permanent view's text and declared metric view's source, kept by identity: nothing of
+        // the reading session resolves in it (review r5 Z1, Z2).
         let stored_texts = krishiv_plan::analyzer::views::DefinerTexts::new(
             expansion
                 .stored_reads
                 .iter()
-                .map(|r| Arc::clone(&r.query))
+                .map(|r| &r.query)
+                .chain(&expansion.source_texts)
+                .cloned()
                 .collect(),
         );
         // Every temporary view's text: the metric-view rule stops there, as at a permanent view's.
@@ -1528,6 +1542,7 @@ impl Session {
             match Box::pin(self.check_stored_views(&expansion.stored_reads, env, views_analysis))
                 .await
             {
+                _ if found() => return Ok(None),
                 Ok(checked) => checked,
                 // A definer view's binding, or one inside a definer's text, is the definer's (review r2 R1).
                 Err((e, true)) => return Err(self.definer_failure(env, e)),
@@ -1565,17 +1580,22 @@ impl Session {
         // a failure inside a view's text) is shown. One boxed future for both
         // steps: `analyze_in` runs on the deepest stacks, where the size of
         // its own future counts.
-        let (analyzed, body_views, calls) = Box::pin(async {
+        let round = Box::pin(async {
             let analyzed =
                 crate::access::AnalysisStage::scope(self.state.analyzer.analyze(&plan, analysis))
                     .await;
-            (
+            if found() {
+                return None;
+            }
+            Some((
                 analyzed,
                 self.authorize_body_reads(env).await,
                 self.authorize_function_calls(env).await,
-            )
-        })
-        .await;
+            ))
+        });
+        let Some((analyzed, body_views, calls)) = round.await else {
+            return Ok(None);
+        };
         let analyzed = analyzed.map_err(|e| {
             // An error inside a SQL function's body points into the
             // statement that defined the function.
@@ -1625,7 +1645,7 @@ impl Session {
                     });
             }
         }
-        Ok((analyzed, keeps))
+        Ok(Some((analyzed, keeps)))
     }
 
     /// Runs `physical`; the stream's batches are its result rows.
@@ -1922,7 +1942,8 @@ pub(crate) use planning::Planned;
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;
 
-// `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
+// Metric views of declared catalogs; `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
+mod declared_views;
 mod definer;
 
 mod cache_commands;

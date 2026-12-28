@@ -10,7 +10,8 @@
 //! The file system and the file decoder are the caller's ([`FileStore`], [`FileDecoder`]); the
 //! source owns selection (hidden names, `maxFileAge`, identity, `latestFirst`, the read limits),
 //! the log and `cleanSource`. The log is in memory: [`FileSource::log`] and [`FileSource::restore`]
-//! are how the coordinator persists it under `sources/<id>/`.
+//! are how the coordinator persists it under `sources/<id>/`. A directory written by Spark's
+//! streaming file sink is read through its `_spark_metadata` log ([`FileSource::with_sink_log_conf`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,6 +26,10 @@ use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 use crate::sources::time_string_ms;
+
+mod sink_log;
+
+use sink_log::SinkLog;
 
 const FORMAT: &str = "file";
 const SPLIT: &str = "0";
@@ -48,6 +53,8 @@ pub struct FileEntry {
 pub trait FileStore: Send + Sync + std::fmt::Debug {
     /// Every file under the input path, at any depth.
     fn list(&self) -> BoxFuture<'_, Result<Vec<FileEntry>>>;
+    /// Whether `path` is an existing directory, empty or not.
+    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<bool>>;
     /// A file's bytes.
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
     /// Removes a file (`cleanSource = delete`).
@@ -246,6 +253,7 @@ pub struct FileSource {
     options: FileSourceOptions,
     /// The parts of the input path: names below it are tested for hiding, not the path itself.
     input_parts: Vec<String>,
+    sink_log: SinkLog,
     log: Mutex<Log>,
 }
 
@@ -282,6 +290,7 @@ impl FileSource {
             decoder,
             options,
             input_parts: path_parts(input_path),
+            sink_log: SinkLog::new(input_path),
             log: Mutex::new(Log::new()),
         })
     }
@@ -328,8 +337,23 @@ impl FileSource {
         }
     }
 
+    /// Whether an earlier batch already holds the file at `rel`, a path below the input path:
+    /// the same path, or with `fileNameOnly` the same name.
+    fn was_read(&self, rel: &str) -> bool {
+        let log = self.lock();
+        if self.options.file_name_only {
+            return log.seen.contains(&self.identity(rel));
+        }
+        log.seen.iter().any(|identity| {
+            let parts = path_parts(identity);
+            let below = parts.strip_prefix(&*self.input_parts).unwrap_or(&parts);
+            below.join("/") == rel
+        })
+    }
+
     /// Selects the next batch from `listed` and appends it; the newest batch id after.
     fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<i64> {
+        let sinked = self.sink_log.used() == Some(true);
         let mut log = self.lock();
         // Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
         // (`FileStreamSource.scala:105-110`): the oldest files would never be read.
@@ -341,7 +365,7 @@ impl FileSource {
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                !is_hidden_path(&f.path, &self.input_parts)
+                (sinked || !is_hidden_path(&f.path, &self.input_parts))
                     && !log.seen.contains(&self.identity(&f.path))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
@@ -394,7 +418,7 @@ impl FileSource {
             // Batches above the start exist already: adopt them, select nothing new.
             return Ok(self.lock().last());
         }
-        let listed = self.store.list().await?;
+        let listed = self.through_sink_log(self.store.list().await?).await?;
         self.select(listed, limit)
     }
 
@@ -462,6 +486,11 @@ fn path_parts(path: &str) -> Vec<String> {
         .filter(|p| !p.is_empty() && *p != ".")
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether the file's own name is hidden, whatever directories it lies in.
+fn is_hidden_name(path: &str) -> bool {
+    is_hidden_path(path.rsplit('/').next().unwrap_or(path), &[])
 }
 
 /// Spark's `shouldFilterOutPathName`, tested on every part of the path below the input path
@@ -540,7 +569,7 @@ impl StreamSource for FileSource {
         start: &'a BTreeMap<SplitId, SourceOffset>,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
         async move {
-            let listed = self.store.list().await?;
+            let listed = self.through_sink_log(self.store.list().await?).await?;
             let mut log = self.lock();
             log.available_now = Some(listed);
             // The targets are the listing kept above; the offsets only name the splits.
