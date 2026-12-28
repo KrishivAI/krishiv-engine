@@ -53,6 +53,8 @@ jobs:
 
   docker:
     uses: $/.github/workflows/docker.yml
+    with:
+      unpublished: true
 
   # The Node addons (owner 2026-12-27: off the merge queue). The called workflow's release job asks for
   # `id-token`; it runs only when that file is the started workflow.

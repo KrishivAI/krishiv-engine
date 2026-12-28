@@ -1362,6 +1362,9 @@ krishiv.catalog.<name>.option.catalogName = lake                             (sq
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
+                                                                                 platform's metric view routes, `http` only on this machine; called with the
+                                                                                 catalog's own credential)
 krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
 krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
@@ -3248,6 +3251,10 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
     ```
 
   - ```rust
+    fn as_views(self: &Self) -> Option<&dyn CallerViews> { /* ... */ }
+    ```
+
+  - ```rust
     fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
     ```
 
@@ -3258,6 +3265,19 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
 
   - ```rust
     fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
+    ```
+
+- **CallerViews**
+  - ```rust
+    fn create_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, request: &'a CreateMetricViewRequest) -> BoxFuture<'a, Result<CreateMetricViewOutcome, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn load_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent) -> BoxFuture<'a, Result<Option<LoadedMetricView>, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn drop_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent, statement_id: &'a str) -> BoxFuture<'a, Result<bool, KrishivError>> { /* ... */ }
     ```
 
 - **CastableFrom**
@@ -3761,6 +3781,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
 
 - ```rust
+  fn as_views(self: &Self) -> Option<&dyn CallerViews> { /* ... */ }
+  ```
+  The metric views, when the catalog keeps them. The default keeps none.
+
+- ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
   ```
   As `Catalog::epoch`.
@@ -3843,6 +3868,14 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
   fn validate(self: &Self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> { /* ... */ }
   ```
   Checks `decl` at startup without connecting.
+
+### Re-exports
+
+#### Re-export `CallerViews`
+
+```rust
+pub use views::CallerViews;
+```
 
 ## Module `egress`
 
@@ -4063,6 +4096,7 @@ pub struct QueryRef {
     pub task_id: Option<u32>,
     pub attempt: Option<u32>,
     pub worker_id: Option<String>,
+    // Some fields omitted
 }
 ```
 
@@ -4082,6 +4116,7 @@ pub struct QueryRef {
 | `task_id` | `Option<u32>` | The task (partition) of that stage; `None` as `stage_id`. |
 | `attempt` | `Option<u32>` | The task's attempt; `None` as `stage_id`. |
 | `worker_id` | `Option<String>` | The worker that emitted the event; `None` in-process. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -11835,6 +11870,30 @@ pub use memory_table::PlannedRead;
 
 ```rust
 pub use memory_table::SourcePlanner;
+```
+
+### Re-export `MetricViewOutline`
+
+```rust
+pub use metric_view::MetricViewOutline;
+```
+
+### Re-export `MetricViewOutlineColumn`
+
+```rust
+pub use metric_view::MetricViewOutlineColumn;
+```
+
+### Re-export `MetricViewOutlineSource`
+
+```rust
+pub use metric_view::MetricViewOutlineSource;
+```
+
+### Re-export `metric_view_outline`
+
+```rust
+pub use metric_view::metric_view_outline;
 ```
 
 ### Re-export `Observation`

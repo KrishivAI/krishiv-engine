@@ -31,7 +31,7 @@ use super::super::append::{NewManifests, WriteIds, prepare_attempt, write_new_ma
 use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable};
 use super::super::scan::snapshot_refs;
 use super::super::sink::{random_uuid, snapshot_id};
-use super::super::storage::log_kept;
+use super::super::storage::delete_or_warn;
 
 /// The branch every table has (Java's `SnapshotRef.MAIN_BRANCH`).
 const MAIN: &str = "main";
@@ -516,9 +516,7 @@ impl EmptyAppend {
             .and_then(|m| m.snapshot_by_id(self.new.snapshot_id))
             .map(|s| s.manifest_list());
         for list in self.lists.iter().filter(|l| Some(l.as_str()) != kept) {
-            if let Err(e) = io.delete(list).await {
-                log_kept(list, &e);
-            }
+            delete_or_warn(io, list).await;
         }
     }
 }
