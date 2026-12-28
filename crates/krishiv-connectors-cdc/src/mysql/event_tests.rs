@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of events, their checksums and compressed transactions.
 
 use super::*;
 

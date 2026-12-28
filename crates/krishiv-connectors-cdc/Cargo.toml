@@ -53,6 +53,26 @@ postgres-cdc = [
   "dep:thiserror",
   "dep:tokio",
 ]
+# SQL Server's change tables (0.4 design `0.4-sqlserver-cdc.md`).
+sqlserver-cdc = [
+  "dep:arrow-array",
+  "dep:arrow-buffer",
+  "dep:arrow-ipc",
+  "dep:arrow-schema",
+  "dep:bytes",
+  "dep:futures",
+  "dep:krishiv-common",
+  "dep:krishiv-memory",
+  "dep:krishiv-stream",
+  "dep:krishiv-types",
+  "dep:object_store",
+  "dep:serde",
+  "dep:serde_json",
+  "dep:thiserror",
+  "dep:tiberius",
+  "dep:tokio",
+  "futures?/std",
+]
 
 [dependencies]
 arrow-array = { workspace = true, optional = true }
@@ -73,6 +93,7 @@ postgres-protocol = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive", "std"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
 sha2 = { workspace = true, optional = true }
+tiberius = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util", "macros", "sync", "time"], optional = true }
 

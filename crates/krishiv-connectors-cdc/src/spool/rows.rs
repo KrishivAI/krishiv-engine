@@ -14,6 +14,7 @@ use arrow_array::{
     new_null_array,
 };
 use arrow_schema::{ArrowError, DataType as ArrowType, FieldRef, Fields, Schema, SchemaRef};
+#[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
 use krishiv_types::{ArrayType, DataType};
 use serde::{Deserialize, Serialize};
 
@@ -178,6 +179,7 @@ pub trait SpoolRows: Debug + Send {
 }
 
 /// Whether the source uses this column name itself, in any case.
+#[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
 pub(crate) fn is_reserved(name: &str) -> bool {
     [SEQUENCE]
         .iter()
@@ -186,6 +188,7 @@ pub(crate) fn is_reserved(name: &str) -> bool {
 }
 
 /// The schemas of a table with these columns: of the source's rows, and of the rows in a segment file.
+#[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
 pub(crate) fn schemas(own: &[FieldRef]) -> (SchemaRef, SchemaRef) {
     let field = |t: DataType, name: &str| -> FieldRef { Arc::new(t.to_arrow_field(name, false)) };
     let names = DataType::Array(Arc::new(ArrayType::new(DataType::String, false)));
@@ -251,7 +254,7 @@ pub enum MappingError {
 pub struct ColumnMapping(BTreeMap<String, Option<String>>);
 
 /// Where a file has a column of the query.
-enum Place {
+pub(crate) enum Place {
     At(usize),
     /// Dropped, and the user knows.
     Null,
@@ -299,7 +302,7 @@ impl ColumnMapping {
         self.0.is_empty()
     }
 
-    fn place(&self, column: &str, file: &[FieldRef]) -> Place {
+    pub(crate) fn place(&self, column: &str, file: &[FieldRef]) -> Place {
         let at = |name: &str| file.iter().position(|f| f.name() == name);
         let mapped = self.0.get(column);
         let target = mapped.and_then(Option::as_deref);

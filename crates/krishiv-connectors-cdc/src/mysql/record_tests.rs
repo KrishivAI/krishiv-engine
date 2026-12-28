@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the reader's record in its state path.
+
 use std::sync::Arc;
 
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path};

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the places the log may be cut at.
+
 use bytes::Bytes;
 
 use super::super::event::Query;

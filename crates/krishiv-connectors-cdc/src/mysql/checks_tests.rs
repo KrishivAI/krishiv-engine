@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the start checks, over scripted answers.
+
 use super::super::client::tests::{Answer, answering};
 use super::*;
 
