@@ -53,6 +53,7 @@ Change data capture source connectors. Today: the PostgreSQL replication client 
 - After a half-read answer, a half-sent message or a stream message that cannot be read, the connection gives
   `ClientError::Broken` for good: reading on would mix answers up or lose a change.
 - The crate opens no socket: address checks and TLS are the caller's (ADR 0068).
+  SCRAM runs without channel binding, so the caller must refuse a plain or unverified stream.
 - Of `postgres-protocol` only SCRAM and the client messages are used. Its `backend::Message` does not know
   `CopyBothResponse` and reserves the length a server claims, so `client.rs` frames messages itself, with a limit.
 - A decoder never panics and never allocates for a count the message cannot hold (fuzz target `pgoutput_decode`).
