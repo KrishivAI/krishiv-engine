@@ -7,7 +7,7 @@ use krishiv_common::error::{
 };
 use krishiv_connect::proto::v4_3::fetch_error_details_response::query_context::ContextType;
 
-use super::{CACHE_SIZE, CACHE_TTL, ErrorCache, MAX_CHAIN, details};
+use super::{CACHE_SIZE, CACHE_TTL, ErrorCache, MAX_CHAIN, SessionErrors, details};
 
 fn error(n: usize) -> KrishivError {
     DivideByZero {
@@ -152,4 +152,43 @@ fn dataframe_contexts_carry_no_span() {
     assert_eq!(q.context_type, ContextType::Dataframe as i32);
     assert_eq!((q.start_index, q.stop_index), (0, 0));
     assert_eq!(q.summary, "select");
+}
+
+#[test]
+fn a_java_exception_keeps_javas_classes_and_message_in_the_details() {
+    let cases: [(KrishivError, &str, &str); 2] = [
+        (
+            krishiv_common::error::KrishivInvalidFormatString {
+                exception: "java.util.IllegalFormatFlagsException".to_owned(),
+                reason: "Flags = '+ '".to_owned(),
+            }
+            .into(),
+            "java.util.IllegalFormatFlagsException",
+            "Flags = '+ '",
+        ),
+        (
+            krishiv_common::error::KrishivInvalidBase64Input {
+                reason: "Last unit does not have enough valid bits".to_owned(),
+            }
+            .into(),
+            "java.lang.IllegalArgumentException",
+            "Last unit does not have enough valid bits",
+        ),
+    ];
+    let session = krishiv_session::Session::new().unwrap();
+    for (e, class, message) in cases {
+        let errors = SessionErrors::new(session.conf());
+        assert_eq!(errors.status(&e).message(), message);
+        let id = errors.lock().entries.back().unwrap().0.clone();
+        let kept = errors.take(&id).unwrap();
+        let r = details(&kept);
+        let root = &r.errors[0];
+        assert_eq!(root.message, message);
+        assert_eq!(root.error_type_hierarchy[0], class);
+        assert_eq!(
+            root.error_type_hierarchy.last().map(String::as_str),
+            Some("java.lang.Object")
+        );
+        assert!(root.spark_throwable.is_none());
+    }
 }
