@@ -11,6 +11,7 @@ pub mod ci_time;
 pub mod codeql_proxy;
 pub mod compat;
 pub mod compat_summary;
+pub mod compat_versions;
 pub mod connect_coverage;
 pub mod console;
 pub mod coverage;

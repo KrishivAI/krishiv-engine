@@ -11,6 +11,8 @@ on:
       - "xtask/src/docs_*.rs"
       - "xtask/src/regen.rs"
       - "crates/krishiv-io/**"
+      - "xtask/src/compat*.rs"
+      - "tests/spark-golden/profiles/**"
       - "tests/scripts/gen_python_docs.py"
       - "tests/scripts/gen_compat_matrix.py"
       - "crates/krishiv-cli/src/check_compat/functions.json"
@@ -105,8 +107,10 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          set -euo pipefail
           # Every generated file but the two that need a nightly toolchain (ci.yml, job docs-rust, checks those).
           cargo xtask regen --check --base "${BASE:-origin/main}" --skip rust --skip public-api
+          cargo xtask docs-compat --versions --check
       - name: Disk left
         if: always()
         run: df -h /

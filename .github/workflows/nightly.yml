@@ -1181,7 +1181,9 @@ jobs:
       - name: Install rustdoc-md
         run: cargo install rustdoc-md --version 0.2.0 --locked
       - name: Every generated file matches its generator (public-api.txt has its own job)
-        run: cargo xtask regen --check --base origin/main --skip public-api
+        run: |
+          cargo xtask regen --check --base origin/main --skip public-api
+          cargo xtask docs-compat --versions --check
 
   # Pull requests run these only when their own build files change (main-push.yml runs them too).
   binaries:
@@ -1198,6 +1200,8 @@ jobs:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
     uses: $/.github/workflows/docker.yml
+    with:
+      unpublished: true
 
   # Pull requests run these only when js or napi paths change (main-push.yml runs them too).
   js-packages:

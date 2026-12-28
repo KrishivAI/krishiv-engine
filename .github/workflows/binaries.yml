@@ -168,6 +168,9 @@ jobs:
       # (.github/scripts/pgo-check-mode.sh).
       - name: PGO crate ids
         if: matrix.pgo
+        env:
+          # Only main-push.yml and nightly.yml skip the nightly gate, and they publish nothing.
+          PGO_UNPUBLISHED: ${{ inputs.skip_nightly_gate }}
         run: |
           mode=$(.github/scripts/pgo-check-mode.sh)
           if ! cargo xtask pgo check-ids target/x86_64-unknown-linux-gnu/dist/deps; then
