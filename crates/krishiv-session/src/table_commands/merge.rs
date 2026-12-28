@@ -45,7 +45,8 @@
 //!
 //! Schema evolution (`WITH SCHEMA EVOLUTION`, `spark.databricks.delta.schema.autoMerge.enabled`):
 //! `UPDATE SET *` and `INSERT *` add the source's columns and nested fields a Delta target
-//! lacks; another table refuses a `MERGE` that would add a column.
+//! lacks; another table refuses a `MERGE` that would add a column. `UPDATE SET *` keeps the
+//! target's struct fields the source lacks; an explicit assignment writes NULL to them.
 //!
 //! Not here yet: Spark's own `MERGE_CARDINALITY_VIOLATION` rule (a table with
 //! [`CardinalityRule::SparkMergeCardinality`] is refused until its oracle exists),
@@ -193,6 +194,9 @@ pub(super) struct Resolved {
     pub(super) cond: Option<krishiv_plan::Expr>,
     pub(super) delete: bool,
     pub(super) insert: bool,
+    /// `UPDATE SET *`: under schema evolution it keeps the target's struct fields the source
+    /// lacks.
+    pub(super) star_update: bool,
     /// Per target column the value a clause assigns, parsed, qualified as `cond`.
     pub(super) exprs: Vec<Option<krishiv_plan::Expr>>,
     /// Per target column the type of that value, set under schema evolution only (the value is
@@ -819,7 +823,16 @@ fn merge_project(
             }
             let value = match clause.exprs.get(i).cloned().flatten() {
                 Some(v) => match clause.types.get(i).cloned().flatten() {
-                    Some(from) => cast_by_name(Column::new(v), &from, &c.data_type.as_nullable()),
+                    Some(from) => match (target, columns.get(i)) {
+                        (Some(t), Some(old)) if clause.star_update => update_star(
+                            Column::new(v),
+                            &from,
+                            expr(&qualified(t, &c.name))?,
+                            &old.data_type,
+                            &c.data_type.as_nullable(),
+                        ),
+                        _ => cast_by_name(Column::new(v), &from, &c.data_type.as_nullable()),
+                    },
                     None => Column::new(v).cast_ansi(c.data_type.clone()),
                 },
                 None if clause.insert => null(),
@@ -1250,6 +1263,26 @@ fn evolved_columns(
         }
         .into()),
         None => Ok(columns.to_vec()),
+    }
+}
+
+/// [`cast_by_name`] for an `UPDATE SET *` value: the fields of the target's struct `own` (type
+/// `old`) that the source lacks keep their value.
+fn update_star(
+    value: Column,
+    from: &DataType,
+    own: Column,
+    old: &DataType,
+    to: &DataType,
+) -> Column {
+    #[cfg(feature = "delta")]
+    {
+        super::delta_evolution::by_name_keeping(value, from, own, old, to, 0)
+    }
+    #[cfg(not(feature = "delta"))]
+    {
+        let _ = (own, old);
+        cast_by_name(value, from, to)
     }
 }
 

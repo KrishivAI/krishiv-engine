@@ -434,6 +434,7 @@ impl Checks<'_> {
                 cond,
                 delete,
                 insert,
+                star_update: matches!(clause.action, ClauseAction::UpdateStar),
                 exprs,
                 types: resolved_types,
             });

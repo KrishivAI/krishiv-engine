@@ -447,6 +447,57 @@ pub(super) fn by_name(value: Column, from: &DataType, to: &DataType, depth: usiz
     }
 }
 
+/// Whether the struct `old` has a field, at any depth of structs, that the struct `from` lacks.
+fn has_more_fields(old: &DataType, from: &DataType) -> bool {
+    let (DataType::Struct(old), DataType::Struct(from)) = (old, from) else {
+        return false;
+    };
+    old.fields().iter().any(|o| {
+        field(from, o.name()).is_none_or(|f| has_more_fields(o.data_type(), f.data_type()))
+    })
+}
+
+/// [`by_name`] for delta-spark's `UPDATE SET *` under schema evolution: a struct field of `own`
+/// (type `old`) that `value` lacks keeps its value, through nested structs but not through arrays
+/// or maps. A struct with such a field is NULL only when both sides are NULL; one without is
+/// NULL when `value` is.
+pub(super) fn by_name_keeping(
+    value: Column,
+    from: &DataType,
+    own: Column,
+    old: &DataType,
+    to: &DataType,
+    depth: usize,
+) -> Column {
+    let (DataType::Struct(f), DataType::Struct(o), DataType::Struct(t)) = (from, old, to) else {
+        return by_name(value, from, to, depth);
+    };
+    if !has_more_fields(old, from) {
+        return by_name(value, from, to, depth);
+    }
+    let mut args = Vec::with_capacity(t.fields().len() * 2);
+    for t in t.fields() {
+        let (name, to) = (t.name(), t.data_type());
+        let source = field(f, name).map(|f| (value.clone().get_field(f.name()), f.data_type()));
+        let target = field(o, name).map(|o| (own.clone().get_field(o.name()), o.data_type()));
+        args.push(lit(name));
+        args.push(match (source, target) {
+            (Some((v, from)), Some((own, old))) => by_name_keeping(v, from, own, old, to, depth),
+            (Some((v, from)), None) => by_name(v, from, to, depth),
+            (None, Some((own, old))) => by_name(own, old, to, depth),
+            (None, None) => lit_null().cast(to.clone()),
+        });
+    }
+    call_function(
+        "if",
+        [
+            call_function("isnull", [value]).and(call_function("isnull", [own])),
+            lit_null().cast(to.clone()),
+            call_function("named_struct", args),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

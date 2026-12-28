@@ -465,6 +465,87 @@ fn overwrite_schema_matches_delta_spark() {
     replay(&["overwrite_schema", "overwrite_schema_partitioned"]);
 }
 
+/// Rows probed on Spark 4.2.0 + delta-spark 4.4.1 (#1765).
+#[test]
+fn merge_update_star_keeps_the_struct_fields_the_source_lacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let flat = "STRUCT<x: INT, y: STRING>";
+    let deep = "STRUCT<a: STRUCT<x: INT, y: STRING>, b: INT>";
+    let one = "named_struct('x', 1, 'y', 'keep')";
+    let nulls_x = "CAST(NULL AS STRUCT<x: INT>)";
+    let cases = [
+        (flat, one, "named_struct('x', 2)", "*", "{2, keep}"),
+        (
+            flat,
+            one,
+            "named_struct('x', 2, 'z', 3)",
+            "*",
+            "{2, keep, 3}",
+        ),
+        (flat, one, nulls_x, "*", "{null, keep}"),
+        (flat, "NULL", nulls_x, "*", "NULL"),
+        (flat, "NULL", "named_struct('x', 2)", "*", "{2, null}"),
+        (
+            flat,
+            one,
+            "CAST(NULL AS STRUCT<x: INT, y: STRING>)",
+            "*",
+            "NULL",
+        ),
+        (
+            flat,
+            one,
+            "named_struct('x', 2, 'z', 3)",
+            "t.s = src.s",
+            "{2, null, 3}",
+        ),
+        (
+            deep,
+            "named_struct('a', named_struct('x', 1, 'y', 'keep'), 'b', 5)",
+            "named_struct('a', named_struct('x', 2))",
+            "*",
+            "{{2, keep}, 5}",
+        ),
+        (
+            "ARRAY<STRUCT<x: INT, y: STRING>>",
+            "array(named_struct('x', 1, 'y', 'keep'))",
+            "array(named_struct('x', 2))",
+            "*",
+            "[{2, null}]",
+        ),
+    ];
+    for (i, (ty, target, source, set, want)) in cases.into_iter().enumerate() {
+        let dir = tmp.path().join(format!("t{i}"));
+        for sql in [
+            format!(
+                "CREATE TABLE t{i} (id INT, s {ty}) USING delta LOCATION '{}'",
+                dir.display()
+            ),
+            format!("INSERT INTO t{i} SELECT 1, {target}"),
+            format!(
+                "MERGE WITH SCHEMA EVOLUTION INTO t{i} t \
+                 USING (SELECT 1 AS id, {source} AS s) src ON t.id = src.id \
+                 WHEN MATCHED THEN UPDATE SET {set}"
+            ),
+        ] {
+            run(&s, &sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        let got = run(
+            &s,
+            &format!("SELECT coalesce(CAST(s AS STRING), 'NULL') FROM t{i}"),
+        );
+        assert_eq!(
+            rows_of(&got.unwrap()),
+            [serde_json::json!([want])],
+            "case {i}"
+        );
+    }
+}
+
 /// The commit keeps the table's id, properties and comment; a table whose kept properties the new
 /// schema would have to follow, or an append-only one, is refused and commits nothing.
 #[test]
