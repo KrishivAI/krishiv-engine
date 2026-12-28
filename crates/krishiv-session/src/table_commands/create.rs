@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Creating, dropping, truncating and analyzing tables, and row-level changes.
 
+use krishiv_plan::analyzer::SparkProfile;
+
 use super::*;
 
 /// How many times `DROP TABLE` runs again when the name changes under it.
 const DROP_ATTEMPTS: usize = 8;
+
+/// Whether `t` declares a `CHECK`, `PRIMARY KEY`, `UNIQUE` or `FOREIGN KEY`, on a column or the table.
+pub(super) fn has_constraint(t: &CreateTable) -> bool {
+    t.elements.iter().any(|e| match e {
+        TableElement::Column(def) => !def.constraints.is_empty(),
+        _ => true,
+    })
+}
 
 impl Session {
     /// `CREATE [OR REPLACE] [EXTERNAL] TABLE ...`, with or without columns
@@ -256,6 +266,18 @@ impl Session {
                 t.replace_only,
                 operation,
             )?;
+        }
+        // Spark 4.2 refuses a constraint before it asks whether the table exists. Spark 4.1 only asks whether the
+        // table exists, so there an existing table decides the result. A Delta table's constraint is refused with
+        // the rest of its declaration (`check_delta_create`).
+        #[cfg(feature = "delta")]
+        let delta = provider.eq_ignore_ascii_case(crate::delta::DELTA);
+        #[cfg(not(feature = "delta"))]
+        let delta = false;
+        let exists_first =
+            self.state.profile < SparkProfile::V4_2 && replacing.is_none() && existing.is_some();
+        if !delta && !exists_first && has_constraint(t) {
+            return Err(table_operation(&name, "CONSTRAINT"));
         }
         let mode = if t.if_not_exists {
             CreateMode::IfNotExists
