@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The wire form of options and map entries, which never carry an inline secret.
+//! The wire form of read and write options: plain text and secret references
+//! only (ADR 0038).
 
 use krishiv_common::secret::{OptionValue, SecretValue};
 
