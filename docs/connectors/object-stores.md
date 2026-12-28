@@ -108,6 +108,24 @@ spark.sql("select 1 as id, 'a' as kind").write.parquet("s3://my-bucket/events/")
 spark.read.parquet("s3://my-bucket/events/").show()
 ```
 
+## Stores Krishiv can commit to
+
+Delta commits and streaming checkpoints rely on "create this object only if it does not exist": it decides which of two
+writers wins. A store that accepts both creates would lose one writer's data without an error. So before the first Delta
+commit to a bucket, and at the start of a streaming query that has a checkpoint, Krishiv creates a small object named
+`.create-probe-<id>` twice, expects the second create to be refused, and deletes the object. The credentials need
+permission to write there; when they may not delete, the object stays and does no harm.
+
+| Store | Works |
+|---|---|
+| Amazon S3, MinIO | yes (`If-None-Match: *`) |
+| Google Cloud Storage, Azure Storage | yes |
+| Other S3-compatible stores | when they refuse the second create: the check decides |
+| `http(s)://` | no |
+
+A store that fails the check is refused with
+[`KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE`](../reference/errors/index.md), and nothing is committed.
+
 ## On a shared server
 
 In server mode with authentication on, reads and writes by path are confined to the prefixes in

@@ -63,6 +63,7 @@ pub(crate) use self::pinning::pin_temp_tables;
 mod scans;
 mod script_results;
 mod session_catalog;
+mod source_reads;
 pub(crate) use session_catalog::key_of;
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
@@ -79,6 +80,7 @@ pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
 pub(crate) use self::session_catalog::TempRename;
+pub(crate) use self::source_reads::{file_metadata, table_source};
 
 /// The session catalog's name, as Spark names it.
 pub(crate) const CATALOG: &str = "spark_catalog";
@@ -379,6 +381,10 @@ pub(crate) struct QueryCatalog {
     /// Entries loaded by this query: a temporary entry or a table read bare under [`key_of`]
     /// the name it was written with, a permanent table also under `namespace.table` in lower case.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
+    /// The mean value bytes `ANALYZE ... FOR COLUMNS` stored (`avgLen`) of each permanent table this
+    /// query loaded, by the keys of `loaded`: given to the table's file statistics when it is opened
+    /// (design `0.4-MEM-EST` 4.5).
+    widths: Mutex<HashMap<String, Vec<(String, f64)>>>,
     /// The reads scans that decide once bound to this query's plans (no rows, no reservation).
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
@@ -453,6 +459,7 @@ impl QueryCatalog {
             delta,
             scans,
             loaded: Mutex::new(HashMap::new()),
+            widths: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             listed: Mutex::new(Vec::new()),
@@ -1182,9 +1189,22 @@ impl QueryCatalog {
             permanent: true,
             partitions: file_tables::known_partitions(&table),
         });
-        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let widths: Vec<(String, f64)> = table
+            .column_stats
+            .iter()
+            .filter_map(|(c, s)| Some((c.clone(), s.avg_col_len.parse::<f64>().ok()?)))
+            .collect();
         // The names are as `entry_key` reads them off the scan: lower case unless case-sensitive.
-        loaded.insert(format!("{namespace}.{name}"), Arc::clone(&entry));
+        let qualified = format!("{namespace}.{name}");
+        {
+            let mut stored = self.widths.lock().unwrap_or_else(PoisonError::into_inner);
+            stored.insert(qualified.clone(), widths.clone());
+            if !form.qualified {
+                stored.insert(key_of(&name, form.case_sensitive).into_owned(), widths);
+            }
+        }
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded.insert(qualified, Arc::clone(&entry));
         if !form.qualified {
             loaded.insert(key_of(&name, form.case_sensitive).into_owned(), entry);
         }
@@ -1205,37 +1225,6 @@ impl QueryCatalog {
                 .collect(),
         })
     }
-}
-
-/// The `_metadata` column of a table read through the file source
-/// `provider` (Spark: file sources; row positions only from Parquet).
-pub(crate) fn file_metadata(provider: &str) -> FileMetadata {
-    match provider.to_ascii_lowercase().as_str() {
-        "parquet" => FileMetadata::WithRowIndex,
-        "orc" | "csv" | "json" | "text" | "avro" | "xml" | "binaryfile" => FileMetadata::Basic,
-        _ => FileMetadata::None,
-    }
-}
-
-/// The read of a table's files.
-pub(crate) fn table_source(table: &crate::store::CatalogTable) -> ReadSource {
-    ReadSource::files(
-        table.provider.clone(),
-        vec![krishiv_common::secret::OptionValue::from_user(
-            "path",
-            table.location.display().to_string(),
-        )],
-        table
-            .options
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    krishiv_common::secret::OptionValue::from_user(k, v),
-                )
-            })
-            .collect(),
-    )
 }
 
 pub(super) fn unsupported(feature: &str) -> KrishivError {

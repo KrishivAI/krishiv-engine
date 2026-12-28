@@ -508,6 +508,10 @@ pub struct FileScanMetrics {
     pub bloom_rejected: u64,
     /// Units a dictionary page ruled out (also in `units_pruned`).
     pub units_pruned_dictionary: u64,
+    /// Row groups whose rows a runtime filter selected by dictionary code.
+    pub units_code_filtered: u64,
+    /// Rows dropped that way.
+    pub code_rows_dropped: u64,
     /// Units whose dictionary page failed a check and was not used.
     pub dictionary_rejected: u64,
     /// Rows decoded.
@@ -590,6 +594,12 @@ impl FileScanMetrics {
                 ("dictionary_rejected", self.dictionary_rejected),
             ]));
         }
+        if self.units_code_filtered > 0 {
+            out.extend(crate::metrics::counts([
+                ("scan_units_code_filtered", self.units_code_filtered),
+                ("scan_code_rows_dropped", self.code_rows_dropped),
+            ]));
+        }
         if self.reads.reads > 0 {
             // Mean reads in flight over a span is `scan_read_inflight_ns`
             // divided by that span (the scan's wall time in the profile).
@@ -631,6 +641,8 @@ impl FileScanMetrics {
         self.bloom_rejected += m.bloom_rejected;
         self.units_pruned_dictionary += m.units_pruned_dictionary;
         self.dictionary_rejected += m.dictionary_rejected;
+        self.units_code_filtered += m.units_code_filtered;
+        self.code_rows_dropped += m.code_rows_dropped;
         self.rows += m.rows;
         self.bytes += m.bytes_pushed;
         self.units_filtered += m.units_filtered;

@@ -23,7 +23,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   format version, length, `writer`, CRC32C over the header and the body, S0 r28); `WriterId` (design D6); a newer
   version is `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION`, damage is `is_corrupt` (D5).
 - `checkpoint_root.rs` (+ `checkpoint_root/tests.rs`): `CheckpointRoot`, create-if-absent with read-back (D6:
-  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`); becomes S2's store impl (D7).
+  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`), and `require_exclusive_create`, the check every
+  start makes that the store refuses a second create; becomes S2's store impl (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): manifests and
   generation files created by one writer, listed and read back; the D5 check against the store.
 - `generation.rs` (+ `generation/tests.rs`): `generations/<g>`, `.restore`, `.end` (S0 §5.1) and the downgrade
