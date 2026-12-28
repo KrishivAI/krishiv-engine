@@ -80,6 +80,7 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::csv::CsvFormat));
         let _ = r.register(Arc::new(crate::avro::AvroFormat));
         let _ = r.register(Arc::new(crate::json::JsonFormat));
+        let _ = r.register(Arc::new(crate::libsvm::LibSvmFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
         let _ = r.register(Arc::new(crate::xml_format::XmlFormat));
         let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
@@ -167,14 +168,11 @@ mod tests {
         let r = FormatRegistry::with_defaults();
         for name in [
             "parquet", "PARQUET", "csv", "CSV", "avro", "AVRO", "json", "JSON", "text", "TEXT",
-            "orc", "ORC", "excel", "Excel",
+            "orc", "ORC", "excel", "Excel", "libsvm", "LIBSVM",
         ] {
             assert!(r.get(name).is_ok(), "{name}");
             assert!(r.contains(name), "{name}");
         }
-        // Spark built-in sources without an implementation are still
-        // unregistered here; reads and writes report them as unsupported.
-        assert!(!r.contains("libsvm"));
         for name in ["delta", "nosuchformat"] {
             let Err(e) = r.get(name) else {
                 panic!("unknown format resolved")
@@ -208,6 +206,7 @@ mod tests {
                 "csv",
                 "excel",
                 "json",
+                "libsvm",
                 "orc",
                 "parquet",
                 "text",
