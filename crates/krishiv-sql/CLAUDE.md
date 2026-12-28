@@ -21,12 +21,13 @@ Paths are relative to this crate.
 - `src/lexer.rs` lossless tokenizer; `src/keywords.rs` keyword classes
 - `src/parser.rs` statement parser (recursive descent); `src/parser/expr.rs` precedence climbing
 - `src/parser/types.rs` type strings (`parse_data_type`, `parse_table_schema`, `parse_ddl_type`)
+- `src/check.rs` `check_text`: every statement's first error with its place in bytes, UTF-16 units, line and column, `statement_ranges` and `deepest_nesting`; what `krishiv-sql-wasm` serves
 - `src/ast.rs` spanned AST; `src/error.rs` parser errors with Spark classes
 - `src/validate/mod.rs` checks Spark's `AstBuilder` makes after parsing (`literal.rs`, `types.rs`, `interval.rs`; `pipe.rs`, `sample.rs`, `relation.rs`, `transform.rs` for the query-syntax tail; `analyze.rs` the `ANALYZE` option)
 - `src/lower.rs` AST to unresolved `krishiv_plan::Plan` (`lower/pipe.rs`: pipe operators; `DISTRIBUTE BY`/`CLUSTER BY` lower to `PlanNode::Repartition`, `CLUSTER BY` adds a local ascending sort); `src/redact.rs` `redact_sql` to `RedactedSql`
 - `src/lower/identified.rs` `lower_identified`: the session's substituted `IDENTIFIER(..)` names (by span) mark their columns `ColumnRef::by_identifier`, so a select item of one is named as Spark names the clause
 - `src/summary.rs` `sanitize_query_text` (every literal `?`, comments dropped) and `query_summary` (`SELECT orders customers`): the telemetry forms of query text, from lexer tokens
-- `src/parser/access.rs` (P3-T062 G1, a Krishiv extension: open Spark has no such grammar) `GRANT`, `REVOKE [GRANT OPTION FOR]`, `SHOW GRANTS [ON ..] [TO ..]`, `CREATE ROLE`, `DROP ROLE`, `GRANT ROLE .. TO`, `REVOKE ROLE .. FROM` into `Statement::AccessControl` holding `krishiv_plan::analyzer::access_control::AccessCommand`; taken only at a statement start no Spark statement has (`SHOW GRANTS` only before the end, `ON` or `TO`), never under `EXPLAIN`; classified `ADMIN`, `SHOW GRANTS` `READ`; `tests/access_control.rs`
+- `src/parser/access.rs` (P3-T062 G1, a Krishiv extension: open Spark has no such grammar) `GRANT`, `REVOKE [GRANT OPTION FOR]`, `SHOW GRANTS [ON ..] [TO ..]`, `CREATE ROLE`, `DROP ROLE`, `GRANT ROLE .. TO`, `REVOKE ROLE .. FROM` into `Statement::AccessControl` holding `krishiv_common::access_control::AccessCommand`; taken only at a statement start no Spark statement has (`SHOW GRANTS` only before the end, `ON` or `TO`), never under `EXPLAIN`; classified `ADMIN`, `SHOW GRANTS` `READ`; `tests/access_control.rs`
 - `src/parser/metric_view.rs` (P3 4.2-MV) `CREATE VIEW ... WITH METRICS LANGUAGE YAML AS $$...$$` into `Statement::CreateMetricView` (clauses as written, the body text); `create_full_view_command` tries `createView` first and keeps whichever reading gets further (ANTLR's prediction); `validate/metric_view.rs` the duplicate / `OR REPLACE` + `IF NOT EXISTS` / language checks. A missing `WITH METRICS` or `LANGUAGE` is left to the session (the error is keyed by Spark release); YAML expressions are parsed by the session; goldens `tests/fixtures/spark-{4.2.1,4.3.0}/metric-views/` (`src/tests/metric_view.rs`)
 - `src/parser/auto_cdc.rs` (Spark 4.3) `CREATE STREAMING TABLE t FLOW AUTO CDC ...` and `CREATE FLOW f AS AUTO CDC INTO t ...` into `AutoCdc`, clauses in any order; `validate/auto_cdc.rs` the `AstBuilder` checks (streaming source, missing and repeated clauses, SCD type); goldens `tests/fixtures/spark-<ver>/auto-cdc-parser.json` (`src/tests/auto_cdc.rs`), which also hold the `STREAM t` reads per release (`ParserOptions::stream_relations`, from 4.1)
 - `src/lower/identified.rs` also has `lower_definition`: a pipeline definition's query, where `STREAM t` lowers as a read of `t`; every other lowering refuses `STREAM`
@@ -36,6 +37,7 @@ Paths are relative to this crate.
 ## Extension points
 - New construct: token in `keywords.rs` or `lexer.rs`, grammar in `parser.rs` or `parser/expr.rs`, checks in `validate/`, lowering in `lower.rs`.
 - A construct without an IR node fails with `KRISHIV_UNSUPPORTED_FEATURE` naming it; recursive rules stay inside `nested`.
+- The `lower` feature (default) holds the lowering into `krishiv_plan`. Without it the crate is the parser alone and builds for `wasm32-unknown-unknown`: gate code and tests that name the plan crate.
 
 ## Invariants
 - Own parser (no sqlparser-rs): hand-written lexer + recursive descent.

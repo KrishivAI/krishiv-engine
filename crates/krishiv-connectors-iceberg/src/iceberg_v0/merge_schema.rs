@@ -66,7 +66,7 @@ struct Added {
 }
 
 /// `target` and the plan of a `mergeSchema` append of `input` into it; `None` when `input` already
-/// is the table's columns in order.
+/// is the table's columns, by their exact names, in order.
 ///
 /// # Errors
 /// An ambiguous column name, a required column the rows lack, a column of another type, a new
@@ -79,7 +79,12 @@ pub(super) fn merge(
     let base = &target.base;
     let table = arrow_schema(base.current_schema())?;
     let Matched { mut columns, new } = match_columns(input, &table, table_name)?;
-    if new.is_empty() && columns.iter().enumerate().all(|(i, c)| *c == Some(i)) {
+    // A name in another case takes the plan too: the sink's input check is case-sensitive.
+    let as_is = columns
+        .iter()
+        .enumerate()
+        .all(|(i, c)| *c == Some(i) && input.field(i).name() == table.field(i).name());
+    if new.is_empty() && as_is {
         return Ok(None);
     }
     let added = if new.is_empty() {

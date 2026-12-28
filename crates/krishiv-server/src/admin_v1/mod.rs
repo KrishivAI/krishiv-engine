@@ -23,7 +23,13 @@ mod session_admin;
 #[cfg(feature = "session")]
 mod session_admin_config;
 #[cfg(feature = "session")]
+mod session_admin_load;
+#[cfg(feature = "session")]
 mod session_admin_pipelines;
+#[cfg(feature = "session")]
+mod session_admin_revocations;
+#[cfg(feature = "session")]
+mod session_admin_streams;
 #[cfg(feature = "session")]
 pub use session_admin::{DrainOps, SessionAdmin};
 
@@ -51,23 +57,27 @@ mod pb {
 
 pub use pb::admin_service_server::{AdminService, AdminServiceServer};
 pub use pb::{
-    CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse,
-    Capability, ConfigEntry, ConfigProblem, DrainRequest, DrainResponse, DrainStatus,
-    GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse,
-    GetDrainStatusRequest, GetDrainStatusResponse, GetPipelineRequest, GetPipelineResponse,
-    GetPipelineRunRequest, GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
+    CacheLoad, CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest,
+    CancelQueryResponse, Capability, ClassLoad, ConfigEntry, ConfigProblem, DrainRequest,
+    DrainResponse, DrainStatus, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
+    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
+    GetLoadResponse, GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest,
+    GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
     GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
-    GetVersionResponse, KillSessionRequest, KillSessionResponse, ListPipelineRunsRequest,
-    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest,
-    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListSessionsRequest, ListSessionsResponse, PausePipelineRequest, PausePipelineResponse,
-    Pipeline, PipelineMemberRun, PipelineRun, Query, ReadinessCheck,
-    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
-    ResumePipelineRequest, ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse,
-    RunPipelineRequest, RunPipelineResponse, Session, SetConfigDefaultsRequest,
-    SetConfigDefaultsResponse, StopPipelineRequest, StopPipelineResponse,
-    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
+    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
+    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
+    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
+    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
+    ListStreamsResponse, LoadHistogram, PausePipelineRequest, PausePipelineResponse, Pipeline,
+    PipelineMemberRun, PipelineRun, Query, ReadinessCheck, ReloadResourceGroupConfigRequest,
+    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigResponse, ResourceGroup, ResumePipelineRequest,
+    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, Revocation,
+    RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse,
+    Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse, StopPipelineRequest,
+    StopPipelineResponse, Stream, ValidateResourceGroupConfigRequest,
+    ValidateResourceGroupConfigResponse,
 };
 
 #[cfg(test)]
@@ -76,7 +86,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 5;
+pub const ADMIN_V1_REVISION: i64 = 6;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -415,6 +425,51 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: SetConfigDefaultsRequest,
     ) -> BoxFuture<'_, AdminResult<SetConfigDefaultsResponse>> {
         unsupported("SetConfigDefaults")
+    }
+
+    /// `RevokeCredentials` (HTTP-E24).
+    fn revoke_credentials(
+        &self,
+        _call: &Call,
+        _request: RevokeCredentialsRequest,
+    ) -> BoxFuture<'_, AdminResult<RevokeCredentialsResponse>> {
+        unsupported("RevokeCredentials")
+    }
+
+    /// `LiftRevocation` (HTTP-E24).
+    fn lift_revocation(
+        &self,
+        _call: &Call,
+        _request: LiftRevocationRequest,
+    ) -> BoxFuture<'_, AdminResult<LiftRevocationResponse>> {
+        unsupported("LiftRevocation")
+    }
+
+    /// `ListRevocations` (HTTP-E24).
+    fn list_revocations(
+        &self,
+        _call: &Call,
+        _request: ListRevocationsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListRevocationsResponse>> {
+        unsupported("ListRevocations")
+    }
+
+    /// `GetLoad` (`Monitor`).
+    fn get_load(
+        &self,
+        _call: &Call,
+        _request: GetLoadRequest,
+    ) -> BoxFuture<'_, AdminResult<GetLoadResponse>> {
+        unsupported("GetLoad")
+    }
+
+    /// `ListStreams`: the caller's own streaming queries, or all with `Monitor`.
+    fn list_streams(
+        &self,
+        _call: &Call,
+        _request: ListStreamsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListStreamsResponse>> {
+        unsupported("ListStreams")
     }
 
     /// `ListPipelines`.

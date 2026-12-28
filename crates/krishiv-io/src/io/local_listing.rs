@@ -39,23 +39,26 @@ use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 use object_store::{
     CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload, ObjectMeta,
-    ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, RenameOptions,
-    Result as StoreResult,
+    ObjectStore, ObjectStoreExt, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+    RenameOptions, Result as StoreResult,
 };
 
 use rustix::io::Errno;
 
-use super::beneath::{SETTLE_PASSES, is_staging};
+use super::beneath::SETTLE_PASSES;
+use super::confined::Roots;
+use super::staging::is_staging;
 
-const STORE: &str = "SettledLocalFileSystem";
+pub(super) const STORE: &str = "SettledLocalFileSystem";
 
-/// `LocalFileSystem` rooted at `/`, but for [`ObjectStore::list`].
-#[derive(Debug, Default)]
+/// `LocalFileSystem` rooted at `/`, but for [`ObjectStore::list`] and for a file whose name ends in
+/// `#<digits>`, which `LocalFileSystem` refuses and Spark reads: it is listed, read and deleted.
+#[derive(Clone, Debug, Default)]
 pub struct SettledLocalFileSystem {
     inner: LocalFileSystem,
-    /// Server-mode confinement (ADR 0046 §3a): a listing that meets a link whose target lies
-    /// outside every one of these (canonical) directories fails instead of following it.
-    roots: Option<Arc<[PathBuf]>>,
+    /// Server-mode confinement (ADR 0046 §3a): every read, listing, write and delete goes through
+    /// these.
+    roots: Option<Roots>,
 }
 
 impl SettledLocalFileSystem {
@@ -65,15 +68,16 @@ impl SettledLocalFileSystem {
         Self::default()
     }
 
-    /// A store whose listings never follow a link out of `roots` (canonical directories, as
-    /// `std::fs::canonicalize` gives them): a glob or directory read below a root that meets
-    /// such a link fails with a permission error, so a link planted inside a root cannot
-    /// expose files outside it. Paths themselves are checked by the access policy.
+    /// A store whose reads, listings, writes and deletes stay in `roots` (canonical directories, as
+    /// `std::fs::canonicalize` gives them). A path is resolved, checked and then opened with no
+    /// link followed, so the file read is the file checked, and a file is written in the directory
+    /// checked; links inside the roots work, and
+    /// anything outside them fails with `PermissionDenied`. Copies and renames are not offered.
     #[must_use]
     pub fn confined(roots: Vec<PathBuf>) -> Self {
         Self {
             inner: LocalFileSystem::default(),
-            roots: Some(roots.into()),
+            roots: Some(Roots::new(roots)),
         }
     }
 }
@@ -84,7 +88,7 @@ impl fmt::Display for SettledLocalFileSystem {
     }
 }
 
-fn io_err(e: std::io::Error) -> object_store::Error {
+pub(super) fn io_err(e: std::io::Error) -> object_store::Error {
     object_store::Error::Generic {
         store: STORE,
         source: Box::new(e),
@@ -92,14 +96,19 @@ fn io_err(e: std::io::Error) -> object_store::Error {
 }
 
 /// The identity of a directory, to find a link back to one above it.
-fn id_of(m: &Metadata) -> (u64, u64) {
+pub(super) fn id_of(m: &Metadata) -> (u64, u64) {
     (m.dev(), m.ino())
 }
 
 /// What `LocalFileSystem` says about a file at `location`, ETag included: a
 /// conditional read compares it with the one a read of the file answers.
-fn meta_of(location: Path, m: &Metadata) -> ObjectMeta {
+pub(super) fn meta_of(location: Path, m: &Metadata) -> ObjectMeta {
     let modified = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    meta_from(location, m.ino(), modified, m.len())
+}
+
+/// [`meta_of`] from the parts of a file's status.
+pub(super) fn meta_from(location: Path, ino: u64, modified: SystemTime, len: u64) -> ObjectMeta {
     let micros = modified
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -107,28 +116,28 @@ fn meta_of(location: Path, m: &Metadata) -> ObjectMeta {
     ObjectMeta {
         location,
         last_modified: DateTime::<Utc>::from(modified),
-        size: m.len(),
-        e_tag: Some(format!("\"{:x}-{:x}-{:x}\"", m.ino(), micros, m.len())),
+        size: len,
+        e_tag: Some(format!("\"{ino:x}-{micros:x}-{len:x}\"")),
         version: None,
     }
 }
 
 /// What one pass of [`walk_with`] saw.
 #[derive(Default)]
-struct Pass {
+pub(super) struct Pass {
     /// An entry vanished between the read of the names and its question.
-    vanished: bool,
+    pub(super) vanished: bool,
     /// A directory is not as it was before its names were read.
-    moved: bool,
+    pub(super) moved: bool,
 }
 
 /// What tells that a directory changed.
-fn version_of(m: &Metadata) -> (u64, i64, i64) {
+pub(super) fn version_of(m: &Metadata) -> (u64, i64, i64) {
     (m.ino(), m.mtime(), m.mtime_nsec())
 }
 
 /// An entry that was there is not: the file or a directory on its path went.
-fn gone(e: &std::io::Error) -> bool {
+pub(super) fn gone(e: &std::io::Error) -> bool {
     matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
         || e.raw_os_error() == Some(Errno::STALE.raw_os_error())
 }
@@ -143,7 +152,6 @@ fn gone(e: &std::io::Error) -> bool {
 /// scheduler retries after a wait. `cancelled` ends the walk with an error too.
 fn walk_with(
     root: &FsPath,
-    roots: Option<&[PathBuf]>,
     cancelled: &AtomicBool,
     mut between: impl FnMut(),
 ) -> StoreResult<Vec<ObjectMeta>> {
@@ -151,7 +159,7 @@ fn walk_with(
     let mut vanished = false;
     for _ in 0..SETTLE_PASSES {
         out.clear();
-        let pass = walk_once(root, roots, cancelled, &mut between, &mut out)?;
+        let pass = walk_once(root, cancelled, &mut between, &mut out)?;
         if !pass.vanished && !pass.moved {
             return Ok(out);
         }
@@ -174,7 +182,6 @@ fn walk_with(
 /// left out, and a directory that cannot be read is an error.
 fn walk_once(
     root: &FsPath,
-    roots: Option<&[PathBuf]>,
     cancelled: &AtomicBool,
     between: &mut impl FnMut(),
     out: &mut Vec<ObjectMeta>,
@@ -245,18 +252,6 @@ fn walk_once(
                 Err(e) if file_type.is_dir() => return Err(io_err(e)),
                 Err(_) => continue,
             };
-            if file_type.is_symlink()
-                && let Some(roots) = roots
-                && !std::fs::canonicalize(&path)
-                    .is_ok_and(|t| roots.iter().any(|r| t.starts_with(r)))
-            {
-                // The link's name is not shown: which entries lead out of the roots is not the
-                // reader's to learn.
-                return Err(io_err(std::io::Error::new(
-                    ErrorKind::PermissionDenied,
-                    "the listing met a link out of the allowed roots",
-                )));
-            }
             if m.is_dir() {
                 if file_type.is_symlink() && above.contains(&id_of(&m)) {
                     return Err(io_err(std::io::Error::other(format!(
@@ -296,7 +291,11 @@ impl Drop for CancelOnDrop {
 /// 8,192 bytes and then for the rest: two reads in a row on one descriptor, which the kernel
 /// takes for a sequential scan of the file, so it reads on past the end of the range (on a
 /// cold TPC-H SF10 q04, 732 MB from the disk for the 377 MB the scan asked for).
-fn read_range_uninit(file: &std::fs::File, start: u64, len: usize) -> Option<bytes::Bytes> {
+pub(super) fn read_range_uninit(
+    file: &std::fs::File,
+    start: u64,
+    len: usize,
+) -> Option<bytes::Bytes> {
     let mut buf = Vec::with_capacity(len);
     while buf.len() < len {
         let at = start.checked_add(u64::try_from(buf.len()).ok()?)?;
@@ -321,7 +320,7 @@ fn read_range_uninit(file: &std::fs::File, start: u64, len: usize) -> Option<byt
 /// columns the query does not read. The advice changes no result and a kernel or file system
 /// that refuses it is not an error.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn advise_no_read_ahead(file: &std::fs::File, longest: u64) {
+pub(super) fn advise_no_read_ahead(file: &std::fs::File, longest: u64) {
     /// The longest range, in bytes, read without kernel read-ahead.
     ///
     /// Read-ahead past a range costs about 0.5 MB of disk reads a range whatever its length:
@@ -338,7 +337,7 @@ fn advise_no_read_ahead(file: &std::fs::File, longest: u64) {
 
 /// Other systems keep their default read-ahead.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn advise_no_read_ahead(_file: &std::fs::File, _longest: u64) {}
+pub(super) fn advise_no_read_ahead(_file: &std::fs::File, _longest: u64) {}
 
 /// Opens `path` for range reads of at most `longest` bytes each.
 fn open_for_ranges(path: &FsPath, longest: u64) -> Option<std::fs::File> {
@@ -354,31 +353,159 @@ fn open_for_ranges(path: &FsPath, longest: u64) -> Option<std::fs::File> {
 /// The longest range decides the read-ahead advice for the whole batch: one range over the bound
 /// leaves the kernel's default read-ahead on for every range of that call.
 fn read_ranges_uninit(path: &FsPath, ranges: &[Range<u64>]) -> Option<Vec<bytes::Bytes>> {
+    read_ranges_of(&std::fs::File::open(path).ok()?, ranges)
+}
+
+/// [`read_ranges_uninit`] of an open file.
+pub(super) fn read_ranges_of(
+    file: &std::fs::File,
+    ranges: &[Range<u64>],
+) -> Option<Vec<bytes::Bytes>> {
     let longest = ranges
         .iter()
         .map(|r| r.end.saturating_sub(r.start))
         .max()
         .unwrap_or(0);
-    let file = open_for_ranges(path, longest)?;
+    advise_no_read_ahead(file, longest);
     let mut out = Vec::with_capacity(ranges.len());
     for r in ranges {
         let len = usize::try_from(r.end.checked_sub(r.start)?).ok()?;
-        out.push(read_range_uninit(&file, r.start, len)?);
+        out.push(read_range_uninit(file, r.start, len)?);
     }
     Some(out)
 }
 
-/// `work` on the blocking pool, or inline when there is no Tokio runtime (as `list` does).
-async fn run_blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Option<T> + Send + 'static,
-) -> Option<T> {
+/// A failure on the file at `path`: a missing one is `NotFound`, as `LocalFileSystem` answers.
+fn io_err_at(path: &FsPath, e: std::io::Error) -> object_store::Error {
+    if e.kind() == ErrorKind::NotFound {
+        object_store::Error::NotFound {
+            path: path.display().to_string(),
+            source: Box::new(e),
+        }
+    } else {
+        io_err(e)
+    }
+}
+
+/// `LocalFileSystem::get_opts` of the file at `path`.
+fn get_at(path: PathBuf, location: Path, options: &GetOptions) -> StoreResult<GetResult> {
+    let file = std::fs::File::open(&path).map_err(|e| io_err_at(&path, e))?;
+    let md = file.metadata().map_err(io_err)?;
+    if md.is_dir() {
+        // A directory is no object.
+        return Err(object_store::Error::NotFound {
+            path: path.display().to_string(),
+            source: Box::new(std::io::Error::from(ErrorKind::IsADirectory)),
+        });
+    }
+    let meta = meta_of(location, &md);
+    options.check_preconditions(&meta)?;
+    let range = match &options.range {
+        Some(r) => r
+            .as_range(meta.size)
+            .map_err(|source| object_store::Error::Generic {
+                store: STORE,
+                source: Box::new(source),
+            })?,
+        None => 0..meta.size,
+    };
+    Ok(GetResult {
+        payload: GetResultPayload::File(file, path),
+        meta,
+        range,
+        attributes: object_store::Attributes::default(),
+        extensions: object_store::Extensions::default(),
+    })
+}
+
+/// The answer to an operation a confined store does not offer.
+fn not_confined(operation: &str) -> object_store::Error {
+    object_store::Error::NotSupported {
+        source: format!("a local store with allowed roots has no {operation}").into(),
+    }
+}
+
+/// `work` on the blocking pool, or inline when there is no Tokio runtime.
+async fn on_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> StoreResult<T> + Send + 'static,
+) -> StoreResult<T> {
     match tokio::runtime::Handle::try_current() {
-        Ok(runtime) => runtime.spawn_blocking(work).await.ok().flatten(),
+        Ok(runtime) => runtime.spawn_blocking(work).await.unwrap_or_else(|source| {
+            Err(object_store::Error::Generic {
+                store: STORE,
+                source: Box::new(source),
+            })
+        }),
         Err(_) => work(),
     }
 }
 
+/// [`on_blocking`] for work whose every failure means `None`.
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    on_blocking(move || Ok(work())).await.ok().flatten()
+}
+
 impl SettledLocalFileSystem {
+    /// The path of `location` when `LocalFileSystem` refuses its name (`<name>#<digits>`, its own
+    /// staging names) and the file is data to us.
+    fn refused_data_path(&self, location: &Path) -> Option<PathBuf> {
+        if is_staging(location.filename()?) || self.inner.path_to_filesystem(location).is_ok() {
+            return None;
+        }
+        // Through a child, which is not refused.
+        let child = self
+            .inner
+            .path_to_filesystem(&location.clone().join("child"))
+            .ok()?;
+        child.parent().map(FsPath::to_owned)
+    }
+
+    /// The path of the file at `location`.
+    fn data_path(&self, location: &Path) -> Option<PathBuf> {
+        match self.inner.path_to_filesystem(location) {
+            Ok(path) => Some(path),
+            Err(_) => self.refused_data_path(location),
+        }
+    }
+
+    /// The path of `location` for a confined read, or the error that names why it has none.
+    fn confined_path(&self, location: &Path) -> StoreResult<PathBuf> {
+        match self.data_path(location) {
+            Some(path) => Ok(path),
+            None => self.inner.path_to_filesystem(location),
+        }
+    }
+
+    /// The directory `prefix` names. Through a child: `path_to_filesystem` refuses a path whose
+    /// last segment reads like a staging file, and a directory may be so named.
+    fn dir_path(&self, prefix: Option<&Path>) -> StoreResult<PathBuf> {
+        let child = prefix.cloned().unwrap_or_default().join("child");
+        let child = self.inner.path_to_filesystem(&child)?;
+        Ok(child.parent().map_or_else(PathBuf::new, FsPath::to_owned))
+    }
+
+    /// `ranges` one at a time, for the error of the one that cannot be read.
+    async fn ranges_one_by_one(
+        &self,
+        location: &Path,
+        ranges: &[Range<u64>],
+    ) -> StoreResult<Vec<bytes::Bytes>> {
+        let mut out = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            let bytes = self.get_range(location, range.clone()).await?;
+            if u64::try_from(bytes.len()).ok() != range.end.checked_sub(range.start) {
+                return Err(io_err(std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("the range {range:?} of {location} is past the end of the file"),
+                )));
+            }
+            out.push(bytes);
+        }
+        Ok(out)
+    }
+
     /// The answer to a `get_opts` that asks for one non-empty bounded range, or `None` when the
     /// inner store should answer (a head, a version, a suffix or open range, a failed
     /// precondition, a range past the end, any I/O error). The file is opened once: the
@@ -396,7 +523,7 @@ impl SettledLocalFileSystem {
         if options.head || options.version.is_some() || range.start >= range.end {
             return None;
         }
-        let path = self.inner.path_to_filesystem(location).ok()?;
+        let path = self.data_path(location)?;
         let location = location.clone();
         let options = options.clone();
         let wanted = range.clone();
@@ -428,8 +555,7 @@ impl SettledLocalFileSystem {
 }
 
 impl super::staging::StagingSweep for SettledLocalFileSystem {
-    /// Walks the directory by name with no link followed below it; with `roots`, a directory that
-    /// does not resolve into one of them is refused.
+    /// Walks the directory by name with no link followed below it; with `roots`, through them.
     fn sweep_staging(
         &self,
         dir: &Path,
@@ -440,14 +566,7 @@ impl super::staging::StagingSweep for SettledLocalFileSystem {
             .path_to_filesystem(dir)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         if let Some(roots) = &self.roots {
-            let inside =
-                std::fs::canonicalize(&root).is_ok_and(|t| roots.iter().any(|r| t.starts_with(r)));
-            if !inside {
-                return Err(std::io::Error::new(
-                    ErrorKind::PermissionDenied,
-                    "the directory is outside the allowed roots",
-                ));
-            }
+            return roots.sweep(&root, doomed, &mut || {});
         }
         let mut failure = None;
         let mut pending = vec![root];
@@ -497,6 +616,20 @@ impl ObjectStore for SettledLocalFileSystem {
         payload: PutPayload,
         opts: PutOptions,
     ) -> StoreResult<PutResult> {
+        if let Some(roots) = self.roots.clone() {
+            let create = match opts.mode {
+                PutMode::Create => true,
+                PutMode::Overwrite => false,
+                PutMode::Update(_) => return Err(not_confined("put with a version")),
+            };
+            if !opts.attributes.is_empty() {
+                return Err(not_confined("put with attributes"));
+            }
+            let path = self.inner.path_to_filesystem(location)?;
+            let location = location.clone();
+            return on_blocking(move || roots.put(&path, &location, &payload, create, &mut || {}))
+                .await;
+        }
         self.inner.put_opts(location, payload, opts).await
     }
 
@@ -505,16 +638,35 @@ impl ObjectStore for SettledLocalFileSystem {
         location: &Path,
         opts: PutMultipartOptions,
     ) -> StoreResult<Box<dyn MultipartUpload>> {
+        if let Some(roots) = self.roots.clone() {
+            if !opts.attributes.is_empty() {
+                return Err(not_confined("put with attributes"));
+            }
+            let path = self.inner.path_to_filesystem(location)?;
+            let location = location.clone();
+            return on_blocking(move || roots.upload(&path, &location, &mut || {})).await;
+        }
         self.inner.put_multipart_opts(location, opts).await
     }
 
     async fn get_opts(&self, location: &Path, options: GetOptions) -> StoreResult<GetResult> {
+        // Nothing of a confined read is answered by the inner store, which would open the path
+        // again.
+        if let Some(roots) = self.roots.clone() {
+            let path = self.confined_path(location)?;
+            let location = location.clone();
+            return on_blocking(move || roots.get(&path, &location, &options, &mut || {})).await;
+        }
         // A scan reads its bytes through here (`IoContext::get_one`, the block cache), not
         // through `get_ranges`: serve a plain bounded range from a buffer that is never zeroed.
         // Anything else (a failed precondition, a suffix or open range, an empty range, a head, a
         // version, a range past the end, an I/O error) goes to the inner store, which answers it as always.
         if let Some(r) = self.bounded_range_fast_path(location, &options).await {
             return Ok(r);
+        }
+        if let Some(path) = self.refused_data_path(location) {
+            let location = location.clone();
+            return on_blocking(move || get_at(path, location, &options)).await;
         }
         self.inner.get_opts(location, options).await
     }
@@ -524,15 +676,28 @@ impl ObjectStore for SettledLocalFileSystem {
         location: &Path,
         ranges: &[Range<u64>],
     ) -> StoreResult<Vec<bytes::Bytes>> {
+        if let Some(roots) = self.roots.clone() {
+            let path = self.confined_path(location)?;
+            let (at, wanted) = (location.clone(), ranges.to_vec());
+            let read =
+                on_blocking(move || roots.get_ranges(&path, &at, &wanted, &mut || {})).await?;
+            return match read {
+                Some(read) => Ok(read),
+                None => self.ranges_one_by_one(location, ranges).await,
+            };
+        }
         // `LocalFileSystem` zero-fills a buffer for every range it reads (a memset of every byte
         // fetched, on the blocking pool). Read into spare capacity instead; any surprise (a
         // missing file, a range past the end, an I/O error) goes to the inner store, which
         // names it the way every caller already expects.
-        if let Ok(path) = self.inner.path_to_filesystem(location) {
+        if let Some(path) = self.data_path(location) {
             let wanted = ranges.to_vec();
             if let Some(read) = run_blocking(move || read_ranges_uninit(&path, &wanted)).await {
                 return Ok(read);
             }
+        }
+        if self.refused_data_path(location).is_some() {
+            return self.ranges_one_by_one(location, ranges).await;
         }
         self.inner.get_ranges(location, ranges).await
     }
@@ -541,21 +706,47 @@ impl ObjectStore for SettledLocalFileSystem {
         &self,
         locations: BoxStream<'static, StoreResult<Path>>,
     ) -> BoxStream<'static, StoreResult<Path>> {
-        self.inner.delete_stream(locations)
+        let store = self.clone();
+        locations
+            .map(move |location| {
+                let store = store.clone();
+                async move {
+                    let location = location?;
+                    if let Some(roots) = store.roots.clone() {
+                        let path = store.confined_path(&location)?;
+                        let at = location.clone();
+                        on_blocking(move || roots.remove_file(&path, &at, &mut || {})).await?;
+                        return Ok(location);
+                    }
+                    match store.refused_data_path(&location) {
+                        Some(path) => {
+                            on_blocking(move || {
+                                std::fs::remove_file(&path).map_err(|e| io_err_at(&path, e))
+                            })
+                            .await?;
+                        }
+                        None => store.inner.delete(&location).await?,
+                    }
+                    Ok(location)
+                }
+            })
+            // As many at once as `LocalFileSystem` deletes.
+            .buffered(10)
+            .boxed()
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
-        // Through a child: `path_to_filesystem` refuses a path whose last
-        // segment reads like a staging file, and a directory may be so named.
-        let child = prefix.cloned().unwrap_or_default().join("child");
-        let root = match self.inner.path_to_filesystem(&child) {
-            Ok(child) => child.parent().map_or_else(PathBuf::new, FsPath::to_owned),
+        let root = match self.dir_path(prefix) {
+            Ok(root) => root,
             Err(e) => return futures::stream::once(std::future::ready(Err(e))).boxed(),
         };
         let cancelled = Arc::new(AtomicBool::new(false));
         let guard = CancelOnDrop(Arc::clone(&cancelled));
         let roots = self.roots.clone();
-        let walk = move || walk_with(&root, roots.as_deref(), &cancelled, || {});
+        let walk = move || match &roots {
+            Some(roots) => roots.list(&root, &cancelled, &mut || {}),
+            None => walk_with(&root, &cancelled, || {}),
+        };
         futures::stream::once(async move {
             let _guard = guard;
             match tokio::runtime::Handle::try_current() {
@@ -580,31 +771,52 @@ impl ObjectStore for SettledLocalFileSystem {
         prefix: Option<&Path>,
         offset: &Path,
     ) -> BoxStream<'static, StoreResult<ObjectMeta>> {
-        self.inner.list_with_offset(prefix, offset)
+        if self.roots.is_none() {
+            return self.inner.list_with_offset(prefix, offset);
+        }
+        let offset = offset.clone();
+        self.list(prefix)
+            .filter(move |m| std::future::ready(m.as_ref().map_or(true, |m| m.location > offset)))
+            .boxed()
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> StoreResult<ListResult> {
-        self.inner.list_with_delimiter(prefix).await
+        let Some(roots) = self.roots.clone() else {
+            return self.inner.list_with_delimiter(prefix).await;
+        };
+        let root = self.dir_path(prefix)?;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let _guard = CancelOnDrop(Arc::clone(&cancelled));
+        let level = on_blocking(move || roots.list_level(&root, &cancelled, &mut || {})).await?;
+        Ok(ListResult {
+            common_prefixes: level.dirs,
+            objects: level.files,
+            extensions: object_store::Extensions::default(),
+        })
     }
 
     async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> StoreResult<()> {
+        if self.roots.is_some() {
+            return Err(not_confined("copy"));
+        }
         self.inner.copy_opts(from, to, options).await
     }
 
     async fn rename_opts(&self, from: &Path, to: &Path, options: RenameOptions) -> StoreResult<()> {
+        if self.roots.is_some() {
+            return Err(not_confined("rename"));
+        }
         self.inner.rename_opts(from, to, options).await
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use futures::{FutureExt, TryStreamExt};
-    use object_store::ObjectStoreExt;
-
     use super::*;
+    use futures::{FutureExt, TryStreamExt};
 
     fn names(dir: &FsPath, between: impl FnMut()) -> Vec<String> {
-        let mut out: Vec<String> = walk_with(dir, None, &AtomicBool::new(false), between)
+        let mut out: Vec<String> = walk_with(dir, &AtomicBool::new(false), between)
             .unwrap()
             .into_iter()
             .map(|m| m.location.filename().unwrap().to_owned())
@@ -744,17 +956,17 @@ mod tests {
         // A writer publishes a file and starts the next on every pass: no
         // data file went, and a staging file is not asked about.
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("part-0#1"), b"1").unwrap();
+        std::fs::write(tmp.path().join(".part-0#1"), b"1").unwrap();
         let mut n = 0;
         let listed = names(tmp.path(), || {
             after_a_tick();
             std::fs::rename(
-                tmp.path().join(format!("part-{n}#1")),
+                tmp.path().join(format!(".part-{n}#1")),
                 tmp.path().join(format!("part-{n}")),
             )
             .unwrap();
             n += 1;
-            std::fs::write(tmp.path().join(format!("part-{n}#1")), b"1").unwrap();
+            std::fs::write(tmp.path().join(format!(".part-{n}#1")), b"1").unwrap();
         });
         assert_eq!(n, SETTLE_PASSES);
         assert_eq!(listed.len(), SETTLE_PASSES - 1, "{listed:?}");
@@ -765,7 +977,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("f0"), b"1").unwrap();
         let mut n = 0;
-        let e = walk_with(tmp.path(), None, &AtomicBool::new(false), || {
+        let e = walk_with(tmp.path(), &AtomicBool::new(false), || {
             std::fs::write(tmp.path().join(format!("f{}", n + 1)), b"1").unwrap();
             std::fs::remove_file(tmp.path().join(format!("f{n}"))).unwrap();
             n += 1;
@@ -782,7 +994,7 @@ mod tests {
         std::fs::write(tmp.path().join("a"), b"1").unwrap();
         let cancelled = Arc::new(AtomicBool::new(false));
         drop(CancelOnDrop(Arc::clone(&cancelled)));
-        let e = walk_with(tmp.path(), None, &cancelled, || {}).unwrap_err();
+        let e = walk_with(tmp.path(), &cancelled, || {}).unwrap_err();
         assert!(e.to_string().contains("dropped"), "{e}");
     }
 
@@ -791,7 +1003,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("f"), b"1").unwrap();
         std::os::unix::fs::symlink(tmp.path().join("f/x"), tmp.path().join("l")).unwrap();
-        walk_with(tmp.path(), None, &AtomicBool::new(false), || {}).unwrap_err();
+        walk_with(tmp.path(), &AtomicBool::new(false), || {}).unwrap_err();
     }
 
     #[test]
@@ -818,7 +1030,7 @@ mod tests {
         // A directory is an error.
         std::fs::create_dir(shut.join("sub")).unwrap();
         mode(0o444);
-        let walked = walk_with(tmp.path(), None, &AtomicBool::new(false), || {});
+        let walked = walk_with(tmp.path(), &AtomicBool::new(false), || {});
         mode(0o755);
         walked.unwrap_err();
     }
@@ -853,7 +1065,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("d")).unwrap();
         std::os::unix::fs::symlink(tmp.path(), tmp.path().join("d/up")).unwrap();
-        let e = walk_with(tmp.path(), None, &AtomicBool::new(false), || {}).unwrap_err();
+        let e = walk_with(tmp.path(), &AtomicBool::new(false), || {}).unwrap_err();
         assert!(e.to_string().contains("a link back"), "{e}");
     }
 
@@ -877,7 +1089,7 @@ mod tests {
         std::fs::write(root.join("plain.parquet"), b"12").unwrap();
         std::fs::write(root.join("_SUCCESS"), b"").unwrap();
         std::fs::write(root.join("sp ace#é.csv"), b"1").unwrap();
-        std::fs::write(root.join("staging#1"), b"1").unwrap();
+        std::fs::write(root.join(".staging#1"), b"1").unwrap();
         std::fs::write(root.join("kept#x"), b"1").unwrap();
         std::fs::write(root.join("a=1 x/b%20c/f[1]"), b"123").unwrap();
         std::fs::write(root.join("linked/in"), b"1").unwrap();
@@ -909,6 +1121,76 @@ mod tests {
         let listed: Vec<ObjectMeta> = settled.list(Some(&none)).try_collect().await.unwrap();
         assert!(listed.is_empty());
         assert_eq!(settled.to_string(), plain.to_string());
+    }
+
+    /// A file whose name ends in `#<digits>` is listed, read and deleted as any other.
+    #[tokio::test]
+    async fn a_file_named_hash_digits_is_an_object() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("x#123");
+        std::fs::write(&file, b"0123456789").unwrap();
+        let prefix = Path::from_absolute_path(tmp.path()).unwrap();
+        let store = SettledLocalFileSystem::new();
+        let listed: Vec<ObjectMeta> = store.list(Some(&prefix)).try_collect().await.unwrap();
+        let [meta] = &listed[..] else {
+            panic!("{listed:?}")
+        };
+        let loc = &meta.location;
+        assert_eq!(loc.filename(), Some("x#123"));
+        assert_eq!(store.head(loc).await.unwrap(), *meta);
+        let whole = store.get(loc).await.unwrap().bytes().await.unwrap();
+        assert_eq!(&whole[..], b"0123456789");
+        assert_eq!(&store.get_range(loc, 2..4).await.unwrap()[..], b"23");
+        let many = store.get_ranges(loc, &[0..1, 8..10]).await.unwrap();
+        assert_eq!(&many[1][..], b"89");
+        // A range past the end: what `LocalFileSystem` answers for a plain name.
+        std::fs::write(tmp.path().join("plain"), b"0123456789").unwrap();
+        let plain = prefix.clone().join("plain");
+        for range in [8..20, 30..40] {
+            assert_eq!(
+                store
+                    .get_ranges(loc, std::slice::from_ref(&range))
+                    .await
+                    .ok(),
+                store
+                    .get_ranges(&plain, std::slice::from_ref(&range))
+                    .await
+                    .ok()
+            );
+            let opts = GetOptions {
+                range: Some(range.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                store.get_opts(loc, opts.clone()).await.is_ok(),
+                store.get_opts(&plain, opts).await.is_ok()
+            );
+        }
+        let stale = GetOptions {
+            if_match: Some("\"nope\"".to_owned()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            store.get_opts(loc, stale).await,
+            Err(object_store::Error::Precondition { .. })
+        ));
+        // A directory so named is no object, a missing file is not found.
+        std::fs::create_dir(tmp.path().join("d#1")).unwrap();
+        for name in ["d#1", "none#1"] {
+            assert!(matches!(
+                store.head(&prefix.clone().join(name)).await,
+                Err(object_store::Error::NotFound { .. })
+            ));
+        }
+        store.delete(loc).await.unwrap();
+        assert!(!file.exists());
+        assert!(matches!(
+            store.delete(loc).await,
+            Err(object_store::Error::NotFound { .. })
+        ));
+        store.delete(&plain).await.unwrap();
+        // An upload in flight stays out of reach.
+        assert!(store.head(&prefix.join(".up#1")).await.is_err());
     }
 
     /// A listing works with no Tokio runtime around it, as there.
@@ -1075,7 +1357,6 @@ mod range_read_tests {
 
     #[tokio::test]
     async fn a_scan_shaped_read_with_if_match_takes_the_fast_path_and_checks_the_tag() {
-        use object_store::ObjectStoreExt;
         let (_tmp, loc, data) = range_file();
         let store = SettledLocalFileSystem::new();
         // What `IoContext::get_one` sends: a bounded range pinned by the listing's ETag.
@@ -1140,8 +1421,8 @@ mod range_read_tests {
         std::fs::write(root.join("inner/a.csv"), "1").unwrap();
         std::fs::write(outside.join("k=1/s.csv"), "3").unwrap();
         std::os::unix::fs::symlink(root.join("inner"), root.join("in_link")).unwrap();
-        let roots = [root.clone()];
-        let walk = |dir: &FsPath| walk_with(dir, Some(&roots), &AtomicBool::new(false), || {});
+        let roots = Roots::new(vec![root.clone()]);
+        let walk = |dir: &FsPath| roots.list(dir, &AtomicBool::new(false), &mut || {});
         assert_eq!(
             walk(&root).unwrap().len(),
             2,
@@ -1164,7 +1445,7 @@ mod range_read_tests {
             "met below the listed directory too"
         );
         // Unconfined, the same tree lists the linked file.
-        let all = walk_with(&root, None, &AtomicBool::new(false), || {}).unwrap();
+        let all = walk_with(&root, &AtomicBool::new(false), || {}).unwrap();
         assert_eq!(all.len(), 4);
     }
 }

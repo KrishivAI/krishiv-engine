@@ -12,13 +12,14 @@ use super::action::{self, Action};
 use super::idempotency::{Idempotency, MAX_ID_LEN, Run};
 use super::{
     AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest, CancelQueryRequest,
-    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDrainStatusRequest,
+    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDrainStatusRequest, GetLoadRequest,
     GetPipelineRequest, GetPipelineRunRequest, GetReadinessRequest, GetResourceGroupConfigRequest,
-    GetVersionRequest, KillSessionRequest, ListPipelineRunsRequest, ListPipelinesRequest,
-    ListQueriesRequest, ListResourceGroupsRequest, ListSessionsRequest, PausePipelineRequest,
+    GetVersionRequest, KillSessionRequest, LiftRevocationRequest, ListPipelineRunsRequest,
+    ListPipelinesRequest, ListQueriesRequest, ListResourceGroupsRequest, ListRevocationsRequest,
+    ListSessionsRequest, ListStreamsRequest, PausePipelineRequest,
     ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumePipelineRequest,
-    ResumeServingRequest, RunPipelineRequest, SetConfigDefaultsRequest, StopPipelineRequest,
-    ValidateResourceGroupConfigRequest,
+    ResumeServingRequest, RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest,
+    StopPipelineRequest, ValidateResourceGroupConfigRequest,
 };
 
 /// The RPCs that change something: they take a `request_id`, are remembered by the idempotency
@@ -32,6 +33,8 @@ const MUTATING: &[&str] = &[
     "ReplaceResourceGroupConfig",
     "ReloadResourceGroupConfig",
     "SetConfigDefaults",
+    "RevokeCredentials",
+    "LiftRevocation",
     "RunPipeline",
     "StopPipeline",
     "PausePipeline",
@@ -246,6 +249,26 @@ impl Core {
                 let r = SetConfigDefaultsRequest::decode(request).map_err(bad)?;
                 Ok(api.set_config_defaults(call, r).await?.encode_to_vec())
             }
+            "RevokeCredentials" => {
+                let r = RevokeCredentialsRequest::decode(request).map_err(bad)?;
+                Ok(api.revoke_credentials(call, r).await?.encode_to_vec())
+            }
+            "LiftRevocation" => {
+                let r = LiftRevocationRequest::decode(request).map_err(bad)?;
+                Ok(api.lift_revocation(call, r).await?.encode_to_vec())
+            }
+            "ListRevocations" => {
+                let r = ListRevocationsRequest::decode(request).map_err(bad)?;
+                Ok(api.list_revocations(call, r).await?.encode_to_vec())
+            }
+            "GetLoad" => {
+                let r = GetLoadRequest::decode(request).map_err(bad)?;
+                Ok(api.get_load(call, r).await?.encode_to_vec())
+            }
+            "ListStreams" => {
+                let r = ListStreamsRequest::decode(request).map_err(bad)?;
+                Ok(api.list_streams(call, r).await?.encode_to_vec())
+            }
             "ListPipelines" => {
                 let r = ListPipelinesRequest::decode(request).map_err(bad)?;
                 Ok(api.list_pipelines(call, r).await?.encode_to_vec())
@@ -315,6 +338,16 @@ fn request_id_in(rpc: &str, request: &[u8]) -> AdminResult<String> {
                 .map_err(bad)?
                 .request_id
         }
+        "RevokeCredentials" => {
+            RevokeCredentialsRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
+        "LiftRevocation" => {
+            LiftRevocationRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
         "RunPipeline" => RunPipelineRequest::decode(request).map_err(bad)?.request_id,
         "StopPipeline" => {
             StopPipelineRequest::decode(request)
@@ -377,6 +410,16 @@ fn without_request_id(rpc: &str, request: &[u8]) -> AdminResult<Vec<u8>> {
         }
         "SetConfigDefaults" => {
             let mut m = SetConfigDefaultsRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "RevokeCredentials" => {
+            let mut m = RevokeCredentialsRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "LiftRevocation" => {
+            let mut m = LiftRevocationRequest::decode(request).map_err(bad)?;
             m.request_id.clear();
             m.encode_to_vec()
         }

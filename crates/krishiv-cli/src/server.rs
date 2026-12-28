@@ -12,8 +12,9 @@
 //! certificates need TLS), uid 0 is refused without `--allow-root`, and
 //! core dumps are turned off unless `krishiv.server.allowCoreDumps`. With
 //! `krishiv.server.tls.certFile`/`keyFile` both listeners speak TLS; on
-//! SIGHUP (Unix) the certificate, key and client CA file are read again, and a
-//! failed read keeps the old ones serving. On SIGTERM or SIGINT the server drains
+//! SIGHUP (Unix), and when their files change (`tls_watch`), the certificate,
+//! key and client CA file are read again, and a failed read keeps the old ones
+//! serving. On SIGTERM or SIGINT the server drains
 //! (`/readyz` 503, new RPCs `UNAVAILABLE`), gives running queries
 //! `krishiv.server.shutdownTimeout`, closes every session, and returns; the
 //! engine runtime is dropped before `main` exits, which removes the spill
@@ -27,10 +28,12 @@
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
 
+mod reload;
+mod signals;
+
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use krishiv_common::config::{
@@ -38,8 +41,8 @@ use krishiv_common::config::{
     IO_EGRESS_PRIVATE_ADDRESSES, MCP_HTTP_ENABLED, METRICS_ENABLED, SERVER_ALLOW_CORE_DUMPS,
     SERVER_METRICS_PUBLIC, SERVER_READINESS_FAILURE_THRESHOLD, SERVER_READINESS_INTERVAL,
     SERVER_READINESS_REQUIRED, SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT,
-    STATEMENT_ALLOWED_ORIGINS_FILE, STATEMENT_ENABLED, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS,
-    UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
+    STATEMENT_ENABLED, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION,
+    UI_EMBED_LINK_TTL, UI_ENABLED,
 };
 use krishiv_connect_server::cors::STATEMENT_PREFIX as STATEMENT_CORS_PREFIX;
 use krishiv_connect_server::statement::PREFIX as STATEMENT_PREFIX;
@@ -61,7 +64,10 @@ use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use self::reload::{Hangups, reload_on_hangup, statement_origins};
+use self::signals::Signals;
 use crate::stderr_report;
+use crate::tls_watch::{SharedWatch, TlsWatch};
 
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
@@ -433,7 +439,10 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     {
         builder = builder.config(IO_EGRESS_PRIVATE_ADDRESSES.key, "deny");
     }
-    let tls = ServerTls::new(&tls_config, &auth_config.mtls).map_err(|e| e.to_string())?;
+    let tls_watch = TlsWatch::before_load(&tls_config, &auth_config.mtls);
+    let tls = ServerTls::new(&tls_config, &auth_config.mtls)
+        .map_err(|e| e.to_string())?
+        .map(|tls| (tls, tls_watch));
     let auth = ServerAuth::new(&auth_config).map_err(|e| e.to_string())?;
     if host::is_root() && !args.allow_root {
         return Err("refusing to run as root; pass --allow-root to override".to_owned());
@@ -770,13 +779,15 @@ async fn run_listeners(
     startup_auth: Vec<(String, String)>,
     auth: ServerAuth,
     mcp: Option<(McpHttpConfig, AuthConfig)>,
-    tls: Option<ServerTls>,
+    tls: Option<(ServerTls, TlsWatch)>,
     addrs: ListenAddrs,
 ) -> Result<(), String> {
     let ListenAddrs {
         connect: connect_addr,
         admin: admin_addr,
     } = addrs;
+    let (tls, tls_watch) = tls.unzip();
+    let tls_watch: Option<SharedWatch> = tls_watch.map(|watch| Arc::new(Mutex::new(watch)));
     // Read before anything listens, so a bad file stops the start; the statement routes'
     // `CorsLayer`.
     let statement_origins = statement_origins(config)?;
@@ -1031,11 +1042,15 @@ async fn run_listeners(
     // readiness must reload, not end the process (SIGHUP's default action).
     let reloads = (tls.is_some() || statement_origins.is_some()).then(|| {
         tokio::spawn(reload_on_hangup(
-            tls.clone(),
+            tls.clone().zip(tls_watch.clone()),
             statement_origins,
             Hangups::install(),
         ))
     });
+    let tls_watch = tls
+        .clone()
+        .zip(tls_watch)
+        .map(|(tls, watch)| tokio::spawn(TlsWatch::run(watch, tls)));
     let (sc_suffix, http) = if tls.is_some() {
         ("/;use_ssl=true", "https")
     } else {
@@ -1090,6 +1105,9 @@ async fn run_listeners(
     }
     if let Some(reloads) = reloads {
         reloads.abort();
+    }
+    if let Some(tls_watch) = tls_watch {
+        tls_watch.abort();
     }
     // The admin listener stopped accepting with the same signal; requests in
     // flight get `ADMIN_DRAIN` to finish. Open event streams never end on
@@ -1219,6 +1237,7 @@ fn admin_router(
     mut templates: Vec<String>,
 ) -> Result<axum::Router, String> {
     let authenticated = auth.is_some();
+    let revocable = auth.clone();
     let denials = auth.as_ref().map(|a| a.denials());
     let metrics_on = flag(config, &METRICS_ENABLED, false);
     // With authentication configured every scrape authenticates (ADR 0046 §3c: a viewer
@@ -1256,6 +1275,9 @@ fn admin_router(
         let (open, template) = ui_sessions(runtime, config, Arc::clone(denials))?;
         templates.push(template);
         admin_api = admin_api.with_sessions(open);
+    }
+    if let Some(auth) = revocable {
+        admin_api = admin_api.with_auth(auth);
     }
     if let Some(admit) = session_admission(config)? {
         admin_api = admin_api.with_session_admission(admit);
@@ -1382,97 +1404,6 @@ const SPARK_DEFAULT_CATALOG: &str = "spark.sql.defaultCatalog";
 /// How long admin requests in flight may take once the server stops.
 const ADMIN_DRAIN: Duration = Duration::from_secs(2);
 
-/// SIGHUP, registered when installed (tokio registers a handler only when its stream is
-/// created). `None` elsewhere than Unix, or when it cannot be installed.
-struct Hangups {
-    #[cfg(unix)]
-    signal: Option<tokio::signal::unix::Signal>,
-}
-
-impl Hangups {
-    #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
-    fn install() -> Self {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            let signal = signal(SignalKind::hangup()).ok();
-            if signal.is_none() {
-                eprintln!(
-                    "krishiv server: cannot install the SIGHUP handler; TLS and origins reload is off"
-                );
-            }
-            Self { signal }
-        }
-        #[cfg(not(unix))]
-        {
-            Self {}
-        }
-    }
-}
-
-/// The statement API's cross-origin list (`krishiv.statement.allowedOriginsFile`, HQ-E3) and its file, when set.
-///
-/// # Errors
-/// The file cannot be read or holds a line that is not an origin.
-fn statement_origins(config: &Config) -> Result<Option<(PathBuf, AllowedOrigins)>, String> {
-    let Some(path) = config
-        .get(&STATEMENT_ALLOWED_ORIGINS_FILE)
-        .and_then(ConfigValue::as_str)
-        .filter(|p| !p.is_empty())
-    else {
-        return Ok(None);
-    };
-    let path = PathBuf::from(path);
-    let origins = AllowedOrigins::from_file(&path).map_err(|e| e.to_string())?;
-    Ok(Some((path, origins)))
-}
-
-/// On every SIGHUP (Unix; elsewhere it waits forever), reads the TLS certificate, key and client CA again, and the
-/// statement API's origins file. New handshakes get the new material and new requests the new list; a failed read is
-/// logged and the old material or list serves on.
-#[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
-async fn reload_on_hangup(
-    tls: Option<ServerTls>,
-    origins: Option<(PathBuf, AllowedOrigins)>,
-    hangups: Hangups,
-) {
-    #[cfg(unix)]
-    {
-        let Some(mut hangups) = hangups.signal else {
-            return;
-        };
-        while hangups.recv().await.is_some() {
-            if let Some(tls) = tls.clone() {
-                match tokio::task::spawn_blocking(move || tls.reload()).await {
-                    Ok(Ok(())) => eprintln!("krishiv server: TLS files reloaded"),
-                    Ok(Err(e)) => {
-                        eprintln!(
-                            "krishiv server: TLS reload failed, the old files stay in use: {e}"
-                        );
-                    }
-                    Err(e) => eprintln!("krishiv server: TLS reload did not finish: {e}"),
-                }
-            }
-            if let Some((path, origins)) = origins.clone() {
-                match tokio::task::spawn_blocking(move || origins.reload(&path)).await {
-                    Ok(Ok(n)) => eprintln!("krishiv server: statement origins reloaded ({n})"),
-                    Ok(Err(e)) => eprintln!(
-                        "krishiv server: statement origins reload failed, the old list serves on: {e}"
-                    ),
-                    Err(e) => {
-                        eprintln!("krishiv server: statement origins reload did not finish: {e}");
-                    }
-                }
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (tls, origins, hangups);
-        std::future::pending::<()>().await;
-    }
-}
-
 /// The first SIGTERM or SIGINT starts the drain (`Drain { grace_period = shutdownTimeout,
 /// exit_when_drained = true }`, design P3-T066 §5.1a); a second exits at once.
 #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
@@ -1568,6 +1499,19 @@ impl Drainer {
         }
     }
 
+    /// The work a drain waits for and `GetLoad` reports: the sessions' running and queued queries
+    /// and operations, what `extra_held` counts and the running `/mcp` requests; never less than
+    /// the queries queued in the runtime, so one of a session outside these managers (a console
+    /// query) counts too.
+    fn held(&self) -> usize {
+        let queued = self.runtime.queued_queries();
+        [&self.extra_held, &self.mcp_running]
+            .into_iter()
+            .filter_map(|count| count.get())
+            .fold(self.manager.held(), |held, count| held + count())
+            .max(queued)
+    }
+
     fn load(&self) -> (i64, i64) {
         let queries = i64::try_from(self.manager.running_queries()).unwrap_or(i64::MAX);
         let sessions = i64::try_from(self.manager.counts().live).unwrap_or(i64::MAX);
@@ -1581,12 +1525,14 @@ impl Drainer {
         default_grace: Duration,
     ) -> krishiv_server::admin_v1::DrainOps {
         let (start, resume, load) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
+        let held = Arc::clone(self);
         krishiv_server::admin_v1::DrainOps {
             drain: Arc::clone(&self.drain),
             readiness,
             start: Box::new(move |grace, exit| start.start(grace, exit)),
             resume: Box::new(move || resume.resume()),
             load: Box::new(move || load.load()),
+            held: Box::new(move || held.held()),
             default_grace,
         }
     }
@@ -1600,10 +1546,7 @@ impl Drainer {
             .change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held = [&self.extra_held, &self.mcp_running]
-            .into_iter()
-            .filter_map(|count| count.get())
-            .fold(self.manager.busy(), |held, count| held + count());
+        let held = self.held();
         let step = self.drain.step(std::time::Instant::now(), held);
         match step {
             DrainStep::Wait => {
@@ -1639,43 +1582,6 @@ impl Drainer {
     async fn drive(self: Arc<Self>) {
         while self.drive_once().is_some() {
             tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-}
-
-/// SIGTERM and SIGINT, registered when installed (tokio registers a
-/// handler only when its stream is created, not when it is first polled).
-struct Signals {
-    #[cfg(unix)]
-    term: tokio::signal::unix::Signal,
-    #[cfg(unix)]
-    int: tokio::signal::unix::Signal,
-}
-
-impl Signals {
-    #[cfg(unix)]
-    fn install() -> std::io::Result<Self> {
-        use tokio::signal::unix::{SignalKind, signal};
-        Ok(Self {
-            term: signal(SignalKind::terminate())?,
-            int: signal(SignalKind::interrupt())?,
-        })
-    }
-
-    #[cfg(not(unix))]
-    fn install() -> std::io::Result<Self> {
-        Ok(Self {})
-    }
-
-    async fn next(&mut self) {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = self.term.recv() => {}
-            _ = self.int.recv() => {}
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
         }
     }
 }

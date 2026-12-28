@@ -160,15 +160,22 @@ fn put_field(
         .or_else(|| message.get_field_by_json_name(name))
         .ok_or_else(|| AdminError::invalid_argument(format!("unknown parameter {name}")))?;
     let key = field.json_name().to_owned();
+    // A query string has only text, and the JSON form of a boolean is not text. Anything else stays
+    // as it is, so the decoder refuses it.
+    let value = match (field.kind(), value.as_str()) {
+        (prost_reflect::Kind::Bool, "true") => serde_json::Value::Bool(true),
+        (prost_reflect::Kind::Bool, "false") => serde_json::Value::Bool(false),
+        _ => serde_json::Value::String(value),
+    };
     if field.is_list() {
         let entry = into
             .entry(key)
             .or_insert_with(|| serde_json::Value::Array(Vec::new()));
         if let Some(list) = entry.as_array_mut() {
-            list.push(serde_json::Value::String(value));
+            list.push(value);
         }
     } else {
-        into.insert(key, serde_json::Value::String(value));
+        into.insert(key, value);
     }
     Ok(())
 }

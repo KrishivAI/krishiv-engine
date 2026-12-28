@@ -289,3 +289,27 @@ fn a_concurrent_schema_change_is_a_conflict() {
     }
     assert_eq!(parquet_files(&env, false), files);
 }
+
+/// Columns in table order whose names differ only in case are matched, with nothing to add.
+#[test]
+fn names_in_another_case_are_appended_under_the_tables_names() {
+    let env = env();
+    let catalog = filled(&env, false);
+    let before = catalog.metadata();
+    let p = provider(&env, &catalog.location(), &catalog);
+    let rows = range(7, 8);
+    let data = RecordBatch::try_from_iter_with_nullable(
+        rows.schema()
+            .fields()
+            .iter()
+            .zip(rows.columns())
+            .map(|(f, a)| (f.name().to_uppercase(), Arc::clone(a), true)),
+    )
+    .unwrap();
+    append(&env, &p, data).unwrap();
+    assert_eq!(columns(&catalog.metadata()), columns(&before));
+    assert_eq!(
+        select(&env, &catalog, "SELECT id FROM t ORDER BY id"),
+        ["0", "1", "2", "7"]
+    );
+}
