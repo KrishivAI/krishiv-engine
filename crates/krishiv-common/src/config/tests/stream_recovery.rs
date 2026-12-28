@@ -24,6 +24,11 @@ fn stream_recovery_entries_default() {
             .and_then(ConfigValue::as_duration),
         Some(Duration::from_secs(10))
     );
+    assert_eq!(
+        c.get(&STREAM_RESTORE_ON_DEFINITION_CHANGE)
+            .and_then(ConfigValue::as_str),
+        Some("spark")
+    );
     // Derived from the query's API when unset (Spark API or pipeline), so no registry default.
     assert_eq!(c.get(&STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT), None);
     assert_eq!(c.get(&STREAM_RECOVERY_MAX_FAILED_STARTS), None);
@@ -36,6 +41,8 @@ fn stream_recovery_entries_parse_and_refuse() {
     c.set("krishiv.stream.recovery.onCorruptCheckpoint", "Previous")
         .unwrap();
     c.set("krishiv.stream.recovery.verifyState", "FULL")
+        .unwrap();
+    c.set("krishiv.stream.restore.onDefinitionChange", "ERROR")
         .unwrap();
     c.set("krishiv.stream.recovery.maxFailedStarts", "0")
         .unwrap();
@@ -51,6 +58,15 @@ fn stream_recovery_entries_parse_and_refuse() {
         c.get(&STREAM_RECOVERY_VERIFY_STATE)
             .and_then(ConfigValue::as_str),
         Some("full")
+    );
+    assert_eq!(
+        c.get(&STREAM_RESTORE_ON_DEFINITION_CHANGE)
+            .and_then(ConfigValue::as_str),
+        Some("error")
+    );
+    assert!(
+        c.set("krishiv.stream.restore.onDefinitionChange", "warn")
+            .is_err()
     );
     assert_eq!(
         c.get(&STREAM_RECOVERY_MAX_FAILED_STARTS)
@@ -98,6 +114,29 @@ fn min_batches_to_retain_is_the_spark_alias() {
             .and_then(ConfigValue::as_int),
         Some(7)
     );
+}
+
+#[test]
+fn writer_token_and_format_upgrade_are_unset_and_checked() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_WRITER_TOKEN), None);
+    // The start's token decides the default.
+    assert_eq!(c.get(&STREAM_STATE_FORMAT_UPGRADE), None);
+    c.set("krishiv.stream.writerToken", "42").unwrap();
+    assert_eq!(
+        c.get(&STREAM_WRITER_TOKEN).and_then(ConfigValue::as_int),
+        Some(42)
+    );
+    c.set("krishiv.stream.stateFormatUpgrade", "Allow").unwrap();
+    assert_eq!(
+        c.get(&STREAM_STATE_FORMAT_UPGRADE)
+            .and_then(ConfigValue::as_str),
+        Some("allow")
+    );
+    for bad in ["0", "-1", "x"] {
+        assert!(c.set("krishiv.stream.writerToken", bad).is_err(), "{bad}");
+    }
+    assert!(c.set("krishiv.stream.stateFormatUpgrade", "yes").is_err());
 }
 
 #[test]
