@@ -161,6 +161,62 @@ fn a_failing_query_logs_its_error_class() {
     assert!(failed["fields"]["error_class"].as_str().is_some());
 }
 
+/// A file another tool put into a directory with a commit log is left out, and the read says so.
+#[test]
+fn a_read_warns_about_the_files_its_commit_log_does_not_list() {
+    let out = output();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("left_out_warning");
+    let path = root.to_str().unwrap().to_owned();
+    let s = Session::new().unwrap();
+    s.conf()
+        .set("krishiv.sql.files.commitProtocol", "LOG")
+        .unwrap();
+    let df = block_on(s.sql("SELECT 1 AS id")).unwrap();
+    block_on(df.write().mode("append").parquet(&path)).unwrap();
+    let warnings = || -> Vec<Value> {
+        out.records()
+            .into_iter()
+            .filter(|r| {
+                let fields = &r["fields"];
+                fields["path"]
+                    .as_str()
+                    .is_some_and(|p| p.contains("left_out_warning"))
+                    && fields["first"].is_string()
+            })
+            .collect()
+    };
+    let rows = || {
+        block_on(
+            block_on(s.sql(&format!("SELECT id FROM parquet.`{path}`")))
+                .unwrap()
+                .count(),
+        )
+    };
+    assert_eq!(rows().unwrap(), 1);
+    assert_eq!(warnings(), Vec::<Value>::new());
+
+    let data = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .unwrap();
+    std::fs::copy(&data, root.join("part-99999-foreign.parquet")).unwrap();
+    assert_eq!(rows().unwrap(), 1);
+    let found = warnings();
+    assert!(!found.is_empty(), "{}", out.text());
+    for w in found {
+        assert_eq!(w["fields"]["files"], 1, "{w}");
+        assert!(
+            w["fields"]["first"]
+                .as_str()
+                .unwrap()
+                .ends_with("part-99999-foreign.parquet"),
+            "{w}"
+        );
+    }
+}
+
 #[test]
 fn a_callsite_is_limited_per_second() {
     let buf = Buf::default();
