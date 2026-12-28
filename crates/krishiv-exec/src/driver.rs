@@ -175,9 +175,11 @@ pub(crate) fn spawn_driver(run: Arc<PipelineRun>, partition: u32, base: u32) -> 
         baton: Arc::clone(baton),
         member: *member,
     });
+    let owner = SpillOwner::new();
+    let requests = Arc::clone(&owner);
     let body = async move {
         let _turn = turn;
-        if let Err(e) = drive(run, partition, base).await {
+        if let Err(e) = drive(run, partition, base, owner).await {
             q.fail(e);
         }
     };
@@ -194,11 +196,17 @@ pub(crate) fn spawn_driver(run: Arc<PipelineRun>, partition: u32, base: u32) -> 
         executor: Arc::clone(&executor),
     };
     let name = crate::console::driver_task_name(query.id(), pipeline, partition);
-    crate::console::spawn_named(&executor, &query, query.class(), &name, Box::pin(timed))
+    let (executor, task) = crate::cores::gate_driver(&executor, requests, Box::pin(timed));
+    crate::console::spawn_named(executor, &query, query.class(), &name, task)
 }
 
-async fn drive(run: Arc<PipelineRun>, partition: u32, base: u32) -> Result<()> {
-    Driver::new(run, partition, base)?.run().await
+async fn drive(
+    run: Arc<PipelineRun>,
+    partition: u32,
+    base: u32,
+    owner: Arc<SpillOwner>,
+) -> Result<()> {
+    Driver::new(run, partition, base, owner)?.run().await
 }
 
 /// Times every poll of a driver: the stall detector. A poll is a
@@ -578,8 +586,12 @@ struct Driver {
 }
 
 impl Driver {
-    fn new(run: Arc<PipelineRun>, partition: u32, base: u32) -> Result<Self> {
-        let owner = SpillOwner::new();
+    fn new(
+        run: Arc<PipelineRun>,
+        partition: u32,
+        base: u32,
+        owner: Arc<SpillOwner>,
+    ) -> Result<Self> {
         let ctx = |id, name| {
             TaskContext::new(
                 Arc::clone(&run.query),

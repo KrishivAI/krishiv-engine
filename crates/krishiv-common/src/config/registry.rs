@@ -272,6 +272,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SYSTEM_QUERY_TEXT_LITERALS,
     &QUERY_MAX_EXECUTION_TIME,
     &QUERY_MAX_SCAN_BYTES,
+    &QUERY_MAX_CORES,
     &QUERY_MAX_QUEUED_TIME,
     &CACHE_MAX_BYTES,
     &CACHE_DEFAULT_STORAGE_LEVEL,
@@ -1104,6 +1105,24 @@ pub static QUERY_MAX_SCAN_BYTES: ConfigEntry = ConfigEntry {
           each, and each statement of a SQL script has its own (unlike \
           `krishiv.query.maxExecutionTime`, which times the whole script). Reads on this process \
           count as they happen; a remote task's reads count when the task ends. `0` is no limit.",
+    scope: Scope::Session,
+    version_added: "0.4.0",
+    spark_alias: None,
+    settable_by: SettableBy::User,
+};
+
+/// The most cores a query may use at once.
+pub static QUERY_MAX_CORES: ConfigEntry = ConfigEntry {
+    key: "krishiv.query.maxCores",
+    value_type: ValueType::Int32 { min: 0 },
+    default: Some(ConfigValue::Int(0)),
+    doc: "The most cores a query may use at once. The query runs as on a machine with that many \
+          cores: it starts fewer parallel tasks and leaves the other cores to the queries beside \
+          it, so a heavy query cannot take every core from a light one. Not counted: reads from \
+          storage, planning, a connector's own blocking calls and Python worker processes. The \
+          limit is read when the query starts and holds for that one execution; each statement of \
+          a SQL script has its own, and a task on another worker has the limit for itself. `0` is \
+          no limit.",
     scope: Scope::Session,
     version_added: "0.4.0",
     spark_alias: None,

@@ -358,6 +358,10 @@ impl StageRunner {
         if let Some(budget) = query.read_budget() {
             task.set_read_budget(Arc::clone(budget));
         }
+        // And its drivers run on the query's cores (`krishiv.query.maxCores`), not on their own.
+        if let Some(budget) = query.core_budget() {
+            task.set_core_budget(Arc::clone(budget));
+        }
         // Registered before anything runs: a cancel from here on reaches it.
         self.running
             .lock()
