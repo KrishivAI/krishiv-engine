@@ -457,7 +457,7 @@ fn schema_evolution_of_appends_matches_delta_spark() {
 
 #[test]
 fn schema_evolution_of_merge_matches_delta_spark() {
-    replay(&["merge_into_auto_merge"]);
+    replay(&["merge_into_auto_merge", "merge_explicit_struct_evolution"]);
 }
 
 #[test]

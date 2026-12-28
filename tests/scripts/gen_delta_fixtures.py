@@ -3695,6 +3695,15 @@ def schema_evolution_steps(case) -> None:
         ],
     )
     case(
+        "merge_explicit_struct_evolution",
+        [
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, named_struct('x', 9, 'y', 'q', 'z', 3) AS s) src ON t.id = src.id WHEN MATCHED THEN UPDATE SET t.s = named_struct('x', 2)",  # noqa: E501
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, named_struct('x', 8, 'y', 'u', 'w', 4) AS s) src ON t.id = src.id WHEN MATCHED THEN UPDATE SET t.s = src.s",  # noqa: E501
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(7 AS BIGINT) AS id, named_struct('x', 7, 'y', 'i', 'v', 5) AS s) src ON t.id = src.id WHEN NOT MATCHED THEN INSERT (id, s) VALUES (src.id, src.s)",  # noqa: E501
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(8 AS BIGINT) AS id, named_struct('x', 6, 'y', 'j', 'u', 6) AS s) src ON t.id = src.id WHEN NOT MATCHED THEN INSERT (id, s) VALUES (src.id, named_struct('x', 1))",  # noqa: E501
+        ],
+    )
+    case(
         "insert_with_schema_evolution",
         [
             "INSERT WITH SCHEMA EVOLUTION INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra",  # noqa: E501

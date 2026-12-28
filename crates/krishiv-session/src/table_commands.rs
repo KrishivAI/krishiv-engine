@@ -1909,6 +1909,7 @@ mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;
+mod write_helpers;
 mod writes;
 
 mod create;

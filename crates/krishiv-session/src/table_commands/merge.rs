@@ -363,8 +363,8 @@ impl Session {
                 ClauseAction::UpdateStar | ClauseAction::InsertStar
             )
         });
-        // An explicit `c = source.c` of a column the target has adds `source.c`'s nested fields
-        // too; the fields it lacks become NULL (unlike `*`).
+        // An explicit assignment of a column the target has adds the nested fields of the
+        // source's column of that name too; the fields a value lacks become NULL (unlike `*`).
         let evolved: Vec<TableColumn> = if evolve && star {
             evolved_columns(&columns, &source_schema, is_delta, &m.target)?
         } else if evolve {
@@ -1289,8 +1289,9 @@ impl Session {
     }
 }
 
-/// The fields of `source` that a clause of `m` assigns to the target column of the same name
-/// (`UPDATE SET c = source.c`, `INSERT (c) VALUES (source.c)`).
+/// The fields of `source` named like a column of the target that a clause of `m` assigns
+/// (`UPDATE SET c = ..`, `INSERT (c) VALUES (..)`). Only the target path counts, whatever the
+/// value is (delta-spark 4.4.1, `filterSchema` in `ResolveDeltaMergeInto`).
 fn assigned_by_name(
     m: &MergeStatement,
     columns: &[TableColumn],
@@ -1300,19 +1301,10 @@ fn assigned_by_name(
     let assigns = |name: &str| {
         m.clauses.iter().any(|c| match &c.action {
             ClauseAction::Update(assignments) | ClauseAction::Insert(assignments) => {
-                assignments.iter().any(|a| {
-                    let key = match a.parts.as_slice() {
-                        [column] => same(column, name),
-                        [alias, column] => same(alias, &m.target_alias) && same(column, name),
-                        _ => false,
-                    };
-                    key && a
-                        .value
-                        .as_deref()
-                        .and_then(|v| v.split_once('.'))
-                        .is_some_and(|(alias, column)| {
-                            same(alias, &m.source_alias) && same(column, name)
-                        })
+                assignments.iter().any(|a| match a.parts.as_slice() {
+                    [column] => same(column, name),
+                    [alias, column] => same(alias, &m.target_alias) && same(column, name),
+                    _ => false,
                 })
             }
             _ => false,
