@@ -106,6 +106,7 @@ pub(super) fn by_column(
             column: column.name.clone(),
             parts: vec![column.name.clone()],
             value: Some(rebuilt(&column.data_type, &path, &values)),
+            declared_default: false,
         });
     }
     out
@@ -152,6 +153,7 @@ mod tests {
             column: parts.join("."),
             parts: parts.iter().map(|p| (*p).to_owned()).collect(),
             value: Some(value.to_owned()),
+            declared_default: false,
         }
     }
 

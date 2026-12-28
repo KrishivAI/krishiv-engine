@@ -139,6 +139,8 @@ pub(crate) struct Assignment {
     pub(crate) column: String,
     /// The column's name parts: the column, then the fields down to the one assigned.
     pub(crate) parts: Vec<String>,
+    /// The value is the `DEFAULT` the column declares, not one the statement spells.
+    pub(crate) declared_default: bool,
     pub(crate) value: Option<String>,
 }
 
@@ -210,6 +212,10 @@ impl TableProvider for Target {
         }
     }
 
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.table.identity()
+    }
+
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
         (op == self.op).then(|| Arc::clone(&self.table))
     }
@@ -265,6 +271,7 @@ impl Session {
         let Some(table) = provider.row_level(op) else {
             return Ok(None);
         };
+        note_target_read(&*provider);
         // A table whose commit records the key takes it; any other refuses it here, before any scan or
         // path split (E34).
         let caps = table.capabilities();
@@ -757,6 +764,13 @@ impl Session {
         }
         self.refresh_files();
         self.empty_frame().await.map(Some)
+    }
+}
+
+/// Notes the version of the target a row-level statement reads, for the statement's query events.
+pub(super) fn note_target_read(target: &dyn TableProvider) {
+    if let Some(statement) = crate::session::command_uses() {
+        statement.note_target_read(target.identity());
     }
 }
 

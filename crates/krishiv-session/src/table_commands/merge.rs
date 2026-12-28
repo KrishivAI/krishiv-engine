@@ -206,6 +206,8 @@ pub(super) struct Resolved {
     /// Per target column the type of that value, set under schema evolution only (the value is
     /// then stored with its struct fields paired by name).
     pub(super) types: Vec<Option<DataType>>,
+    /// Per target column whether that value is the `DEFAULT` the column declares.
+    pub(super) defaults: Vec<bool>,
 }
 
 /// What the find query found.
@@ -286,6 +288,7 @@ impl Session {
         let Some(table) = provider.row_level(RowLevelOperation::Merge) else {
             return Ok(None);
         };
+        super::row_level::note_target_read(&*provider);
         // A Delta table's root, to find a reread of the target in the rewrite (`row_level.rs`).
         #[cfg(feature = "delta")]
         let delta_root = probe.env.catalog.delta_root(&scan).transpose()?;
@@ -419,6 +422,10 @@ impl Session {
         let (resolved, value_types) = checks
             .clauses(&m.clauses, &empty_target, &probe_source, &probe_join)
             .await?;
+        // Off the source as the statement wrote it, before it is pinned or spilled.
+        let lineage = self
+            .merge_lineage(&probe.env, m, &resolved, &columns, &source)
+            .await;
 
         let has = |k: ClauseKind| resolved.iter().any(|c| c.kind == k);
         let (matched, inserts, by_source) = (
@@ -826,6 +833,7 @@ impl Session {
             ));
         }
         self.refresh_files();
+        self.record_lineage(crate::session::command_row(), lineage);
 
         let mut out = RowLevelCounts::affected(0);
         out.updated = matched_updated + by_source_updated;
@@ -907,7 +915,7 @@ fn merge_project(
 impl Session {
     /// The frame of `query`, analysed from inside a statement `sql` is already running. Boxed
     /// as `dyn` because `sql` awaits statements that await this.
-    fn nested_frame<'a>(
+    pub(super) fn nested_frame<'a>(
         &'a self,
         query: &'a str,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<DataFrame, KrishivError>> + Send + 'a>> {
@@ -1193,6 +1201,7 @@ impl Session {
                             Assignment {
                                 column,
                                 parts,
+                                declared_default: false,
                                 value: (!crate::command::is_bare_default(&a.value))
                                     .then(|| slice(a.value.span)),
                             }
@@ -1213,6 +1222,7 @@ impl Session {
                             Assignment {
                                 parts,
                                 column,
+                                declared_default: false,
                                 value: (!crate::command::is_bare_default(v)).then(|| slice(v.span)),
                             }
                         })
@@ -1228,6 +1238,7 @@ impl Session {
                             if let (false, Some(d)) = (written, &c.default) {
                                 assignments.push(Assignment {
                                     parts: vec![c.name.clone()],
+                                    declared_default: true,
                                     column: c.name.clone(),
                                     value: Some(format!("CAST(({d}) AS {})", c.data_type.sql())),
                                 });

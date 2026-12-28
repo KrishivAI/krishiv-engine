@@ -24,9 +24,12 @@ use krishiv_common::error::{
     DeltaCannotModifyAppendOnly, InternalError, KrishivError, TableOrViewAlreadyExists,
     UnsupportedFeatureTableOperation,
 };
-use krishiv_exec::planner::{TableCapabilities, TableProvider, WriteMode, WriteRequest};
+use krishiv_exec::planner::{
+    TableCapabilities, TableIdentity, TableProvider, WriteMode, WriteOutcomeCell, WriteRequest,
+};
 use krishiv_exec::{
-    GlobalState, LocalState, QueryContext, ScanPushdown, Sink, SinkStatus, TaskContext,
+    ExtraMetrics, GlobalState, LocalState, QueryContext, ScanPushdown, Sink, SinkStatus,
+    TaskContext,
 };
 use krishiv_memory::{Seat, SeatState, SpillSignal};
 use krishiv_types::batch::Batch;
@@ -43,6 +46,7 @@ use super::evolve::Evolution;
 use super::exact::ExactCheck;
 use super::files::{DriverWriter, FileLimits, Plan, Written, delete_files};
 use super::filter::{FilterRefusal, partition_predicate};
+use super::outcome::{self, FileCounts};
 use super::replace::{Replace, ReplaceKind, ReplaceWritten, commit_replace, plan_replace};
 use super::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
 use crate::clustering::{self, Clause};
@@ -356,6 +360,13 @@ impl NewDeltaTable {
 }
 
 impl TableProvider for NewDeltaTable {
+    /// Only where the table will be, for the lineage of the write that makes it.
+    fn identity(&self) -> Option<TableIdentity> {
+        let mut identity = TableIdentity::of_format("delta");
+        identity.location = Some(hadoop_path(self.table.engine.table_root()));
+        Some(identity)
+    }
+
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         krishiv_exec::planner::MemoryTable::new(Arc::clone(&self.arrow), Vec::new()).scan()
     }
@@ -378,6 +389,7 @@ impl TableProvider for NewDeltaTable {
             limits: RetryLimits::default(),
             files: file_limits(&request.options)?,
             options: UserOptions::of(request),
+            outcome: WriteOutcomeCell::default(),
         }))
     }
 }
@@ -481,6 +493,7 @@ pub(crate) fn writer(
         limits,
         files: file_limits(&request.options)?,
         options,
+        outcome: WriteOutcomeCell::default(),
     }))
 }
 
@@ -527,6 +540,7 @@ pub(super) fn row_level_sink(
             evolution,
             ..UserOptions::default()
         },
+        outcome: WriteOutcomeCell::default(),
     })
 }
 
@@ -546,6 +560,7 @@ pub(crate) fn stage_sink(
         limits: table.retry_limits(),
         files,
         options: UserOptions::default(),
+        outcome: WriteOutcomeCell::default(),
     })
 }
 
@@ -615,6 +630,8 @@ pub struct DeltaWriteSink {
     limits: RetryLimits,
     files: FileLimits,
     options: UserOptions,
+    /// What the commit did (`write.outcome`).
+    outcome: WriteOutcomeCell,
 }
 
 /// What a write's files are written against, made once on the first need.
@@ -813,6 +830,14 @@ impl Drop for WriteLocal {
 impl Sink for DeltaWriteSink {
     fn name(&self) -> &'static str {
         "DeltaWrite"
+    }
+
+    fn extra_metrics(&self) -> ExtraMetrics {
+        let table = match &self.target {
+            Target::Existing(t) => Some(t),
+            Target::Create(_) | Target::Replace(_) => None,
+        };
+        outcome::metrics(&self.outcome, table)
     }
 
     fn global_state(&self, ctx: &TaskContext) -> krishiv_exec::Result<GlobalState> {
@@ -1078,6 +1103,10 @@ impl Sink for DeltaWriteSink {
             let (plan, create, replace) = match &*planned {
                 Planned::Landed => {
                     g.abandon_all().await;
+                    self.outcome.set(outcome::deduplicated(match &self.target {
+                        Target::Replace(rep) => rep.old.snapshot().version() + 1,
+                        Target::Existing(_) | Target::Create(_) => 0,
+                    }));
                     return Ok(());
                 }
                 Planned::Ready {
@@ -1117,6 +1146,7 @@ impl Sink for DeltaWriteSink {
                 super::test_hooks::at(&g.write_id, site, &g.query, None).await;
             }
             let paths = written.paths.clone();
+            let files = FileCounts::added(written.files);
             let out = match &self.target {
                 Target::Existing(table) => self.commit_existing(g, table, written).await,
                 Target::Create(new) => {
@@ -1135,7 +1165,7 @@ impl Sink for DeltaWriteSink {
                         .delta_blocking(move |e| commit_create(e, txn, adds, &write_id, &new.name))
                         .await
                     {
-                        Ok(r) => r,
+                        Ok(r) => r.map(|()| self.outcome.set(outcome::landed(0, files))),
                         Err(e) => Err(Failure::Unknown(e)),
                     }
                 }
@@ -1154,7 +1184,7 @@ impl Sink for DeltaWriteSink {
                         }
                     };
                     g.release_writers();
-                    let rep = Arc::clone(rep);
+                    let (rep, version) = (Arc::clone(rep), state.version());
                     let write_id = self.write_id.clone();
                     let um = self.options.user_metadata.clone();
                     let written = ReplaceWritten {
@@ -1168,7 +1198,7 @@ impl Sink for DeltaWriteSink {
                         })
                         .await
                     {
-                        Ok(r) => r,
+                        Ok(r) => r.map(|()| self.outcome.set(outcome::landed(version, files))),
                         Err(e) => Err(Failure::Unknown(e)),
                     }
                 }
@@ -1567,6 +1597,8 @@ impl DeltaWriteSink {
                 None => {
                     // Nothing changed: no commit, as delta-spark's `commitIfNeeded`.
                     g.release_writers();
+                    self.outcome
+                        .set(outcome::skipped(table.snapshot().version()));
                     Ok(())
                 }
             };
@@ -1675,6 +1707,7 @@ impl DeltaWriteSink {
             && !adds_column
         {
             g.release_writers();
+            self.outcome.set(outcome::skipped(snapshot.version()));
             return Ok(());
         }
         let written_paths = written.paths.clone();
@@ -1718,13 +1751,15 @@ impl DeltaWriteSink {
         orphans: Vec<object_store::path::Path>,
     ) -> Result<bool, Failure> {
         let committer = DeltaCommitter::new(&g.engine, table.name(), table.snapshot(), self.limits);
+        let files = FileCounts::of(&staged);
         if staged.actions.changes_table() {
-            let mut files = orphans;
-            files.extend(g.release_writers());
+            let mut held = orphans;
+            held.extend(g.release_writers());
             let committed = committer
-                .commit_whole(staged, files)
+                .commit_whole(staged, held)
                 .await
                 .map_err(|f| Failure::Unknown(f.error))?;
+            self.outcome.set(outcome::committed(&committed, files));
             return Ok(committed.deduplicated);
         }
         let (key, read, mut part) = committer
@@ -1737,6 +1772,8 @@ impl DeltaWriteSink {
             .commit(key, vec![part], read)
             .await
             .map_err(|f| Failure::Unknown(f.error))?;
+        self.outcome
+            .set(outcome::committed(&outcome.committed, files));
         Ok(outcome.committed.deduplicated)
     }
 }

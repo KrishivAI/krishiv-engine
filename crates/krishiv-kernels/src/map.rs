@@ -807,6 +807,11 @@ pub fn zero_normalised(a: &ArrayRef) -> ArrayRef {
 /// `map(k1, v1, ...)`: one entry per key/value column pair per row.
 /// `keys[i]` pairs with `values[i]`; every column has `rows` values and all
 /// keys share the Arrow type, as do all values.
+///
+/// # Errors
+/// An internal error if the key and value column counts differ or a column
+/// has the wrong length, a key hashing failure, or the errors of
+/// [`dedup_entries`] (`NULL_MAP_KEY`, a duplicate key).
 pub fn create_map(
     keys: &[ArrayRef],
     values: &[ArrayRef],
@@ -852,6 +857,10 @@ pub fn create_map(
 
 /// `map_concat(m1, ...)`: the entries of every map per row, in order. A
 /// null map makes its row null, whatever the other maps hold.
+///
+/// # Errors
+/// An internal error for a wrong column length or a non-map input, or a
+/// duplicate key under the `EXCEPTION` policy.
 pub fn concat(
     maps: &[ArrayRef],
     rows: usize,
@@ -924,6 +933,10 @@ pub fn concat(
 /// `map_contains_key(map, key)`: whether the key occurs in each row's map
 /// (a linear scan, as Spark's `ArrayContains` does). A null map or a null
 /// key is null.
+///
+/// # Errors
+/// An internal error if `key` and `map` differ in length, `map` is not a
+/// map, or the keys cannot be compared.
 pub fn contains_key(map: &ArrayRef, key: &ArrayRef) -> Result<BooleanArray, KernelError> {
     let rows = map.len();
     if key.len() != rows {
@@ -963,6 +976,9 @@ fn project(m: &MapArray, child: &ArrayRef, element: &FieldRef) -> Result<ArrayRe
 }
 
 /// `map_keys(map)`.
+///
+/// # Errors
+/// An internal error if the input is not a map.
 pub fn keys(map: &ArrayRef, element: &FieldRef) -> Result<ArrayRef, KernelError> {
     let Some(m) = map.as_map_opt() else {
         return Err(internal("a map function over non-map data"));
@@ -971,6 +987,9 @@ pub fn keys(map: &ArrayRef, element: &FieldRef) -> Result<ArrayRef, KernelError>
 }
 
 /// `map_values(map)`.
+///
+/// # Errors
+/// An internal error if the input is not a map.
 pub fn values(map: &ArrayRef, element: &FieldRef) -> Result<ArrayRef, KernelError> {
     let Some(m) = map.as_map_opt() else {
         return Err(internal("a map function over non-map data"));
@@ -980,6 +999,10 @@ pub fn values(map: &ArrayRef, element: &FieldRef) -> Result<ArrayRef, KernelErro
 
 /// `map_entries(map)`: one `{key, value}` struct per entry, over the shared
 /// children (a null map stays null).
+///
+/// # Errors
+/// An internal error if the input is not a map, `element` is not a struct
+/// type, or the struct cannot be built.
 pub fn entries(map: &ArrayRef, element: &FieldRef) -> Result<ArrayRef, KernelError> {
     let Some(m) = map.as_map_opt() else {
         return Err(internal("a map function over non-map data"));
@@ -1028,6 +1051,12 @@ fn list_rows(a: &GenericListArray<i32>, rows: usize) -> Result<Vec<(usize, usize
 /// `map_from_arrays(keys, values)`: row `r` maps the `r`-th key slice to
 /// the `r`-th value slice. Slices of different lengths are
 /// `_LEGACY_ERROR_TEMP_2128`; a null slice makes its row null.
+///
+/// # Errors
+/// An internal error if an input is not a list;
+/// `_LEGACY_ERROR_TEMP_2128` (with the row) if the key and value lists of
+/// a row differ in length; `NULL_MAP_KEY`; or a duplicate key under the
+/// `EXCEPTION` policy.
 pub fn from_arrays(
     keys: &ArrayRef,
     values: &ArrayRef,
@@ -1081,6 +1110,11 @@ pub fn from_arrays(
 /// `map_from_entries(entries)`: row `r` maps the `r`-th struct slice's
 /// first field to its second. A null element (of a nullable array) makes
 /// only its own row null; a null key field is `NULL_MAP_KEY`.
+///
+/// # Errors
+/// An internal error if the input is not a list of two-field structs,
+/// `NULL_MAP_KEY` for a null key, or a duplicate key under the `EXCEPTION`
+/// policy. A null element only makes its row null.
 pub fn from_entries(
     array: &ArrayRef,
     rows: usize,
@@ -1150,6 +1184,10 @@ pub fn from_entries(
 /// row-major order (`row_of[p]` is pair `p`'s row). A row with no pair had
 /// a null text or delimiter and is null; any other row keeps its pairs,
 /// even when there is only one.
+///
+/// # Errors
+/// An internal error if the columns differ in length or a row index is out
+/// of range, or the errors of [`dedup_entries`].
 pub fn from_pairs(
     keys: &ArrayRef,
     values: &ArrayRef,
