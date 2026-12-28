@@ -115,7 +115,9 @@ where
     ) -> BoxFuture<'a, Result<Rows<'a>, QueryError>> {
         async move {
             let params: Vec<&dyn ToSql> = params.iter().map(|p| p as &dyn ToSql).collect();
-            let answer = Client::query(self, sql, &params).await?;
+            let answer =
+                within(Client::query(self, sql, &params).map(|r| r.map_err(QueryError::from)))
+                    .await?;
             Ok(answer.into_row_stream().map_err(QueryError::from).boxed())
         }
         .boxed()
@@ -123,8 +125,11 @@ where
 
     fn run<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<(), QueryError>> {
         async move {
-            self.simple_query(sql).await?.into_results().await?;
-            Ok(())
+            within(async {
+                self.simple_query(sql).await?.into_results().await?;
+                Ok(())
+            })
+            .await
         }
         .boxed()
     }
@@ -141,7 +146,7 @@ pub struct Login {
     pub user: String,
     /// Its password.
     pub password: String,
-    /// A certificate authority to trust instead of the system's, as PEM.
+    /// A certificate authority to trust besides the system's, as PEM.
     pub ca: Option<Vec<u8>>,
 }
 
@@ -168,6 +173,8 @@ where
     config.database(&login.database);
     config.application_name("krishiv");
     config.encryption(EncryptionLevel::Required);
+    // Every answer has its limit here ([`ANSWER`]); the driver's own, 30 s, would end a long read before it.
+    config.command_timeout(None);
     if let Some(ca) = &login.ca {
         config.trust_cert_ca_bundle(ca.clone());
     }

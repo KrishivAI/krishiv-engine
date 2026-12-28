@@ -136,3 +136,13 @@ async fn it_warns_of_what_will_be_lost() {
     fake.refuse("cdc.cdc_jobs", QueryError::Server(208));
     assert_eq!(warn(&mut fake).await, expected);
 }
+
+#[tokio::test]
+async fn a_new_instance_is_given_a_name_that_is_free() {
+    let mut fake = quiet();
+    fake.answer(INSTANCES, vec![instance("dbo_t_v2", 1, 1)])
+        .answer("s.column_id >", vec![vec![string("more")]]);
+    let warned = warnings(&mut fake, &table(), Some(at(3))).await.unwrap();
+    let text = warned[0].to_string();
+    assert!(text.contains("@capture_instance = N'dbo_t_v3'"), "{text}");
+}

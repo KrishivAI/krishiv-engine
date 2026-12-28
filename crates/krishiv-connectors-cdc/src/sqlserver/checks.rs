@@ -84,6 +84,14 @@ pub enum ServerError {
          changes in a transaction is not known: install the server's last cumulative update"
     )]
     NoCommand(String),
+    /// A column of the table has the name of a column that the source adds.
+    #[error("the column `{column}` of the table {table} has a name that the source uses itself")]
+    ReservedName {
+        /// The table.
+        table: TableName,
+        /// The column.
+        column: String,
+    },
     /// The first copy cannot be made.
     #[error(
         "the first copy reads the table in a snapshot, which the database does not allow: run `ALTER DATABASE \
@@ -376,7 +384,12 @@ pub async fn warnings(
     let columns = not_captured(session, table, &newest.name).await?;
     if !columns.is_empty() {
         // Two instances of a table must have different names.
-        let name = format!("{}_{}_v{}", table.schema, table.name, instances.len() + 1);
+        // A dropped instance leaves a gap in the numbers: take one that no instance has.
+        let taken = |name: &str| instances.iter().any(|i| i.name.eq_ignore_ascii_case(name));
+        let name = (instances.len() + 1..)
+            .map(|n| format!("{}_{}_v{n}", table.schema, table.name))
+            .find(|name| !taken(name))
+            .unwrap_or_default();
         warnings.push(ServerWarning::NotCaptured {
             table: table.clone(),
             columns: columns.join(", "),

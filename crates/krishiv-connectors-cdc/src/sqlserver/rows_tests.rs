@@ -132,11 +132,11 @@ fn every_update_without_a_key_is_a_delete_and_an_insert() {
 
 #[test]
 fn a_large_value_that_was_not_sent_is_named() {
-    // The third bit of the mask says whether the update wrote `body`.
+    // An update's row as it is has every value: a NULL there is the value.
     let untouched = [change(1, 3, 2, 1, "a", None), change(1, 4, 2, 1, "b", None)];
     assert_eq!(
         read(changes(true), &untouched).unwrap(),
-        ["update_postimage 1 b - [body]"]
+        ["update_postimage 1 b - []"]
     );
     let set_to_null = [change(1, 3, 4, 1, "a", None), change(1, 4, 4, 1, "a", None)];
     assert_eq!(
@@ -152,19 +152,12 @@ fn a_large_value_that_was_not_sent_is_named() {
 }
 
 #[test]
-fn a_new_key_with_a_large_value_that_was_not_sent_is_refused() {
+fn a_new_key_takes_the_value_of_the_row_as_it_is() {
     let rows = [change(1, 3, 1, 1, "a", None), change(1, 4, 1, 2, "a", None)];
-    let error = read(changes(true), &rows).unwrap_err();
-    assert!(matches!(&error, RowError::Untouched(name) if name == "body"));
-    // A query that does not have the column does not need its value.
-    let columns = columns(true);
-    let own: Vec<_> = columns[..2].iter().filter_map(Column::field).collect();
-    let batches = Batches::new(schema(&own), &columns, vec![Some(0), Some(1)]).unwrap();
-    let mut changes = Changes::new(columns, batches);
-    for row in &rows {
-        changes.push(row).unwrap();
-    }
-    assert_eq!(changes.end().unwrap().unwrap().num_rows(), 2);
+    assert_eq!(
+        read(changes(true), &rows).unwrap(),
+        ["delete 1 a - [body]", "insert 2 a - []"]
+    );
 }
 
 #[test]

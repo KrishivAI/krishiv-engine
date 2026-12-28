@@ -28,7 +28,7 @@ use super::feed::{Feed, Sender};
 use super::position::{CommitLsn, Fork, Position};
 use super::query::{self, Connect, Param, QueryError, Session};
 use super::rows::{self, Batches, Changes, RowError};
-use crate::spool::rows::{ColumnMapping, Fit, MappingError, Place, fit};
+use crate::spool::rows::{ColumnMapping, Fit, MappingError, Place, fit, is_reserved};
 
 type Result<T, E = KrishivError> = std::result::Result<T, E>;
 
@@ -291,7 +291,19 @@ pub(super) async fn newest(
     {
         columns.push(column.readable(table)?.clone());
     }
+    unreserved(table, &columns)?;
     Ok((instance, columns))
+}
+
+/// Refuses a column that would be taken for one of those that the source adds.
+fn unreserved(table: &TableName, columns: &[Column]) -> Result<(), ServerError> {
+    match columns.iter().find(|c| is_reserved(&c.name)) {
+        Some(column) => Err(ServerError::ReservedName {
+            table: table.clone(),
+            column: column.name.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// A range of commits of one capture instance, and which of its columns make the query's.
@@ -493,9 +505,17 @@ impl SqlServerSource {
         let mut end: Option<CommitLsn> = None;
         for column in captured {
             if column.today.is_none() {
-                let drop = drops
+                // The statement may spell the name in another case, which only tells columns apart in some
+                // collations.
+                let lower = column.name.to_lowercase();
+                let alone = captured
                     .iter()
-                    .find(|(name, at)| *name == column.name && *at > start);
+                    .filter(|c| c.name.to_lowercase() == lower)
+                    .count()
+                    == 1;
+                let drop = drops.iter().find(|(name, at)| {
+                    *at > start && (*name == column.name || alone && name.to_lowercase() == lower)
+                });
                 match drop {
                     Some((_, at)) if *at > from.next() => {
                         end = Some(end.map_or(at.prev(), |end| end.min(at.prev())));
@@ -515,6 +535,7 @@ impl SqlServerSource {
             }
             present.push(column.readable(&self.table)?.clone());
         }
+        unreserved(&self.table, &present)?;
         Ok((present, end))
     }
 
@@ -775,19 +796,14 @@ async fn read(
     unit: Unit,
     to: Sender,
 ) -> Result<(), SourceError> {
-    let failed = |error| match error {
-        RowError::Untouched(column) => stopped(
-            &unit.table,
-            unit.from,
-            format!("a key changed, and the server did not log the value of column `{column}`"),
-        ),
-        error => SourceError::Rows(error),
-    };
+    let failed = SourceError::Rows;
     let batches = Batches::new(schema, &unit.columns, unit.values.clone()).map_err(failed)?;
     let mut changes = Changes::new(unit.columns.clone(), batches);
     let sql = rows::changes_sql(&unit.change_table, &unit.columns);
     let params = [Param::Lsn(unit.from), Param::Lsn(unit.to)];
     let mut session = connect.connect().await?;
+    // The unit's positions belong to one history of the database, and this is a new connection.
+    same_fork(session.as_mut(), &unit).await?;
     {
         let mut answer = session.query(&sql, &params).await?;
         while let Some(row) = query::next(&mut answer).await? {
@@ -803,7 +819,17 @@ async fn read(
         return Err(stopped(&unit.table, unit.from, reason));
     };
     kept(&unit.table, instance, unit.from)?;
+    same_fork(session.as_mut(), &unit).await?;
     to.send(changes.end().map_err(failed)?).await;
+    Ok(())
+}
+
+async fn same_fork(session: &mut dyn Session, unit: &Unit) -> Result<(), SourceError> {
+    if Fork(unit.fork).differs(checks::fork(session).await?) {
+        let reason =
+            "the database was restored, or another server took over: its log is another one";
+        return Err(stopped(&unit.table, unit.from, reason));
+    }
     Ok(())
 }
 

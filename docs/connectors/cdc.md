@@ -167,14 +167,16 @@ Rows have three added columns, as with PostgreSQL, but the order has other types
 |---|---|---|
 | `_change_type` | string | `insert`, `delete` or `update_postimage` |
 | `_sequence` | struct of `commit_lsn` binary, `change_lsn` binary, `commit_ts` timestamp | the order of the changes; compare the first two fields |
-| `_unchanged` | array of string | the large columns whose value the server did not send |
+| `_unchanged` | array of string | in a `delete`, the large columns whose value the server did not send |
 
 `change_lsn` is empty for the rows of the first copy. `commit_ts` comes from the server's local time and can be an hour off when the clocks
 change; never order by it.
 
-An update that changes the key, and every update of a table without a key, arrives as a `delete` and an `insert`. If the server left out a
-large value of such an update, the read fails with the name of the column, because the inserted row would lack the value. In a `delete`, a large
-column without a value is always named in `_unchanged`: the server does not say whether the value was NULL.
+An update that changes the key, and every update of a table without a key, arrives as a `delete` and an `insert`. In a `delete`, a large column
+without a value is always named in `_unchanged`: the server does not say whether the value was NULL. The row after an update has every captured
+column, so a NULL there is the value.
+
+A column of the table may not be called `_change_type`, `_sequence`, `_change_lsn`, `_commit_ts` or `_unchanged`, in any case.
 
 ### What SQL Server needs
 

@@ -37,12 +37,6 @@ pub enum RowError {
     /// The change table does not have the form that the server's documentation gives.
     #[error("the change table cannot be read: {0}")]
     Damaged(&'static str),
-    /// A row got another key, and the server left out a large value.
-    #[error(
-        "an update changed the key of a row, or the table has no key, and SQL Server does not give the value of \
-         the column `{0}` that the update left as it was"
-    )]
-    Untouched(String),
     /// A value does not fit its column.
     #[error("a value of the column `{0}` does not fit its type")]
     Value(String),
@@ -259,7 +253,6 @@ struct Change {
     /// Command, sequence value and operation, each with its highest byte first.
     order: [u8; ORDER],
     operation: u8,
-    mask: Vec<u8>,
     time: i64,
     cells: Vec<Cell>,
 }
@@ -322,14 +315,8 @@ impl Changes {
     }
 
     fn update(&mut self, before: &Change, after: &Change) -> Result<(), RowError> {
+        // The server logs every column of the row after an update: a NULL there is the value.
         let columns = &self.columns;
-        let unsent = |at: usize| {
-            columns.get(at).is_some_and(|column| {
-                column.large
-                    && after.cells.get(at) == Some(&Cell::Null)
-                    && !after.touched(column.ordinal)
-            })
-        };
         let mut keys = columns
             .iter()
             .enumerate()
@@ -340,12 +327,7 @@ impl Changes {
         if same_row {
             return self
                 .batches
-                .add("update_postimage", &after.cells, after.place(), unsent);
-        }
-        // The row under its new key would lack the value.
-        if let Some(at) = self.batches.from.iter().flatten().find(|at| unsent(**at)) {
-            let name = columns.get(*at).map(|column| column.name.clone());
-            return Err(RowError::Untouched(name.unwrap_or_default()));
+                .add("update_postimage", &after.cells, after.place(), |_| false);
         }
         let unsent = |at: usize| {
             columns.get(at).is_some_and(|c| c.large) && before.cells.get(at) == Some(&Cell::Null)
@@ -378,7 +360,6 @@ impl Changes {
             commit,
             order: order.try_into().map_err(|_| COMMAND)?,
             operation,
-            mask: bytes(row, 4)?.unwrap_or_default().to_vec(),
             time,
             cells,
         })
@@ -398,17 +379,6 @@ impl Change {
     fn is_same_update(&self, after: &Self) -> bool {
         let last = ORDER - 1;
         self.commit == after.commit && self.order.get(..last) == after.order.get(..last)
-    }
-
-    /// Whether the update names the column: the mask's last byte has the first eight columns, lowest bit first.
-    fn touched(&self, ordinal: u32) -> bool {
-        let Some(bit) = ordinal.checked_sub(1) else {
-            return true;
-        };
-        let byte = usize::try_from(bit / 8)
-            .ok()
-            .and_then(|byte| self.mask.iter().rev().nth(byte));
-        byte.is_none_or(|byte| byte & (1 << (bit % 8)) != 0)
     }
 }
 

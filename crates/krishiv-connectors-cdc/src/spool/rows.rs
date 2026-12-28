@@ -179,7 +179,6 @@ pub trait SpoolRows: Debug + Send {
 }
 
 /// Whether the source uses this column name itself, in any case.
-#[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
 pub(crate) fn is_reserved(name: &str) -> bool {
     [SEQUENCE]
         .iter()

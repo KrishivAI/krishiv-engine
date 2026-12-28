@@ -368,3 +368,24 @@ fn each_way_a_source_fails_has_its_error_class() {
         ErrorClass::KrishivSqlserverCdcFailed
     );
 }
+
+#[tokio::test]
+async fn a_unit_of_another_history_is_not_read() {
+    let fake = server(9);
+    let source = source(&fake).await;
+    let planned = units(&source, 4, 6).await.unwrap();
+    // The database was restored before the unit was read.
+    fake.answer(FORK, vec![vec![binary(&[8; 16])]]);
+    let error = drain(&source, &planned[0]).await.unwrap_err();
+    stands(&error, "SqlserverCdcTableStopped");
+}
+
+#[tokio::test]
+async fn a_dropped_column_is_known_in_any_case_of_its_name() {
+    let fake = server(9);
+    let source = source(&fake).await;
+    without_body(&fake);
+    let drop = "ALTER TABLE dbo.t DROP COLUMN BODY";
+    fake.answer(DROPS, vec![vec![string(drop), commit(7)]]);
+    assert_eq!(latest(&source, 4).await.unwrap(), at(7).prev());
+}

@@ -157,7 +157,7 @@ pub struct Column {
     pub kind: Kind,
     /// Whether it is part of the table's key.
     pub key: bool,
-    /// Whether the server leaves its value out of an update that does not touch it.
+    /// Whether the server may give NULL for its value in a delete, whatever the value was.
     pub large: bool,
 }
 
