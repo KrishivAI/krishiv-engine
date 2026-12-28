@@ -598,6 +598,7 @@ pub(super) const BY_TYPE: &[(&str, OrderRule)] = &[
 
 /// Order-sensitive, nondeterministic, or not shown to be order-insensitive; sorted.
 pub(super) const NEVER: &[&str] = &[
+    "__product",
     "aes_encrypt",
     "any_value",
     "approx_count_distinct",
