@@ -156,7 +156,7 @@ impl QueryRunner {
         let span = tracing::Span::current();
         drop(self.executor.spawn(
             query.class(),
-            Box::pin(tracing::Instrument::instrument(
+            crate::kept::inherit(Box::pin(tracing::Instrument::instrument(
                 async move {
                     if let Err(e) = run_pipelines(&executor, &q, pipelines).await {
                         q.fail(e);
@@ -165,7 +165,7 @@ impl QueryRunner {
                     finish.complete();
                 },
                 span,
-            )),
+            ))),
         ));
         Ok(Box::pin(ResultStream { channel, query }))
     }
