@@ -4,6 +4,14 @@
 use super::*;
 use crate::ast::{StreamRelation, StreamWatermark};
 
+/// The words a join starts with, and the words that may follow one of them before the joined table.
+const JOIN_PREFIX: [&str; 9] = [
+    "NATURAL", "INNER", "CROSS", "LEFT", "RIGHT", "FULL", "SEMI", "ANTI", "ASOF",
+];
+const AFTER_JOIN_PREFIX: [&str; 9] = [
+    "JOIN", "OUTER", "INNER", "LEFT", "RIGHT", "FULL", "SEMI", "ANTI", "ASOF",
+];
+
 /// The words that, right after `STREAM`, say that `STREAM` is the name of a table: no relation starts with them there.
 const AFTER_TABLE_STREAM: [&str; 15] = [
     "AS",
@@ -59,6 +67,8 @@ impl Parser<'_> {
     /// Whether the word after `STREAM` continues a query over a table named `STREAM`.
     fn stream_is_a_table(&self) -> bool {
         self.any_kw_at(1, &AFTER_TABLE_STREAM)
+            // `stream LEFT [OUTER] JOIN u`, `stream NATURAL LEFT JOIN u`, `stream CROSS JOIN u`.
+            || (self.any_kw_at(1, &JOIN_PREFIX) && self.any_kw_at(2, &AFTER_JOIN_PREFIX))
             || (self.any_kw_at(1, &["ORDER", "GROUP", "CLUSTER", "DISTRIBUTE", "SORT"])
                 && self.kw_at(2, "BY"))
             || (self.any_kw_at(

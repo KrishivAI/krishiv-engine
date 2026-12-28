@@ -7676,6 +7676,7 @@ pub struct GraphTable {
     pub format: Option<String>,
     pub partition_cols: Vec<String>,
     pub clustering_columns: Vec<String>,
+    pub primary_key: Vec<String>,
     pub properties: std::collections::BTreeMap<String, String>,
     pub comment: Option<String>,
     pub location: SourceLocation,
@@ -7692,6 +7693,7 @@ pub struct GraphTable {
 | `format` | `Option<String>` | The table format, if one was named. |
 | `partition_cols` | `Vec<String>` | The partition columns. |
 | `clustering_columns` | `Vec<String>` | The clustering columns. |
+| `primary_key` | `Vec<String>` | The columns of a `PRIMARY KEY (...)` maintenance clause; empty without one. |
 | `properties` | `std::collections::BTreeMap<String, String>` | The table properties. |
 | `comment` | `Option<String>` | The comment. |
 | `location` | `SourceLocation` | Where it was defined. |
