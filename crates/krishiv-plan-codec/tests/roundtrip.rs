@@ -814,6 +814,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_delta_join"
             | "ivm_inc_aggregate"
             | "ivm_recompute_groups"
+            | "ivm_match_join"
             | "ivm_distinct"
             | "lookup_join_ordered_cached"
             | "lookup_join_left_unordered"
