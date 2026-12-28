@@ -20,8 +20,8 @@ use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, Win
 use krishiv_exec::{AsOfMergeDirection, FetchSlot, JoinType, MergeRule, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
-    AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin,
-    ReadSource, ResolvedExpr, ResolvedFunction, Scan,
+    AttrId, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin, ReadSource,
+    ResolvedExpr, ResolvedFunction, Scan,
 };
 use krishiv_types::DataType;
 
@@ -33,7 +33,7 @@ use crate::encode_units::{day_time_field, year_month_field};
 use crate::error::{CodecError, Result};
 use crate::features::{Feature, arrow_type_is_nested, legacy_level, plan_features};
 use crate::proto as pb;
-use crate::write_base::{encode_base, encode_read};
+use crate::write_base::{bound_column, bound_columns, encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
 
 /// Encodes `plan` as `krishiv.plan.v1` bytes. Deterministic: the same plan
@@ -164,6 +164,13 @@ fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
     {
         return Err(CodecError::Unsupported(format!(
             "the Spark version {line:?} in the expression environment"
+        )));
+    }
+    if let Some(style) = env.binary_output_style.as_deref()
+        && !crate::is_wire_binary_style(style)
+    {
+        return Err(CodecError::Unsupported(format!(
+            "the binary output style `{style}` has no wire name"
         )));
     }
     Ok(pb::ExprEnv {
@@ -884,16 +891,19 @@ impl Encoder {
                 write_id: r.write_id.clone(),
                 base: encode_base(&r.base)?,
                 read: encode_read(r.read.as_ref(), |f| self.expr(f))?,
+                conflict_filter: r
+                    .conflict_filter
+                    .as_ref()
+                    .map(|f| self.expr(f))
+                    .transpose()?,
+                conflict_columns: bound_columns(&r.conflict_columns, &self.nested)?,
             }),
         };
         Ok(pb::TableWriteNode {
             input: self.node_index(input)?,
             table: Some(pb::TableRef {
                 source: Some(read_source(source, &self.nested)?),
-                output: output
-                    .iter()
-                    .map(|c| bound_column(c, &self.nested))
-                    .collect::<Result<_>>()?,
+                output: bound_columns(output, &self.nested)?,
                 version: version.map(|v| v.0),
             }),
             request: Some(request),
@@ -1161,15 +1171,6 @@ fn origin(o: Origin) -> Option<pb::Origin> {
             start: span.start,
             end: span.end,
         }),
-    })
-}
-
-fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
-    Ok(pb::BoundColumn {
-        id: c.id.0,
-        name: c.name.clone(),
-        data_type: Some(spark_type(&c.data_type, nested)?),
-        nullable: c.nullable,
     })
 }
 

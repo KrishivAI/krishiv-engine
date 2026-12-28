@@ -1670,3 +1670,7 @@ mod floor_tests {
         assert!(relaxed[0].is_nullable());
     }
 }
+
+#[cfg(test)]
+#[path = "schema_map_convert_tests.rs"]
+mod convert_tests;
