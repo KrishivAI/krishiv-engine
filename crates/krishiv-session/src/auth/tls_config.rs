@@ -17,15 +17,26 @@ pub(crate) const KEY_KEY: &str = "krishiv.server.tls.keyFile";
 pub(crate) const MIN_VERSION_KEY: &str = "krishiv.server.tls.minVersion";
 
 /// The `krishiv.server.tls.*` settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TlsConfig {
     /// The PEM certificate chain, leaf first.
     pub cert_file: Option<PathBuf>,
     /// The PEM private key.
     pub key_file: Option<PathBuf>,
-    /// Whether TLS 1.2 is refused (`minVersion = 1.3`).
+    /// Whether TLS 1.2 is refused: the default; `minVersion = 1.2` accepts it.
     pub tls13_only: bool,
+}
+
+impl Default for TlsConfig {
+    /// TLS off, and TLS 1.3 only once a certificate is set.
+    fn default() -> Self {
+        Self {
+            cert_file: None,
+            key_file: None,
+            tls13_only: true,
+        }
+    }
 }
 
 impl TlsConfig {
