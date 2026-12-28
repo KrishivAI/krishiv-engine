@@ -30,7 +30,10 @@ impl SessionCatalog {
         );
         let entry = Arc::new(TempTable::Memory { columns, table });
         let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
-        tables.insert(name.to_lowercase(), (name.clone(), Arc::clone(&entry)));
+        tables.insert(
+            krishiv_types::fold_name(&name),
+            (name.clone(), Arc::clone(&entry)),
+        );
         // The caller's reference keeps the new entry through this collection.
         let dropped = Self::collect_garbage(&mut tables);
         self.epoch.fetch_add(1, Ordering::AcqRel);
@@ -59,7 +62,10 @@ impl SessionCatalog {
             user_code: false,
         });
         let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
-        tables.insert(name.to_lowercase(), (name.clone(), Arc::clone(&entry)));
+        tables.insert(
+            krishiv_types::fold_name(&name),
+            (name.clone(), Arc::clone(&entry)),
+        );
         let dropped = Self::collect_garbage(&mut tables);
         self.epoch.fetch_add(1, Ordering::AcqRel);
         drop(tables);
