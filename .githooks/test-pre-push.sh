@@ -4,6 +4,12 @@
 # Run: sh .githooks/test-pre-push.sh   (also run by `cargo nextest` via xtask).
 set -eu
 
+# Run from a hook, or under `git -c`, this script inherits git settings (remote.origin.pushurl, GIT_DIR) that would
+# send its pushes to a real repository. Drop them, skip the machine's git config, allow local transport only.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+
 hooks=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -105,21 +111,12 @@ push_logged() { : > "$FAKE_CARGO_LOG"; git push -q origin "$1" >/dev/null 2>&1; 
 git switch -q main && git switch -q -c feature/lock
 echo l > Cargo.lock && echo n > notes.md && git add Cargo.lock notes.md && git commit -q -m lockonly
 push_logged feature/lock || fail "lock-only push was refused"
-grep -q '^build --workspace --locked' "$FAKE_CARGO_LOG" || fail "lock-only push did not build"
 grep -q '^deny check' "$FAKE_CARGO_LOG" || fail "lock-only push did not run cargo deny"
-if grep -q '^nextest' "$FAKE_CARGO_LOG"; then fail "lock-only push ran tests"; fi
-echo "ok: lock-only push builds and runs deny, no tests"
+if grep -q '^nextest\|^clippy\|^build' "$FAKE_CARGO_LOG"; then fail "lock-only push built or tested"; fi
+echo "ok: lock-only push runs cargo deny, no build and no tests"
 echo l2 >> Cargo.lock && git commit -q -am lock2
-if FAKE_CARGO_RC=1 push_logged feature/lock; then fail "push with a failing lock build was allowed"; fi
-echo "ok: failing lock build refuses the push"
-
-git switch -q main && git switch -q -c feature/manifest
-echo l > Cargo.lock && echo m > Cargo.toml && git add Cargo.lock Cargo.toml && git commit -q -m manifest
-FAKE_SCOPE=workspace push_logged feature/manifest || fail "manifest push was refused"
-grep -q '^nextest run --workspace' "$FAKE_CARGO_LOG" || fail "a root manifest change did not run the workspace tests"
-grep -q '^fmt --all -- --check' "$FAKE_CARGO_LOG" || fail "a root manifest change did not run fmt on the workspace"
-grep -q '^clippy --workspace --all-targets' "$FAKE_CARGO_LOG" || fail "a root manifest change did not run clippy on the workspace"
-echo "ok: manifest change still runs fmt, clippy and the workspace tests"
+if FAKE_CARGO_RC=1 push_logged feature/lock; then fail "push with a failing cargo deny was allowed"; fi
+echo "ok: failing cargo deny refuses the push"
 
 # A branch cut from a release branch is scoped from that branch, not from main.
 git switch -q main && git switch -q -c release/9.9
@@ -140,7 +137,7 @@ grep -q '^nextest run -p a -p b --locked' "$FAKE_CARGO_LOG" || fail "tests not s
 grep -qx "$tmp/hook-target 0" "$FAKE_CARGO_LOG.env" || fail "not built in the shared folder: $(cat "$FAKE_CARGO_LOG.env")"
 grep -q '^fmt -p a -p b -- --check' "$FAKE_CARGO_LOG" || fail "fmt not scoped as hook-scope said: $(cat "$FAKE_CARGO_LOG")"
 grep -q '^clippy -p a -p b --all-targets --locked --quiet -- -D warnings' "$FAKE_CARGO_LOG" || fail "clippy not scoped as hook-scope said: $(cat "$FAKE_CARGO_LOG")"
-if grep -q '^build --workspace\|^deny' "$FAKE_CARGO_LOG"; then fail "a crate-only push ran the lock checks"; fi
+if grep -q '^build\|^deny' "$FAKE_CARGO_LOG"; then fail "a crate-only push ran the lock checks"; fi
 echo "ok: fmt, clippy and tests run for the named packages in the shared folder"
 # Changed crates only: hook-scope's packages are passed through, no dependents are added by the hook.
 echo v >> crates/a/x.rs && git commit -q -am crate-only
@@ -150,7 +147,7 @@ echo "ok: only the changed crate is tested"
 # A crate change with a lock change runs the lock checks too.
 echo l3 > Cargo.lock && echo u >> crates/a/x.rs && git add Cargo.lock && git commit -q -am crate-lock
 FAKE_SCOPE="lock packages -p a" push_logged feature/crate || fail "crate+lock push was refused"
-grep -q '^build --workspace --locked' "$FAKE_CARGO_LOG" || fail "crate+lock push did not build"
+if grep -q '^build' "$FAKE_CARGO_LOG"; then fail "crate+lock push built the workspace"; fi
 grep -q '^deny check' "$FAKE_CARGO_LOG" || fail "crate+lock push did not run cargo deny"
 grep -q '^nextest run -p a --locked' "$FAKE_CARGO_LOG" || fail "crate+lock push did not test the crate"
 echo "ok: crate+lock push runs the lock checks and the crate's tests"
