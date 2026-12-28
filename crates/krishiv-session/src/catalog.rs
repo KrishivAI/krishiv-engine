@@ -1772,6 +1772,9 @@ pub(crate) struct Expansion {
     pub(crate) reached: Vec<ReachedView>,
     /// The inlined query of each temporary view read (`AnalysisContext::temp_view_texts`).
     pub(crate) temp_texts: Vec<Arc<LogicalPlan>>,
+    /// The inlined source of each metric view of a declared catalog read: nothing of the reading
+    /// session resolves in it, as in a stored view's text (`AnalysisContext::stored_view_texts`).
+    pub(crate) source_texts: Vec<Arc<LogicalPlan>>,
     /// The inlined query of each temporary view read that has a default collation of its own,
     /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
     pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,

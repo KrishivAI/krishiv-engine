@@ -53,6 +53,8 @@ pub(super) struct Expander<'a> {
     reached: Vec<(Option<usize>, ReachedView)>,
     /// The inlined query of each temporary view read, for [`Expansion::temp_texts`].
     temp_texts: Vec<Arc<LogicalPlan>>,
+    /// The inlined source of each declared metric view read, for [`Expansion::source_texts`].
+    pub(super) source_texts: Vec<Arc<LogicalPlan>>,
     /// The inlined query of each temporary view read, with its default collation, for
     /// [`Expansion::temp_collations`].
     temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
@@ -112,6 +114,7 @@ impl<'a> Expander<'a> {
             keeps: Vec::new(),
             reached: Vec::new(),
             temp_texts: Vec::new(),
+            source_texts: Vec::new(),
             temp_collations: Vec::new(),
             open_views: Vec::new(),
             declared_source: None,
@@ -137,6 +140,7 @@ impl<'a> Expander<'a> {
             keeps: self.keeps,
             reached: self.reached.into_iter().map(|(_, v)| v).collect(),
             temp_texts: self.temp_texts,
+            source_texts: self.source_texts,
             temp_collations: self.temp_collations,
         }
     }

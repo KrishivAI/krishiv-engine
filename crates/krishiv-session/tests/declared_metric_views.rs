@@ -714,6 +714,87 @@ fn a_temporary_function_in_a_source_is_refused_at_read() {
     assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine, "{e}");
 }
 
+/// Nor is one named with its schema, whoever reads the view.
+#[test]
+fn a_session_name_in_a_source_is_refused_at_read() {
+    let (s, _, _dir) = reader(None);
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION g(x INT) RETURNS INT RETURN x + 1",
+    );
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION tg(x INT) RETURNS TABLE(k INT, v INT) RETURN SELECT 1, x",
+    );
+    let scalar = ErrorClass::UnresolvedRoutine;
+    let table = ErrorClass::UnresolvableTableValuedFunction;
+    let sources = [
+        ("one", "SELECT k, session.g(v) AS v FROM src", scalar),
+        ("two", "SELECT k, system.session.g(v) AS v FROM src", scalar),
+        (
+            "nested",
+            "SELECT k, v FROM src WHERE v > (SELECT max(session.g(1)) FROM src)",
+            scalar,
+        ),
+        ("table_one", "SELECT k, v FROM session.tg(3)", table),
+        ("table_two", "SELECT k, v FROM system.session.tg(3)", table),
+    ];
+    for (name, source, class) in sources {
+        ok(
+            &s,
+            &mv_from(&format!("CREATE VIEW mem.db.{name}"), source, "sum(v)"),
+        );
+        let read = format!("SELECT k, MEASURE(total) AS t FROM mem.db.{name} GROUP BY k");
+        let e = read_error(&s, &read);
+        assert_eq!(e.error_class(), class, "{name}: {e}");
+    }
+}
+
+/// A session variable is refused earlier: the view is not created.
+#[test]
+fn a_session_variable_in_a_source_is_refused_at_create() {
+    let (s, _, _dir) = reader(None);
+    ok(&s, "DECLARE VARIABLE lim INT DEFAULT 10");
+    let source = "SELECT k, v FROM src WHERE v > lim";
+    let sql = mv_from("CREATE VIEW mem.db.variable", source, "sum(v)");
+    fails(&s, &sql, ErrorClass::InvalidTempObjReference, "`lim`");
+}
+
+/// The body of a SQL function does not find a declared catalog's metric view (a known difference).
+#[test]
+fn a_function_body_does_not_read_a_declared_view() {
+    let (s, _, _dir) = reader(None);
+    ok(
+        &s,
+        &mv_from("CREATE VIEW mem.db.plain", "SELECT k, v FROM src", "sum(v)"),
+    );
+    let e = read_error(
+        &s,
+        "CREATE TEMPORARY FUNCTION total_of() RETURNS BIGINT RETURN SELECT sum(t) FROM \
+         (SELECT k, MEASURE(total) AS t FROM mem.db.plain GROUP BY k)",
+    );
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+}
+
+/// Each read calls the function as it is then: replaced, or gone.
+#[test]
+fn a_changed_function_of_a_source_is_the_one_the_next_read_calls() {
+    let (s, _, _dir) = reader(None);
+    ok(&s, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x + 1");
+    let source = "SELECT k, f(v) AS v FROM src";
+    ok(&s, &mv_from("CREATE VIEW mem.db.calls", source, "sum(v)"));
+    let read = "SELECT k, MEASURE(total) AS t FROM mem.db.calls GROUP BY k";
+    assert_eq!(rows(&s, read), [(1, 32), (2, 6)]);
+    ok(
+        &s,
+        "CREATE OR REPLACE FUNCTION f(x INT) RETURNS INT RETURN x * 2",
+    );
+    assert_eq!(rows(&s, read), [(1, 60), (2, 10)]);
+    ok(&s, "DROP FUNCTION f");
+    let e = read_error(&s, read);
+    assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine, "{e}");
+}
+
 /// `schema.f()` in a stored session view is the session catalog's, whatever catalog reads the view.
 #[test]
 fn the_qualified_functions_of_a_session_view_stay_in_its_catalog() {

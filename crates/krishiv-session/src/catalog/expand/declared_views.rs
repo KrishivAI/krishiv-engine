@@ -300,13 +300,17 @@ impl Expander<'_> {
         self.view_path = outer_path;
         self.view_namespace = outer_namespace;
         self.declared_source = outer_source;
+        let source = source?;
+        // Nor its temporary functions, written `session.f()`, or its variables: the analyzer refuses
+        // them as in a stored view's text.
+        self.source_texts.push(Arc::clone(&source));
         let columns = content
             .fields
             .iter()
             .map(|f| (f.name.clone(), f.data_type.clone(), f.nullable));
         metric_read(
             &spec,
-            source?,
+            source,
             columns,
             name.to_vec(),
             &parser,
