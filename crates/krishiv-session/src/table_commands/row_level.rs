@@ -186,7 +186,12 @@ pub(crate) fn assignable(run_time_casts: bool, from: &DataType, to: &DataType) -
             _ => true,
         }
     }
-    super::can_store(from, to) || (run_time_casts && fields_pair(from, to))
+    // `can_store` pairs struct fields by position too, so it cannot overrule `fields_pair`.
+    if run_time_casts {
+        fields_pair(from, to)
+    } else {
+        super::can_store(from, to)
+    }
 }
 
 /// The target as a provider: the one row-level table, read whole or restricted to `files`.

@@ -68,7 +68,8 @@ the write is copy-on-write: a data file that holds a changed row is rewritten wi
 value), and the commit removes the old file and adds the new one. Files that hold no matching row are left alone, so
 filter on a partition column to keep a change small. On a table with
 `delta.enableDeletionVectors = true` the changed rows are marked in deletion vectors instead, and only the new row
-values are written; `spark.databricks.delta.{delete,update,merge}.deletionVectors.persistent = false` turns that off
+values are written (an `UPDATE` without a condition, or with one on partition columns only, still rewrites whole
+files); `spark.databricks.delta.{delete,update,merge}.deletionVectors.persistent = false` turns that off
 for one command.
 
 Writers commit with optimistic concurrency and retry after losing a race; `krishiv.write.commitRetryTimeout` bounds

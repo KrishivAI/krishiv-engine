@@ -786,6 +786,15 @@ fn an_update_sets_struct_fields() {
         ("s.b.c = 'y', S.B = NULL", "DELTA_CONFLICT_SET_COLUMN"),
         ("id = array(1)", "DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION"),
         ("s.nope = 1", "FIELD_NOT_FOUND"),
+        // Fields are stored by position, so reordered names are refused.
+        (
+            "s = named_struct('b', s.b, 'a', 1)",
+            "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+        ),
+        (
+            "s.b = named_struct('d', 1, 'c', 'y')",
+            "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+        ),
     ] {
         let e = run(&format!("UPDATE {t} SET {text}")).unwrap_err();
         assert_eq!(e.error_class().name(), class, "{text}: {e}");

@@ -3724,6 +3724,8 @@ def main(out: str, which: str = "checkpoint", src: str = "") -> None:
     spark = session()
     if which == "ddl":
         ddl_cases(spark, out)
+        spark.stop()
+        return
     elif which == "schema-evolution":
         ddl_cases(spark, out, "schema-evolution")
         spark.stop()

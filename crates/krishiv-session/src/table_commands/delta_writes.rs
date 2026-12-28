@@ -620,6 +620,7 @@ impl Session {
         df: &DataFrame,
         target: &super::InsertTarget<'_>,
         reads_target: bool,
+        merges: bool,
     ) -> Result<(), KrishivError> {
         let (overwrite, statics) = (target.overwrite, target.statics);
         let user_options = target.sql_options;
@@ -648,7 +649,7 @@ impl Session {
                 plain_options(&read)?.iter().map(|(k, v)| (k, v)),
             ));
         }
-        if super::delta_evolution::insert_evolves(target, &self.query_env().config) {
+        if merges {
             options.retain(|k, _| !k.eq_ignore_ascii_case("mergeSchema"));
             options.insert("mergeSchema".to_owned(), "true".to_owned());
         }

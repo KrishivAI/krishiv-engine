@@ -51,6 +51,14 @@ const COLUMN_MAPPING_KEYS: [&str; 3] = [
     "delta.minWriterVersion",
 ];
 
+/// Delta reads its property keys without regard to case; the log stores Delta's spelling.
+fn property_key(key: String) -> String {
+    COLUMN_MAPPING_KEYS
+        .iter()
+        .find(|known| known.eq_ignore_ascii_case(&key))
+        .map_or(key, |known| (*known).to_owned())
+}
+
 /// The name and type of the column `path` of `table` (through structs), as the entry has it.
 fn column_type(
     table: &CatalogTable,
@@ -143,7 +151,10 @@ impl Session {
                 Ask::Comment(Some(comment.clone().unwrap_or_default()))
             }
             AlterTableAction::SetTblProperties(props) => {
-                let props = options_of(props, original);
+                let props: BTreeMap<String, String> = options_of(props, original)
+                    .into_iter()
+                    .map(|(k, v)| (property_key(k), v))
+                    .collect();
                 match props.iter().collect::<Vec<_>>().as_slice() {
                     [(k, v)] if k.as_str() == "comment" => Ask::Comment(Some((*v).clone())),
                     [(k, v)]

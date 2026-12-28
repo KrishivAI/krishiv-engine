@@ -533,11 +533,11 @@ impl Session {
                 )
             })
             .collect();
+        // Read once: the arity and type checks below and the Delta write must agree.
         #[cfg(feature = "delta")]
-        let evolves = delta
-            && target.declared.is_none()
-            && listed.is_empty()
-            && super::delta_evolution::insert_evolves(target, &env.config);
+        let merges = delta && super::delta_evolution::insert_evolves(target, &env.config);
+        #[cfg(feature = "delta")]
+        let evolves = merges && target.declared.is_none() && listed.is_empty();
         // delta-spark's arity check of an insert by position (`DeltaAnalysis`), before Spark's.
         #[cfg(feature = "delta")]
         if delta && listed.is_empty() && !by_name {
@@ -760,7 +760,7 @@ impl Session {
                 return Ok(());
             }
             let written = self
-                .insert_delta(name, table, &df, target, reads_target)
+                .insert_delta(name, table, &df, target, reads_target, merges)
                 .await;
             // The log has the new columns; the entry of a catalog table follows it.
             let written = match written {

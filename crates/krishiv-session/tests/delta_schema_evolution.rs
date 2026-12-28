@@ -654,6 +654,13 @@ fn a_renamed_column_keeps_its_comment_type_and_partitioning() {
     let text = serde_json::to_string(&columns).unwrap();
     assert!(text.contains(r#"["code","char(3)","code"]"#), "{text}");
     assert!(text.contains(r#"["part","string",null]"#), "{text}");
+    let commits = log(&tmp.path().join("t"));
+    let meta = commits
+        .iter()
+        .rev()
+        .find_map(|c| action(c, "metaData"))
+        .unwrap();
+    assert_eq!(meta["partitionColumns"], serde_json::json!(["part"]));
 }
 
 #[test]
