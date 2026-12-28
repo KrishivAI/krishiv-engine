@@ -5,7 +5,7 @@
 //! In server mode, Python UDFs run in **worker processes**, never in the server: each worker serves one
 //! principal and one session, runs inside the OS sandbox of `krishiv-udf-sandbox` (started through the
 //! server binary's hidden [`WORKER_SUBCOMMAND`]), and exchanges data with the server through memfds (wire
-//! `krishiv.udf.wire.v1`, [`wire`]). The worker program is Python code embedded in this crate
+//! `krishiv.udf.wire.v2`, [`wire`]). The worker program is Python code embedded in this crate
 //! (`python/krishiv/_udf`), so worker interpreters need `pyspark-client`, `pyarrow` and `pandas` but not the
 //! `krishiv` wheel.
 //!
@@ -36,7 +36,17 @@ mod relation;
 #[cfg(target_os = "linux")]
 mod runtime;
 #[cfg(target_os = "linux")]
+mod source_read;
+#[cfg(target_os = "linux")]
 mod sources;
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+mod stream_adapter;
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+mod stream_sink;
+#[cfg(target_os = "linux")]
+mod stream_writes;
+#[cfg(target_os = "linux")]
+mod streams;
 #[cfg(target_os = "linux")]
 mod udtf;
 #[cfg(target_os = "linux")]
@@ -56,9 +66,19 @@ pub use pool::{
 #[cfg(target_os = "linux")]
 pub use runtime::{ConfSource, SessionUdfs};
 #[cfg(target_os = "linux")]
-pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
+pub use source_read::PartitionRead;
 #[cfg(target_os = "linux")]
-pub use worker::{PythonPayload, decode_batch, decode_batches, decode_result};
+pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+pub use stream_adapter::PythonStreamSource;
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+pub use stream_sink::PythonStreamSink;
+#[cfg(target_os = "linux")]
+pub use stream_writes::{StreamCommitMessage, StreamWriteRows, StreamWriter};
+#[cfg(target_os = "linux")]
+pub use streams::{PythonStream, StreamBatch, StreamTrigger};
+#[cfg(target_os = "linux")]
+pub use worker::{PythonPayload, decode_batch, decode_result};
 
 /// The hidden subcommand of the server's binary that runs the sandbox trampoline.
 pub const WORKER_SUBCOMMAND: &str = "__udf-worker";

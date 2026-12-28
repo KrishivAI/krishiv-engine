@@ -4698,6 +4698,7 @@ dependencies = [
  "krishiv-io",
  "krishiv-plan",
  "krishiv-session",
+ "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sandbox",
  "rustix",

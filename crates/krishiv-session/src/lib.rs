@@ -96,6 +96,7 @@ mod observation;
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
+mod partitioned_source;
 /// The renderer behind [`DataFrame::show`], for Spark Connect's `show_string` and `html_string`.
 #[cfg(feature = "unstable-ir")]
 #[doc(hidden)]
@@ -194,6 +195,7 @@ pub use metric_view::{
     MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
 };
 pub use observation::Observation;
+pub use partitioned_source::{PartitionBatches, PartitionedSource, PlannedPartitions, SourceRead};
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]

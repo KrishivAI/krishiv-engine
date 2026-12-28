@@ -23,6 +23,7 @@ mod cache;
 pub mod codec;
 pub mod config;
 pub mod cors;
+pub mod data_source;
 mod decode_budget;
 pub mod errors;
 pub mod execute;
@@ -40,6 +41,7 @@ pub mod service;
 pub mod statement;
 pub mod status;
 pub mod udf;
+pub use data_source::{LoadedSource, RegisteredSource, SourceSpec};
 #[cfg(feature = "function-catalog")]
 pub use function_store::SqliteFunctionStore;
 

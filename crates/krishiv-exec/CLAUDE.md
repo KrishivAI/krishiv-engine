@@ -34,6 +34,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `sample.rs`
 - `union.rs`
 - `spilled_scan.rs` `SpilledScan`, one driver streaming a spill file a batch at a time under its own consumer
+- `partitioned_scan.rs` `PartitionedScan`, a source's partitions read in parallel
 - `expr.rs` the `Predicate`/`ScalarExpr` evaluator interface the physical planner plugs in
 - `select.rs` `Selection` and `RowSelect`
 - `hash.rs` shared hash-table blocks

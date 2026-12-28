@@ -166,6 +166,8 @@ pub enum Command {
     },
     /// `register_table_function` with a Python UDTF: register `udtf` under its name in the session.
     RegisterPythonUdtf(PythonUdtf),
+    /// `register_data_source` with a Python data source class.
+    RegisterPythonDataSource(super::data_source::PythonDataSource),
     /// `checkpoint_command`: checkpoint the command's relation (translated by the server, which
     /// runs the command) and hold the result under a new id.
     Checkpoint(CheckpointSpec),
@@ -211,8 +213,9 @@ pub struct CheckpointSpec {
 ///
 /// # Errors
 /// [`python_udf`]'s errors for `register_function`, [`super::python_udtf`]'s for
-/// `register_table_function`, the writer-state errors of the write commands
-/// ([`super::write::write_spec`], [`super::write::write_v2_spec`]); every other command is refused as
+/// `register_table_function`, [`super::python_data_source`]'s for `register_data_source`, the
+/// writer-state errors of the write commands ([`super::write::write_spec`],
+/// [`super::write::write_v2_spec`]); every other command is refused as
 /// [`super::command_not_supported`] refuses it (`INVALID_ONE_OF_FIELD_NOT_SUPPORTED`, or
 /// `INVALID_ONE_OF_FIELD_NOT_SET` for an empty one).
 pub fn translate_command(
@@ -225,6 +228,9 @@ pub fn translate_command(
         }
         Some(CommandType::RegisterTableFunction(fun)) => {
             super::udtf::python_udtf(fun, opts).map(Command::RegisterPythonUdtf)
+        }
+        Some(CommandType::RegisterDataSource(source)) => {
+            super::data_source::python_data_source(source).map(Command::RegisterPythonDataSource)
         }
         Some(CommandType::CheckpointCommand(c)) => Ok(Command::Checkpoint(CheckpointSpec {
             local: c.local,
