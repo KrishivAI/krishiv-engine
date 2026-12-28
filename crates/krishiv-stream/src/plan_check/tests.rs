@@ -19,7 +19,7 @@
 //! - `stateSchemaCheck = false`: every changed case starts (no comparison; Krishiv's `open` check is
 //!   a separate test, design D2).
 
-use krishiv_types::{DataType, StructField};
+use krishiv_types::{Collation, DataType, StructField};
 
 use krishiv_common::error::ErrorClass;
 
@@ -397,5 +397,32 @@ fn states_pair_by_name_within_an_operator() {
                 .error_class(),
             ErrorClass::StateStoreKeySchemaNotCompatible
         );
+    }
+}
+
+/// A normalized key's state name also says whether the key is collated, so a key column whose
+/// collation changed has a state of another name. It is still the same state: refused as a key
+/// schema change under both matchings, not taken for a new one.
+#[test]
+fn a_key_whose_collation_changed_is_a_key_schema_change() {
+    let keyed = |name: &str, ty| {
+        let op =
+            OperatorDescriptor::new(OperatorKind::StateStoreSave, key(true, ty), vec![count()]);
+        vec![op.with_state_name(name.to_owned())]
+    };
+    let plain = keyed("agg.k1", DataType::String);
+    let collated = keyed("agg.k1.c1", DataType::CollatedString(Collation::UTF8_LCASE));
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        for same in [&plain, &collated] {
+            assert!(check_operators(same, same, matching, true).is_ok());
+        }
+        for (stored, plan) in [(&plain, &collated), (&collated, &plain)] {
+            assert_eq!(
+                check_operators(stored, plan, matching, true)
+                    .unwrap_err()
+                    .error_class(),
+                ErrorClass::StateStoreKeySchemaNotCompatible
+            );
+        }
     }
 }

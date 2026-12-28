@@ -20,6 +20,7 @@ use krishiv_types::batch::Batch;
 use super::compile::{Values, filter_op, project_op};
 use super::finalize::finalize_state;
 use super::{EvalEnv, WorkerContext};
+use crate::aggregate::{MomentRules, UdafEnv};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{LocalState, Operator, OperatorOutput};
@@ -45,6 +46,21 @@ impl fmt::Debug for StreamOperators<'_> {
     }
 }
 
+/// What the aggregates of `plan` read of its session: the moment rules and the
+/// environment of its user-defined aggregates, as a batch aggregate gets them.
+#[must_use]
+pub fn stream_aggregate_rules(
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+) -> (MomentRules, Option<UdafEnv>) {
+    let mut env = EvalEnv::from_plan(plan.env());
+    env.udfs.clone_from(&worker.udfs);
+    (
+        MomentRules::of(&env),
+        UdafEnv::of(env.udfs.as_ref(), env.zone),
+    )
+}
+
 /// The filters and projections of `plan`, from its root down to the first
 /// other node. `input_schema` answers that node's columns, and refuses it
 /// when it is not a source a stream can read.
@@ -58,8 +74,22 @@ pub fn stream_operators<'a>(
     worker: &WorkerContext,
     input_schema: impl FnOnce(&'a PhysNode) -> Result<SchemaRef>,
 ) -> Result<StreamOperators<'a>> {
+    stream_operators_from(plan, plan.root(), worker, input_schema)
+}
+
+/// [`stream_operators`] from `node`, a node of `plan`, instead of its root:
+/// the chain below a stateful operator.
+///
+/// # Errors
+/// Those of [`stream_operators`].
+pub fn stream_operators_from<'a>(
+    plan: &'a PhysicalPlan,
+    node: &'a PhysNode,
+    worker: &WorkerContext,
+    input_schema: impl FnOnce(&'a PhysNode) -> Result<SchemaRef>,
+) -> Result<StreamOperators<'a>> {
     let mut steps = Vec::new();
-    let mut node = plan.root();
+    let mut node = node;
     loop {
         node = match node {
             PhysNode::Filter {

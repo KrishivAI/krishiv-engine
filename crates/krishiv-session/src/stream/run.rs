@@ -24,10 +24,15 @@ use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
 use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
+use krishiv_stream::local::LocalCancel;
 use krishiv_stream::lower::LoweredQuery;
 use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
+use krishiv_stream::plan_check::Matching;
 use krishiv_stream::query::{QueryRun, Stateless, run_query};
-use krishiv_stream::recovery::{StartConfig, WriterClaim};
+use krishiv_stream::recovery::{
+    CheckpointLocation, FallBackFacts, QueryState, StartConfig, StatePlan, StateStart, WriterClaim,
+    instance_budget,
+};
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::trigger::StreamTrigger;
 use krishiv_stream::{ReadLimit, StreamSink, WriterId};
@@ -46,6 +51,9 @@ use crate::streams::DeliveryGuarantee;
 /// Deletes a temporary checkpoint even when its query failed.
 const FORCE_DELETE_TEMP: &str = "spark.sql.streaming.forceDeleteTempCheckpointLocation";
 
+/// Whether a restart checks the state's schema against the checkpoint's (default `true`).
+const STATE_SCHEMA_CHECK: &str = "spark.sql.streaming.stateStore.stateSchemaCheck";
+
 /// Makes the sink on the query's thread, where a `foreachBatch` function can be told whose thread
 /// it runs on ([`Launch::enter`]).
 pub(super) type SinkFactory =
@@ -53,8 +61,9 @@ pub(super) type SinkFactory =
 
 /// Where a query keeps its checkpoint.
 pub(super) enum Checkpoint {
-    /// The location the user gave, already authorized.
-    At(CheckpointRoot),
+    /// The location the user gave, already authorized: the root its files are written through,
+    /// and the same place for the query's state.
+    At(CheckpointRoot, CheckpointLocation),
     /// A folder of the session's scratch space, for sinks that need no location.
     Temporary,
 }
@@ -203,11 +212,12 @@ pub(super) async fn start(
     let run_id = new_query_id().to_string();
     let executor = Arc::clone(state.runtime.executor());
 
-    let (temp, root) = match checkpoint {
-        Checkpoint::At(root) => (None, root),
+    let (temp, root, location) = match checkpoint {
+        Checkpoint::At(root, location) => (None, root, Some(location)),
         Checkpoint::Temporary => {
             let (temp, root) = TempCheckpoint::create(state, &run_id)?;
-            (Some(temp), root)
+            // No location: a query that cannot be restarted keeps its state in memory.
+            (Some(temp), root, None)
         }
     };
     // The checkpoint knows the query's id: a restart from it is the same query.
@@ -230,14 +240,39 @@ pub(super) async fn start(
         query_id,
         WorkloadClass::Interactive,
         ExecConfig::from_config(&state.conf.effective()),
-        pool,
+        Arc::clone(&pool),
     );
-    let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
     let force_delete = state
         .conf
         .value(FORCE_DELETE_TEMP)
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    let start = start_config(&config, started_at_ms);
+    let mut start = start_config(&config, started_at_ms);
+    let operators = lowered.stateful();
+    let (parallelism, state_start) = if operators.is_empty() {
+        let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
+        (parallelism, None)
+    } else {
+        // After the metadata is written: the state store opens a directory that exists.
+        let query_state = QueryState::choose(location.as_ref(), true, &config)?;
+        start.state_backends = query_state.names();
+        let plan = StatePlan {
+            query: metadata.query_id,
+            operators,
+            matching: Matching::Ordinal,
+            schema_check: state
+                .conf
+                .value(STATE_SCHEMA_CHECK)
+                .is_none_or(|v| !v.eq_ignore_ascii_case("false")),
+            partitions: 1,
+            fall_back: FallBackFacts::default(),
+        };
+        let budget = instance_budget(&config);
+        // One task owns every key group until the driver has a keyed exchange.
+        (
+            1,
+            Some(StateStart::new(query_state, plan, budget, pool, None)),
+        )
+    };
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);
 
@@ -267,7 +302,8 @@ pub(super) async fn start(
             root,
             metadata,
             start,
-            // Without state no key group has an owner to look up; the manifest still names them.
+            // With state the one task owns them all. Without state no key group has an owner to
+            // look up; the manifest still names them.
             key_group_ranges: parallelism.clamp(1, KEY_GROUPS),
             plan_features: BTreeSet::new(),
             query,
@@ -279,13 +315,16 @@ pub(super) async fn start(
             rights,
         };
         let started = Cell::new(false);
-        let ended = executor
-            .io_handle()
-            .block_on(run_query(run, &Stateless, &env, |cancel| {
-                launch.on_stop(move || cancel.cancel());
-                started.set(true);
-                launch.started();
-            }));
+        let on_started = |cancel: LocalCancel| {
+            launch.on_stop(move || cancel.cancel());
+            started.set(true);
+            launch.started();
+        };
+        let io = executor.io_handle();
+        let ended = match &state_start {
+            Some(state) => io.block_on(run_query(run, state, &env, on_started)),
+            None => io.block_on(run_query(run, &Stateless, &env, on_started)),
+        };
         if let Some(temp) = temp
             && ended.is_err()
             && started.get()

@@ -111,6 +111,9 @@ delta = ["dep:krishiv-connectors-delta", "dep:url"]
 # Structured Streaming: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070) and `Session::streams`, run in
 # this process (ADR 0016).
 streaming = ["dep:krishiv-stream", "dep:uuid"]
+# Durable state of a stateful streaming query under its checkpoint location. Off in the product builds until one of them
+# needs it: without it such a query is refused, and one without a location keeps its state in memory.
+streaming-state = ["streaming", "krishiv-stream/slatedb"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []

@@ -838,6 +838,29 @@ fn allowed(p: &LogicalPlan, streams: impl Fn(&LogicalPlan) -> bool) -> bool {
     }
 }
 
+/// Refuses a relation that analysis keeps only over a stream and that no streaming operator runs
+/// yet: `SELECT DISTINCT` and the set operations. A caller asks before it optimizes a streaming query, after
+/// [`check_streaming`], so that Spark's own refusals come first.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` naming the first such relation.
+pub fn refuse_kept_over_stream(plan: &LogicalPlan) -> Result<(), KrishivError> {
+    let mut found = None;
+    let _ = visit_distinct(Node::Plan(plan), |n| {
+        if let Node::Plan(p) = n
+            && matches!(p.node, PlanNode::Distinct { .. } | PlanNode::SetOp { .. })
+        {
+            found = Some(unsupported(
+                format!("{} in a streaming query", node_name(p)),
+                p.origin,
+            ));
+            return std::ops::ControlFlow::Break(());
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    found.map_or(Ok(()), |e| Err(e.into()))
+}
+
 /// The relation's variant name: the first word of its debug text, which is not written further than that.
 fn node_name(p: &LogicalPlan) -> String {
     struct FirstWord(String);

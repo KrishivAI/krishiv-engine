@@ -4214,6 +4214,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-plan-codec",
  "krishiv-scheduler",
+ "krishiv-session",
  "krishiv-shuffle",
  "krishiv-sql",
  "krishiv-state",

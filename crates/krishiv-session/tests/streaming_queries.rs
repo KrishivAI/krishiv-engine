@@ -78,6 +78,70 @@ fn a_memory_query_filters_projects_and_can_be_read_while_it_runs() {
     .unwrap();
 }
 
+/// A started count of the values by `value % 3` into the memory table `counts`, in complete mode.
+async fn counts(s: &Session, at: Option<&str>) -> Result<StreamingQuery, KrishivError> {
+    let mut writer = ticks(s)
+        .select_expr(["value % 3 AS k", "value"])?
+        .group_by(["k"])
+        .agg([
+            krishiv_session::functions::expr("count(value) AS n")?,
+            krishiv_session::functions::expr("sum(value) AS total")?,
+        ])
+        .write_stream()
+        .format("memory")
+        .output_mode("complete")
+        .query_name("counts");
+    if let Some(at) = at {
+        writer = writer.option("checkpointLocation", at);
+    }
+    writer.start().await
+}
+
+#[test]
+fn an_aggregate_without_a_location_keeps_its_groups_across_epochs() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        let query = counts(&s, None).await?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        // Fifteen rows are three epochs, so the groups come from state and not from one batch.
+        while s
+            .sql("SELECT * FROM counts WHERE k = 0 AND n >= 5")
+            .await?
+            .count()
+            .await?
+            == 0
+        {
+            assert!(query.exception().is_none(), "{:?}", query.exception());
+            assert!(std::time::Instant::now() < deadline, "no fifteen rows");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        query.stop().await?;
+        assert!(query.exception().is_none());
+        // Group k holds k, k + 3, k + 6 and so on: its sum follows from its count.
+        let right = s
+            .sql("SELECT * FROM counts WHERE total = n * k + 3 * (n * (n - 1) DIV 2)")
+            .await?
+            .count()
+            .await?;
+        assert_eq!(right, 3);
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// Never state in memory behind a location that promises a restart.
+#[cfg(not(feature = "streaming-state"))]
+#[test]
+fn an_aggregate_with_a_location_is_refused_without_durable_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let Err(error) = block_on(counts(&s, dir.path().to_str())) else {
+        panic!("the query started")
+    };
+    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(s.streams().active().is_empty());
+}
+
 #[test]
 fn a_query_without_filter_or_projection_runs() {
     let s = Session::new().unwrap();
@@ -379,7 +443,7 @@ fn a_query_that_loses_its_checkpoint_folder_ends_with_the_refusal() {
         batches(&batches_of_query, 1);
         policy.closed.store(true, Ordering::SeqCst);
         let e = query.await_termination().await.unwrap_err();
-        assert!(e.to_string().contains("closed"), "{e}");
+        assert!(e.to_string().contains("lacks the MODIFY privilege"), "{e}");
         assert!(!query.is_active());
         Ok::<_, KrishivError>(())
     })

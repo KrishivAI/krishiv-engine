@@ -85,7 +85,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `test-store` is for tests only.
 - `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
   `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`, `StoredOperator` and
-  `check_manifest_operators` (the manifest's operators in ordinal order; `LINEAGE_VERSION`); Spark 4.2.0 goldens
+  `check_manifest_operators` (the manifest's operators in ordinal order; `LINEAGE_VERSION`); a descriptor's state name
+  must be the operator's own (`with_state_name`; `agg.k1` and `agg.k1.c1` are compared as one state); Spark 4.2.0 goldens
   `tests/fixtures/spark-4.2.0/stream-state-schema.json`.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
   as Spark's `DataType.json` strings), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
@@ -96,8 +97,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   feature `state-ttl` (`manifest::STATE_TTL_FEATURE`). `ttl/check.rs`: `TtlQuery` and `StateTtl::of_query`, the confs
   read at a query's start and the refusals there; `ttl/tests/model.rs`: the property test against a reference model.
 - `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `rate_per_second.rs` is `rate` (offset: whole seconds and the creation time; `with_clock` for tests), `memory.rs` the in-process memory source, `socket.rs` is Spark's `socket` source (tests only), `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read).
-- `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections and filters to a source and
-  stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then`
+- `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections, filters and at most one
+  streaming aggregate (update and complete mode; append needs a watermark and is refused) to a source and its operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then`
   puts a `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); `LoweredQuery::tasks` refuses
   state in more than one task or partition.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their

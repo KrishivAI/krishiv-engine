@@ -125,7 +125,7 @@ pub(crate) fn lowered(
     columns: Vec<usize>,
 ) -> Result<LoweredQuery, KrishivError> {
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
-    lower(&plan(root), &worker, |leaf| {
+    lower(&plan(root), &worker, OutputMode::Append, |leaf| {
         assert_eq!(leaf.output.len(), 1);
         Ok(SourceBinding { source, columns })
     })
@@ -169,7 +169,7 @@ fn selected(columns: Vec<usize>) -> Batch {
 }
 
 #[test]
-fn the_first_stage_keeps_the_leafs_columns_in_its_order() {
+fn the_first_stage_keeps_the_leaf_columns_in_its_order() {
     let out = selected(vec![2, 0]);
     assert_eq!(out.schema(), ints(&["c", "a"]));
     let value = |i: usize| out.data().column(i).as_primitive::<Int64Type>().value(0);
@@ -195,7 +195,7 @@ fn a_column_the_source_lacks_is_an_internal_error() {
 #[test]
 fn the_refusal_of_a_leaf_is_the_callers() {
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
-    let refused = lower(&plan(leaf()), &worker, |_| {
+    let refused = lower(&plan(leaf()), &worker, OutputMode::Append, |_| {
         Err(InternalError {
             message: "not this leaf".to_owned(),
         }

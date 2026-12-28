@@ -13,6 +13,7 @@ use crate::analyzer::testing::{block_on, context};
 use crate::analyzer::{
     AnalysisError, AnalyzedPlan, Analyzer as _, DefaultAnalyzer, MemoryCatalog, OutputMode,
     ResolutionConf, StreamingRules, TableColumn, check_batch, check_streaming,
+    refuse_kept_over_stream,
 };
 use crate::{
     AttrId, BoundColumn, Expr, ExprNode, JoinCondition, JoinKind, Literal, LogicalPlan, Origin,
@@ -276,6 +277,30 @@ fn a_distinct_over_a_streaming_definition_is_kept() {
         }],
     });
     starts(with, OutputMode::Complete, Some(SORT));
+}
+
+#[test]
+fn a_kept_node_is_refused_by_name_before_the_optimizer() {
+    let refused = |plan| {
+        let analyzed = run(plan).unwrap();
+        refuse_kept_over_stream(analyzed.plan.root())
+            .err()
+            .map(|e| (e.error_class().name(), e.to_string()))
+    };
+    for (plan, name) in [
+        (distinct(rate()), "Distinct"),
+        (union(vec![rate(), distinct(rate())]), "Distinct"),
+        (set_op(rate(), batch(), SetOperation::Except, true), "SetOp"),
+    ] {
+        let (class, text) = refused(plan).unwrap();
+        assert_eq!(class, "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(
+            text.contains(&format!("{name} in a streaming query")),
+            "{text}"
+        );
+    }
+    // Over a batch relation the node is rewritten, so nothing is left to refuse.
+    assert_eq!(refused(distinct(batch())), None);
 }
 
 #[test]

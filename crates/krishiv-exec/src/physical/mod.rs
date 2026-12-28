@@ -83,7 +83,7 @@ pub(crate) use instantiate::{
 pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamOperators, TaskSpec, WorkerContext,
     exchange_schemas, instantiate, instantiate_task, plan_schemas, planned_exchange_schemas,
-    stream_operators,
+    stream_aggregate_rules, stream_operators, stream_operators_from,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{

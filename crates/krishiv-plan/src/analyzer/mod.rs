@@ -194,7 +194,9 @@ pub use coerce::{cast_always_refused, cast_may_yield_null};
 pub use input_file::bind_input_files;
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
-pub use streaming::{OutputMode, StreamingRules, check_batch, check_streaming};
+pub use streaming::{
+    OutputMode, StreamingRules, check_batch, check_streaming, refuse_kept_over_stream,
+};
 pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
