@@ -691,6 +691,26 @@ fn a_new_table_round_trips() {
     );
 }
 
+/// delta-spark runs REPLACE WHERE on a Delta table; the engine does not yet, so it refuses with an
+/// engine class (never Spark's `UNSUPPORTED_FEATURE.TABLE_OPERATION`, which would claim Spark refuses).
+#[test]
+fn replace_where_into_a_delta_table_is_an_engine_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE rw (id BIGINT, v STRING) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    let e = run(
+        &s,
+        "INSERT INTO rw REPLACE WHERE id = 1 SELECT CAST(1 AS BIGINT), 'x'",
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+}
+
 /// An `INSERT` whose rows read a file table (a frame analyzed afresh by each action) writes into
 /// the Delta table it opened: the target is opened in the analysis that is planned. An append of
 /// no rows commits nothing.
@@ -1040,6 +1060,95 @@ fn max_records_per_file_reaches_a_catalog_append() {
     assert_eq!(rows(), 15);
 }
 
+/// `spark.sql.files.maxRecordsPerFile` limits the files of every Delta write
+/// (`MAX-RECORDS-CONF.json`): CTAS, `INSERT`, `INSERT OVERWRITE`, `UPDATE`, `DELETE` and
+/// `MERGE`; 0 and below are no limit, and a writer's own `maxRecordsPerFile` wins.
+#[test]
+fn max_records_per_file_setting_limits_every_delta_write() {
+    const CONF: &str = "spark.sql.files.maxRecordsPerFile";
+    let oracle: Value =
+        serde_json::from_slice(&std::fs::read(fixtures().join("MAX-RECORDS-CONF.json")).unwrap())
+            .unwrap();
+    let added = |dir: &Path| {
+        let mut records: Vec<u64> = last_commit(dir)
+            .iter()
+            .filter_map(|a| a["add"]["stats"].as_str())
+            .map(|stats| {
+                let stats: Value = serde_json::from_str(stats).unwrap();
+                stats["numRecords"].as_u64().unwrap()
+            })
+            .collect();
+        records.sort_unstable();
+        Value::from(records)
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    // A session of its own per step, its rows in one partition as the oracle's were.
+    let start = |name: &str, rows: Option<u64>| {
+        let s = Session::builder()
+            .config("spark.sql.shuffle.partitions", "1")
+            .build()
+            .unwrap();
+        run(
+            &s,
+            "CREATE TEMPORARY VIEW src AS SELECT id FROM range(0, 10, 1, 1)",
+        )
+        .unwrap();
+        let dir = tmp.path().join(name);
+        if let Some(rows) = rows {
+            let path = dir.to_string_lossy();
+            run(
+                &s,
+                &format!("CREATE TABLE mrc (id BIGINT) USING delta LOCATION '{path}'"),
+            )
+            .unwrap();
+            if rows > 0 {
+                run(
+                    &s,
+                    &format!("INSERT INTO mrc SELECT id FROM src WHERE id < {rows}"),
+                )
+                .unwrap();
+            }
+        }
+        (s, dir)
+    };
+    let steps = oracle["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 8);
+    for step in steps {
+        let name = step["step"].as_str().unwrap();
+        let (s, dir) = start(name, step["rows"].as_u64());
+        s.conf().set(CONF, step["conf"].as_str().unwrap()).unwrap();
+        let sql = step["sql"]
+            .as_str()
+            .unwrap()
+            .replace("{t}", "mrc")
+            .replace("{path}", &dir.to_string_lossy());
+        run(&s, &sql).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(added(&dir), step["added"], "{name}");
+        let ids: Vec<Value> = query(&s, "SELECT id FROM mrc ORDER BY id")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[0].clone())
+            .collect();
+        assert_eq!(Value::from(ids), step["ids"], "{name}");
+    }
+    for (option, files) in oracle["append_option"].as_object().unwrap() {
+        let (s, dir) = start(&format!("option-{option}"), Some(0));
+        s.conf().set(CONF, "3").unwrap();
+        block_on(
+            block_on(s.sql("SELECT id FROM src"))
+                .unwrap()
+                .write()
+                .format("delta")
+                .mode("append")
+                .option("maxRecordsPerFile", option)
+                .save_as_table("mrc"),
+        )
+        .unwrap();
+        assert_eq!(&added(&dir), files, "option {option}");
+    }
+}
+
 /// E34: a retried `INSERT` under the same `krishiv.write.idempotencyKey` appends once (a `txn`
 /// action in the first commit); the next key appends again.
 #[test]
@@ -1263,6 +1372,31 @@ fn a_keyed_save_as_table_creation_is_retried_once() {
         query(&s, "SELECT a FROM keyed_t ORDER BY a"),
         serde_json::json!([[1], [2]])
     );
+}
+
+/// The `path` a table was created with names it again; another `path` is another table's.
+#[test]
+fn a_second_save_as_table_with_the_same_path_appends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let append = |value: i32, dir: &str| {
+        block_on(
+            block_on(s.sql(&format!("SELECT CAST({value} AS INT) AS a")))
+                .unwrap()
+                .write()
+                .format("delta")
+                .mode("append")
+                .option("path", tmp.path().join(dir).to_string_lossy().as_ref())
+                .save_as_table("pathed_t"),
+        )
+    };
+    append(1, "t").unwrap();
+    append(2, "t").unwrap();
+    let rows = || query(&s, "SELECT a FROM pathed_t ORDER BY a");
+    assert_eq!(rows(), serde_json::json!([[1], [2]]));
+    let e = append(3, "other").unwrap_err();
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1160");
+    assert_eq!(rows(), serde_json::json!([[1], [2]]));
 }
 
 #[test]
@@ -1492,6 +1626,168 @@ fn write_to_replaces_a_delta_table_in_place() {
     assert_eq!(
         e.error_class(),
         ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+}
+
+/// `CLUSTER BY` in `CREATE TABLE` and CTAS: Spark's analyzer matches the names, case-sensitively
+/// whatever `spark.sql.caseSensitive` says (probed on Spark 4.2.0 + delta-spark 4.4.1).
+#[test]
+fn create_cluster_by_checks_its_columns() {
+    let s = Session::new().unwrap();
+    for sql in [
+        "CREATE TABLE c (x INT, y INT) USING delta CLUSTER BY (x, x)",
+        "CREATE TABLE c USING delta CLUSTER BY (x, x) AS SELECT 1 AS x",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "DELTA_DUPLICATE_COLUMNS_FOUND.CLUSTER_BY",
+            "{sql}: {e}"
+        );
+        assert!(e.to_string().contains("`x`"), "{sql}: {e}");
+    }
+    for (sql, column) in [
+        (
+            "CREATE TABLE c (x INT, y INT) USING delta CLUSTER BY (X)",
+            "`X`",
+        ),
+        (
+            "CREATE TABLE c (Xy INT) USING delta CLUSTER BY (xy)",
+            "`xy`",
+        ),
+        (
+            "CREATE TABLE c USING delta CLUSTER BY (ID) AS SELECT 1 AS id",
+            "`ID`",
+        ),
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "UNSUPPORTED_FEATURE.PARTITION_WITH_NESTED_COLUMN_IS_UNSUPPORTED",
+            "{sql}: {e}"
+        );
+        assert_eq!(params(&e)["cols"], column, "{sql}");
+    }
+    run(&s, "CREATE TABLE c (Xy INT) USING delta CLUSTER BY (Xy)").unwrap();
+}
+
+/// The clustering columns the last commit under `dir` stores.
+fn clustering_domain(dir: &Path) -> Value {
+    let actions = last_commit(dir);
+    let domain = actions
+        .iter()
+        .find_map(|a| a.get("domainMetadata"))
+        .unwrap();
+    assert_eq!(domain["domain"], "delta.clustering");
+    serde_json::from_str::<Value>(domain["configuration"].as_str().unwrap()).unwrap()
+        ["clusteringColumns"]
+        .clone()
+}
+
+/// `ALTER TABLE .. CLUSTER BY` resolves its names with the session's case rule and stores the
+/// schema's spelling.
+#[test]
+fn alter_cluster_by_stores_the_schema_spelling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE c (x INT, y INT) USING delta CLUSTER BY (x) LOCATION '{path}'"),
+    )
+    .unwrap();
+    assert_eq!(clustering_domain(&dir), serde_json::json!([["x"]]));
+    run(&s, "ALTER TABLE c CLUSTER BY (Y)").unwrap();
+    assert_eq!(clustering_domain(&dir), serde_json::json!([["y"]]));
+    let e = run(&s, "ALTER TABLE c CLUSTER BY (y, Y)").unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "DELTA_DUPLICATE_COLUMNS_FOUND.CLUSTER_BY",
+        "{e}"
+    );
+    assert_eq!(versions(&dir), 2);
+}
+
+/// `CREATE TABLE .. LOCATION` over a clustered table: with a schema the clustering must match.
+#[test]
+fn create_over_a_clustered_table_compares_the_clustering() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    let create = |name: &str, middle: &str| {
+        run(
+            &s,
+            &format!("CREATE TABLE {name} {middle} LOCATION '{path}'"),
+        )
+    };
+    create("first", "(x INT, y INT) USING delta CLUSTER BY (x)").unwrap();
+    create("same", "(x INT, y INT) USING delta CLUSTER BY (x)").unwrap();
+    create("bare", "USING delta").unwrap();
+    for (name, middle, specified) in [
+        ("other", "(x INT, y INT) USING delta CLUSTER BY (y)", "y"),
+        ("none", "(x INT, y INT) USING delta", ""),
+    ] {
+        let e = create(name, middle).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "DELTA_CREATE_TABLE_WITH_DIFFERENT_CLUSTERING",
+            "{middle}: {e}"
+        );
+        assert_eq!(params(&e)["specifiedColumns"], specified, "{middle}");
+        assert_eq!(params(&e)["existingColumns"], "x", "{middle}");
+    }
+    // Krishiv's own refusal: not probed against delta-spark.
+    let e = create("late", "USING delta CLUSTER BY (x)").unwrap_err();
+    assert!(e.to_string().contains("CLUSTER BY without columns"), "{e}");
+    assert_eq!(versions(&dir), 1);
+}
+
+/// `CREATE TABLE delta.`path`` keeps its clustering too.
+#[test]
+fn a_path_table_is_created_clustered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE delta.`{}` (x INT, y INT) USING delta CLUSTER BY (y, x)",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(clustering_domain(&dir), serde_json::json!([["y"], ["x"]]));
+}
+
+/// `writeTo(..).clusterBy(..)` on Delta is refused, as delta-spark refuses it.
+#[test]
+fn writer_v2_cluster_by_is_refused_on_delta() {
+    let s = Session::new().unwrap();
+    let frame = || block_on(s.sql("SELECT 1 AS id, 2 AS p")).unwrap();
+    let e = block_on(
+        frame()
+            .write_to_table("u")
+            .using("delta")
+            .cluster_by(["id"])
+            .create(),
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DeltaOperationNotAllowed, "{e}");
+    run(&s, "CREATE TABLE u (id INT, p INT) USING delta").unwrap();
+    let e = block_on(
+        frame()
+            .write_to_table("u")
+            .partitioned_by(["p"])
+            .cluster_by(["id"])
+            .append(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::SpecifyClusterByWithPartitionedByIsNotAllowed,
         "{e}"
     );
 }

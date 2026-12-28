@@ -47,8 +47,10 @@ fn task(q: &Arc<QueryContext>) -> StreamTaskContext {
             partition: 3,
         },
         generation: 4,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
+        released: crate::ReleasedThrough::default(),
         exec: exec(q, 100),
     }
 }

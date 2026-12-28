@@ -1191,7 +1191,7 @@ pub use impersonation::is_name;
 #### Re-export `Alg`
 
 ```rust
-pub use jose::Alg;
+pub use krishiv_jose::Alg;
 ```
 
 #### Re-export `ClientCertificates`
@@ -1252,6 +1252,30 @@ pub use program::ConfirmedProgram;
 
 ```rust
 pub use program::ProgramRoles;
+```
+
+#### Re-export `Revoke`
+
+```rust
+pub use revocations::Revoke;
+```
+
+#### Re-export `RevokeError`
+
+```rust
+pub use revocations::RevokeError;
+```
+
+#### Re-export `RevokedEntry`
+
+```rust
+pub use revocations::RevokedEntry;
+```
+
+#### Re-export `RevokedKind`
+
+```rust
+pub use revocations::RevokedKind;
 ```
 
 #### Re-export `RolePolicy`
@@ -1338,6 +1362,9 @@ krishiv.catalog.<name>.option.catalogName = lake                             (sq
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
+                                                                                 platform's metric view routes, `http` only on this machine; called with the
+                                                                                 catalog's own credential)
 krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
 krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
@@ -3224,6 +3251,10 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
     ```
 
   - ```rust
+    fn as_views(self: &Self) -> Option<&dyn CallerViews> { /* ... */ }
+    ```
+
+  - ```rust
     fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
     ```
 
@@ -3234,6 +3265,19 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
 
   - ```rust
     fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
+    ```
+
+- **CallerViews**
+  - ```rust
+    fn create_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, request: &'a CreateMetricViewRequest) -> BoxFuture<'a, Result<CreateMetricViewOutcome, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn load_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent) -> BoxFuture<'a, Result<Option<LoadedMetricView>, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn drop_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent, statement_id: &'a str) -> BoxFuture<'a, Result<bool, KrishivError>> { /* ... */ }
     ```
 
 - **CastableFrom**
@@ -3723,6 +3767,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
 
 - ```rust
+  fn as_views(self: &Self) -> Option<&dyn CallerViews> { /* ... */ }
+  ```
+  The metric views, when the catalog keeps them. The default keeps none.
+
+- ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
   ```
   As `Catalog::epoch`.
@@ -3806,6 +3855,14 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
   ```
   Checks `decl` at startup without connecting.
 
+### Re-exports
+
+#### Re-export `CallerViews`
+
+```rust
+pub use views::CallerViews;
+```
+
 ## Module `egress`
 
 The server's egress policy from its startup configuration:
@@ -3867,15 +3924,21 @@ Every transition of a `system.queries` row (submitted, queued, started, finished
 its stream) is turned into one [`QueryEvent`] by `QueryHistory`, the one choke point under `QueryLog`, so no
 row changes without an event or the reverse. Events go to an [`EventBus`]: per registered [`EventSink`] a
 bounded queue and one delivery thread. [`EventBus::emit`] never blocks and never fails; a full queue drops
-events (`Progress` first, then the oldest non-terminal one) and counts them per sink and kind. With no sink
-registered the bus is inactive and `QueryHistory` builds no event at all.
+events (`Progress` first, then sign-ins, then the oldest non-terminal one) and counts them per sink and kind.
+With no sink registered the bus is inactive and `QueryHistory` builds no event at all.
 
 What is not carried: error messages and credentials (the error *class* only), and statement literals:
 the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
 says for `system.queries`, then cut to `krishiv.events.textMaxBytes`.
 
-Not built yet (design §6, §3.2, §4.2): `Progress` samples, `AuditEvent`s, the OTLP logs sink, `reads` /
-`writes` / `profile` on a finished query, store request counters in the usage record.
+Audit events ([`AuditEvent`], `audit.rs`: sign-ins, impersonation, refused checks, admin actions) go on the
+same bus as [`EngineEvent::Audit`], with a `seq` from the same counter; [`EventBus::audit`] builds one only
+while a sink is registered.
+
+A running query also sends `Progress` usage samples (EN-B2, the `progress` module).
+
+Not built yet (design §6, §4.2): the OTLP logs sink, `profile` on a finished query,
+store request counters in the usage record.
 
 ```rust
 pub mod events { /* ... */ }
@@ -4023,6 +4086,7 @@ pub struct QueryRef {
     pub task_id: Option<u32>,
     pub attempt: Option<u32>,
     pub worker_id: Option<String>,
+    // Some fields omitted
 }
 ```
 
@@ -4042,6 +4106,7 @@ pub struct QueryRef {
 | `task_id` | `Option<u32>` | The task (partition) of that stage; `None` as `stage_id`. |
 | `attempt` | `Option<u32>` | The task's attempt; `None` as `stage_id`. |
 | `worker_id` | `Option<String>` | The worker that emitted the event; `None` in-process. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -4282,6 +4347,9 @@ pub enum QueryEventKind {
     Cancelled {
         reason: Option<String>,
         usage: UsageRecord,
+        reads: Vec<SecurableRef>,
+        writes: Vec<SecurableRef>,
+        started: bool,
     },
 }
 ```
@@ -4345,6 +4413,9 @@ Fields:
 |------|------|---------------|
 | `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone`, `scan_limit` or `result_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
+| `reads` | `Vec<SecurableRef>` | The tables, views, functions and paths it read, as [`FinishedEvent::reads`] (minor 6). |
+| `writes` | `Vec<SecurableRef>` | What it was to write; none of it is in the target unless the entry's `outcome` says so (minor 6). |
+| `started` | `bool` | Whether it ran at all: `false` when it was cancelled while it waited (minor 6). |
 
 ##### Implementations
 
@@ -4452,7 +4523,10 @@ pub struct FinishedEvent {
     pub usage: UsageRecord,
     pub error_class: Option<String>,
     pub statement_class: Option<String>,
+    pub reads: Vec<SecurableRef>,
+    pub writes: Vec<SecurableRef>,
     pub result_cache_hit: bool,
+    pub refused: bool,
 }
 ```
 
@@ -4464,7 +4538,10 @@ pub struct FinishedEvent {
 | `usage` | `UsageRecord` | The final usage. |
 | `error_class` | `Option<String>` | The error class's name; never the message, which can hold literals. |
 | `statement_class` | `Option<String>` | The statement class, when known. |
+| `reads` | `Vec<SecurableRef>` | What the query's analysis read (the `SELECT` checks, in first-use order); empty for a query refused<br>before it was admitted. |
+| `writes` | `Vec<SecurableRef>` | What its statement writes, creates or drops (its target checks); empty for a query no SQL statement<br>or table writer started (a write by path). |
 | `result_cache_hit` | `bool` | Answered from the result cache, with no execution. |
+| `refused` | `bool` | Admission refused the query (a full queue, a queue timeout, a quota), so it never<br>ran. |
 
 ##### Implementations
 
@@ -4823,7 +4900,8 @@ combines those records (one, with `worker_id` `None`, in-process) member by memb
 and `spill_files` are summed; `peak_memory_bytes`, `wall_ns` and `queued_ns` take the maximum (a peak and
 two times of the whole query, which workers' records overlap); `window_start_ms` takes the minimum and
 `window_end_ms` the maximum; `record_id` is per record (the query's key is `(session_id, query_id)`), and
-every other member is the same in all of a query's records. A null member counts as absent. The end
+every other member is the same in all of a query's records. `bytes_by_location` entries with the same
+`location`, `cloud` and `region` add up (and are folded again past [`krishiv_io::MAX_LOCATIONS`]). A null member counts as absent. The end
 figures are the usage of a `Finished` event or of a `Cancelled` one, whichever ended the query.
 
 ```rust
@@ -4848,6 +4926,7 @@ pub struct UsageRecord {
     pub rows_read: Option<i64>,
     pub files_read: Option<i64>,
     pub bytes_written: Option<i64>,
+    pub bytes_by_location: Vec<LocationBytes>,
     pub rows_written: Option<i64>,
     pub files_written: Option<i64>,
     pub spill_bytes: Option<i64>,
@@ -4881,6 +4960,7 @@ pub struct UsageRecord {
 | `rows_read` | `Option<i64>` | Rows its scans produced. |
 | `files_read` | `Option<i64>` | Files its scans opened. |
 | `bytes_written` | `Option<i64>` | Bytes it wrote. |
+| `bytes_by_location` | `Vec<LocationBytes>` | What `bytes_scanned` and `bytes_written` moved, per storage location; at most<br>[`krishiv_io::MAX_LOCATIONS`] named entries and one for the rest. Block-cache hits and<br>shuffle are not included. |
 | `rows_written` | `Option<i64>` | Rows its write sinks took. |
 | `files_written` | `Option<i64>` | Files it wrote. |
 | `spill_bytes` | `Option<i64>` | Bytes spilled. |
@@ -4980,6 +5060,157 @@ pub struct UsageRecord {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Struct `SecurableRef`
+
+**Attributes:**
+
+- `NonExhaustive`
+
+A securable a query used and the privilege it was checked for.
+
+```rust
+pub struct SecurableRef {
+    pub kind: String,
+    pub name: String,
+    pub privilege: String,
+    pub columns: Vec<String>,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: Option<String>,
+    pub format: Option<String>,
+    pub table_uuid: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub reference: Option<String>,
+    pub outcome: Option<String>,
+    pub location: Option<String>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `kind` | `String` | `table`, `view`, `function`, `path`, `namespace`, `system`, `secret`, `connection` or `column`. |
+| `name` | `String` | Its name as a denial names it: quoted parts, a path with its credentials redacted. |
+| `privilege` | `String` | `SELECT`, `MODIFY`, `CREATE`, `DROP`, ... |
+| `columns` | `Vec<String>` | The columns of a table the query referenced, catalog spelling; empty for anything else and for a<br>read of whole rows (`count(*)`). |
+| `catalog` | `Option<String>` | The catalog of a table or view. |
+| `schema` | `Option<String>` | The namespace of a table or view in its catalog: its parts joined by `.`, each quoted as Spark's<br>`quoteIfNeeded` does. |
+| `table` | `Option<String>` | The bare name of a table or view. |
+| `format` | `Option<String>` | The table format (`iceberg`, `delta`), when the table has an identity of its own. |
+| `table_uuid` | `Option<String>` | The table's own id (Iceberg `table-uuid`, Delta `metaData.id`): it outlives a rename. |
+| `snapshot_id` | `Option<String>` | The version read, or the one a write committed: an Iceberg snapshot id or a Delta version, as<br>decimal text (an Iceberg id does not fit a JSON number). A write that was `skipped` names the<br>unchanged version. |
+| `reference` | `Option<String>` | The branch or tag the version was read or written through (`ref` in JSON). |
+| `outcome` | `Option<String>` | What a write did: `committed`, `deduplicated` (an earlier attempt with the same key had landed),<br>`skipped` (nothing to commit) or `pending` (files whose commit is still to come: a later event of<br>the query says how it went). `None` for a read and for a write that does not report it. |
+| `location` | `Option<String>` | The table's root. Never in the JSON: a path can say more than the reader of an event may know. |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(securable: &Securable, privilege: krishiv_plan::analyzer::Privilege, columns: Vec<String>) -> Self { /* ... */ }
+  ```
+  `securable` checked for `privilege`, with `columns`.
+
+- ```rust
+  pub fn to_json(self: &Self) -> Value { /* ... */ }
+  ```
+  As JSON. A member that is not known is absent, never `null`; the location is left out.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> SecurableRef { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &SecurableRef) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Enum `EventKindTag`
 
 **Attributes:**
@@ -4996,6 +5227,11 @@ pub enum EventKindTag {
     Progress,
     Finished,
     Cancelled,
+    AuthSucceeded,
+    AuthFailed,
+    Impersonation,
+    AccessDenied,
+    AdminOperation,
 }
 ```
 
@@ -5024,6 +5260,26 @@ pub enum EventKindTag {
 ###### `Cancelled`
 
 [`QueryEventKind::Cancelled`]
+
+###### `AuthSucceeded`
+
+[`AuditEventKind::AuthSucceeded`]
+
+###### `AuthFailed`
+
+[`AuditEventKind::AuthFailed`]
+
+###### `Impersonation`
+
+[`AuditEventKind::Impersonation`]
+
+###### `AccessDenied`
+
+[`AuditEventKind::AccessDenied`]
+
+###### `AdminOperation`
+
+[`AuditEventKind::AdminOperation`]
 
 ##### Implementations
 
@@ -5137,13 +5393,15 @@ pub enum EventKindTag {
 
 **Attributes:**
 
+- `Other("#[expect(clippy::large_enum_variant, reason =\n\"built once per event and moved straight into the `Arc` every sink queue shares; boxing the query \\\n              variant would add an allocation per query event and change the public pattern\")]")`
 - `NonExhaustive`
 
-Everything the bus carries (design §3.2 adds `Audit`).
+Everything the bus carries.
 
 ```rust
 pub enum EngineEvent {
     Query(QueryEvent),
+    Audit(AuditEvent),
 }
 ```
 
@@ -5158,6 +5416,16 @@ Fields:
 | Index | Type | Documentation |
 |-------|------|---------------|
 | 0 | `QueryEvent` |  |
+
+###### `Audit`
+
+An event of no one query: a sign-in, an impersonation, a refused check, an admin action.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `AuditEvent` |  |
 
 ##### Implementations
 
@@ -5301,6 +5569,12 @@ pub struct EventBus {
   pub fn emit(self: &Self, event: EngineEvent) { /* ... */ }
   ```
   Hands `event` to every sink that accepts its kind. Never blocks on a sink, never fails.
+
+- ```rust
+  pub fn audit(self: &Self, kind: AuditEventKind) { /* ... */ }
+  ```
+  Emits the audit event `kind` (a `seq` from the bus's one counter) when a sink is registered; with
+  none, builds nothing. Never blocks, never fails.
 
 - ```rust
   pub fn dropped(self: &Self, sink: &str, kind: EventKindTag) -> u64 { /* ... */ }
@@ -5521,8 +5795,9 @@ pub trait EventSink: Send + Sync + 'static {
 - ```rust
   fn accept(self: &Self, _kind: EventKindTag) -> bool { /* ... */ }
   ```
-  Whether the sink wants events of `kind`. It is asked on the sink's own thread after an event is dequeued, so a
-  queue holds (and its drops count) events the sink would reject; keep it cheap, a panic here costs the batch.
+  Whether the sink wants events of `kind`; the answer for a kind must not change. It is asked once per kind when
+  the sink starts, so a kind it rejects takes no place in its queue, and again on the sink's own thread before a
+  delivery, where a panic costs the batch. Keep it cheap.
 
 - ```rust
   fn flush(self: &Self) { /* ... */ }
@@ -5564,6 +5839,26 @@ How long dropping a bus waits for each sink to drain.
 
 ```rust
 pub const SHUTDOWN_FLUSH: std::time::Duration = _;
+```
+
+### Re-exports
+
+#### Re-export `LocationBytes`
+
+```rust
+pub use krishiv_io::LocationBytes;
+```
+
+#### Re-export `AuditEvent`
+
+```rust
+pub use audit::AuditEvent;
+```
+
+#### Re-export `AuditEventKind`
+
+```rust
+pub use audit::AuditEventKind;
 ```
 
 ## Module `functions`
@@ -11125,8 +11420,9 @@ pub fn escape_text(s: &str) -> String { /* ... */ }
 #### Function `render_error`
 
 Renders an engine error as one JSON object: the error class, SQLSTATE,
-single-line message, and the SQL span as `position` plus `query_id`
-when known. Never echoes secrets: pass the redacted SQL text.
+single-line message, the messages of its causes as `caused_by` (nearest
+first, absent without one, in the form a client may see), and the SQL span as `position` plus
+`query_id` when known. Never echoes secrets: pass the redacted SQL text.
 
 ```rust
 pub fn render_error(error: &krishiv_common::error::KrishivError, source: Option<&ErrorSource<'_>>, query_id: Option<&str>) -> String { /* ... */ }
@@ -11417,6 +11713,12 @@ pub use system::capabilities;
 
 ```rust
 pub use system::register_build_features;
+```
+
+### Re-export `register_format`
+
+```rust
+pub use system::register_format;
 ```
 
 ### Re-export `register_surface`
@@ -11779,6 +12081,30 @@ pub use memory_table::PlannedRead;
 pub use memory_table::SourcePlanner;
 ```
 
+### Re-export `MetricViewOutline`
+
+```rust
+pub use metric_view::MetricViewOutline;
+```
+
+### Re-export `MetricViewOutlineColumn`
+
+```rust
+pub use metric_view::MetricViewOutlineColumn;
+```
+
+### Re-export `MetricViewOutlineSource`
+
+```rust
+pub use metric_view::MetricViewOutlineSource;
+```
+
+### Re-export `metric_view_outline`
+
+```rust
+pub use metric_view::metric_view_outline;
+```
+
 ### Re-export `Observation`
 
 ```rust
@@ -11942,4 +12268,10 @@ pub use udfs::SessionFunctions;
 
 ```rust
 pub use window::WindowSpec;
+```
+
+### Re-export `WorkGuard`
+
+```rust
+pub use work_clock::WorkGuard;
 ```

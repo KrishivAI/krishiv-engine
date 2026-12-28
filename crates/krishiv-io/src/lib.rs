@@ -39,6 +39,7 @@ pub mod excel;
 mod format;
 pub mod io;
 pub mod json;
+mod libsvm;
 mod local_path;
 mod name_mapping;
 mod options;
@@ -60,6 +61,7 @@ mod scan;
 mod scan_gate;
 mod schema_map;
 mod shown_path;
+pub mod spark_sink_log;
 pub mod split;
 mod stats;
 mod take;
@@ -89,11 +91,11 @@ pub use io::local_listing::SettledLocalFileSystem;
 pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
     FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
-    IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, MetadataPins,
-    ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory,
-    ReadBudget, SampleKey, SecretResolver, StoreId, StorePolicy, StoreRegistry, StoreSettings,
-    Tail, VersionToken, infer_schema_cached, is_server_scoped_option, parse_object_url,
-    query_registry, register, register_with_options,
+    IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, LocationBytes,
+    MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore,
+    PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile, StoreId,
+    StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached,
+    is_server_scoped_option, parse_object_url, query_registry, register, register_with_options,
 };
 pub use json::JsonFormat;
 /// Whether this build has the cloud store builders, from `krishiv-store`.
@@ -107,6 +109,7 @@ pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 /// The egress policy's HTTP clients (design P3-T067 §5.2), from `krishiv-store`.
 #[cfg(feature = "cloud")]
 pub use krishiv_store::{PolicyConnector, Redirects, SharedHttpClients};
+pub use libsvm::LibSvmFormat;
 pub use local_path::local_object_path;
 pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec,

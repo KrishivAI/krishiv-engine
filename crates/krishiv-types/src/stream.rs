@@ -202,6 +202,28 @@ impl SourceOffset {
     }
 }
 
+/// Which object a source reads, apart from its name: opaque bytes the source wrote, with the
+/// source's format version (Kafka: the id of each topic). A topic deleted and created again under
+/// its name has another identity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceIdentity {
+    /// The source's identity format version.
+    pub version: u16,
+    /// The encoded identity.
+    pub bytes: Arc<[u8]>,
+}
+
+impl SourceIdentity {
+    /// An identity from its version and bytes.
+    #[must_use]
+    pub fn new(version: u16, bytes: &[u8]) -> Self {
+        Self {
+            version,
+            bytes: Arc::from(bytes),
+        }
+    }
+}
+
 /// What the tasks need per epoch, sent in band by the `EpochStart` frame; offsets, flags and confs
 /// stay off the data path (S0 §2.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -213,6 +235,18 @@ pub struct EpochContext {
     /// Epoch-batched / triggered: the epoch's two values (S0 §2.6); continuous: the global min known
     /// when the record was written, in both fields.
     pub watermark: WatermarkView,
+}
+
+/// Which profile created an epoch's record (S4 §1): informational for replay and `system.*`,
+/// never used to decide a cut (a record is replayed as recorded whatever the run's profile, S4 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ProfileKind {
+    /// Records flow at once; the record holds no cut (S0 §2.5).
+    Continuous,
+    /// A processing-time trigger: epochs cut on a wall-clock grid.
+    EpochBatched,
+    /// `Once` or `AvailableNow`: epochs up to a target, then the query ends.
+    Triggered,
 }
 
 /// The record of one epoch, written before the epoch runs (the analogue of Spark's offset log
@@ -233,6 +267,8 @@ pub struct EpochRecord {
     pub checkpoint: bool,
     /// The confs that must not change on replay; fixed for a run.
     pub conf: BTreeMap<String, String>,
+    /// The profile of the run that created the record (S4 §1).
+    pub profile: ProfileKind,
 }
 
 /// The version of a static (batch) source an epoch reads (S0 §2.1, S2 §5).
@@ -339,6 +375,7 @@ mod tests {
             ctx.watermark.for_eviction_us
         );
         let r = EpochRecord {
+            profile: ProfileKind::EpochBatched,
             context: ctx.clone(),
             end_offsets: None,
             start_offsets: BTreeMap::new(),

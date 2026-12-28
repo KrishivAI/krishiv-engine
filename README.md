@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://krishiv.ai">
-    <img src="docs/assets/krishiv-banner.svg" alt="Krishiv: One Engine. Every Workload." width="100%">
+    <img src="docs/assets/krishiv-banner.svg" alt="Krishiv Data Engine: One Engine. Every Workload." width="100%">
   </a>
 </p>
 
@@ -28,7 +28,7 @@
 
 <p align="center"><img src="docs/assets/console-query-profile.png" alt="The krishiv server web console on a finished query: the SQL, wall time, CPU time, peak memory, rows produced and spilled bytes, and a plan heatmap that shades each operator by its share of compute time (the hash aggregate takes 75.6%)" width="900"></p>
 
-**Krishiv** is an Apache Spark™ alternative written in Rust: run the PySpark and Spark SQL you already write without
+**Krishiv Data Engine** is an Apache Spark™ alternative written in Rust: run the PySpark and Spark SQL you already write without
 the JVM, on a vectorized, Arrow-native engine. It runs in your own process or as a single-node server (`krishiv server`, Spark Connect), and on a cluster as the
 next releases land, with one engine for batch, streaming and always-fresh views.
 

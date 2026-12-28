@@ -12,8 +12,9 @@
 //! certificates need TLS), uid 0 is refused without `--allow-root`, and
 //! core dumps are turned off unless `krishiv.server.allowCoreDumps`. With
 //! `krishiv.server.tls.certFile`/`keyFile` both listeners speak TLS; on
-//! SIGHUP (Unix) the certificate, key and client CA file are read again, and a
-//! failed read keeps the old ones serving. On SIGTERM or SIGINT the server drains
+//! SIGHUP (Unix), and when their files change (`tls_watch`), the certificate,
+//! key and client CA file are read again, and a failed read keeps the old ones
+//! serving. On SIGTERM or SIGINT the server drains
 //! (`/readyz` 503, new RPCs `UNAVAILABLE`), gives running queries
 //! `krishiv.server.shutdownTimeout`, closes every session, and returns; the
 //! engine runtime is dropped before `main` exits, which removes the spill
@@ -27,10 +28,12 @@
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
 
+mod signals;
+
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use krishiv_common::config::{
@@ -61,7 +64,13 @@ use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use self::signals::Signals;
 use crate::stderr_report;
+use crate::tls_watch::{SharedWatch, TlsWatch};
+
+mod gate;
+
+use gate::{check_confirmed_programs, compute_check, open_gate, with_open_gate};
 
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
@@ -433,7 +442,10 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     {
         builder = builder.config(IO_EGRESS_PRIVATE_ADDRESSES.key, "deny");
     }
-    let tls = ServerTls::new(&tls_config, &auth_config.mtls).map_err(|e| e.to_string())?;
+    let tls_watch = TlsWatch::before_load(&tls_config, &auth_config.mtls);
+    let tls = ServerTls::new(&tls_config, &auth_config.mtls)
+        .map_err(|e| e.to_string())?
+        .map(|tls| (tls, tls_watch));
     let auth = ServerAuth::new(&auth_config).map_err(|e| e.to_string())?;
     if host::is_root() && !args.allow_root {
         return Err("refusing to run as root; pass --allow-root to override".to_owned());
@@ -476,55 +488,6 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     // the tokio runtime ends the tasks that were left.
     drop(tokio);
     result
-}
-
-/// Asks the platform before every new Connect, Flight SQL and statement-API session when
-/// `krishiv.platform.accessCheck.url` is set (MCP-E3 PR 1, SES-E1a: a compute the platform runs).
-///
-/// # Errors
-/// As [`open_gate`].
-fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionManager, String> {
-    Ok(match open_gate(config)? {
-        Some(gate) => manager.with_open_gate(gate),
-        None => manager,
-    })
-}
-
-/// A program of `krishiv.auth.program.confirmedRoles` may open a session only on the platform's word
-/// (MCP-E3), so naming one without the access check stops the start.
-///
-/// # Errors
-/// Confirmed roles are set and `krishiv.platform.accessCheck.url` is not.
-fn check_confirmed_programs(auth: &AuthConfig, config: &Config) -> Result<(), String> {
-    let url = &krishiv_common::config::PLATFORM_ACCESS_CHECK_URL;
-    let checked = config
-        .get(url)
-        .and_then(ConfigValue::as_str)
-        .is_some_and(|u| !u.is_empty());
-    if checked || auth.mtls.program.confirmed.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "krishiv.auth.program.confirmedRoles needs {}: the platform confirms each session such a program opens",
-        url.key
-    ))
-}
-
-/// The platform's session-open check, when `krishiv.platform.accessCheck.url` is set.
-///
-/// # Errors
-/// A bad URL, a missing token file or compute id, an unreadable CA file: the server does not start.
-fn open_gate(
-    config: &Config,
-) -> Result<Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>, String> {
-    use krishiv_server::access_check::{AccessCheckConfig, HttpAccessCheck};
-    let Some(settings) = AccessCheckConfig::from_config(config).map_err(|e| e.to_string())? else {
-        return Ok(None);
-    };
-    let check = HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?;
-    Ok(Some(Arc::new(
-        krishiv_connect_server::auth::SessionOpenGate::new(Arc::new(check), settings.compute_id),
-    )))
 }
 
 /// Keeps persisted Python UDFs in the SQLite catalog named by `krishiv.connect.pythonFunctions.catalog` (P3-T072c).
@@ -700,10 +663,18 @@ fn statement_api(
     if !flag(config, &STATEMENT_ENABLED, true) {
         return Ok(None);
     }
-    let default_dir = krishiv_memory::SpillConfig::from_config(config)
-        .dir
-        .join(format!("statement-results-{}", bound.port()));
-    let mut statement = StatementConfig::from_config(config, default_dir);
+    let spill_dir = krishiv_memory::SpillConfig::from_config(config).dir;
+    let default_dir = spill_dir.join(format!("statement-results-{}", bound.port()));
+    let mut statement = StatementConfig::from_config(config, default_dir.clone());
+    // The default sits inside the spill directory, whose owner could swap it for another.
+    if statement.result_dir == default_dir {
+        krishiv_memory::check_spill_root(&spill_dir).map_err(|e| {
+            format!(
+                "cannot open the statement API's result directory: the spill directory {} {e}",
+                spill_dir.display()
+            )
+        })?;
+    }
     statement.loopback = bound.ip().is_loopback();
     statement.result_object_store = ResultObjectStore::from_config(config)
         .map_err(|e| format!("krishiv.statement.resultUrl: {e}"))?;
@@ -770,13 +741,15 @@ async fn run_listeners(
     startup_auth: Vec<(String, String)>,
     auth: ServerAuth,
     mcp: Option<(McpHttpConfig, AuthConfig)>,
-    tls: Option<ServerTls>,
+    tls: Option<(ServerTls, TlsWatch)>,
     addrs: ListenAddrs,
 ) -> Result<(), String> {
     let ListenAddrs {
         connect: connect_addr,
         admin: admin_addr,
     } = addrs;
+    let (tls, tls_watch) = tls.unzip();
+    let tls_watch: Option<SharedWatch> = tls_watch.map(|watch| Arc::new(Mutex::new(watch)));
     // Read before anything listens, so a bad file stops the start; the statement routes'
     // `CorsLayer`.
     let statement_origins = statement_origins(config)?;
@@ -787,6 +760,8 @@ async fn run_listeners(
     // Every client's session is built from this one and none runs in it: the console does not list it.
     let template = base.id().to_owned();
     let authenticated = auth.is_enabled();
+    // Sign-ins and impersonation decisions go to the runtime's event sinks as audit events (SN3).
+    auth.send_events_to(Arc::clone(runtime.events()));
     let auth = Arc::new(auth);
     // One denial counter for the guards and every caller's session (ADR 0046 §8).
     let denials = auth.denials();
@@ -830,7 +805,8 @@ async fn run_listeners(
         (manager.with_udf_host(Arc::new(pool)), udf_workers)
     };
     let manager = with_function_catalog(manager, config)?;
-    let manager = with_open_gate(manager, config)?;
+    let gate = open_gate(config)?;
+    let manager = with_open_gate(manager, gate.as_ref());
     let manager = Arc::new(manager);
     let connect_listener = TcpListener::bind(connect_addr)
         .await
@@ -845,7 +821,13 @@ async fn run_listeners(
     // without it, a random token printed once (loopback only).
     let token = krishiv_server::internal::random_token().map_err(|e| e.to_string())?;
     let guard: Arc<dyn Guard> = if authenticated {
-        Arc::new(SessionGuard::new(Arc::clone(&auth) as Arc<_>).with_denials(Arc::clone(&denials)))
+        let guard =
+            SessionGuard::new(Arc::clone(&auth) as Arc<_>).with_denials(Arc::clone(&denials));
+        // The same gate as the sessions', so both use one 30 s cache.
+        Arc::new(match gate {
+            Some(gate) => guard.with_compute_check(compute_check(gate)),
+            None => guard,
+        })
     } else {
         Arc::new(TokenGuard::new(&token))
     };
@@ -1031,11 +1013,15 @@ async fn run_listeners(
     // readiness must reload, not end the process (SIGHUP's default action).
     let reloads = (tls.is_some() || statement_origins.is_some()).then(|| {
         tokio::spawn(reload_on_hangup(
-            tls.clone(),
+            tls.clone().zip(tls_watch.clone()),
             statement_origins,
             Hangups::install(),
         ))
     });
+    let tls_watch = tls
+        .clone()
+        .zip(tls_watch)
+        .map(|(tls, watch)| tokio::spawn(TlsWatch::run(watch, tls)));
     let (sc_suffix, http) = if tls.is_some() {
         ("/;use_ssl=true", "https")
     } else {
@@ -1090,6 +1076,9 @@ async fn run_listeners(
     }
     if let Some(reloads) = reloads {
         reloads.abort();
+    }
+    if let Some(tls_watch) = tls_watch {
+        tls_watch.abort();
     }
     // The admin listener stopped accepting with the same signal; requests in
     // flight get `ADMIN_DRAIN` to finish. Open event streams never end on
@@ -1172,6 +1161,7 @@ fn admin_router(
     mut templates: Vec<String>,
 ) -> Result<axum::Router, String> {
     let authenticated = auth.is_some();
+    let revocable = auth.clone();
     let denials = auth.as_ref().map(|a| a.denials());
     let metrics_on = flag(config, &METRICS_ENABLED, false);
     // With authentication configured every scrape authenticates (ADR 0046 §3c: a viewer
@@ -1199,14 +1189,21 @@ fn admin_router(
         (!public).then(|| Arc::clone(&guard)),
     );
     // `krishiv.admin.v1`: gRPC and REST on the admin listener, behind the same guard.
+    let member_id = config
+        .get(&krishiv_common::config::SERVER_MEMBER_ID)
+        .and_then(krishiv_common::config::ConfigValue::as_str)
+        .unwrap_or_default();
     let alias_guard = Arc::clone(&guard);
+    let mut admin = krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
+        .with_denials(admin_denials)
+        .with_startup_auth(startup_auth)
+        .with_member_id(member_id)
+        .with_ops(Arc::clone(ops));
+    if let Some(auth) = revocable {
+        admin = admin.with_auth(auth);
+    }
     let admin_v1 = krishiv_server::admin_v1::router(
-        Arc::new(
-            krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
-                .with_denials(admin_denials)
-                .with_startup_auth(startup_auth)
-                .with_ops(Arc::clone(ops)),
-        ),
+        Arc::new(admin),
         Arc::clone(&guard),
         krishiv_server::admin_v1::AdminConfig::for_listener(bound.ip(), allowed_hosts(config)),
     );
@@ -1402,7 +1399,7 @@ fn statement_origins(config: &Config) -> Result<Option<(PathBuf, AllowedOrigins)
 /// logged and the old material or list serves on.
 #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
 async fn reload_on_hangup(
-    tls: Option<ServerTls>,
+    tls: Option<(ServerTls, SharedWatch)>,
     origins: Option<(PathBuf, AllowedOrigins)>,
     hangups: Hangups,
 ) {
@@ -1412,8 +1409,12 @@ async fn reload_on_hangup(
             return;
         };
         while hangups.recv().await.is_some() {
-            if let Some(tls) = tls.clone() {
-                match tokio::task::spawn_blocking(move || tls.reload()).await {
+            if let Some((tls, watch)) = tls.clone() {
+                let load = move || {
+                    let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
+                    watch.load_now(|| tls.reload())
+                };
+                match tokio::task::spawn_blocking(load).await {
                     Ok(Ok(())) => eprintln!("krishiv server: TLS files reloaded"),
                     Ok(Err(e)) => {
                         eprintln!(
@@ -1538,6 +1539,19 @@ impl Drainer {
         }
     }
 
+    /// The work a drain waits for and `GetLoad` reports: the sessions' running and queued queries
+    /// and operations, what `extra_held` counts and the running `/mcp` requests; never less than
+    /// the queries queued in the runtime, so one of a session outside these managers (a console
+    /// query) counts too.
+    fn held(&self) -> usize {
+        let queued = self.runtime.queued_queries();
+        [&self.extra_held, &self.mcp_running]
+            .into_iter()
+            .filter_map(|count| count.get())
+            .fold(self.manager.held(), |held, count| held + count())
+            .max(queued)
+    }
+
     fn load(&self) -> (i64, i64) {
         let queries = i64::try_from(self.manager.running_queries()).unwrap_or(i64::MAX);
         let sessions = i64::try_from(self.manager.counts().live).unwrap_or(i64::MAX);
@@ -1551,12 +1565,14 @@ impl Drainer {
         default_grace: Duration,
     ) -> krishiv_server::admin_v1::DrainOps {
         let (start, resume, load) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
+        let held = Arc::clone(self);
         krishiv_server::admin_v1::DrainOps {
             drain: Arc::clone(&self.drain),
             readiness,
             start: Box::new(move |grace, exit| start.start(grace, exit)),
             resume: Box::new(move || resume.resume()),
             load: Box::new(move || load.load()),
+            held: Box::new(move || held.held()),
             default_grace,
         }
     }
@@ -1570,10 +1586,7 @@ impl Drainer {
             .change
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held = [&self.extra_held, &self.mcp_running]
-            .into_iter()
-            .filter_map(|count| count.get())
-            .fold(self.manager.busy(), |held, count| held + count());
+        let held = self.held();
         let step = self.drain.step(std::time::Instant::now(), held);
         match step {
             DrainStep::Wait => {
@@ -1609,43 +1622,6 @@ impl Drainer {
     async fn drive(self: Arc<Self>) {
         while self.drive_once().is_some() {
             tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-}
-
-/// SIGTERM and SIGINT, registered when installed (tokio registers a
-/// handler only when its stream is created, not when it is first polled).
-struct Signals {
-    #[cfg(unix)]
-    term: tokio::signal::unix::Signal,
-    #[cfg(unix)]
-    int: tokio::signal::unix::Signal,
-}
-
-impl Signals {
-    #[cfg(unix)]
-    fn install() -> std::io::Result<Self> {
-        use tokio::signal::unix::{SignalKind, signal};
-        Ok(Self {
-            term: signal(SignalKind::terminate())?,
-            int: signal(SignalKind::interrupt())?,
-        })
-    }
-
-    #[cfg(not(unix))]
-    fn install() -> std::io::Result<Self> {
-        Ok(Self {})
-    }
-
-    async fn next(&mut self) {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = self.term.recv() => {}
-            _ = self.int.recv() => {}
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
         }
     }
 }
@@ -1848,59 +1824,6 @@ mod tests {
         })
         .unwrap();
         assert!(!Arc::ptr_eq(&first, &theirs));
-    }
-
-    /// MCP-E3: `krishiv.platform.accessCheck.url` puts the gate on the session manager (a create
-    /// that skipped it is refused, so it is observable without a platform); a bad setting stops the
-    /// start; unset, sessions open as before.
-    #[test]
-    fn the_access_check_url_gates_new_sessions() {
-        let caller = krishiv_session::auth::Authenticated::new(
-            krishiv_common::principal::Principal::new(
-                "u",
-                krishiv_common::principal::PrincipalKind::User,
-            ),
-            Some(krishiv_session::auth::Role::Admin),
-            krishiv_session::auth::Method::Token,
-        );
-        let id = "00112233-4455-6677-8899-aabbccddeeff";
-        let manager =
-            || SessionManager::from_base(Session::new().unwrap(), SessionLimits::default());
-        let open = with_open_gate(manager(), &config(&[])).unwrap();
-        open.get_or_create(&caller, id, None, "u").unwrap();
-        let gated = with_open_gate(
-            manager(),
-            &config(&[
-                (
-                    "krishiv.platform.accessCheck.url",
-                    "http://127.0.0.1:9/access:check",
-                ),
-                (
-                    "krishiv.platform.accessCheck.tokenFile",
-                    "/nonexistent/token",
-                ),
-                ("krishiv.compute.id", "cmp-1"),
-            ]),
-        )
-        .unwrap();
-        let e = gated.get_or_create(&caller, id, None, "u").unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            krishiv_common::error::ErrorClass::KrishivComputeAccessCheckUnavailable
-        );
-        let e = with_open_gate(
-            manager(),
-            &config(&[
-                (
-                    "krishiv.platform.accessCheck.url",
-                    "http://10.1.2.3/access:check",
-                ),
-                ("krishiv.platform.accessCheck.tokenFile", "/t"),
-                ("krishiv.compute.id", "cmp-1"),
-            ]),
-        )
-        .unwrap_err();
-        assert!(e.contains("krishiv.platform.accessCheck.url"), "{e}");
     }
 
     /// Design P3-T066 §5.1: a drain refuses new queries at once, gives a stuck one the grace
