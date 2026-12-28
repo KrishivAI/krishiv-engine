@@ -259,8 +259,19 @@ pub(crate) fn cap_result(
                 &id,
             ) {
                 Err(error)
+            } else if let Some(other) = query.error() {
+                Err(other)
             } else {
-                Err(query.error().unwrap_or(error))
+                // The query finished before the cap saw the batch: the caller still gets the
+                // cap's error, so the row says so.
+                history.update(&session, &id, |row| {
+                    if row.cancel_reason.is_none() {
+                        row.cancel_reason = Some(CancelReason::ResultLimit.as_str());
+                        row.state = "cancelled";
+                        row.error_class = None;
+                    }
+                });
+                Err(error)
             }
         });
         std::future::ready(Some(out))

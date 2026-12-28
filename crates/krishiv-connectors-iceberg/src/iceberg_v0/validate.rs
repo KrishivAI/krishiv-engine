@@ -103,7 +103,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::mv_table::SinkMark;
+use krishiv_exec::mv_table::{SINK_WRITER, SinkLineage, SinkMark, StoredWriter};
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
@@ -272,6 +272,10 @@ pub(crate) struct Validation {
     /// S0 before the first attempt too, and any change of the format version since is a conflict, so that no
     /// attempt is built for a version the table no longer has.
     pub(crate) load_first: bool,
+    /// The writer of a streaming sink's commit (commit protocol §7.2 "The writer in the mark"):
+    /// the sink's newest commit on the branch must be of its lineage
+    /// ([`Self::admit_writer`]).
+    pub(crate) writer: Option<SinkLineage>,
 }
 
 impl Default for Validation {
@@ -305,6 +309,7 @@ impl Validation {
             own_conflicts: false,
             pinned_head: false,
             load_first: false,
+            writer: None,
         }
     }
 
@@ -354,6 +359,32 @@ impl Validation {
             })
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, s)| s)
+    }
+
+    /// Refuses the write when the sink's newest commit on `branch` of `m` is of a run outside
+    /// its lineage, whatever its epoch. A newest commit without a writer (an older build's) is
+    /// accepted, and so is every commit when the write names no writer.
+    ///
+    /// # Errors
+    /// `KRISHIV_SINK_WRITER_CONFLICT`.
+    pub(crate) fn admit_writer(
+        &self,
+        m: &TableMetadata,
+        branch: &str,
+        table: &str,
+    ) -> Result<(), KrishivError> {
+        let (Some((mark, _)), Some(lineage)) = (&self.own_mark, &self.writer) else {
+            return Ok(());
+        };
+        let newest = ref_history(m, branch)
+            .into_iter()
+            .filter_map(|id| m.snapshot_by_id(id))
+            .map(|s| &s.summary().additional_properties)
+            .find(|summary| self.is_own(summary));
+        match newest.and_then(stored_writer) {
+            Some(writer) => lineage.admit(mark, table, &writer),
+            None => Ok(()),
+        }
     }
 
     fn added_data(&self) -> bool {
@@ -1070,6 +1101,11 @@ pub(crate) async fn validate(
     Ok(check(&history, v, &Judge::of(m)).map(|f| with_hint(f, v)))
 }
 
+/// The writer a snapshot's summary records.
+pub(crate) fn stored_writer(summary: &HashMap<String, String>) -> Option<StoredWriter> {
+    summary.get(SINK_WRITER).cloned().map(StoredWriter::Text)
+}
+
 /// The MV mark and epoch a snapshot summary carries.
 fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
     SinkMark::from_iceberg_summary(|k| summary.get(k).map(String::as_str))
@@ -1086,6 +1122,11 @@ fn with_hint(mut f: Fired, v: &Validation) -> Fired {
 /// The snapshot ids on `branch`'s history in `m`, its head included (empty: no such branch, or
 /// refs that cannot be read).
 pub(crate) fn ref_ancestry(m: &TableMetadata, branch: &str) -> HashSet<i64> {
+    ref_history(m, branch).into_iter().collect()
+}
+
+/// [`ref_ancestry`], newest first.
+fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
     let head = snapshot_refs(m)
         .ok()
         .and_then(|refs| match refs.get(branch) {
@@ -1094,12 +1135,14 @@ pub(crate) fn ref_ancestry(m: &TableMetadata, branch: &str) -> HashSet<i64> {
             None => None,
         });
     let mut seen = HashSet::new();
+    let mut history = Vec::new();
     let mut next = head;
     while let Some(id) = next {
         if !seen.insert(id) {
             break;
         }
+        history.push(id);
         next = m.snapshot_by_id(id).and_then(|s| s.parent_snapshot_id());
     }
-    seen
+    history
 }
