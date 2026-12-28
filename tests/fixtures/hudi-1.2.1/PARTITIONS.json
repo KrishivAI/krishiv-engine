@@ -1,0 +1,1960 @@
+{
+ "plain": [
+  {
+   "options": {},
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s IS NULL",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NULL",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  }
+ ],
+ "hive": [
+  {
+   "options": {},
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s IS NULL",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NULL",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  }
+ ],
+ "hive_encoded": [
+  {
+   "options": {},
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":10,\"n\":1,\"s\":\"x/y z\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":10,\"n\":1,\"s\":\"x/y z\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":10,\"n\":1,\"s\":\"x/y z\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s = 'x/y z'",
+   "rows": [
+    "{\"id\":10,\"n\":1,\"s\":\"x/y z\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s IS NULL",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":10,\"n\":1,\"s\":\"x/y z\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":10,\"n\":1,\"s\":\"x/y z\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":10,\"n\":1,\"s\":\"x%2Fy z\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":10,\"n\":1,\"s\":\"x%2Fy z\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":10,\"n\":1,\"s\":\"x%2Fy z\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'x/y z'",
+   "rows": [
+    "{\"id\":10,\"n\":1,\"s\":\"x%2Fy z\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NULL",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":10,\"n\":1,\"s\":\"x%2Fy z\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":10,\"n\":1,\"s\":\"x%2Fy z\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  }
+ ],
+ "plain_default": [
+  {
+   "options": {},
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s IS NULL",
+   "rows": [
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NULL",
+   "rows": [
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  }
+ ],
+ "hive_default": [
+  {
+   "options": {},
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s IS NULL",
+   "rows": [
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NULL",
+   "rows": [
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  }
+ ],
+ "cow_hive_default": [
+  {
+   "options": {},
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {},
+   "where": "s IS NULL",
+   "rows": [
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {},
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": null,
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n > 1",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n IN (2, 3)",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'b'",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = ''",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'x/y z'",
+   "rows": []
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NULL",
+   "rows": [
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s IS NOT NULL",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n = 1",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND n IS NULL",
+   "rows": [
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "n = 2 OR s IS NULL",
+   "rows": [
+    "{\"id\":1,\"n\":2,\"s\":\"a\",\"val\":\"old\"}",
+    "{\"id\":5,\"n\":1,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":6,\"n\":1,\"s\":null,\"val\":\"old\"}",
+    "{\"id\":7,\"n\":null,\"s\":null,\"val\":\"new\"}",
+    "{\"id\":9,\"n\":3,\"s\":null,\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "NOT (s = 'a')",
+   "rows": [
+    "{\"id\":3,\"n\":1,\"s\":\"b\",\"val\":\"new\"}"
+   ]
+  },
+  {
+   "options": {
+    "hoodie.datasource.query.type": "incremental",
+    "hoodie.datasource.read.begin.instanttime": "000"
+   },
+   "where": "s = 'a' AND val = 'new'",
+   "rows": [
+    "{\"id\":0,\"n\":1,\"s\":\"a\",\"val\":\"new\"}",
+    "{\"id\":2,\"n\":null,\"s\":\"a\",\"val\":\"new\"}"
+   ]
+  }
+ ]
+}

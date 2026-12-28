@@ -17,7 +17,7 @@ use krishiv_exec::physical::{
 };
 use krishiv_exec::planner::{ExplainNode, RowLevelOperation, WriteMode};
 use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, WindowFunctionPlan};
-use krishiv_exec::{AsOfMergeDirection, FetchSlot, JoinType, RowStageSettings, SortKey};
+use krishiv_exec::{AsOfMergeDirection, FetchSlot, JoinType, MergeRule, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
     AttrId, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin, ReadSource,
@@ -253,6 +253,18 @@ impl Encoder {
                     }
                     .into(),
                     limit: limit.limit,
+                })
+            }
+            PhysNode::KeyedMerge { input, merge } => {
+                let MergeRule::Hudi { kind, ordering } = merge.rule;
+                Kind::KeyedMerge(pb::KeyedMergeNode {
+                    input: self.node_index(input)?,
+                    key: indexes(&merge.key),
+                    sequence: merge.sequence as u64,
+                    rule: Some(pb::keyed_merge_node::Rule::Hudi(pb::HudiMergeRule {
+                        kind: kind as u64,
+                        ordering: ordering.map(|c| c as u64),
+                    })),
                 })
             }
             PhysNode::Scan(scan) => Kind::Scan(self.scan(scan)?),

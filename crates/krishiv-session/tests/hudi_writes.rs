@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Writes to Hudi tables through the session (feature `hudi`), against Spark 4.1.0 with Hudi 1.2.1
+//! (`tests/fixtures/hudi-1.2.1/WRITES.json`, made by `tests/scripts/gen_hudi_writes.py`): the rows after each
+//! step of each case, and a refusal where Spark refuses.
+//!
+//! With `KRISHIV_HUDI_KEEP=<folder>` the tables stay there, for `gen_hudi_writes.py` to read with Spark.
+#![cfg(test)]
+
+use std::path::{Path, PathBuf};
+
+use arrow_array::cast::AsArray;
+use futures::executor::block_on;
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_session::Session;
+use krishiv_session::functions::{col, lit};
+use serde_json::Value;
+
+fn session() -> Session {
+    let s = Session::builder().build().unwrap();
+    run(&s, "SET spark.sql.session.timeZone=UTC").unwrap();
+    s
+}
+
+fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+    block_on(async { s.sql(sql).await?.collect().await })
+}
+
+/// The cases of the fixture whose name starts with `prefix`.
+fn cases(prefix: &str) -> Vec<Value> {
+    let file = "../../tests/fixtures/hudi-1.2.1/WRITES.json";
+    let text = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+    let mut cases: Vec<Value> = serde_json::from_slice(&text).unwrap();
+    cases.retain(|c| c["case"].as_str().unwrap().starts_with(prefix));
+    cases
+}
+
+/// The rows of the table at `path` as Spark's recorder saves them.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test helper: a bad fixture or cast is a test failure"
+)]
+fn rows(s: &Session, path: &Path, keyed: bool) -> Result<Vec<String>, KrishivError> {
+    let mut hidden = vec![
+        "_hoodie_commit_time",
+        "_hoodie_commit_seqno",
+        "_hoodie_file_name",
+    ];
+    if !keyed {
+        hidden.push("_hoodie_record_key");
+    }
+    let table = s.read().format("hudi").load([path.to_string_lossy()]);
+    let batches = block_on(
+        table
+            .drop(hidden)
+            .select_expr(["to_json(struct(*))"])?
+            .collect(),
+    )?;
+    let mut rows = Vec::new();
+    for b in &batches {
+        let column = arrow_cast::cast(b.column(0), &arrow_schema::DataType::Utf8).unwrap();
+        let column = column.as_string::<i32>().iter();
+        rows.extend(column.map(|v| v.unwrap().to_owned()));
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+/// Runs a step on the table at `path`, which the catalog has as `name` when a statement made it.
+fn step(
+    s: &Session,
+    path: &Path,
+    name: Option<&str>,
+    common: &Value,
+    step: &Value,
+) -> Result<(), KrishivError> {
+    if let Some(sql) = step["sql"].as_str() {
+        let folder = path.display().to_string();
+        let table = name.map_or_else(|| format!("hudi.`{folder}`"), str::to_owned);
+        return run(s, &sql.replace("{t}", &table).replace("{p}", &folder)).map(drop);
+    }
+    let save = &step["save"];
+    let df = block_on(s.sql(save["query"].as_str().unwrap()))?;
+    let mut writer = df
+        .write()
+        .format("hudi")
+        .mode(save["mode"].as_str().unwrap());
+    for options in [common, &save["options"]] {
+        for (k, v) in options.as_object().unwrap() {
+            writer = writer.option(k, v.as_str().unwrap());
+        }
+    }
+    block_on(writer.save(&path.to_string_lossy()))
+}
+
+/// Whether this is a MERGE that we refuse because Spark with Hudi 1.2.1 can leave or update the rows its DELETE
+/// clause matched. It deletes them when that clause is the only MATCHED one and has no condition, on a
+/// copy-on-write table with an ordering column.
+fn delete_is_refused(step: &Value, case: &Value) -> bool {
+    let sql = step["sql"].as_str().unwrap_or_default();
+    let alone =
+        sql.matches("WHEN MATCHED").count() == 1 && sql.contains("WHEN MATCHED THEN DELETE");
+    let create = case["steps"][0]["sql"].as_str().unwrap_or_default();
+    let options = &case["options"];
+    let ordered =
+        options.get("hoodie.table.ordering.fields").is_some() || create.contains("orderingFields");
+    let mor = options["hoodie.datasource.write.table.type"] == "MERGE_ON_READ"
+        || create.contains("'mor'");
+    sql.starts_with("MERGE") && sql.contains("THEN DELETE") && !(alone && ordered && !mor)
+}
+
+/// The rows we must have after a MERGE that Hudi 1.2.1 has not built for merge-on-read tables, new values made
+/// from the stored ones: those Spark has in the same case on a copy-on-write table.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test helper: a bad fixture or cast is a test failure"
+)]
+fn only_we_can(name: &str, i: usize, step: &Value) -> Option<Vec<String>> {
+    let error = step["error"].as_str()?;
+    if !error.contains("cannot be the right-value of the update clause for MOR table") {
+        return None;
+    }
+    let twin = name.replacen("mor_", "cow_", 1);
+    let case = cases(&twin).into_iter().find(|c| c["case"] == *twin);
+    let case = case.unwrap_or_else(|| panic!("no case {twin}"));
+    let rows = case["steps"][i]["rows"].as_array().unwrap().iter();
+    Some(rows.map(|r| r.as_str().unwrap().to_owned()).collect())
+}
+
+fn as_spark(prefix: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = std::env::var_os("KRISHIV_HUDI_KEEP")
+        .map_or_else(|| tmp.path().to_path_buf(), PathBuf::from);
+    let s = session();
+    let (mut wrong, mut steps) = (Vec::new(), 0);
+    let cases = cases(prefix);
+    assert!(!cases.is_empty(), "no case starts with {prefix}");
+    for case in cases {
+        let name = case["case"].as_str().unwrap();
+        let (path, options) = (folder.join(name), &case["options"]);
+        let keyed = options
+            .get("hoodie.datasource.write.recordkey.field")
+            .is_some();
+        let table = case["catalog"]
+            .as_bool()
+            .unwrap_or_default()
+            .then_some(name);
+        // The rows the table holds after the last step run here, for `read-back`.
+        let mut last = Vec::<String>::new();
+        for (i, spark) in case["steps"].as_array().unwrap().iter().enumerate() {
+            steps += 1;
+            let at = format!("{name} step {i}");
+            if delete_is_refused(spark, &case) {
+                let before = rows(&s, &path, keyed).unwrap();
+                let got = step(&s, &path, table, options, spark).map_err(|e| e.error_class());
+                if got != Err(ErrorClass::KrishivUnsupportedFeature) {
+                    wrong.push(format!("{at}: not refused, {got:?}"));
+                }
+                if rows(&s, &path, keyed).unwrap() != before {
+                    wrong.push(format!("{at}: refused, but it changed the table"));
+                }
+                last = before;
+                // The next steps start from what Spark left.
+                break;
+            }
+            if let Some(want) = only_we_can(name, i, spark) {
+                let got =
+                    step(&s, &path, table, options, spark).and_then(|()| rows(&s, &path, keyed));
+                if !matches!(&got, Ok(got) if *got == want) {
+                    wrong.push(format!("{at}:\n  copy-on-write {want:?}\n  here  {got:?}"));
+                }
+                last = want;
+                // The next steps start from what Spark left.
+                break;
+            }
+            match (
+                spark["error"].as_str(),
+                step(&s, &path, table, options, spark),
+            ) {
+                (None, Ok(())) => {}
+                // Spark's Hudi writer reports the write it was told to leave out as a failed one.
+                (Some(_), Ok(())) if spark["save"]["mode"] == "ignore" => {}
+                (Some(_), Err(e)) if e.error_class() != ErrorClass::InternalError => {}
+                (Some(e), got) => wrong.push(format!("{at}: Spark fails with {e}, here {got:?}")),
+                (None, Err(e)) => {
+                    // The next steps would start from other rows.
+                    wrong.push(format!("{at}: {e}"));
+                    break;
+                }
+            }
+            let want: Vec<&str> = spark["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap())
+                .collect();
+            match rows(&s, &path, keyed) {
+                Ok(got) if got == want => last = got,
+                got => {
+                    wrong.push(format!("{at}:\n  Spark {want:?}\n  here  {got:?}"));
+                    break;
+                }
+            }
+        }
+        if std::env::var_os("KRISHIV_HUDI_KEEP").is_some() {
+            let kept = folder.join(format!("{name}.rows.json"));
+            std::fs::write(kept, serde_json::to_string(&last).unwrap()).unwrap();
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} differences in {steps} steps\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+macro_rules! as_spark {
+    ($($name:ident)*) => { $(#[test] fn $name() { as_spark(concat!(stringify!($name), "_")); })* };
+}
+
+as_spark! {
+    cow_plain cow_ordered cow_partitioned cow_hive_two_keys cow_keyless
+    mor_plain mor_ordered mor_partitioned mor_hive_two_keys mor_keyless
+    ddl
+}
+
+const KEY: (&str, &str) = ("hoodie.datasource.write.recordkey.field", "id");
+
+fn save(
+    s: &Session,
+    path: &Path,
+    query: &str,
+    mode: &str,
+    options: &[(&str, &str)],
+) -> Result<(), KrishivError> {
+    save_unkeyed(s, path, query, mode, &[&[KEY], options].concat())
+}
+
+fn save_unkeyed(
+    s: &Session,
+    path: &Path,
+    query: &str,
+    mode: &str,
+    options: &[(&str, &str)],
+) -> Result<(), KrishivError> {
+    let df = block_on(s.sql(query))?;
+    let mut writer = df.write().format("hudi").mode(mode);
+    for (k, v) in [("hoodie.table.name", "t")].iter().chain(options) {
+        writer = writer.option(k, v);
+    }
+    block_on(writer.save(&path.to_string_lossy()))
+}
+
+fn count(s: &Session, path: &Path) -> usize {
+    rows(s, path, true).unwrap().len()
+}
+
+/// Appends at the same time each take their turn: no commit is lost and none fails.
+#[test]
+fn concurrent_writers_all_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t");
+    save(
+        &session(),
+        &path,
+        "SELECT -1 AS id, 'x' AS v",
+        "append",
+        &[],
+    )
+    .unwrap();
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            let path = &path;
+            scope.spawn(move || {
+                // A session with a runtime of its own shares nothing with the others, as another process.
+                let s = session();
+                for i in 0..3 {
+                    let query = format!("SELECT {} AS id, 'x' AS v", writer * 10 + i);
+                    save(&s, path, &query, "append", &[]).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(count(&session(), &path), 13);
+}
+
+/// Two statements that read the same version: the second to commit fails, and its rows are not written.
+#[test]
+fn updates_at_the_same_time_lose_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t");
+    save(&session(), &path, "SELECT 1 AS id, 0L AS n", "append", &[]).unwrap();
+    let done: usize = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let path = &path;
+                scope.spawn(move || {
+                    let s = session();
+                    let sql = format!("UPDATE hudi.`{}` SET n = n + 1", path.display());
+                    let mut done = 0;
+                    for _ in 0..3 {
+                        match run(&s, &sql) {
+                            Ok(_) => done += 1,
+                            Err(e) => {
+                                assert_eq!(
+                                    e.error_class(),
+                                    ErrorClass::KrishivConcurrentCommit,
+                                    "{e}"
+                                );
+                            }
+                        }
+                    }
+                    done
+                })
+            })
+            .collect();
+        writers.into_iter().map(|w| w.join().unwrap()).sum()
+    });
+    let row = rows(&session(), &path, true).unwrap().concat();
+    assert!(done > 0);
+    assert!(
+        row.contains(&format!(r#""n":{done}}}"#)),
+        "{done} updates, {row}"
+    );
+}
+
+/// `DEFAULT` for a table named by its path: a Hudi column has none, so it is NULL.
+#[test]
+fn an_update_by_path_takes_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let path = tmp.path().join("t");
+    save(&s, &path, "SELECT 1 AS id, 'a' AS v", "append", &[]).unwrap();
+    run(
+        &s,
+        &format!("UPDATE HUDI.`{}` SET v = DEFAULT", path.display()),
+    )
+    .unwrap();
+    let row = rows(&s, &path, true).unwrap().concat();
+    assert!(
+        row.contains(r#""id":1"#) && !row.contains(r#""v""#),
+        "{row}"
+    );
+}
+
+/// A write that never finished: its marker files stay, readers do not see it and the next write works.
+#[test]
+fn an_unfinished_write_is_not_seen_and_does_not_block() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let path = tmp.path().join("t");
+    save(&s, &path, "SELECT 1 AS id, 'a' AS v", "append", &[]).unwrap();
+    save(&s, &path, "SELECT 2 AS id, 'b' AS v", "append", &[]).unwrap();
+    // The commit file is the last thing a write makes.
+    let timeline = path.join(".hoodie/timeline");
+    let mut commits: Vec<_> = std::fs::read_dir(&timeline)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "commit"))
+        .collect();
+    commits.sort();
+    std::fs::remove_file(commits.pop().unwrap()).unwrap();
+    assert_eq!(count(&s, &path), 1);
+    save(&s, &path, "SELECT 3 AS id, 'c' AS v", "append", &[]).unwrap();
+    assert_eq!(count(&s, &path), 2);
+}
+
+#[test]
+fn what_a_hudi_write_refuses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let path = tmp.path().join("t");
+    let class = |query: &str, mode: &str, options: &[(&str, &str)]| {
+        save(&s, &path, query, mode, options)
+            .map_err(|e| e.error_class())
+            .unwrap_err()
+    };
+    let row = "SELECT 1 AS id, 'a' AS v";
+    let unsupported = ErrorClass::KrishivUnsupportedFeature;
+    assert_eq!(
+        class(row, "append", &[("hoodie.table.cdc.enabled", "true")]),
+        unsupported
+    );
+    assert_eq!(
+        class(
+            row,
+            "append",
+            &[("hoodie.datasource.write.partitionpath.field", "no")]
+        ),
+        ErrorClass::UnsupportedFeatureTableOperation
+    );
+    let keyed = [("krishiv.write.idempotencyKey", "k1")];
+    assert_eq!(class(row, "append", &keyed), unsupported);
+    assert!(!path.exists(), "a refused write leaves nothing");
+    save(&s, &path, row, "errorifexists", &[]).unwrap();
+    assert_eq!(
+        class(row, "errorifexists", &[]),
+        ErrorClass::PathAlreadyExists
+    );
+    // What the table is does not change with a write.
+    let merge = [("hoodie.datasource.write.table.type", "MERGE_ON_READ")];
+    assert_eq!(
+        class(row, "append", &merge),
+        ErrorClass::KrishivInvalidFormatOptionValue
+    );
+    assert_eq!(count(&s, &path), 1);
+}
+
+/// The MERGE statements in which Spark with Hudi 1.2.1 loses a change without an error: nothing is written.
+#[test]
+fn a_merge_that_hudi_would_lose_changes_in_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    for kind in ["COPY_ON_WRITE", "MERGE_ON_READ"] {
+        let path = tmp.path().join(kind);
+        let options = [
+            KEY,
+            ("hoodie.datasource.write.partitionpath.field", "p"),
+            ("hoodie.datasource.write.table.type", kind),
+        ];
+        let query = "SELECT * FROM VALUES (1, 'a', 'x'), (2, 'b', 'x') AS v(id, v, p)";
+        save(&s, &path, query, "errorifexists", &options).unwrap();
+        let before = rows(&s, &path, true).unwrap();
+        let merge = format!(
+            "MERGE INTO hudi.`{}` t USING (SELECT 2 AS id, 'b' AS v, 'y' AS p) s",
+            path.display()
+        );
+        let keyless = tmp.path().join(format!("keyless_{kind}"));
+        save_unkeyed(
+            &s,
+            &keyless,
+            query,
+            "errorifexists",
+            &[options[1], options[2]],
+        )
+        .unwrap();
+        let own = std::fs::read_to_string(keyless.join(".hoodie/hoodie.properties")).unwrap();
+        assert!(!own.contains("hoodie.table.recordkey.fields="), "{own}");
+        let moved = merge.replace(&path.display().to_string(), &keyless.display().to_string());
+        let moved = format!("{moved} ON t.id = s.id WHEN MATCHED THEN UPDATE SET *");
+        let e = run(&s, &moved).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{e}"
+        );
+        assert_eq!(rows(&s, &keyless, false).unwrap().len(), 2);
+        for clauses in [
+            // Another partition, another key.
+            "ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",
+            "ON t.v = s.v WHEN MATCHED THEN UPDATE SET id = 5",
+            "ON t.id = s.id WHEN MATCHED THEN DELETE",
+            "ON t.id = s.id WHEN MATCHED AND s.p = 'y' THEN DELETE WHEN MATCHED THEN UPDATE SET v = s.v",
+            "ON t.id = s.id WHEN NOT MATCHED BY SOURCE THEN DELETE",
+        ] {
+            let e = run(&s, &format!("{merge} {clauses}")).unwrap_err();
+            let class = e.error_class();
+            assert_eq!(
+                class,
+                ErrorClass::KrishivUnsupportedFeature,
+                "{clauses}: {e}"
+            );
+            assert_eq!(rows(&s, &path, true).unwrap(), before, "{clauses}");
+        }
+    }
+}
+
+/// A managed table: its columns with Hudi's own, a second table over the same files, and DROP.
+#[test]
+fn a_catalog_table_is_the_hudi_table_at_its_location() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let at = tmp.path().join("t");
+    let at = at.display();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE t (id INT, v STRING) USING hudi LOCATION '{at}' TBLPROPERTIES (primaryKey = 'id')"
+        ),
+    )
+    .unwrap();
+    // It has columns before its first commit.
+    let rows = |sql: &str| -> usize {
+        let batches = run(&s, sql).unwrap();
+        batches.iter().map(arrow_array::RecordBatch::num_rows).sum()
+    };
+    assert_eq!(rows("SELECT _hoodie_record_key, id, v FROM t"), 0);
+    run(&s, "INSERT INTO t VALUES (1, 'a'), (2, 'b')").unwrap();
+    assert_eq!(rows("SELECT _hoodie_record_key, id, v FROM t"), 2);
+    // The table that is there gives its columns.
+    run(&s, &format!("CREATE TABLE u USING hudi LOCATION '{at}'")).unwrap();
+    run(&s, "INSERT INTO u VALUES (3, 'c')").unwrap();
+    assert_eq!(rows("SELECT id FROM t"), 3);
+    let class = |sql: &str| run(&s, sql).unwrap_err().error_class();
+    let refused = ErrorClass::UnsupportedFeatureTableOperation;
+    let other = format!("CREATE TABLE w (id STRING) USING hudi LOCATION '{at}'");
+    assert_eq!(class(&other), refused);
+    assert_eq!(class("ALTER TABLE t ADD COLUMNS (w INT)"), refused);
+    run(&s, "DROP TABLE t").unwrap();
+    assert_eq!(
+        rows("SELECT id FROM u"),
+        3,
+        "an external table keeps its files"
+    );
+}
+
+#[test]
+fn a_managed_table_does_not_adopt_what_is_at_its_location() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("warehouse");
+    std::fs::create_dir_all(dir.join("t")).unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.to_str().unwrap())
+        .build()
+        .unwrap();
+    let e = run(&s, "CREATE TABLE t (id INT) USING hudi").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::LocationAlreadyExists);
+    assert!(dir.join("t").exists(), "what was there stays");
+}
+
+/// Compaction merges the log files, keeps the rows, and has nothing to do the second time.
+#[test]
+fn a_call_compacts_the_log_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let path = tmp.path().join("t");
+    let at = path.display();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE t (id INT, v STRING) USING hudi LOCATION '{at}' TBLPROPERTIES (type = 'mor', primaryKey = 'id')"
+        ),
+    )
+    .unwrap();
+    run(&s, "INSERT INTO t VALUES (1, 'a'), (2, 'b')").unwrap();
+    run(&s, "UPDATE t SET v = 'c' WHERE id = 1").unwrap();
+    let before = rows(&s, &path, true).unwrap();
+    let base_only = || {
+        let read = s
+            .read()
+            .format("hudi")
+            .option("hoodie.datasource.query.type", "read_optimized");
+        let frame = read
+            .load([path.to_string_lossy()])
+            .filter(col("v").eq(lit("c")));
+        let batches = block_on(frame.collect()).unwrap();
+        batches
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>()
+    };
+    assert_eq!(base_only(), 0, "the update is in a log file");
+    let call = |target: &str| {
+        let sql = format!("CALL run_compaction(op => 'run', {target})");
+        let batches = run(&s, &sql).unwrap();
+        batches
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>()
+    };
+    assert_eq!(call("table => 't'"), 1);
+    assert_eq!(base_only(), 1);
+    assert_eq!(rows(&s, &path, true).unwrap(), before);
+    assert_eq!(call(&format!("path => '{at}'")), 0);
+    let refused = run(&s, "CALL run_compaction(op => 'schedule', table => 't')");
+    assert_eq!(
+        refused.unwrap_err().error_class(),
+        ErrorClass::KrishivUnsupportedFeature
+    );
+}

@@ -187,6 +187,9 @@ pub struct FileScan {
     /// `spark.sql.caseSensitive`: table columns find file columns by exact
     /// name (Spark's Parquet reader), unless the pushdown maps otherwise.
     case_sensitive: bool,
+    /// Whether files may hold a column under an older type
+    /// ([`krishiv_io::FieldMapping::ByNameChangedTypes`]).
+    changed_types: bool,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
     /// Ranges a planning read of the files fetched ([`Self::offer_held`]),
@@ -230,6 +233,7 @@ impl FileScan {
             constants: None,
             min_morsel_bytes: splits.open_cost_in_bytes,
             case_sensitive: false,
+            changed_types: false,
             roots: PathRoots::default(),
             held: Arc::default(),
             pins: None,
@@ -251,6 +255,15 @@ impl FileScan {
     #[must_use]
     pub fn with_case_sensitive(mut self, case_sensitive: bool) -> Self {
         self.case_sensitive = case_sensitive;
+        self
+    }
+
+    /// The same scan over files that may hold a column under the type it had
+    /// before a later write changed it
+    /// ([`krishiv_io::FieldMapping::ByNameChangedTypes`]).
+    #[must_use]
+    pub fn with_changed_types(mut self) -> Self {
+        self.changed_types = true;
         self
     }
 
@@ -925,6 +938,9 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
     request.variant_requests.clone_from(&p.variant_requests);
     request.metadata_cols.row_index |= p.row_id;
     request.mapping = match &p.mapping {
+        krishiv_io::FieldMapping::ByName {
+            case_sensitive: false,
+        } if scan.changed_types => krishiv_io::FieldMapping::ByNameChangedTypes,
         // A pushdown that names no mapping takes the session's case rule.
         krishiv_io::FieldMapping::ByName {
             case_sensitive: false,

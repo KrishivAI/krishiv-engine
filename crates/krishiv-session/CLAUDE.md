@@ -40,6 +40,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/catalog.rs` session catalog
 - `src/read_files_call.rs` `read_files(path, format => 'excel')` rewritten into the file read
+- `src/hudi.rs` Hudi tables in the session: `spark.read.format("hudi").load(p)`, `` hudi.`p` ``
+- `src/table_root.rs` the store, root and columns of a table read by path
 - `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
 - `src/catalog/pinning.rs` pins the temporary views a stored plan reads to the definitions they have now
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``; ALTER with column mapping (`tests/delta_schema_evolution.rs` against `SCHEMA-EVOLUTION.json`)
@@ -79,6 +81,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/partition_keys.rs` the partition columns of `key=value` directories, for a `CREATE TABLE... LOCATION` without columns
 - `src/partitions.rs` partitioned and bucketed tables; `partitions/paths.rs` partition directory names
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
+- `src/table_commands/hudi_writes.rs` writes to Hudi tables: saves, `CREATE TABLE .. USING hudi`, `INSERT`
+- `src/call/hudi.rs` `CALL run_compaction` of a Hudi table
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
 - `src/table_commands/delta_optimize.rs` (feature `delta`) `OPTIMIZE [FULL] [ZORDER BY]` and `REORG TABLE .. APPLY (PURGE)` on a Delta table; tests `tests/delta_optimize.rs`; `optimize_off.rs` refuses both without the feature

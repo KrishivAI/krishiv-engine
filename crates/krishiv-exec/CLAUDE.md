@@ -80,6 +80,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/distinct.rs` `DistinctOp`'s state: `distinct` = `norm(key) ‖ RowValue(key, every float normalized)` → weight
 - `src/rows/norm_key.rs` `norm v1`: the IVM state key's lookup prefix in Krishiv's own prefix-free
 - `src/window/mod.rs` window operator and plan types
+- `src/operators/keyed_merge.rs` `KeyedMerge`: the version of a row a merge-on-read table keeps
+- `src/planner/merge_on_read.rs` the plan of a table that offers `TableProvider::merge_on_read`
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
