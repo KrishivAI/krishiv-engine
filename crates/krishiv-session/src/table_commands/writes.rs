@@ -9,6 +9,30 @@ use krishiv_common::error::{
     DeltaMetadataMismatch, DeltaNonPartitionColumnAbsent, DeltaPartitionColumnNotFound,
 };
 
+/// Spark's `DataFrameWriterV2` refuses `partitionedBy` with `clusterBy` in the builder, so for
+/// every mode.
+fn refuse_partitioned_writer_clustering(spec: &V2WriteSpec) -> Result<(), KrishivError> {
+    if spec.cluster_by.is_empty() || spec.partitioned_by.is_empty() {
+        return Ok(());
+    }
+    Err(krishiv_common::error::SpecifyClusterByWithPartitionedByIsNotAllowed {}.into())
+}
+
+/// No table is created clustered by a `DataFrameWriterV2`: delta-spark 4.4.1 takes the
+/// `clusterBy` for a partitioning expression and refuses it, and Krishiv clusters no other format.
+fn refuse_writer_clustering(cluster_by: &[String], provider: &str) -> Result<(), KrishivError> {
+    if cluster_by.is_empty() {
+        return Ok(());
+    }
+    if super::create::takes_cluster_by(provider) {
+        return Err(krishiv_common::error::DeltaOperationNotAllowed {
+            operation: "Partitioning by expressions".to_owned(),
+        }
+        .into());
+    }
+    Err(unsupported("clustered tables"))
+}
+
 impl Session {
     /// The permanent table `name` for a command that writes it. A Delta table is refused by name
     /// until PR-37a.
@@ -57,6 +81,8 @@ impl Session {
                             | "DELETE"
                             | "UPDATE TABLE"
                             | "MERGE INTO TABLE"
+                            | "OPTIMIZE"
+                            | "REORG"
                     )
                 {
                     return Err(delta_write_refused(name.quoted(), operation));
@@ -104,8 +130,15 @@ impl Session {
             }
             .into());
         }
-        // ALTER TABLE resolves a table only, so its path has no `system.builtin` (Spark's goldens).
-        let path = if matches!(operation, "ALTER TABLE" | "COMMENT ON TABLE") {
+        // ALTER TABLE and OPTIMIZE resolve a table only, so their path has no `system.builtin` (Spark's goldens).
+        let path = if matches!(
+            operation,
+            "ALTER TABLE"
+                | "ALTER TABLE ... DROP CONSTRAINT"
+                | "COMMENT ON TABLE"
+                | "OPTIMIZE"
+                | "REORG"
+        ) {
             self.table_search_path()
         } else {
             self.search_path()
@@ -830,11 +863,10 @@ impl Session {
         name: &TableName,
         spec: &V2WriteSpec,
     ) -> Result<(), KrishivError> {
-        if !spec.cluster_by.is_empty() {
-            return Err(unsupported("clustered tables"));
-        }
+        refuse_partitioned_writer_clustering(spec)?;
         self.warehouse_dir()?;
-        self.provider_of(spec.provider.clone())?;
+        let provider = self.provider_of(spec.provider.clone())?;
+        refuse_writer_clustering(&spec.cluster_by, &provider)?;
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
         self.check_namespace(name)?;
@@ -1020,26 +1052,13 @@ impl Session {
                 {
                     // Both in the qualified form, so spellings of one location are equal.
                     let have = self.qualify_path(&table.location.display().to_string())?;
-                    // A path no store here can place is another location, and so is one
-                    // with credentials in it: no table has such a location. Neither
-                    // shows its credentials.
-                    let placed = |text: &str| {
-                        self.qualify_path(text)
-                            .unwrap_or_else(|_| krishiv_common::redact::redact(text).into_owned())
-                    };
                     let asked = match asked.as_plain() {
-                        Some(text) => placed(text),
+                        Some(text) => self.comparable_path(text),
                         None => asked.to_string(),
                     };
-                    // `save_as_table` creates its table in the warehouse and keeps the
-                    // `path` it was given as an option: the same call made again names the
-                    // same table.
-                    let created_with = table
-                        .options
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case("path"))
-                        .map(|(_, path)| placed(path));
-                    if asked != have && created_with.as_ref() != Some(&asked) {
+                    // `save_as_table` creates its table in the warehouse and only remembers
+                    // the `path` it was given: the same call made again names the same table.
+                    if asked != have && table.created_with_path.as_ref() != Some(&asked) {
                         return Err(krishiv_common::error::LegacyErrorTemp1160 {
                             identifier: spark_name(&name),
                             existing_table_loc: have,
@@ -1519,8 +1538,8 @@ impl Session {
     /// write leaves no table), `Append` is `INSERT INTO name BY NAME` (Spark's `AppendData.byName`).
     /// `Replace` and `CreateOrReplace` are `REPLACE TABLE AS SELECT` / `CREATE OR
     /// REPLACE TABLE .. AS SELECT`: a Delta table is replaced in place, any other
-    /// provider refused as Spark refuses file-source tables; overwrites and clustered tables are unsupported,
-    /// as in `INSERT` and `CREATE TABLE`. A partitioned table is created as `CREATE TABLE ... PARTITIONED BY`
+    /// provider refused as Spark refuses file-source tables; overwrites are unsupported, and so is
+    /// clustering a table that is not a Delta table. A partitioned table is created as `CREATE TABLE ... PARTITIONED BY`
     /// creates one.
     pub(crate) async fn exec_write_v2(
         &self,
@@ -1529,6 +1548,7 @@ impl Session {
         mode: V2Mode,
         pre: &mut Option<Admitted>,
     ) -> Result<(), KrishivError> {
+        refuse_partitioned_writer_clustering(&spec)?;
         let env = self.query_env();
         if mode == V2Mode::Append
             && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
@@ -1546,13 +1566,19 @@ impl Session {
             .await;
         }
         let name = self.writer_table_name(&spec.table, &env)?;
-        if mode == V2Mode::OverwritePartitions {
+        match mode {
+            // A replace asks what `CREATE OR REPLACE TABLE ... AS SELECT` asks.
+            V2Mode::Replace | V2Mode::CreateOrReplace => {
+                self.authorize_equivalent(&name, "CREATE OR REPLACE TABLE {} AS SELECT 1", &env)
+                    .await?;
+            }
+            V2Mode::Create => self.authorize_table_write(&name, true, &env).await?,
+            V2Mode::Append => self.authorize_table_write(&name, false, &env).await?,
             // The rights of the statement it stands for: no namespace `Create` is needed.
-            self.authorize_equivalent(&name, "INSERT OVERWRITE TABLE {} SELECT 1", &env)
-                .await?;
-        } else {
-            self.authorize_table_write(&name, mode != V2Mode::Append, &env)
-                .await?;
+            V2Mode::OverwritePartitions => {
+                self.authorize_equivalent(&name, "INSERT OVERWRITE TABLE {} SELECT 1", &env)
+                    .await?;
+            }
         }
         if matches!(mode, V2Mode::Append | V2Mode::OverwritePartitions) {
             self.refuse_v2_write_into_view(&name, &env)?;
@@ -1582,14 +1608,14 @@ impl Session {
             }
             V2Mode::Replace | V2Mode::CreateOrReplace | V2Mode::Create => {}
         }
-        if !spec.cluster_by.is_empty() {
-            return Err(unsupported("clustered tables"));
-        }
+        self.authorize_write_options(&spec.options, &BTreeMap::new())
+            .await?;
         let warehouse = self.warehouse_dir()?;
         let provider_written = self.written_provider(spec.provider.clone());
         let provider = self.provider_of(spec.provider)?;
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
+        refuse_writer_clustering(&spec.cluster_by, &provider)?;
         self.check_namespace(&name)?;
         let existing = self.state.catalog.store.table(&name.namespace, &name.name);
         // `replace` / `createOrReplace` decide as `REPLACE TABLE AS SELECT` / `CREATE OR REPLACE
@@ -1625,6 +1651,14 @@ impl Session {
             };
             options.insert(k.clone(), text.to_owned());
         }
+        // The table goes to its managed location (a replaced one keeps its own), so a `path` option
+        // is never stored as one: it would name a directory the table is not in. The entry remembers
+        // it apart, for a `saveAsTable` append made with the same path.
+        let path_key = options
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case("path"))
+            .cloned();
+        let path_option = path_key.and_then(|k| options.remove(&k));
         let mut table = CatalogTable {
             namespace: name.namespace.clone(),
             name: name.name.clone(),
@@ -1642,6 +1676,7 @@ impl Session {
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: path_option.as_deref().map(|p| self.comparable_path(p)),
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -1649,13 +1684,14 @@ impl Session {
         let layout = LayoutRequest {
             partition_by: &spec.partitioned_by,
             bucket: spec.bucket.as_ref(),
+            cluster_by: &[],
         };
         if let Some(replaced) = &replacing {
             // delta-spark keeps the replaced table's location; a `path` option naming another is
             // refused, as `LOCATION` is.
             #[cfg(feature = "delta")]
-            if let Some(path) = table.options.remove("path") {
-                self.refuse_moved_replace(&name, &replaced.old, std::path::Path::new(&path))?;
+            if let Some(path) = &path_option {
+                self.refuse_moved_replace(&name, &replaced.old, std::path::Path::new(path))?;
             }
             table.location.clone_from(&replaced.old.location);
             table.managed = replaced.old.managed;

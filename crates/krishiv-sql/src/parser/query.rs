@@ -144,7 +144,12 @@ impl Parser<'_> {
         let ctes = self.comma_sep(|p| {
             let start = p.start();
             let name = p.name_part(true)?;
-            let columns = if p.sym_at(0, Sym::LParen) {
+            // `AS` is optional, so a parenthesis is the body when it starts a query
+            // (`WITH c (SELECT 1)`) and is not only names (`WITH c (select) AS (..)`):
+            // ANTLR's prediction.
+            let columns = if p.sym_at(0, Sym::LParen)
+                && (p.ident_list_end_at(0).is_some() || !p.query_follows(1))
+            {
                 p.ident_list()?
             } else {
                 vec![]
@@ -253,6 +258,7 @@ impl Parser<'_> {
     /// Whether `|` before token `n` is the pipe operator, not a bitwise or.
     pub(crate) fn single_pipe_word_at(&self, n: usize) -> bool {
         self.opts.single_character_pipe_operator
+            && !self.opts.spark_3_5_grammar
             && ((self.opts.spark_4_3_grammar || self.opts.asof_join) && self.kw_at(n, "ASOF")
                 || self.any_kw_at(
                     n,
@@ -1153,7 +1159,10 @@ impl Parser<'_> {
         let start = self.start();
         // `AS (columns)`: a column list without a table name, as in
         // `VALUES (1) AS (c)`.
-        if self.kw_at(0, "AS") && self.sym_at(1, Sym::LParen) && !self.query_follows(2) {
+        if self.kw_at(0, "AS")
+            && self.sym_at(1, Sym::LParen)
+            && (self.ident_list_end_at(1).is_some() || !self.query_follows(2))
+        {
             self.pos += 1;
             let columns = self.ident_list()?;
             return Ok(Some(TableAlias {
