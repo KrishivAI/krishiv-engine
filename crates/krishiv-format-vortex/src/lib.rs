@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The Vortex file format (ADR draft "vortex-format-dependency", design note
+//! The Vortex file format (ADR 0088, design note
 //! `design/0.4-vortex-V1.md` in krishiv-internal).
 //!
 //! `read_metadata` reads a file's footer through `krishiv_io::IoContext`;

@@ -206,7 +206,7 @@ memchr = { version = "2.8", default-features = false }
 # XML reader for `from_xml`; already in the lock file through the object-store stack.
 quick-xml = { version = "0.41", default-features = false }
 jiff = { version = "1.1.1", default-features = false }
-# Vortex (ADR draft "vortex-format-dependency"): four crates at one exact pin, never the `vortex` facade
+# Vortex (ADR 0088): four crates at one exact pin, never the `vortex` facade
 # or `vortex-datafusion`; only `krishiv-format-vortex` depends on them.
 # `vortex-array` and `vortex-error` name the buffer handle, the execution context and the error the reader implements
 # Vortex's traits with.

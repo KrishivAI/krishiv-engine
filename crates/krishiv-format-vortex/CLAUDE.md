@@ -8,7 +8,7 @@ The Vortex file format. `read_metadata` reads a file's footer through `krishiv_i
 `FileFormat` over it: schema, planning by natural split, and a sans-IO decoder with projection, row selections and the
 row index; and a sans-IO encoder. `krishiv-session` registers it as `format("vortex")` with its own `vortex` feature
 (`src/vortex.rs` there). Not there yet: filter pushdown, pruning, statistics and dictionary export. The scan's predicate and limit are applied by the engine above. Decisions: the V1 design note
-`design/0.4-vortex-V1.md` and the ADR draft `adr/drafts/0000-vortex-format-dependency.md` in krishiv-internal.
+`design/0.4-vortex-V1.md` and ADR 0088 in krishiv-internal.
 
 ## Layout
 `lib.rs` module doc, re-exports · `session.rs` the shared footer session, and `scan_session` (a new session per decoder:
