@@ -1,12 +1,16 @@
 [package]
 name = "krishiv-state"
 description = "Streaming state store"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+keywords.workspace = true
+categories.workspace = true
+# Published with the engine: `krishiv-stream` (published) depends on it.
+publish = true
 
 [lints]
 workspace = true
@@ -23,10 +27,10 @@ arrow-schema.workspace = true
 async-trait = { workspace = true, optional = true }
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc"] }
-krishiv-common = { path = "../krishiv-common" }
-krishiv-kernels = { path = "../krishiv-kernels" }
-krishiv-memory = { path = "../krishiv-memory" }
-krishiv-types = { path = "../krishiv-types" }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
+krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 object_store = { workspace = true, optional = true, features = ["fs"] }
 # `moka`: the block cache (`krishiv.state.blockCacheBytes`; not `foyer`, whose foyer-common pulls the unmaintained
 # bincode 1 and whose foyer-intrusive-collections declares no SPDX license); `wal_disable`: instances run with the WAL off
