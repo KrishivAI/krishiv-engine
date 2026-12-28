@@ -131,6 +131,7 @@ async fn one_epoch_wide_key_in_bounded_memory() -> Result<()> {
     let be: Arc<dyn StateBackend> = if mb.is_some() {
         let options = SlateDbOptions {
             block_cache_bytes: 32 << 20,
+            ..SlateDbOptions::default()
         };
         Arc::new(SlateDbBackend::local(dir.path(), &options)?)
     } else {
