@@ -227,7 +227,7 @@ pub(crate) fn check_names<'a>(
     Ok(())
 }
 
-/// [`check_names`] of a query's plan.
+/// `check_names` of a query's plan.
 ///
 /// # Errors
 /// `INTERNAL_ERROR` for a name that is empty, too long or used twice.
