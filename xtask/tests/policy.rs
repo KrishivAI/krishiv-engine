@@ -1992,8 +1992,10 @@ fn release_publishing_is_manual_and_gated() {
     // krishiv-arrow-bridge (krishiv-catalogs' declared-table reads depend on them); R1 (G5/G6)
     // adds krishiv-access-proto (krishiv-server's external access provider depends on it); ADR 0050
     // adds krishiv-jose (krishiv-session's token verifier depends on it); the connector SDK goes out
-    // as experimental, 0.0.x with no semver promise (owner 2026-12-21).
-    assert_eq!(listed.len(), 32, "the release publishes 32 crates");
+    // as experimental, 0.0.x with no semver promise (owner 2026-12-21). krishiv-state and
+    // krishiv-stream are listed because krishiv-connectors-iceberg depends on krishiv-stream (#1555),
+    // which depends on krishiv-state.
+    assert_eq!(listed.len(), 34, "the release publishes 34 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));

@@ -36,6 +36,10 @@ pub trait StreamStateOp: Send + Sync {
 
     /// Sync and bounded (krishiv-exec rules: `NeedMemory` returns with the state unchanged, never
     /// half-applied). Filters late rows with the context's [`WatermarkView`].
+    ///
+    /// # Errors
+    /// The operator cannot process the batch (an evaluation or state error of its
+    /// own).
     fn process(&self, input: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput>;
 
     /// Stepped emission, called until [`EmitStep::Done`]: closing windows and timers on a

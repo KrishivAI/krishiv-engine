@@ -25,6 +25,28 @@ use crate::engine::DeltaEngine;
 /// Delta's `delta.checkpointInterval` default.
 const DEFAULT_CHECKPOINT_INTERVAL: u64 = 10;
 
+/// Starts a checkpoint of the version `committed` made when `snapshot`'s table has
+/// `delta.checkpointInterval` commits since its last one.
+pub(crate) fn checkpoint_if_due(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    committed: &Committed,
+    name: String,
+) {
+    let interval = snapshot
+        .table_properties()
+        .checkpoint_interval
+        .map_or(DEFAULT_CHECKPOINT_INTERVAL, std::num::NonZero::get);
+    if committed
+        .commits_since_checkpoint
+        .is_some_and(|n| n >= interval)
+    {
+        // The commit has landed: the checkpoint runs detached from the statement (its
+        // cancellation and its end), so it can never turn a landed write into a failure.
+        spawn_checkpoint(engine, committed.version, name);
+    }
+}
+
 /// What a commit did.
 #[derive(Debug)]
 pub(crate) struct CommitOutcome {
@@ -105,19 +127,8 @@ impl<'a> DeltaCommitter<'a> {
         } else if committed.deduplicated || committed.found_by_landed_check {
             self.delete_unused(&key, &committed, files).await;
         }
-        let interval = self
-            .snapshot
-            .table_properties()
-            .checkpoint_interval
-            .map_or(DEFAULT_CHECKPOINT_INTERVAL, std::num::NonZero::get);
-        if !committed.deduplicated
-            && committed
-                .commits_since_checkpoint
-                .is_some_and(|n| n >= interval)
-        {
-            // The commit has landed: the checkpoint runs detached from the statement (its
-            // cancellation and its end), so it can never turn a landed write into a failure.
-            spawn_checkpoint(self.engine, committed.version, self.name.to_owned());
+        if !committed.deduplicated {
+            checkpoint_if_due(self.engine, self.snapshot, &committed, self.name.to_owned());
         }
         Ok(CommitOutcome { committed, counts })
     }
