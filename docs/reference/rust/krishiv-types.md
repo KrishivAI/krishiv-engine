@@ -1,12 +1,12 @@
 ---
-description: "Internal type representations."
+description: "Spark data types, DDL parsing and the Arrow-backed `Batch`: the types the session and UDF APIs speak."
 ---
 
 **Version:** 0.3.0
 
 # Module `krishiv_types`
 
-Internal type representations.
+Spark data types, DDL parsing and the Arrow-backed `Batch`: the types the session and UDF APIs speak.
 
 [`DataType`] models Spark SQL data types with Spark's renderings
 (`simpleString`, `catalogString`, `sql`, `typeName`, `json`), maps them to and from
@@ -3381,6 +3381,127 @@ pub struct SourceOffset {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Struct `SourceIdentity`
+
+Which object a source reads, apart from its name: opaque bytes the source wrote, with the
+source's format version (Kafka: the id of each topic). A topic deleted and created again under
+its name has another identity.
+
+```rust
+pub struct SourceIdentity {
+    pub version: u16,
+    pub bytes: std::sync::Arc<[u8]>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `version` | `u16` | The source's identity format version. |
+| `bytes` | `std::sync::Arc<[u8]>` | The encoded identity. |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(version: u16, bytes: &[u8]) -> Self { /* ... */ }
+  ```
+  An identity from its version and bytes.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> SourceIdentity { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Hash**
+  - ```rust
+    fn hash<__H: $crate::hash::Hasher>(self: &Self, state: &mut __H) { /* ... */ }
+    ```
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &SourceIdentity) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Struct `EpochContext`
 
 What the tasks need per epoch, sent in band by the `EpochStart` frame; offsets, flags and confs
@@ -4346,6 +4467,18 @@ pub use ddl::parse_data_type_with;
 
 ```rust
 pub use json::parse_metadata;
+```
+
+### Re-export `NAME_FOLD_VERSION`
+
+```rust
+pub use name_fold::NAME_FOLD_VERSION;
+```
+
+### Re-export `fold_name`
+
+```rust
+pub use name_fold::fold_name;
 ```
 
 ### Re-export `ArrayType`

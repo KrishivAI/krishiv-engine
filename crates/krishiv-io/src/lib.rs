@@ -39,6 +39,7 @@ pub mod excel;
 mod format;
 pub mod io;
 pub mod json;
+mod libsvm;
 mod local_path;
 mod name_mapping;
 mod options;
@@ -60,6 +61,7 @@ mod scan;
 mod scan_gate;
 mod schema_map;
 mod shown_path;
+pub mod spark_sink_log;
 pub mod split;
 mod stats;
 mod take;
@@ -107,6 +109,7 @@ pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 /// The egress policy's HTTP clients (design P3-T067 §5.2), from `krishiv-store`.
 #[cfg(feature = "cloud")]
 pub use krishiv_store::{PolicyConnector, Redirects, SharedHttpClients};
+pub use libsvm::LibSvmFormat;
 pub use local_path::local_object_path;
 pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec,

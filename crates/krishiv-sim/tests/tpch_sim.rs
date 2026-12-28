@@ -1085,11 +1085,11 @@ fn a_file_changed_after_listing_fails_the_read_on_a_worker() {
     assert!(e.contains("KRISHIV_FILE_CHANGED_DURING_READ"), "{e}");
 }
 
-/// A grouping key the routing hash cannot hash (an array) needs a hash
-/// exchange no map task could route: the cut plan is refused with a clear
-/// error before any task runs, never a failure mid-query on a worker.
+/// A nested grouping key (an array) routes through a hash exchange across
+/// stages: equal arrays from different map tasks meet in one reduce task, so
+/// each of the five regions is one group of its five nations.
 #[test]
-fn a_nested_grouping_key_is_refused_before_any_task_runs() {
+fn a_nested_grouping_key_groups_across_stages() {
     let store = store();
     let config = ClusterConfig {
         sim: SimConfig::with_seed(5),
@@ -1118,13 +1118,12 @@ fn a_nested_grouping_key_is_refused_before_any_task_runs() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let (got, trace) = outcome.lock().unwrap().take().unwrap();
-    let e = got.unwrap_err();
-    assert!(e.contains("KRISHIV_UNSUPPORTED_FEATURE"), "{e}");
-    assert!(
-        e.contains("a hash exchange across stages on a key of type List"),
-        "{e}"
-    );
-    assert!(trace.is_empty(), "no task ran: {trace:?}");
+    let got = got.unwrap();
+    assert_eq!(got.len(), 5, "{got:?}");
+    for row in &got {
+        assert_eq!(row, "PrimitiveArray<Int64>\n[\n  5,\n]");
+    }
+    assert!(!trace.is_empty(), "the tasks ran on the cluster");
 }
 
 /// The retry case of design P2-T177 §7 across stages: a partitioned join

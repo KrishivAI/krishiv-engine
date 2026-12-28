@@ -226,7 +226,8 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
         // nested type too, so its plans file there; and `table_delete_where`,
         // whose plan is always a table write, so its plans file under
         // `table_write`, as do those of `connector_write` (or, with a secret,
-        // under `task_secret`).
+        // under `task_secret`); and `mode_built_values`, whose value is a struct
+        // or an array, so its plans file under `nested_types`.
         assert!(
             files > 0
                 || matches!(
@@ -237,6 +238,7 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
                         | Feature::FileSourceSchema
                         | Feature::TableDeleteWhere
                         | Feature::ConnectorWrite
+                        | Feature::ModeBuiltValues
                 ),
             "{id}: no golden files in {}",
             dir.display()

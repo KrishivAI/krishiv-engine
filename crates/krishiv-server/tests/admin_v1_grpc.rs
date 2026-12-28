@@ -25,6 +25,7 @@ impl AdminApi for Api {
                 version: "1.2.3".to_owned(),
                 admin_v1_revision: ADMIN_V1_REVISION,
                 preview: PREVIEW,
+                member_id: "m-1".to_owned(),
             })
         }
         .boxed()
@@ -115,6 +116,7 @@ async fn a_grpc_client_and_a_rest_client_share_one_port() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(response.get_ref().version, "1.2.3");
     assert_eq!(response.get_ref().admin_v1_revision, ADMIN_V1_REVISION);
+    assert_eq!(response.get_ref().member_id, "m-1");
 
     // The same port answers REST (HTTP/1.1) with the same message.
     let mut tcp = tokio::net::TcpStream::connect(addr)

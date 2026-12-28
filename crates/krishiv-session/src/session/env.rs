@@ -4,7 +4,7 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 24] = [
+pub(super) const PARSER_KEYS: [&str; 26] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
@@ -27,6 +27,8 @@ pub(super) const PARSER_KEYS: [&str; 24] = [
     "spark.sql.join.asofJoin.enabled",
     "spark.sql.timeTravel.atSyntax.enabled",
     "spark.sql.crossJoin.enabled",
+    "spark.sql.operatorPipeSyntaxEnabled",
+    "spark.sql.allowNamedFunctionArguments",
     "krishiv.experimental.streaming.temporalJoin.enabled",
     "krishiv.experimental.streaming.lookupJoin.enabled",
 ];
@@ -131,6 +133,9 @@ pub(crate) struct QueryEnv {
     /// when a step after its run fails. Statement-local, so another statement of the same
     /// session cannot set or clear it.
     pub(crate) row: Arc<std::sync::Mutex<Option<String>>>,
+    /// What the statement's checks asked (its reads and write targets), shared with its frame's later
+    /// analyses: the `finished` event's `reads` and `writes` (SN3).
+    pub(crate) used: Arc<crate::events::StatementUses>,
     /// The spans of the names substituted for `IDENTIFIER(..)` clauses (`lower_identified`).
     pub(crate) identifier_spans: Arc<[krishiv_sql::ast::Span]>,
     /// The `IDENTIFIER(..)` text each of `identifier_spans` replaced (empty for `CACHE TABLE`).

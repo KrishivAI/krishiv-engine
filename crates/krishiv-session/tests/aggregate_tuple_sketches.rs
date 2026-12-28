@@ -216,17 +216,43 @@ fn the_min_and_max_summaries_of_an_empty_sketch_are_zero() -> R {
     Ok(())
 }
 
-/// Spark 4.3.0 `local[2]` (and `REPARTITION(4)`): over several partitions the merged sketch is cut to
-/// 2^lgNomEntries entries, which is what Krishiv's final stage always does.
+/// Spark 4.3.0 `local[2]` (and `REPARTITION(4)`), and Spark 4.2.0 over one partition too: the final phase merges, which
+/// cuts the sketch to 2^lgNomEntries entries.
 #[test]
 fn a_merged_sketch_is_cut_to_the_requested_size() -> R {
     let s = Session::new()?;
-    let got = rows(
+    for range in [
+        "range(0, 100)",
+        "range(0, 100, 1, 1)",
+        "range(0, 100, 1, 4)",
+    ] {
+        let got = rows(
+            &s,
+            &format!(
+                "SELECT CAST(length(s) AS STRING), tuple_sketch_estimate_double(s), tuple_sketch_theta_double(s) \
+                 FROM (SELECT tuple_sketch_agg_double(id, 1.0D, 5) s FROM {range})"
+            ),
+        )?;
+        assert_eq!(
+            got,
+            ["568|130.20954598259996|0.2457577112224644"],
+            "{range}"
+        );
+    }
+    Ok(())
+}
+
+/// Spark answers a Tuple sketch over a window; Krishiv does not yet.
+#[test]
+fn a_window_sketch_is_refused() -> R {
+    let s = Session::new()?;
+    let e = rows(
         &s,
-        "SELECT CAST(length(s) AS STRING), tuple_sketch_estimate_double(s), tuple_sketch_theta_double(s) FROM \
-         (SELECT tuple_sketch_agg_double(id, 1.0D, 5) s FROM range(0, 100))",
-    )?;
-    assert_eq!(got, ["568|130.20954598259996|0.2457577112224644"]);
+        "SELECT tuple_sketch_agg_double(id, 1.0D, 5) OVER () FROM range(0, 100)",
+    )
+    .err()
+    .ok_or("a window Tuple sketch answered")?;
+    assert!(e.to_string().contains("window aggregate"), "{e}");
     Ok(())
 }
 
@@ -302,13 +328,23 @@ fn recorded(v: &serde_json::Value) -> R<String> {
     Ok(format!("{}|{}", text(v, "estimate")?, text(v, "summary")?))
 }
 
-/// How far an estimate of Krishiv's own sketch may be from the true count: three standard errors at lgNom 8
-/// (1 / sqrt(255) each). Krishiv and Spark cut a full table at different rows, so the two sketches of the same data
-/// keep a different theta and their estimates differ within this error.
-const ESTIMATE_ERROR: f64 = 0.19;
+/// The header (preamble, count and theta) and the sorted entries of an estimation-mode sketch in hex: the engines write
+/// the same entries in another order.
+fn content(hex: &str) -> R<(&str, Vec<&str>)> {
+    const HEADER: usize = 2 * 24;
+    let (head, body) = hex.split_at_checked(HEADER).ok_or("a header")?;
+    let count = u32::from_str_radix(head.get(16..24).ok_or("a count")?, 16)?.swap_bytes() as usize;
+    let width = body.len().checked_div(count).ok_or("no entries")?;
+    let mut entries = (0..count)
+        .map(|i| body.get(i * width..(i + 1) * width).ok_or("an entry"))
+        .collect::<Result<Vec<_>, _>>()?;
+    entries.sort_unstable();
+    Ok((head, entries))
+}
 
-/// Estimation-mode sketches written by Spark 4.2.0 and by Krishiv: each gives the same estimate and summary in either
-/// engine, alone and in a union, an intersection and a difference (`tests/spark-golden/functions/tuple_interop/`).
+/// Estimation-mode sketches of the same rows hold the same entries in Spark 4.2.0 and Krishiv, and Spark's bytes,
+/// Krishiv's and those an earlier Krishiv stored give Spark's estimate and summary, alone and in a union, an
+/// intersection and a difference (`tests/spark-golden/functions/tuple_interop/`).
 #[test]
 fn sketches_cross_between_spark_and_krishiv() -> R {
     let s = Session::new()?;
@@ -329,7 +365,7 @@ fn sketches_cross_between_spark_and_krishiv() -> R {
         own.insert(name.clone(), serde_json::Value::String(hex));
     }
     let own = serde_json::Value::Object(own);
-    // The input of the reverse step (Spark reads Krishiv's bytes), `gen.py`'s second argument. The checks still run.
+    // For `gen.py`'s second argument (Spark reads Krishiv's bytes); see the README. The checks still run.
     if let Ok(path) = std::env::var("KRISHIV_TUPLE_INTEROP_DUMP") {
         std::fs::write(path, serde_json::to_string_pretty(&own)?)?;
     }
@@ -339,6 +375,7 @@ fn sketches_cross_between_spark_and_krishiv() -> R {
         let ty = text(f, "type")?;
         let spark = format!("unhex('{}')", text(f, "hex")?);
         let mine = format!("unhex('{}')", text(&own, name)?);
+        let stored = format!("unhex('{}')", text(&kept, name)?);
         let back = &reverse["krishiv_read_by_spark"][name];
         assert_eq!(
             answers(&s, &ty, &spark)?,
@@ -346,19 +383,19 @@ fn sketches_cross_between_spark_and_krishiv() -> R {
             "{name}: Spark's bytes"
         );
         assert_eq!(
-            text(&own, name)?,
-            text(&kept, name)?,
-            "{name}: Krishiv's bytes changed; see the README"
+            content(&text(&own, name)?)?,
+            content(&text(f, "hex")?)?,
+            "{name}: Krishiv's entries and Spark's"
         );
         assert_eq!(
             answers(&s, &ty, &mine)?,
-            recorded(back)?,
-            "{name}: Krishiv's bytes in Spark"
+            recorded(f)?,
+            "{name}: Krishiv's bytes"
         );
-        let (estimate, distinct) = (text(back, "estimate")?.parse::<f64>()?, 20_000.0);
-        assert!(
-            (estimate / distinct - 1.0).abs() <= ESTIMATE_ERROR,
-            "{name}: Krishiv's sketch estimates {estimate} of {distinct}"
+        assert_eq!(
+            answers(&s, &ty, &stored)?,
+            recorded(back)?,
+            "{name}: an earlier Krishiv's bytes"
         );
         if !name.ends_with("_a") {
             continue;
@@ -371,7 +408,8 @@ fn sketches_cross_between_spark_and_krishiv() -> R {
         ] {
             for (whose, a, in_spark) in [
                 ("Spark's", &spark, &f["with_b"][op]),
-                ("Krishiv's", &mine, &back["with_spark_b"][op]),
+                ("Krishiv's", &mine, &f["with_b"][op]),
+                ("an earlier Krishiv's", &stored, &back["with_spark_b"][op]),
             ] {
                 assert_eq!(
                     answers(&s, &ty, &format!("tuple_{op}_{ty}({a}, {other}{args})"))?,

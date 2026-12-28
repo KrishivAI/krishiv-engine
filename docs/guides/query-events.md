@@ -20,7 +20,8 @@ krishiv.events.file.path = /var/log/krishiv/events
 ```
 
 The setting is a startup setting, so it goes on `krishiv server`, on `krishiv sql --conf` or on the embedded
-session's builder, not on `SET`. With no path set no event is built and queries pay nothing.
+session's builder, not on `SET`. With no path set no file is written
+and no progress is sampled; the events only feed the in-memory `system.query_history` and `system.usage`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -45,7 +46,7 @@ several lines here (the file has one line per event), shows the masked text:
 
 ```json
 {
-  "schema": "krishiv.event.v1", "minor": 3, "seq": 0, "kind": "submitted",
+  "schema": "krishiv.event.v1", "minor": 7, "seq": 0, "kind": "submitted",
   "emitted_at_ms": 1795384799099,
   "query": {"query_id": "01a20545-ef7b-7001-95bd-056f047eeaf5", "session_id": "01a20545-ef26-7000-aa66-d5ab0940f24d",
             "principal": "krishiv", "compute_id": "krishiv2", "tags": {}, "delegated_by": null, "actor": null, "trace_id": null,
@@ -58,8 +59,11 @@ several lines here (the file has one line per event), shows the masked text:
 The `finished` event carries `state`, `error_class` and the `usage` record (here `rows_read` 0, as no table is scanned, `cpu_ns` 923988,
 `wall_ns` 2941877, `peak_memory_bytes` 0).
 
-Events of one query share `query.query_id`; order them by `seq`. A consumer ignores members and kinds it does not
+Events of one query share `query.query_id`; order them by `seq`. A write of files ends twice, first with the `outcome`
+`pending` in `writes`, then `committed` or the state `failed`: use the event with the highest `seq`. A consumer ignores members and kinds it does not
 know: later versions only add.
+
+To send which tables a query read and wrote to a lineage tool, see [OpenLineage events](openlineage.md).
 
 ## What is never recorded
 
@@ -70,6 +74,7 @@ know: later versions only add.
 ## Limits
 
 - Delivery never blocks or fails a query. A full queue drops events, counted in `krishiv.events.dropped`.
-- The final usage of a query can still be read from `system.queries` while the row is held.
+- The final usage of a query can also be read from `system.queries` while the row is held, and after the query ended
+  from `system.usage` and `system.query_history`.
 - Audit events and an OTLP sink are not available yet. The event schema is experimental: do not
   treat `record_id` as a billing key.

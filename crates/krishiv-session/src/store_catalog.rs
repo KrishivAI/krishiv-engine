@@ -152,7 +152,7 @@ impl StoreCatalog {
         if self.case_sensitive {
             name.to_owned()
         } else {
-            name.to_lowercase()
+            krishiv_types::fold_name(name)
         }
     }
 
@@ -306,7 +306,10 @@ impl Catalog for StoreCatalog {
             let (namespace, name) = if form.case_sensitive {
                 (namespace.clone(), id.name.clone())
             } else {
-                (namespace.to_lowercase(), id.name.to_lowercase())
+                (
+                    krishiv_types::fold_name(namespace),
+                    krishiv_types::fold_name(&id.name),
+                )
             };
             Ok(self
                 .store
@@ -513,6 +516,7 @@ impl CatalogWrite for StoreCatalog {
                 layout,
                 column_stats: BTreeMap::new(),
                 collation: None,
+                created_with_path: None,
                 incarnation: 0,
                 data_version: 0,
                 stamp: 0,
