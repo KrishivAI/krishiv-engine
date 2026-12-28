@@ -7,9 +7,7 @@ use std::sync::{Arc, OnceLock};
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, ListArray, MapArray, RecordBatch, StructArray};
 use arrow_schema::DataType as ArrowType;
-use krishiv_functions::scalar::{Arg, BindArg, BindOptions, ScalarFunction, bind_scalar};
-use krishiv_kernels::map::DedupPolicy;
-use krishiv_kernels::string::CharsetOptions;
+use krishiv_functions::scalar::{Arg, BindArg, ScalarFunction, bind_scalar};
 use krishiv_plan::{Expr, ExprNode, Literal, ResolvedFunction};
 use krishiv_types::arrow::{client_arrow_type, edge_arrow_type};
 use krishiv_udf_sdk::ScalarUdf;
@@ -301,27 +299,12 @@ pub(super) fn compile(
         None => Arc::from(rendered_zone(input.env.zone)),
     };
     let zone_id: Arc<str> = Arc::from(krishiv_kernels::datetime::zone_id(&configured));
-    let opts = BindOptions::new()
-        .with_ansi(input.env.ansi)
-        .with_kernel(input.env.kernels)
+    let opts = input
+        .env
+        .plain_bind_options()
         .with_time_zone(Arc::new(zone))
         .with_time_zone_name(zone_id)
         .with_configured_time_zone(configured)
-        .with_query_start(input.env.query_start_micros)
-        .with_map_key_dedup_policy(if input.env.map_key_dedup_last_win {
-            DedupPolicy::LastWin
-        } else {
-            DedupPolicy::Exception
-        })
-        .with_charset_options(CharsetOptions {
-            java_charsets: input.env.legacy_java_charsets,
-            replace_malformed: input.env.legacy_coding_error_action,
-        })
-        .with_legacy_time_parser(input.env.legacy_time_parser)
-        .with_exception_time_parser(input.env.exception_time_parser)
-        .with_second_offsets(input.env.second_offsets)
-        .with_binary_style(input.env.binary_style)
-        .with_user(Arc::clone(&input.env.user))
         .with_seed_salt(Arc::clone(&input.env.seed_salt));
     let args_constant = args.iter().all(|a| a.is_constant());
     let is_aes_encrypt = name.eq_ignore_ascii_case("aes_encrypt");

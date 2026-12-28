@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
 
 use krishiv_common::config::{Config, ConfigValue, SESSION_MEMORY_LIMIT};
 use krishiv_common::error::KrishivError;
+use krishiv_exec::MetricsSnapshot;
 use krishiv_exec::planner::DefaultPlanner;
 use krishiv_memory::{MemoryPool, RelationStore};
 use krishiv_plan::analyzer::FunctionRegistry;
@@ -78,6 +79,23 @@ impl SqlQuery {
 }
 
 impl Session {
+    /// The engine's metrics snapshot: the folded series of ended queries
+    /// plus the gauges read now. Query series appear only when
+    /// `krishiv.metrics.enabled` was true as the queries ran. Only queries
+    /// that reached execution are counted: statements that fail in parsing,
+    /// analysis or an access check are not.
+    ///
+    /// ```
+    /// let session = krishiv_session::Session::new()?;
+    /// let snapshot = session.metrics();
+    /// assert!(snapshot.gauges.iter().any(|g| g.name == "krishiv.build.info"));
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn metrics(&self) -> MetricsSnapshot {
+        self.state.runtime.metrics.snapshot()
+    }
+
     /// A session on `runtime` with configuration `config`.
     pub(super) fn on_runtime(
         runtime: Arc<EngineRuntime>,

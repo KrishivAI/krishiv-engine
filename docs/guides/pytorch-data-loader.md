@@ -1,0 +1,148 @@
+---
+description: "Feed a query over Parquet files to a PyTorch training loop with krishiv.ml: a fixed row order over any number of ranks, exact resume, memory limits and what is refused."
+---
+
+# Feed PyTorch from Parquet files
+
+`krishiv.ml` turns a DataFrame over Parquet files into batches for a PyTorch training loop. The order of the rows is
+fixed by a **plan**: every rank reads its own part of each step, and a run that stops continues at the next batch, also
+with another number of ranks.
+
+You need an embedded session (`krishiv.SparkSession`, not Spark Connect) and the `torch` package. Krishiv does not
+install PyTorch.
+
+## Make a plan
+
+```python
+from krishiv import SparkSession
+from krishiv.ml import loader_plan, torch_dataset
+
+spark = SparkSession.builder.getOrCreate()
+
+df = (
+    spark.read.parquet("/data/clicks")
+    .where("label IS NOT NULL")
+    .selectExpr("CAST(label AS FLOAT) AS label", "user_id", "price * 0.01D AS price")
+)
+
+plan = loader_plan(df, global_batch_size=1024, seed=7)
+print(plan.describe())
+plan.save("/shared/run-1.plan")
+```
+
+`global_batch_size` is the number of rows in one step over **all** ranks. `describe()` shows the order settings, the
+rows an epoch leaves out, and for each number of ranks the peak memory and the bytes read before the first batch.
+
+Make the plan once, save it where every rank can read it, and open the same file everywhere. The file holds the names
+of the table's files and the query with its literals, so protect it as you protect the table.
+
+## Train
+
+```python
+import torch
+from torch.utils.data import DataLoader
+from krishiv.ml import LoaderPlan, torch_dataset
+
+plan = LoaderPlan.load(spark, "/shared/run-1.plan")
+dataset = torch_dataset(plan)
+batches = DataLoader(dataset, batch_size=None)
+
+for epoch in range(3):
+    dataset.set_epoch(epoch)
+    for batch in batches:
+        train_step(batch["user_id"], batch["price"], batch["label"])
+```
+
+- Each batch is a `dict` from column name to tensor and holds this rank's rows of one step. Pass `batch_size=None`: the
+  batches are already made.
+- Keep `num_workers=0`. Reading and decoding run on the session's own threads, ahead of the loop
+  (`prefetch_batches`, 2 by default). A worker process is refused.
+- `rank` and `ranks` come from the `torch.distributed` process group if one is initialised. Otherwise give both to
+  `torch_dataset`.
+- Without `set_epoch`, iterating again repeats the same epoch.
+
+## Stop and continue
+
+Save the state with the model, and load it before the first batch:
+
+```python
+torch.save({"model": model.state_dict(), "data": dataset.state_dict()}, "checkpoint.pt")
+
+saved = torch.load("checkpoint.pt")
+dataset.load_state_dict(saved["data"])
+```
+
+The state is the same on every rank and counts the batches **handed out**. Take it after the training step that used
+the last batch. It may be loaded with another number of ranks, as long as that number divides the plan's `lanes`. A
+state of another plan is refused.
+
+## The order of the rows
+
+The unit of reading is a Parquet row group. The plan deals the row groups to **lanes**, and each rank reads a fixed set
+of lanes. Within a lane, the rows of `window_units` row groups are shuffled together.
+
+| Setting | Meaning |
+|---|---|
+| `global_batch_size` | rows in one step over all ranks; `lanes` must divide it |
+| `lanes` | the number of ranks must divide it, so 16 lanes allow 1, 2, 4, 8 or 16 ranks |
+| `window_units` | more row groups mix better and need more memory |
+| `seed` | another seed gives another order |
+| `shuffle=False` | keeps the order of the files within each lane |
+| `epoch_end` | `"drop"` leaves out the rows that do not fill a last step, `"pad"` repeats rows to fill it |
+
+Krishiv chooses `lanes` and `window_units` if you do not. This is a shuffle in windows, not of the whole table: if the
+files are sorted by label or by time, shuffle the rows once when you write them.
+
+A table with fewer row groups than ranks is refused. Write it with smaller row groups.
+
+## Columns and tensors
+
+| Column | Tensor |
+|---|---|
+| integer, `FLOAT`, `DOUBLE` | one dimension, same type |
+| `BOOLEAN` | one dimension, `torch.bool` |
+| a vector column (fixed-size list of numbers) | two dimensions |
+
+Other types are refused when the plan is made, and the message names the cast to use. A null in a tensor column is an
+error that names the column: filter the rows or use `coalesce`. Name string and other columns in `keep_arrow` to get
+them as `pyarrow` arrays:
+
+```python
+plan = loader_plan(df, global_batch_size=1024, keep_arrow=["title"])
+```
+
+## What a query may do
+
+The query reads Parquet files with `spark.read.parquet`, and may select, filter and compute columns row by row. These
+are refused with an error that says why:
+
+- joins, aggregates, sorts, limits and `explode`: write the result to Parquet first;
+- Delta and Iceberg tables, also when their folder is read as Parquet files;
+- functions whose result depends on the time, the session time zone, the user or a random number;
+- Python functions that are not registered with `spark.udf.register`;
+- a table with a row filter or a column mask for the current user;
+- credentials written into the query: use a named secret.
+
+The plan stores the name of a registered Python function, not its code. Register the same function in each rank's session
+before the rank opens the plan.
+
+## When the table changes
+
+The plan is checked each time a rank opens it and at each `set_epoch`:
+
+- New files are left out, with a warning.
+- A missing or rewritten file is an error. Do not rewrite or compact the table while a run reads it.
+- A changed schema, or a session setting that changes results, is an error.
+
+After such a change, make a new plan. `like` takes the order settings of the old one:
+
+```python
+plan = loader_plan(df, like=LoaderPlan.load(spark, "/shared/run-1.plan"))
+```
+
+A state of the old plan does not fit the new one, so the run starts at the beginning of an epoch.
+
+## MLlib
+
+`krishiv.ml` holds the data loader only. The names of `pyspark.ml`, such as `krishiv.ml.feature`, raise
+`KRISHIV_UNSUPPORTED_FEATURE`.

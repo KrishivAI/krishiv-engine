@@ -80,6 +80,7 @@ pub use random::is_stateful;
 pub use regex::{FullMatch, extract_all_pieces, split_regex};
 pub use xml::schema_of_xml_ddl;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -334,6 +335,53 @@ impl BindOptions {
     pub fn with_user(mut self, user: impl Into<Arc<str>>) -> Self {
         self.user = user.into();
         self
+    }
+
+    /// The options a stored query keeps, by name: all of them but the CPU
+    /// target, the time zone, the user, the query's start and the random
+    /// seed counter, which are those of the run that reads the query.
+    ///
+    /// The fields are listed without `..`, so a new option does not compile
+    /// until somebody decides on which side it is. An option left out here
+    /// must not change a function [`is_argument_pure`] accepts.
+    #[must_use]
+    pub fn stored_settings(&self) -> BTreeMap<String, String> {
+        let Self {
+            ansi,
+            kernel,
+            time_zone: _,
+            time_zone_name: _,
+            configured_time_zone: _,
+            query_start_micros: _,
+            decimal_precision_loss,
+            map_key_dedup_policy,
+            charsets:
+                CharsetOptions {
+                    java_charsets,
+                    replace_malformed,
+                },
+            legacy_time_parser,
+            exception_time_parser,
+            second_offsets,
+            binary_style,
+            user: _,
+            seed_salt: _,
+        } = self;
+        [
+            ("ansi", ansi.to_string()),
+            ("spark_version", format!("{:?}", kernel.spark_version())),
+            ("decimal_precision_loss", decimal_precision_loss.to_string()),
+            ("map_key_dedup_policy", format!("{map_key_dedup_policy:?}")),
+            ("java_charsets", java_charsets.to_string()),
+            ("replace_malformed", replace_malformed.to_string()),
+            ("legacy_time_parser", legacy_time_parser.to_string()),
+            ("exception_time_parser", exception_time_parser.to_string()),
+            ("second_offsets", second_offsets.to_string()),
+            ("binary_style", format!("{binary_style:?}")),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
     }
 
     /// With this counter of unseeded random binds (see

@@ -616,6 +616,14 @@ impl QueryCatalog {
             .is_empty()
     }
 
+    /// The one file table this query opened; `None` if it opened none or several.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn only_file_table(&self) -> Option<Arc<FileTable>> {
+        let mut tables = self.opened_tables();
+        let (_, table) = tables.pop()?;
+        tables.is_empty().then_some(table)
+    }
+
     /// Whether this query listed the files of a scan, for the result cache's key or to open them. An
     /// analysis that did is not reused, whether it ran, was answered from the result cache or
     /// failed: the next run lists the files as they are then.
