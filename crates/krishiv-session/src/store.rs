@@ -302,6 +302,10 @@ pub(crate) struct CatalogTable {
     pub(crate) column_stats: BTreeMap<String, ColumnStats>,
     /// The table's `DEFAULT COLLATION` (`None`: UTF8_BINARY, none declared).
     pub(crate) collation: Option<krishiv_types::Collation>,
+    /// The `path` option the DataFrame writer was given when it created the table, as
+    /// `Session::comparable_path` writes it. It does not place the table and is not one of its `options`, so no
+    /// command shows it: only `saveAsTable` in append mode reads it, to accept the same call made again.
+    pub(crate) created_with_path: Option<String>,
     /// Which entry of its name this is: set by the store when the table is created (a table dropped and created
     /// again, or replaced by `CREATE OR REPLACE`, gets a new one) and kept by [`CatalogStore::replace_table`]. A
     /// command that read the table and publishes later checks it, so a result never lands on a new table of the
@@ -997,7 +1001,7 @@ impl Warehouse {
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
         let own = own.get_or_insert_with(OwnDir::named);
         if !own.made {
-            create_private(&own.dir)?;
+            make_private_dir(&own.dir)?;
             own.made = true;
         }
         Ok(own.dir.clone())
@@ -1014,22 +1018,23 @@ impl Warehouse {
     }
 }
 
-/// Makes the runtime's own directory `dir`, open to its owner only. A directory that is already
-/// there is refused: another user of the temporary directory could have made it.
-fn create_private(dir: &Path) -> std::io::Result<()> {
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
-}
-
 /// `spark.sql.warehouse.dir` as a path, when set and not empty.
 fn configured_dir(configured: Option<&str>) -> Option<PathBuf> {
     let dir = configured.filter(|d| !d.is_empty())?;
     Some(krishiv_exec::files::native_path(dir))
+}
+
+/// Makes `dir`, which must not exist yet, for this user alone (mode 0700 on Unix), and its
+/// parents when missing.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "the mode is set on Unix only"))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 impl OwnDir {
@@ -1070,6 +1075,20 @@ pub(crate) fn managed_location(warehouse: &Path, namespace: &str, name: &str) ->
 mod tests {
     use super::*;
 
+    /// The warehouse a session makes for itself is this user's alone.
+    #[cfg(unix)]
+    #[test]
+    fn the_default_warehouse_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("parent").join("wh");
+        make_private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // A directory that already exists is refused.
+        assert!(make_private_dir(&dir).is_err());
+    }
+
     fn table(ns: &str, name: &str) -> CatalogTable {
         CatalogTable {
             namespace: ns.to_owned(),
@@ -1096,6 +1115,7 @@ mod tests {
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,

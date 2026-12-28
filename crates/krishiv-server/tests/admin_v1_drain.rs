@@ -144,6 +144,7 @@ fn fixture(with_ops: bool) -> Fixture {
             Ok(())
         }),
         load: Box::new(|| (0, 0)),
+        held: Box::new(|| 3),
         default_grace: Duration::from_secs(30),
     };
     let mut admin = SessionAdmin::new(Arc::clone(&rt));
@@ -307,4 +308,12 @@ async fn a_grace_period_outside_one_second_to_a_day_is_refused() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{grace}: {response}");
     }
     assert!(!f.rt.is_draining(), "a refused drain starts nothing");
+}
+
+#[tokio::test]
+async fn the_load_has_the_work_a_drain_would_wait_for() {
+    let f = fixture(true);
+    let (status, body) = f.call("a:operator", "GET", "/load", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["held"], "3", "{body}");
 }

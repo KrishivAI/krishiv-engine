@@ -1,9 +1,63 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Session methods of the write path: target paths, qualified paths and the helpers that read the session state.
+//! Session methods of the write path (target paths, qualified paths), running work on the session's executor, and
+//! the helpers that read the session state.
 
 use super::*;
 
 impl Session {
+    /// Runs `work` on the session's executor, so that it finds the
+    /// runtime its I/O needs whatever runtime (if any) polls the caller;
+    /// dropping the returned future aborts the work.
+    pub(crate) async fn on_executor<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+    ) -> Result<T, KrishivError> {
+        // Boxed: the work is held once, not in both futures (`clippy::large_futures` at the callers).
+        self.on_executor_reasoned(Box::pin(work)).await.0
+    }
+
+    /// [`Self::on_executor`], also returning the reason the action was ended
+    /// with before any query of it was reserved, if it was (for the row of a
+    /// statement that ended before its query existed).
+    pub(crate) async fn on_executor_reasoned<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+    ) -> (Result<T, KrishivError>, Option<crate::CancelReason>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // Registered from here on: `cancel` and `interrupt_all` reach the
+        // action during analysis and planning too (`action.rs`).
+        let action = self.state.runtime.actions.begin_tagged(
+            self.state.number,
+            self.operation_id().map(crate::QueryId::as_str),
+            self.tagging(),
+        );
+        let reason = action.reason();
+        let work = ran::in_running_command(work);
+        let task = self.state.runtime.executor.spawn(
+            WorkloadClass::Interactive,
+            Box::pin(async move {
+                // The caller may be gone; its result is then not needed.
+                let _ = tx.send(action.run(work).await);
+            }),
+        );
+        let _abort = AbortOnDrop(task);
+        let result = match rx.await {
+            Ok(result) => result,
+            Err(_) => Err(internal("a session task ended without a result".to_owned())),
+        };
+        (result, reason.ended_with())
+    }
+
+    /// A fresh DataFrame plan id.
+    pub(crate) fn next_plan_id(&self) -> PlanId {
+        PlanId(self.state.plan_ids.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// A fresh SQL source id for a view lowering (see `sql_sources`).
+    pub(crate) fn next_source_id(&self) -> SourceId {
+        SourceId(self.state.sql_sources.fetch_add(1, Ordering::Relaxed))
+    }
+
     /// As [`Self::run`] for a query the engine runs for itself: its rows go to the engine, not to
     /// a caller, so the result caps of its resource group do not apply (`QueryEnv::internal`).
     pub(crate) async fn run_internal(
@@ -444,7 +498,7 @@ impl Session {
         let user = format.options().without_session_confs(options);
         let (parsed, _) = format.options().parse(&user, &env.config)?;
         // The framework options the format schema skips (`maxRecordsPerFile`).
-        max_records_per_file(options, format.name())?;
+        max_records_per_file(options, format.name(), &env.config)?;
         // What the writer would refuse once it exists (a Parquet codec that is not one, a CSV
         // option combination, a schema the format cannot hold): the same check `write` makes.
         format
@@ -579,7 +633,7 @@ impl Session {
                     Some(decided) => decided,
                     None => partition_overwrite_is_dynamic(&env.config, &options)?,
                 };
-        let max_records = max_records_per_file(&options, format.name())?;
+        let max_records = max_records_per_file(&options, format.name(), &env.config)?;
         self.authorize_write_options(&options, &table_options)
             .await?;
         let checked = self.locate_write_path(text, &options, env)?;
@@ -880,6 +934,13 @@ impl Session {
         )
     }
 
+    /// `path` in the form two spellings of one location share: [`Session::qualify_path`]'s, or the
+    /// text without its credentials when no store here can place it (no table has such a location).
+    pub(crate) fn comparable_path(&self, path: &str) -> String {
+        self.qualify_path(path)
+            .unwrap_or_else(|_| krishiv_common::redact::redact(path).into_owned())
+    }
+
     /// Registers `batches` (of `schema`) as the temporary table `name`,
     /// replacing any table or view of that name.
     ///
@@ -937,7 +998,7 @@ impl Session {
 }
 
 /// Aborts a task when dropped.
-pub(super) struct AbortOnDrop(pub(super) krishiv_exec::TaskHandle);
+struct AbortOnDrop(krishiv_exec::TaskHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -998,9 +1059,12 @@ impl Session {
             id: log_id,
             open: true,
         };
+        let mut waited = std::time::Duration::ZERO;
         let admitted = match std::future::poll_fn(|cx| Poll::Ready(admit.as_mut().poll(cx))).await {
             Poll::Ready(done) => done,
             Poll::Pending => {
+                let since = std::time::Instant::now();
+                let _queued = self.state.runtime.work.enter_queue(self.state.number);
                 // The group first: a reader that sees the row `queued` also sees its group
                 // (`resource_group_infos` shows a queued caller its group from the row).
                 if let Some(group) = controller.queued_group(&request) {
@@ -1008,6 +1072,7 @@ impl Session {
                 }
                 self.state.queries.set_state(log_id, "queued");
                 let done = admit.await;
+                waited = since.elapsed();
                 if done.is_ok() {
                     self.state.queries.set_state(log_id, "running");
                 }
@@ -1020,6 +1085,12 @@ impl Session {
                 let queued_ns = permit
                     .slot::<crate::resource_groups::GroupSlot>()
                     .map_or(0, crate::resource_groups::GroupSlot::queued_ns);
+                if crate::session::env::metrics_enabled(&env.config) {
+                    self.state.runtime.metrics.observe_queue_wait(
+                        permit.class().unwrap_or(request.class),
+                        waited.as_secs_f64(),
+                    );
+                }
                 self.state
                     .queries
                     .mark_started(log_id, permit.group(), queued_ns);
@@ -1068,10 +1139,13 @@ impl Session {
         if let Some(row) = command.as_ref().and_then(|c| c.row.as_ref()) {
             *row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());
         }
+        // Before the wait, so a queued query is work too.
+        let work = self.state.runtime.begin_work();
         let permit = self
             .admit(&log_id, env, exempt, fallback)
             .await?
-            .with_run(krishiv_exec::query_run(&self.state.runtime.executor));
+            .with_run(krishiv_exec::query_run(&self.state.runtime.executor))
+            .with_work(work);
         Ok(Admitted::new(Arc::clone(&self.state), log_id, permit))
     }
 }
