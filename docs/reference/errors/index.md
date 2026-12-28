@@ -1881,6 +1881,7 @@ Krishiv raises.
 | [`KRISHIV_MV_NOT_INCREMENTALIZABLE`](krishiv.md#krishiv_mv_not_incrementalizable) | `0A000` |
 | [`KRISHIV_MV_TABLE_STATE_MISMATCH`](krishiv.md#krishiv_mv_table_state_mismatch) | `XX000` |
 | [`KRISHIV_NATIVE_ENGINE_UNAVAILABLE`](krishiv.md#krishiv_native_engine_unavailable) | `58030` |
+| [`KRISHIV_NATS_CLIENT_ERROR`](krishiv.md#krishiv_nats_client_error) | `08000` |
 | [`KRISHIV_NO_OBSERVE_BEFORE_GET`](krishiv.md#krishiv_no_observe_before_get) | `42K0E` |
 | [`KRISHIV_OBJECT_STORE_ACCESS_DENIED`](krishiv.md#krishiv_object_store_access_denied) | `42501` |
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
@@ -1901,6 +1902,7 @@ Krishiv raises.
 | [`KRISHIV_QUERY_RESULT_LIMIT`](krishiv.md#krishiv_query_result_limit) | `HY008` |
 | [`KRISHIV_QUERY_SCAN_LIMIT`](krishiv.md#krishiv_query_scan_limit) | `HY008` |
 | [`KRISHIV_QUERY_TIMEOUT`](krishiv.md#krishiv_query_timeout) | `HY008` |
+| [`KRISHIV_REDIS_CLIENT_ERROR`](krishiv.md#krishiv_redis_client_error) | `08000` |
 | [`KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED`](krishiv.md#krishiv_regexp_backtrack_limit_exceeded) | `54000` |
 | [`KRISHIV_RESERVED_NAME`](krishiv.md#krishiv_reserved_name) | `42939` |
 | [`KRISHIV_RESERVED_TEMP_VIEW_NAME`](krishiv.md#krishiv_reserved_temp_view_name) | `42602` |
