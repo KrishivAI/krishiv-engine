@@ -19,6 +19,11 @@ on:
         type: string
         required: false
         default: ""
+      skip_nightly_gate:
+        description: "main-push.yml and nightly.yml only: build without requiring a green nightly (they publish nothing)"
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
   pull_request:
     # A draft runs no job here (owner 2026-12-24); marking it ready starts the run, and converting to
@@ -55,11 +60,11 @@ env:
   RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity
 
 jobs:
-  # Not for the pull-request run of this file. The merge queue skips Miri, the fuzz-target build and
+  # Not for the pull-request run of this file, nor for the main-push and nightly builds. The merge queue skips Miri, the fuzz-target build and
   # the wheel matrix; the nightly CI run of main runs them, and binaries are built only on code that
   # run has seen green.
   nightly-green:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.skip_nightly_gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -159,6 +164,9 @@ jobs:
       # (.github/scripts/pgo-check-mode.sh).
       - name: PGO crate ids
         if: matrix.pgo
+        env:
+          # Only main-push.yml and nightly.yml skip the nightly gate, and they publish nothing.
+          PGO_UNPUBLISHED: ${{ inputs.skip_nightly_gate }}
         run: |
           mode=$(.github/scripts/pgo-check-mode.sh)
           if ! cargo xtask pgo check-ids target/x86_64-unknown-linux-gnu/dist/deps; then

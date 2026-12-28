@@ -197,7 +197,7 @@ pub use merge::{
     AsOfChecks, AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns, SortMergeJoin,
     SortMergeJoinNode, merge_join_supported,
 };
-pub use nested::{NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec};
+pub use nested::{MarksPublisher, NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec};
 
 use crate::error::{Result, internal};
 use crate::metrics::Metric;

@@ -239,12 +239,7 @@ fn request_digest(
     if !request.is_deep() {
         return Ok(digest());
     }
-    krishiv_common::stack::on_big_stack(digest).ok_or_else(|| {
-        krishiv_common::error::InternalError {
-            message: "cannot start a thread for a deeply nested plan".to_owned(),
-        }
-        .into()
-    })
+    deep(digest)
 }
 
 /// `prepare`, unless the operation is cancelled first: then
@@ -1111,14 +1106,19 @@ async fn decompressed(
 /// Runs `f` on a big-stack thread (a deeply nested proto is built, encoded or dropped there).
 ///
 /// # Errors
-/// `INTERNAL_ERROR` when the thread cannot be started.
+/// `KRISHIV_THREAD_START_FAILED` when the thread cannot be started.
 fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, KrishivError> {
-    krishiv_common::stack::on_big_stack(f).ok_or_else(|| {
-        krishiv_common::error::InternalError {
-            message: "cannot start a thread for a deeply nested plan".to_owned(),
-        }
-        .into()
+    krishiv_common::stack::try_on_big_stack(f).map_err(|e| thread_refused(&e))
+}
+
+fn thread_refused(e: &std::io::Error) -> KrishivError {
+    let cause = krishiv_common::error::InternalError {
+        message: e.to_string(),
+    };
+    KrishivError::from(krishiv_common::error::KrishivThreadStartFailed {
+        purpose: "a deeply nested plan".to_owned(),
     })
+    .with_cause(cause.into())
 }
 
 /// What one pre-pass has computed so far, so that a chain of requests asks each once, not once
