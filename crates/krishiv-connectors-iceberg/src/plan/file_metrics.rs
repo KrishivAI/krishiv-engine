@@ -92,7 +92,7 @@ pub(crate) fn file_metrics(
         let (Some(min), Some(max)) = (col.min.exact(), col.max.exact()) else {
             continue;
         };
-        if is_nan(min) || is_nan(max) || matches!(field.ty, IcebergType::Uuid) {
+        if is_nan(min) || is_nan(max) {
             continue;
         }
         if let Some(lower) =

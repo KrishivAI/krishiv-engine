@@ -361,6 +361,22 @@ SQLSTATE `0A000`.
 Unsupported change of the Iceberg table <table>: <message>
 ~~~
 
+## KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES
+
+SQLSTATE `0A000`.
+
+~~~text
+Delete files are currently not supported in changelog scans. Set the read option "krishiv.read-delete-files" to "true" to apply them.
+~~~
+
+## KRISHIV_ICEBERG_CHANGELOG_OPTION
+
+SQLSTATE `22023`.
+
+~~~text
+<message>
+~~~
+
 ## KRISHIV_ICEBERG_COMMIT_CONFLICT
 
 SQLSTATE `40001`.

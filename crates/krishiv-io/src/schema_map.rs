@@ -11,10 +11,11 @@
 //!   file type's range makes the comparison constant, never a cast error:
 //!   `int_col = 3e9` on an `INT32` column matches nothing);
 //! - maps every decoded **batch** back ([`SchemaMapper::map_batch`]): a
-//!   missing column, struct field or nested field is null (recursively
-//!   through structs, lists and maps), legal widenings are cast, and the
-//!   result has the table's names and types made nullable (Spark reads file
-//!   sources with `asNullable`).
+//!   missing column, struct field or nested field reads as its initial
+//!   default ([`crate::INITIAL_DEFAULT_KEY`]), without one as null
+//!   (recursively through structs, lists and maps), legal widenings are
+//!   cast, and the result has the table's names and types made nullable
+//!   (Spark reads file sources with `asNullable`).
 //!
 //! Legal type changes (file → table): integer widening, integers and
 //! `float` to `double`, integers and decimals to a decimal that holds them,
@@ -27,6 +28,8 @@
 //! silently). An ANSI interval's stored integer reads as that integer (a
 //! year-month interval as an `int`, a day-time one as a `bigint`), and the
 //! other way round, as Spark's Parquet reader goes by the physical type.
+//! Fixed-length bytes read as `binary`; in a table that matches columns by
+//! field id (Iceberg), 16 of them also read as a `string`, a UUID's text.
 //! Anything else is `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
 //! Case-insensitive resolution matching several fields is
 //! `FAILED_READ_FILE.NO_HINT` caused by Spark's duplicate-field error
@@ -45,7 +48,7 @@ use arrow_array::types::{
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, LargeBinaryArray, LargeListArray,
     LargeStringArray, ListArray, MapArray, PrimitiveArray, RecordBatch, RecordBatchOptions,
-    StringArray, StringViewArray, StructArray, new_null_array,
+    StringArray, StringViewArray, StructArray,
 };
 use arrow_schema::{
     ArrowError, DataType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
@@ -89,8 +92,8 @@ enum Conv {
 /// One output column.
 #[derive(Debug, Clone)]
 enum Plan {
-    /// Missing in the file.
-    Null,
+    /// Missing in the file: every row is the column's default ([`missing`]).
+    Missing,
     /// Position in the decoded batch and conversion.
     Take(usize, Conv),
 }
@@ -164,13 +167,13 @@ impl SchemaMapper {
         let mut columns = Vec::with_capacity(projected.fields().len());
         for tf in projected.fields() {
             let Some(j) = resolver.find(resolver.file.fields(), tf, true)? else {
-                columns.push(Plan::Null);
+                columns.push(Plan::Missing);
                 continue;
             };
             let ff = resolver.file.field(j);
             let resolved = resolver.resolve(tf, ff, &[tf.name().clone()], true)?;
             let Some((conv, subs)) = resolved else {
-                columns.push(Plan::Null);
+                columns.push(Plan::Missing);
                 continue;
             };
             let pos = file_order
@@ -329,7 +332,7 @@ impl SchemaMapper {
         let mut out = Vec::with_capacity(self.output.fields().len());
         for (plan, field) in self.columns.iter().zip(self.output.fields()) {
             out.push(match plan {
-                Plan::Null => new_null_array(field.data_type(), rows),
+                Plan::Missing => missing(field, rows)?,
                 Plan::Take(pos, conv) => convert(batch.column(*pos), conv, field.data_type())?,
             });
         }
@@ -493,7 +496,7 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
         | (D::Int64, D::Duration(TimeUnit::Microsecond))
         | (D::Utf8 | D::LargeUtf8 | D::Utf8View, D::Utf8 | D::LargeUtf8 | D::Utf8View)
         | (
-            D::Binary | D::LargeBinary | D::BinaryView,
+            D::Binary | D::LargeBinary | D::BinaryView | D::FixedSizeBinary(_),
             D::Binary | D::LargeBinary | D::BinaryView,
         )
         | (D::Int8, D::Int16 | D::Int32 | D::Int64)
@@ -695,6 +698,14 @@ impl Resolver {
                     .map_or(Conv::Same, |(c, _)| c);
                 Ok(Some((Conv::Map(Box::new(k), Box::new(v)), whole)))
             }
+            // Iceberg's `uuid`, a string column of its table: 16 bytes in the file. Only a table that
+            // matches columns by field id has one.
+            (
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
+                DataType::FixedSizeBinary(16),
+            ) if !matches!(self.mapping, FieldMapping::ByName { .. }) => {
+                Ok(Some((Conv::Cast, whole)))
+            }
             _ if leaf_castable(f, t) => Ok(Some((Conv::Cast, whole))),
             _ => Err(self.mismatch(at, t, f)),
         }
@@ -710,9 +721,10 @@ impl Resolver {
     }
 
     /// The file path, file type and table type of the table column `path`;
-    /// `Some(None)` when it is missing in the file; `None` when it cannot be
-    /// resolved (ambiguous, not a struct path) or is read floored to a lower
-    /// nanosecond precision (no predicate is pushed onto it).
+    /// `Some(None)` when it is missing in the file and so NULL; `None` when it
+    /// cannot be resolved (ambiguous, not a struct path), is missing but has a
+    /// default, or is read floored to a lower nanosecond precision (no
+    /// predicate is pushed onto it).
     fn resolve_path(&self, path: &ColumnPath) -> Option<Option<(ColumnPath, DataType, DataType)>> {
         let mut tchildren = self.table.fields().clone();
         let mut fchildren = self.file.fields().clone();
@@ -731,6 +743,11 @@ impl Resolver {
                 return None;
             };
             let Some(j) = found else {
+                // The file's rows hold the default, which is not NULL and no
+                // file column: nothing is pushed onto it.
+                if tf.metadata().contains_key(crate::INITIAL_DEFAULT_KEY) {
+                    return None;
+                }
                 return Some(None);
             };
             let ff = &fchildren[j];
@@ -1094,6 +1111,12 @@ fn nanos_cut(tf: &Field, ff: &Field) -> Option<i64> {
     (t < f).then(|| 10_i64.pow(u32::from(9 - t)))
 }
 
+/// `rows` values of the table field `field` that a file does not have: its
+/// initial default ([`crate::INITIAL_DEFAULT_KEY`]), NULL without one.
+fn missing(field: &Field, rows: usize) -> Result<ArrayRef> {
+    crate::scalar_column(field, &crate::initial_default(field)?, rows)
+}
+
 /// `array` converted by `conv` to `target`.
 fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef> {
     match conv {
@@ -1131,7 +1154,7 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             let mut out = Vec::with_capacity(fields.len());
             for (field, child) in fields.iter().zip(children) {
                 out.push(match child {
-                    None => new_null_array(field.data_type(), sa.len()),
+                    None => missing(field, sa.len())?,
                     Some((pos, c)) => convert(sa.column(*pos), c, field.data_type())?,
                 });
             }
@@ -1292,6 +1315,20 @@ fn pow10(scale: i8) -> i128 {
     u32::try_from(scale).map_or(1, |s| 10_i128.pow(s.min(38)))
 }
 
+/// A UUID's 16 big-endian bytes as text, as `java.util.UUID` prints it.
+fn uuid_text(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(36);
+    for (i, b) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 15)]));
+    }
+    out
+}
+
 /// A leaf conversion (see the module docs for the legal ones).
 fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
     use DataType as D;
@@ -1355,6 +1392,18 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
                 D::BinaryView => Arc::new(BinaryViewArray::from(values)),
                 _ => return Err(internal(format!("cannot cast {from} to {target}"))),
             }
+        }
+        (D::FixedSizeBinary(16), D::Utf8 | D::LargeUtf8 | D::Utf8View) => {
+            let text: StringArray = array
+                .as_fixed_size_binary()
+                .iter()
+                .map(|v| v.map(uuid_text))
+                .collect();
+            return cast_leaf(&(Arc::new(text) as ArrayRef), target);
+        }
+        (D::FixedSizeBinary(_), _) => {
+            let values: BinaryArray = array.as_fixed_size_binary().iter().collect();
+            return cast_leaf(&(Arc::new(values) as ArrayRef), target);
         }
         (D::Timestamp(unit, _), D::Timestamp(_, tz)) => match unit {
             TimeUnit::Second => Arc::new(

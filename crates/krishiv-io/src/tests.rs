@@ -1946,6 +1946,7 @@ fn a_projector_reuses_its_plan_across_batches_and_follows_a_schema_change() {
 }
 
 mod field_ids;
+mod iceberg_types;
 
 /// A column read floored to a lower nanosecond precision takes no pushed
 /// predicate: the file holds the unfloored digits, which a filter of the

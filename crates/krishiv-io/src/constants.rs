@@ -66,6 +66,102 @@ impl FileConstants {
     }
 }
 
+/// Arrow field-metadata key of a field's canonical extension type name.
+pub const ARROW_EXTENSION_KEY: &str = "ARROW:extension:name";
+
+/// The [`ARROW_EXTENSION_KEY`] value of a UUID, stored as `FixedSizeBinary(16)`:
+/// a Parquet file writes such a field with the `UUID` annotation.
+pub const UUID_EXTENSION: &str = "arrow.uuid";
+
+/// Arrow field-metadata key of the value a file without the column reads as:
+/// Iceberg's `initial-default` (format v3), as [`default_text`] writes it. It
+/// is set on the table schema's fields, nested ones included, next to their
+/// [`FIELD_ID_KEY`](crate::FIELD_ID_KEY). A field without it reads NULL.
+pub const INITIAL_DEFAULT_KEY: &str = "krishiv.initial_default";
+
+/// The [`INITIAL_DEFAULT_KEY`] text of `value`: a decimal's unscaled integer, a
+/// date's days, a timestamp's microseconds, a binary's lowercase hex, any other
+/// value as Rust prints it. The field's type says how it is read back. `None`
+/// for [`ScalarValue::Null`], which is no default.
+#[must_use]
+pub fn default_text(value: &ScalarValue) -> Option<String> {
+    use ScalarValue as S;
+    Some(match value {
+        S::Null => return None,
+        S::Boolean(v) => v.to_string(),
+        S::Int8(v) => v.to_string(),
+        S::Int16(v) => v.to_string(),
+        S::Int32(v) | S::Date32(v) => v.to_string(),
+        S::Int64(v) | S::TimestampMicros(v) | S::TimestampNtzMicros(v) => v.to_string(),
+        S::Float32(v) => v.to_string(),
+        S::Float64(v) => v.to_string(),
+        S::Decimal128 { unscaled, .. } => unscaled.to_string(),
+        S::Utf8(v) => v.clone(),
+        S::Binary(v) => v.iter().map(|b| format!("{b:02x}")).collect(),
+    })
+}
+
+/// The value a file without `field` reads as: its [`INITIAL_DEFAULT_KEY`],
+/// [`ScalarValue::Null`] when it has none.
+///
+/// # Errors
+/// `INTERNAL_ERROR` for a text that is not a value of the field's type.
+pub fn initial_default(field: &Field) -> Result<ScalarValue> {
+    use ScalarValue as S;
+    let Some(text) = field.metadata().get(INITIAL_DEFAULT_KEY) else {
+        return Ok(S::Null);
+    };
+    let value = match field.data_type() {
+        DataType::Boolean => text.parse().ok().map(S::Boolean),
+        DataType::Int8 => text.parse().ok().map(S::Int8),
+        DataType::Int16 => text.parse().ok().map(S::Int16),
+        DataType::Int32 => text.parse().ok().map(S::Int32),
+        DataType::Int64 => text.parse().ok().map(S::Int64),
+        DataType::Float32 => text.parse().ok().map(S::Float32),
+        DataType::Float64 => text.parse().ok().map(S::Float64),
+        DataType::Decimal32(precision, scale)
+        | DataType::Decimal64(precision, scale)
+        | DataType::Decimal128(precision, scale) => {
+            text.parse().ok().map(|unscaled| S::Decimal128 {
+                unscaled,
+                precision: *precision,
+                scale: *scale,
+            })
+        }
+        DataType::Date32 => text.parse().ok().map(S::Date32),
+        DataType::Timestamp(TimeUnit::Microsecond, Some(_)) => {
+            text.parse().ok().map(S::TimestampMicros)
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, None) => {
+            text.parse().ok().map(S::TimestampNtzMicros)
+        }
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Some(S::Utf8(text.clone())),
+        DataType::Binary | DataType::LargeBinary | DataType::BinaryView => {
+            unhex(text).map(S::Binary)
+        }
+        _ => None,
+    };
+    value.ok_or_else(|| {
+        internal(format!(
+            "the default {text:?} of the column {} is not a {}",
+            field.name(),
+            field.data_type()
+        ))
+    })
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let digit = |b: u8| char::from(b).to_digit(16);
+    pairs
+        .iter()
+        .map(|[hi, lo]| u8::try_from(digit(*hi)? * 16 + digit(*lo)?).ok())
+        .collect()
+}
+
 /// A column of `rows` copies of `value` of `field`'s type (all null for
 /// [`ScalarValue::Null`]). The value is built in its own type and cast
 /// losslessly (a string to a string view, a decimal to a narrower decimal
@@ -148,6 +244,66 @@ mod tests {
     use arrow_array::types::{Decimal64Type, Int64Type};
 
     use super::*;
+
+    #[test]
+    fn a_default_reads_back_as_written() {
+        use ScalarValue as S;
+        let decimal = S::Decimal128 {
+            unscaled: -1420,
+            precision: 9,
+            scale: 2,
+        };
+        let utc = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
+        for (dt, value) in [
+            (DataType::Boolean, S::Boolean(false)),
+            (DataType::Int8, S::Int8(-8)),
+            (DataType::Int16, S::Int16(-16)),
+            (DataType::Int32, S::Int32(i32::MIN)),
+            (DataType::Int64, S::Int64(i64::MAX)),
+            (DataType::Float32, S::Float32(f32::MIN_POSITIVE)),
+            (DataType::Float64, S::Float64(f64::NEG_INFINITY)),
+            (DataType::Float64, S::Float64(0.1)),
+            (DataType::Decimal128(9, 2), decimal.clone()),
+            (DataType::Decimal32(9, 2), decimal),
+            (DataType::Date32, S::Date32(-1)),
+            (utc, S::TimestampMicros(-1)),
+            (
+                DataType::Timestamp(TimeUnit::Microsecond, None),
+                S::TimestampNtzMicros(7),
+            ),
+            (DataType::Utf8, S::Utf8(String::new())),
+            (DataType::Utf8View, S::Utf8("it's é".to_owned())),
+            (DataType::Binary, S::Binary(vec![0, 1, 0xfe, 0xff])),
+            (DataType::BinaryView, S::Binary(Vec::new())),
+        ] {
+            let text = default_text(&value).unwrap();
+            let field =
+                Field::new("c", dt, true).with_metadata([(INITIAL_DEFAULT_KEY.to_owned(), text)]);
+            assert_eq!(initial_default(&field).unwrap(), value);
+            let column = scalar_column(&field, &value, 2).unwrap();
+            assert_eq!(column.data_type(), field.data_type());
+            assert_eq!((column.len(), column.null_count()), (2, 0));
+        }
+        assert_eq!(default_text(&S::Null), None);
+        let none = Field::new("c", DataType::Int32, true);
+        assert_eq!(initial_default(&none).unwrap(), S::Null);
+    }
+
+    #[test]
+    fn a_default_of_another_type_is_an_error() {
+        for (dt, text) in [
+            (DataType::Int32, "x"),
+            (DataType::Int8, "300"),
+            (DataType::Binary, "abc"),
+            (DataType::Binary, "zz"),
+            (DataType::Null, ""),
+        ] {
+            let field = Field::new("c", dt, true)
+                .with_metadata([(INITIAL_DEFAULT_KEY.to_owned(), text.to_owned())]);
+            let e = initial_default(&field).unwrap_err().to_string();
+            assert!(e.contains("the default") && e.contains("column c"), "{e}");
+        }
+    }
 
     #[test]
     fn constants_are_keyed_by_store_and_path() {
