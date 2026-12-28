@@ -18,9 +18,10 @@ use arrow_array::types::{
     Date32Type, Decimal64Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type,
     Int32Type, Int64Type, TimestampMicrosecondType,
 };
-use arrow_array::{Array, ArrayRef, RecordBatch};
+use arrow_array::{Array, ArrayRef, Date32Array, RecordBatch, TimestampMicrosecondArray};
 use arrow_schema::{DataType, Schema, SchemaRef};
 use bytes::Bytes;
+use krishiv_kernels::cast::{CastMode, CastOptions, FixedOffset, cast};
 use krishiv_kernels::datetime::{TimeZoneRules, ZoneRef, resolve_zone};
 use rust_xlsxwriter::{Format, Workbook, XlsxError};
 
@@ -185,20 +186,18 @@ fn decimal(text: String, precision: u8) -> Cell<'static> {
 }
 
 /// The date `days` after 1970-01-01.
-fn date(days: i32) -> Cell<'static> {
+fn date(days: i32) -> FormatResult<Cell<'static>> {
     let serial = i64::from(days) + UNIX_DAY;
     if (FIRST_SERIAL..END_SERIAL).contains(&serial)
         && let Ok(serial) = i32::try_from(serial)
     {
-        return Cell::Date(f64::from(serial));
+        return Ok(Cell::Date(f64::from(serial)));
     }
-    chrono::DateTime::from_timestamp(i64::from(days) * 86_400, 0).map_or(Cell::Empty, |t| {
-        Cell::Text(t.format("%Y-%m-%d").to_string().into())
-    })
+    spark_text(&Date32Array::from(vec![days]))
 }
 
 /// The wall-clock time `micros` after 1970-01-01T00:00.
-fn date_time(micros: i64) -> Cell<'static> {
+fn date_time(micros: i64) -> FormatResult<Cell<'static>> {
     let day = micros.div_euclid(MICROS_PER_DAY) + UNIX_DAY;
     let in_day = micros.rem_euclid(MICROS_PER_DAY);
     if (FIRST_SERIAL..END_SERIAL).contains(&day)
@@ -206,11 +205,25 @@ fn date_time(micros: i64) -> Cell<'static> {
         && let Ok(day) = i32::try_from(day)
         && let Ok(millis) = u32::try_from(in_day / 1000)
     {
-        return Cell::DateTime(f64::from(day) + f64::from(millis) / 86_400_000.0);
+        return Ok(Cell::DateTime(
+            f64::from(day) + f64::from(millis) / 86_400_000.0,
+        ));
     }
-    chrono::DateTime::from_timestamp_micros(micros).map_or(Cell::Empty, |t| {
-        Cell::Text(t.format("%Y-%m-%d %H:%M:%S%.6f").to_string().into())
-    })
+    spark_text(&TimestampMicrosecondArray::from(vec![micros]))
+}
+
+/// The one value of `value` as the text `CAST(.. AS STRING)` gives it, which
+/// covers every year a date or timestamp holds.
+fn spark_text(value: &dyn Array) -> FormatResult<Cell<'static>> {
+    let options = CastOptions {
+        mode: CastMode::Legacy,
+        time_zone: &FixedOffset(0),
+    };
+    let text = cast(value, &DataType::Utf8, &options)
+        .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
+    Ok(Cell::Text(
+        text.as_string::<i32>().value(0).to_owned().into(),
+    ))
 }
 
 /// The cell of row `row` of `column`.
@@ -237,14 +250,14 @@ fn cell<'a>(column: &'a ArrayRef, row: usize, zone: &ZoneRef) -> FormatResult<Ce
         DataType::Utf8 => Cell::Text(column.as_string::<i32>().value(row).into()),
         DataType::LargeUtf8 => Cell::Text(column.as_string::<i64>().value(row).into()),
         DataType::Utf8View => Cell::Text(column.as_string_view().value(row).into()),
-        DataType::Date32 => date(column.as_primitive::<Date32Type>().value(row)),
+        DataType::Date32 => date(column.as_primitive::<Date32Type>().value(row))?,
         DataType::Timestamp(_, instant) => {
             let micros = column.as_primitive::<TimestampMicrosecondType>().value(row);
             if instant.is_some() {
                 let offset = zone.offset_at_utc(micros.div_euclid(1_000_000));
-                date_time(micros.saturating_add(i64::from(offset) * 1_000_000))
+                date_time(micros.saturating_add(i64::from(offset) * 1_000_000))?
             } else {
-                date_time(micros)
+                date_time(micros)?
             }
         }
         other => {
@@ -475,11 +488,31 @@ mod encode_tests {
     #[test]
     fn dates_excel_does_not_count_right_are_text() {
         // 1900-03-01 is day -25508 of the Unix count.
-        assert_eq!(date(-25_508), Cell::Date(61.0));
-        assert_eq!(date(-25_509), text("1900-02-28"));
-        assert_eq!(date(0), Cell::Date(25_569.0));
-        assert_eq!(date_time(43_200_000_000), Cell::DateTime(25_569.5));
-        assert_eq!(date_time(1), text("1970-01-01 00:00:00.000001"));
+        assert_eq!(date(-25_508).expect("cell"), Cell::Date(61.0));
+        assert_eq!(date(-25_509).expect("cell"), text("1900-02-28"));
+        assert_eq!(date(0).expect("cell"), Cell::Date(25_569.0));
+        assert_eq!(
+            date_time(43_200_000_000).expect("cell"),
+            Cell::DateTime(25_569.5)
+        );
+        assert_eq!(
+            date_time(1).expect("cell"),
+            text("1970-01-01 00:00:00.000001")
+        );
+    }
+
+    #[test]
+    fn a_date_past_every_calendar_library_is_still_written() {
+        assert_eq!(date(i32::MAX).expect("cell"), text("+5881580-07-11"));
+        assert_eq!(date(i32::MIN).expect("cell"), text("-5877641-06-23"));
+        assert_eq!(
+            date_time(i64::MAX).expect("cell"),
+            text("+294247-01-10 04:00:54.775807")
+        );
+        assert_eq!(
+            date_time(i64::MIN).expect("cell"),
+            text("-290308-12-21 19:59:05.224192")
+        );
     }
 
     #[test]

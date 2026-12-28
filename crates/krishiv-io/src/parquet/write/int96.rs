@@ -178,8 +178,12 @@ pub(super) fn properties(
             .set_column_statistics_enabled(path, EnabledStatistics::Chunk);
     }
     let mut out = b.build();
-    let schema =
-        Schema::new_with_metadata(restored_fields(schema.fields()), schema.metadata().clone());
+    // No view types, as in every other file's footer ([`super::plain_field`]).
+    let fields: Vec<FieldRef> = restored_fields(schema.fields())
+        .iter()
+        .map(super::plain_field)
+        .collect();
+    let schema = Schema::new_with_metadata(fields, schema.metadata().clone());
     add_encoded_arrow_schema_to_metadata(&schema, &mut out);
     out
 }
