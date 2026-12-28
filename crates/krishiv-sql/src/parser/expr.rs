@@ -1257,9 +1257,12 @@ impl Parser<'_> {
                 && self.kw_at(1, "AS")
                 && self.data_type_word_at(2)
             {
-                let at = self.pos;
-                let column = ExprKind::Column(vec![self.keyword_ident()]);
-                boxed(self.mk(column, at))
+                let column = self.keyword_ident();
+                let span = column.span;
+                boxed(Expr {
+                    kind: ExprKind::Column(vec![column]),
+                    span,
+                })
             } else {
                 boxed(self.expr()?)
             };
