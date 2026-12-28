@@ -1826,6 +1826,7 @@ Krishiv raises.
 | [`KRISHIV_FLIGHT_SQL_SCHEMA_CHANGED`](krishiv.md#krishiv_flight_sql_schema_changed) | `55000` |
 | [`KRISHIV_FLIGHT_SQL_SCHEMA_TABLES_LIMIT`](krishiv.md#krishiv_flight_sql_schema_tables_limit) | `54000` |
 | [`KRISHIV_FLIGHT_SQL_STATEMENT_TOO_LARGE`](krishiv.md#krishiv_flight_sql_statement_too_large) | `54000` |
+| [`KRISHIV_FLUSS_CLIENT_ERROR`](krishiv.md#krishiv_fluss_client_error) | `08000` |
 | [`KRISHIV_GRANTS_STORE_FAILURE`](krishiv.md#krishiv_grants_store_failure) | `58030` |
 | [`KRISHIV_ICEBERG_COMMIT_CONFLICT`](krishiv.md#krishiv_iceberg_commit_conflict) | `40001` |
 | [`KRISHIV_ICEBERG_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_commit_failed) | `40001` |
@@ -1945,6 +1946,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
+| [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
 | [`KRISHIV_SUBSTITUTION_LIMIT`](krishiv.md#krishiv_substitution_limit) | `54000` |

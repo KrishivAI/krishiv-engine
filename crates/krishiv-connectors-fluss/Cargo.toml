@@ -1,0 +1,40 @@
+[package]
+name = "krishiv-connectors-fluss"
+description = "Apache Fluss connector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-cast.workspace = true
+arrow-ipc = { workspace = true, features = ["lz4", "zstd"] }
+arrow-schema.workspace = true
+arrow-select.workspace = true
+bytes = { workspace = true, features = ["std"] }
+futures = { workspace = true, features = ["alloc"] }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
+krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
+krishiv-store = { path = "../krishiv-store", version = "=0.3.0" }
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0" }
+krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+prost = { workspace = true, features = ["derive", "std"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std"] }
+rustls-native-certs.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+tokio-rustls.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros"] }
