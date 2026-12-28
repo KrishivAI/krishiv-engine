@@ -1418,7 +1418,7 @@ impl Resolver<'_> {
                 let c = self.child(input, env)?;
                 let node = PlanNode::VectorSearch {
                     input: Arc::clone(&c.plan),
-                    column: Arc::clone(column),
+                    column: super::vector_search::column_over(column, input, &c.out),
                     query: query.clone(),
                     top_k: *top_k,
                     exact: *exact,

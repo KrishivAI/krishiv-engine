@@ -498,3 +498,25 @@ fn cache_commands_read_session_as_a_database_before_4_2() {
         );
     }
 }
+
+/// Krishiv's own `vector_search` gives way to a temporary table function of its name, so a
+/// permanent view may not call that name while the session has one. With Lance, its
+/// `VECTOR_SEARCH` takes the bare name before any function of the session.
+#[cfg(not(feature = "lance"))]
+#[test]
+fn a_temporary_vector_search_is_not_taken_for_krishivs() {
+    let (s, _dir) = session(SparkProfile::V4_2);
+    check(
+        &s,
+        &[
+            (
+                "CREATE TEMPORARY FUNCTION vector_search(n INT) RETURNS TABLE(a INT) RETURN SELECT n",
+                "",
+            ),
+            (
+                "CREATE VIEW pv AS SELECT * FROM vector_search(1)",
+                "INVALID_TEMP_OBJ_REFERENCE",
+            ),
+        ],
+    );
+}

@@ -986,6 +986,8 @@ impl Session {
             #[cfg(not(feature = "delta"))]
             let _ = purge;
             self.forget_cached(name);
+            // A cancel between the entry and its files would leave the files with no table.
+            crate::action::commit_point();
             // The entry that was checked, no other: a name dropped and created again while the policy
             // was asked keeps its new table and its files.
             if self.state.catalog.store.drop_table_entry(&table).is_none() {

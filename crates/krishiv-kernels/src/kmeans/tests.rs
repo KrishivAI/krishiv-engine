@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the k-means kernel.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "small fixed sizes in test data"
+)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -52,7 +56,9 @@ fn threads_do_not_change_a_bit() {
     for spherical in [false, true] {
         let mut data = data.clone();
         if spherical {
-            data.chunks_exact_mut(19)
+            data.as_chunks_mut::<19>()
+                .0
+                .iter_mut()
                 .for_each(|r| assert!(normalize(r)));
         }
         let o = KMeansOptions {
@@ -120,17 +126,26 @@ fn an_empty_list_takes_the_farthest_row_of_the_largest_list() {
     // List 0 has four rows, the farthest is row 2; list 1 has two; 2 is empty.
     let mut lists = [0, 0, 0, 1, 1, 0];
     let mut dists = [1.0, 2.0, 5.0, 9.0, 8.0, 5.0];
-    assert_eq!(fill_empty(&mut lists, &mut dists, 3), [3, 2, 1]);
+    assert_eq!(
+        fill_empty(&mut lists, &mut dists, 3, &never).unwrap(),
+        [3, 2, 1]
+    );
     assert_eq!(lists, [0, 0, 2, 1, 1, 0]);
     // Two empty lists: both from list 0, the farthest row first.
     let mut lists = [0, 0, 0, 0];
     let mut dists = [1.0, 2.0, 5.0, 0.0];
-    assert_eq!(fill_empty(&mut lists, &mut dists, 3), [2, 1, 1]);
+    assert_eq!(
+        fill_empty(&mut lists, &mut dists, 3, &never).unwrap(),
+        [2, 1, 1]
+    );
     assert_eq!(lists, [0, 2, 1, 0]);
     // The largest list has all rows on its centroid: the next one gives.
     let mut lists = [0, 0, 0, 1, 1];
     let mut dists = [0.0, 0.0, 0.0, 1.0, 2.0];
-    assert_eq!(fill_empty(&mut lists, &mut dists, 3), [3, 1, 1]);
+    assert_eq!(
+        fill_empty(&mut lists, &mut dists, 3, &never).unwrap(),
+        [3, 1, 1]
+    );
     assert_eq!(lists, [0, 0, 0, 1, 2]);
 }
 
@@ -166,12 +181,15 @@ fn one_list_is_the_mean_and_a_list_per_row_is_the_rows() {
 #[test]
 fn spherical_centroids_have_length_one() {
     let mut data = grouped(500, 6, 9, 11);
-    data.chunks_exact_mut(6).for_each(|r| assert!(normalize(r)));
+    data.as_chunks_mut::<6>()
+        .0
+        .iter_mut()
+        .for_each(|r| assert!(normalize(r)));
     let o = KMeansOptions {
         spherical: true,
         ..opts(9)
     };
-    for c in train(&data, 6, &o, &never).unwrap().chunks_exact(6) {
+    for c in train(&data, 6, &o, &never).unwrap().as_chunks::<6>().0 {
         assert!((plain(c, &[0.0; 6]) - 1.0).abs() < 1e-6);
     }
     // Opposite rows cancel out: the centroid stays a row.
@@ -261,8 +279,9 @@ fn no_rounds_give_the_first_centroids() {
         ..opts(5)
     };
     let c = train(&data, 3, &o, &never).unwrap();
-    for c in c.chunks_exact(3) {
-        assert!(data.chunks_exact(3).any(|r| r == c));
+    assert_eq!(c.len(), 15);
+    for c in c.as_chunks::<3>().0 {
+        assert!(data.as_chunks::<3>().0.iter().any(|r| r == c));
     }
 }
 
@@ -273,4 +292,22 @@ fn the_memory_estimate_covers_the_buffers() {
         1_000 * 768 * 12 + 64_000 * 12 + 32_000
     );
     assert_eq!(train_bytes(usize::MAX, 2, 2), usize::MAX);
+}
+
+#[test]
+fn distances_past_f32_keep_their_order() {
+    let mut out = [9_u32];
+    assign(&[0.0], 1, &[3e20, 2e20], &mut out);
+    assert_eq!(out, [1]);
+    assign(&[0.0], 1, &[2e20, -2e20], &mut out);
+    assert_eq!(out, [0]);
+}
+
+#[test]
+fn filling_empty_lists_stops() {
+    let mut lists = [0_u32, 0, 0];
+    let mut dists = [1.0_f32, 2.0, 3.0];
+    let out = fill_empty(&mut lists, &mut dists, 3, &|| true);
+    assert!(matches!(out, Err(KMeansError::Stopped)), "{out:?}");
+    assert_eq!(lists, [0, 0, 0]);
 }

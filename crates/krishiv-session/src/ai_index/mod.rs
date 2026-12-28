@@ -14,13 +14,15 @@ mod property;
 mod search;
 mod show;
 
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use krishiv_common::error::{
     ErrorClass, KrishivAiIndexAlreadyExists, KrishivAiIndexConflict, KrishivAiIndexDamaged,
     KrishivAiIndexFormatTooNew, KrishivAiIndexNotFound, KrishivAiIndexNotOwner,
-    KrishivAiIndexUnsupportedColumn, KrishivError, UnresolvedColumnWithSuggestion,
+    KrishivAiIndexUnsupportedColumn, KrishivAiIndexUnsupportedOption, KrishivError,
+    UnresolvedColumnWithSuggestion,
 };
 use krishiv_exec::planner::{DataFiles, RowLevelOperation, TableProviderResolver as _};
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
@@ -130,14 +132,14 @@ fn position(columns: &[TableColumn], name: &str, case_sensitive: bool) -> Result
     })
 }
 
-/// The present name of the column `built` was made over.
-fn present_name<'a>(built: &'a Manifest, files: &'a DataFiles) -> &'a str {
+/// The present name of the column `built` was made over; `None` when the table no longer has it.
+fn present_name<'a>(built: &Manifest, files: &'a DataFiles) -> Option<&'a str> {
     // Without ids in the table the id is the name.
     files
         .columns
         .iter()
         .find(|(_, id)| *id == built.column_id)
-        .map_or(built.column.as_str(), |(name, _)| name.as_str())
+        .map(|(name, _)| name.as_str())
 }
 
 /// Whether the folder may be deleted with its index: it is this table's, or was never published.
@@ -339,12 +341,9 @@ impl Session {
             }
             Err(e) => match folder.current().await {
                 Ok(Some((_, Loaded::Ready(m)))) if m.build == new.build => {}
-                Ok(_) => {
-                    discard(&folder, &new.build).await;
-                    return Err(e);
-                }
-                // Unknown: the files stay, a later refresh deletes them if nothing names them.
-                Err(_) => return Err(e),
+                // Unknown, or the write may still land: the files stay, a later refresh
+                // deletes them if nothing names them.
+                _ => return Err(e),
             },
         }
         // A DROP during the build deleted the folder, and this build made it again.
@@ -465,7 +464,21 @@ impl Session {
         let case_sensitive = probe.env.analysis.conf.case_sensitive;
         let at = match wanted {
             Wanted::Named => position(&columns, &spec.column, case_sensitive)?,
-            Wanted::Built(old) => position(&columns, present_name(old, &files), true)?,
+            Wanted::Built(old) => match present_name(old, &files) {
+                Some(name) => position(&columns, name, true)?,
+                // Another column may have the old name now; it is not the indexed one.
+                None => {
+                    let others = columns.iter().filter(|c| c.name != old.column);
+                    return Err(UnresolvedColumnWithSuggestion {
+                        object_name: ident(&old.column),
+                        proposal: others
+                            .map(|c| ident(&c.name))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    }
+                    .into());
+                }
+            },
         };
         let column = &columns[at];
         let vectors =
@@ -481,8 +494,19 @@ impl Session {
             .into());
         }
         spec.column.clone_from(&column.name);
+        let mut keyed = HashSet::new();
         for key in &mut spec.key {
             let at = position(&columns, key, case_sensitive)?;
+            if !keyed.insert(at) {
+                let Names { index, table } = Names::new(&spec.name, on);
+                return Err(KrishivAiIndexUnsupportedOption {
+                    index,
+                    table,
+                    option: format!("KEY with {key} twice"),
+                    hint: "Name each key column once.".to_owned(),
+                }
+                .into());
+            }
             key.clone_from(&columns[at].name);
         }
         let column_id = files

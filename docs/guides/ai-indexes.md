@@ -73,6 +73,9 @@ DROP AI INDEX docs_ix ON docs;
 - **Who can build one.** The index holds a copy of the vectors, so with [grants](access-control.md) only the table's owner or an
   administrator can create, refresh or drop it. For a table without a recorded owner that is an administrator.
 - **Two refreshes at once.** One of them wins; the other fails with `KRISHIV_AI_INDEX.CONFLICT` and removes its files.
+- **`CREATE` and `DROP` of one Iceberg index at once.** Iceberg cannot commit a property only while it still has its old
+  value, so overlapping statements can remove or replace a newer index's property and leave a folder behind. Run them one
+  at a time for a table.
 - **Dropping the table** deletes the index of a managed table. An external table keeps its files and its index unless you
   use `DROP TABLE ... PURGE`.
 - **When an index cannot be used,** the `reason` column of `SHOW AI INDEXES` says why.
@@ -93,7 +96,8 @@ safe to delete a `__ai_index_` folder that no table's `krishiv.ai-index` propert
   reads further lists by itself when the first ones do not give `top_k` rows.
 - **The exact search takes over** when a filter leaves so few rows that the index does not help, when `input` computes the
   column or joins tables, when the query vector has another length than the index, and when the index is missing, damaged
-  or written by a newer version. The query does not fail; a log line says why an index was not used.
+  or written by a newer version. An index that cannot be used does not fail the query by itself; a log line says why. The
+  exact search still fails where a vector's length differs from the query's.
 - **See what was used.** `EXPLAIN` shows `VectorSearch` with the index's name and `approximate`. The query profile counts the
   lists and rows read, and says whether the search ended as an exact one.
 

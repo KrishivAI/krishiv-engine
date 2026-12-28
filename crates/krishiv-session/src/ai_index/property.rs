@@ -285,9 +285,10 @@ impl Session {
         let beside = crate::store::managed_location(&table.root, &table.namespace, "t");
         let beside = std::path::absolute(&beside)
             .map_err(|e| internal(format!("the schema's folder has no absolute path: {e}")))?;
+        // The platform's own separator, so not `parent_of`, which reads locations.
         let parent = beside
-            .to_str()
-            .and_then(parent_of)
+            .parent()
+            .and_then(std::path::Path::to_str)
             .ok_or_else(|| {
                 let kind = "a table whose schema folder has a name that is not UTF-8";
                 unsupported_table(index, &on.shown, kind)

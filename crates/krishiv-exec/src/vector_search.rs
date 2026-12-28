@@ -436,7 +436,16 @@ impl VectorSearchSource {
             };
             read = read.saturating_add(lists).min(index.lists());
             self.totals.lists.store(read as u64, Atomic::Relaxed);
-            candidates.add(metric, more);
+            // Charged before the merge, which holds them a second time.
+            let given = size_of_val(more.as_slice());
+            hold(memory, held.bytes() + candidates.bytes() + given).await?;
+            // The lists double until enough rows are found: their sort can be long.
+            let mut held_back = std::mem::take(&mut candidates);
+            candidates = run_blocking(&*g.executor, move || {
+                held_back.add(metric, more);
+                Ok(held_back)
+            })
+            .await?;
             hold(memory, held.bytes() + candidates.bytes()).await?;
 
             loop {

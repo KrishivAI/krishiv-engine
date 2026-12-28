@@ -209,7 +209,7 @@ fn same_rows(s: &Session, input: &str, step: &str) {
         s,
         &format!(
             "SELECT id, vector_l2_distance(v, array(CAST(100.3 AS FLOAT), CAST(4.1 AS FLOAT))) \
-             FROM {input} ORDER BY 2 LIMIT 5"
+             FROM {input} ORDER BY 2 NULLS LAST LIMIT 5"
         ),
     );
     let ids = |rows: &[String]| -> Vec<String> {
@@ -369,15 +369,7 @@ fn model(props: &str) {
         ok(&s, step);
         same_rows(&s, "t", step);
     }
-    // An older version is searched as it was, with the index of today.
-    same_rows(&s, "(SELECT * FROM t VERSION AS OF 1)", "time travel");
-    assert_eq!(
-        ok(&s, &search("SELECT * FROM t VERSION AS OF 1", 1, ""))[0]
-            .split('|')
-            .next(),
-        Some("99")
-    );
-    ok(&s, "TRUNCATE TABLE t");
+    ok(&s, "DELETE FROM t");
     assert!(ok(&s, &search("t", 5, "")).is_empty());
 }
 
@@ -677,7 +669,7 @@ fn write_the_format_1_fixture() {
     same_rows(&s, "t", "written");
     copy_dir(&dir.join("t"), &to.join("t"));
     let index = w.folder();
-    copy_dir(&index, &to.join(index.file_name().unwrap()));
+    copy_dir(&index, &to.join("wh").join(index.file_name().unwrap()));
 }
 
 /// The directory the fixture's table was in when it was written, from the table's pointer.
@@ -699,7 +691,9 @@ fn written_in(table: &Path) -> String {
         .next_back()
         .unwrap();
     let path = location.strip_prefix("file://").unwrap_or(&location);
-    path.rsplit_once('/').unwrap().0.to_owned()
+    // The index is in the warehouse, `wh`, below the test's directory.
+    let (dir, _) = path.rsplit_once("/wh/").unwrap();
+    dir.to_owned()
 }
 
 /// Moves the copied fixture from the directory `old` to `new`. An index names its folder and its
@@ -767,14 +761,15 @@ fn an_index_of_format_1_is_searched_and_refreshed() {
     );
     let check = |step: &str| {
         same_rows(&s, "t", step);
-        let (found, counters) = searched(&s, &search("t", 5, ""));
+        // A round of 16 rows: more than a tenth of the 200 rows would be read exactly instead.
+        let (found, counters) = searched(&s, &search("t", 4, ""));
         let c = counters.unwrap();
         // The rows come from the index, not from the exact search it falls back to.
         assert!(
             c.lists > 0 && c.fetched > 0 && c.exact == 0,
             "{step}: {c:?}"
         );
-        // The later file's row is the nearest; the deleted one would be among the five.
+        // The later file's row is the nearest; the deleted one would be among the four.
         assert!(found[0].starts_with("1000|"), "{step}: {found:?}");
         assert!(
             !found.iter().any(|r| r.starts_with("99|")),

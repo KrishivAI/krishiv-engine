@@ -5,7 +5,7 @@
 #![expect(clippy::panic, reason = "test code")]
 
 use krishiv_common::error::ErrorClass;
-use krishiv_sql::ast::{AiIndexColumns, AiIndexCommand, DdlName, Statement};
+use krishiv_sql::ast::{AiIndexColumns, AiIndexCommand, DdlName, RefreshKind, Statement};
 use krishiv_sql::{ParserOptions, StatementClass, classify, parse_statement};
 
 fn parse(sql: &str) -> Statement {
@@ -160,10 +160,59 @@ fn spark_statements_are_unchanged() {
     for sql in ["SELECT 1 AS ai, 2 AS index", "SELECT indexes FROM ai"] {
         let s = parse(sql);
         assert!(matches!(s, Statement::Query(_)), "{sql}: {s:?}");
+        let written = format!("{s:?}");
+        for word in sql
+            .split([' ', ','])
+            .filter(|w| w.starts_with('i') || *w == "ai")
+        {
+            assert!(
+                written.contains(&format!("{word:?}")),
+                "{sql}: {word} in {written}"
+            );
+        }
     }
-    // `REFRESH <path>` takes any text.
-    for sql in ["REFRESH ai", "REFRESH ai index", "REFRESH TABLE ai"] {
-        let s = parse(sql);
-        assert!(!matches!(s, Statement::AiIndex(_)), "{sql}: {s:?}");
+    // `REFRESH <path>` takes `ai`, and Spark's parser refuses a space in the path.
+    let Statement::Refresh(r) = parse("REFRESH ai") else {
+        panic!("REFRESH ai")
+    };
+    let RefreshKind::Path { path, .. } = &r.kind else {
+        panic!("REFRESH ai: {:?}", r.kind)
+    };
+    assert_eq!(path, "ai");
+    let e = parse_statement("REFRESH ai index", &ParserOptions::default())
+        .map(|s| panic!("REFRESH ai index parsed: {s:?}"))
+        .unwrap_err();
+    assert!(
+        e.error
+            .to_string()
+            .contains("REFRESH statements cannot contain"),
+        "{}",
+        e.error
+    );
+    let Statement::Refresh(r) = parse("REFRESH TABLE ai") else {
+        panic!("REFRESH TABLE ai")
+    };
+    let RefreshKind::Table { name, .. } = &r.kind else {
+        panic!("{:?}", r.kind)
+    };
+    assert_eq!(parts(name), ["ai"]);
+}
+
+#[test]
+fn a_dynamic_table_name_is_checked_when_parsed() {
+    for sql in [
+        "CREATE AI INDEX i ON IDENTIFIER(DATE 'not-a-date') (v)",
+        "REFRESH AI INDEX i ON IDENTIFIER(DATE 'not-a-date')",
+        "DROP AI INDEX i ON IDENTIFIER(DATE 'not-a-date')",
+        "SHOW AI INDEXES ON IDENTIFIER(DATE 'not-a-date')",
+    ] {
+        let e = parse_statement(sql, &ParserOptions::default())
+            .map(|s| panic!("{sql} parsed: {s:?}"))
+            .unwrap_err();
+        assert_eq!(
+            e.error.error_class(),
+            ErrorClass::InvalidTypedLiteral,
+            "{sql}"
+        );
     }
 }

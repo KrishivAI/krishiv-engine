@@ -85,18 +85,18 @@ use krishiv_common::error::{
 pub(crate) use self::types::data_type;
 use crate::ParserOptions;
 use crate::ast::{
-    AlterColumnAction, AlterNamespaceAction, AlterTable, AlterTableAction, AlterView,
-    AlterViewAction, CacheKind, ChangeColumnAction, ColumnConstraintKind, ColumnDef, ColumnName,
-    CreateFunction, CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike, DdlName,
-    Delete, Describe, DescribeKind, Expr, ExprKind, FileFormat, FileFormatKind, FrameBoundKind,
-    FromClause, Function, FunctionBodyKind, FunctionReturnsKind, GeneratedKind, GroupBy, GroupItem,
-    GroupItemKind, GroupWith, GroupingSet, Insert, InsertClause, Join, JoinConstraint, Literal,
-    Merge, MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind, ObjectName,
-    PartitionFieldKind, PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind,
-    SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind,
-    SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind, TableElement,
-    TableFactor, TableFactorKind, TableOption, TemporalClause, Truncate, Update, UpdateAssignment,
-    WindowRef, WindowSpec, With,
+    AiIndexCommand, AlterColumnAction, AlterNamespaceAction, AlterTable, AlterTableAction,
+    AlterView, AlterViewAction, CacheKind, ChangeColumnAction, ColumnConstraintKind, ColumnDef,
+    ColumnName, CreateFunction, CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike,
+    DdlName, Delete, Describe, DescribeKind, Expr, ExprKind, FileFormat, FileFormatKind,
+    FrameBoundKind, FromClause, Function, FunctionBodyKind, FunctionReturnsKind, GeneratedKind,
+    GroupBy, GroupItem, GroupItemKind, GroupWith, GroupingSet, Insert, InsertClause, Join,
+    JoinConstraint, Literal, Merge, MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind,
+    ObjectName, PartitionFieldKind, PartitionSpec, Query, Relation, RelationExt, RowFormat,
+    RowFormatKind, SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind,
+    Show, ShowKind, SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind,
+    TableElement, TableFactor, TableFactorKind, TableOption, TemporalClause, Truncate, Update,
+    UpdateAssignment, WindowRef, WindowSpec, With,
 };
 use crate::error::{self, ParseError};
 use crate::lexer::tokenize;
@@ -139,9 +139,18 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::ListResource(_)
             | Statement::Undrop(_)
             | Statement::ShowDropped(_)
-            | Statement::AiIndex(_)
             | Statement::ShowIndexes(_)
             | Statement::AccessControl(_) => return Ok(()),
+            // The table's name, which may be `IDENTIFIER(...)`.
+            Statement::AiIndex(a) => {
+                let table = match &a.command {
+                    AiIndexCommand::Create { table, .. }
+                    | AiIndexCommand::Refresh { table, .. }
+                    | AiIndexCommand::Drop { table, .. } => Some(table),
+                    AiIndexCommand::Show { table } => table.as_ref(),
+                };
+                return table.map_or(Ok(()), |t| Checker { sql, opts }.ddl_name(t));
+            }
             // A procedure's name, and each argument as the expression it is.
             Statement::Call(c) => {
                 let checker = Checker { sql, opts };

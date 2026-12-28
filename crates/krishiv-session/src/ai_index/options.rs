@@ -159,8 +159,9 @@ impl IndexSpec {
             }
             seen.push(option);
         }
+        // Names that differ in case are told apart, or not, when the build resolves them.
         for (i, k) in key.iter().enumerate() {
-            if key.iter().take(i).any(|p| p.eq_ignore_ascii_case(k)) {
+            if key.iter().take(i).any(|p| p == k) {
                 return Err(refuse(
                     &format!("KEY with {k} twice"),
                     "Name each key column once.",
@@ -255,7 +256,7 @@ mod tests {
                 "CREATE AI INDEX i ON t (v) OPTIONS (metric 'l2', METRIC 'l2')",
                 "metric",
             ),
-            ("CREATE AI INDEX i ON t (v) KEY (a, A)", "KEY with A twice"),
+            ("CREATE AI INDEX i ON t (v) KEY (a, a)", "KEY with a twice"),
         ] {
             let e = spec(sql).unwrap_err();
             assert_eq!(

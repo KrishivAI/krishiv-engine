@@ -50,7 +50,12 @@ enum Refused {
 
 impl From<krishiv_memory::MemoryError> for Refused {
     fn from(error: krishiv_memory::MemoryError) -> Self {
-        Self::Failed(error.into())
+        // An index only speeds a search up: with no room for it the search is exact. An abort of
+        // the query is still its failure.
+        match error {
+            krishiv_memory::MemoryError::Exhausted { .. } => Self::Unusable(error.to_string()),
+            _ => Self::Failed(error.into()),
+        }
     }
 }
 
@@ -70,14 +75,16 @@ fn unusable(reason: impl Into<String>) -> Refused {
     Refused::Unusable(reason.into())
 }
 
-/// Whether a file of the index is gone or cannot be read: a refresh removes the files of the build
-/// before it, also under a running query.
+/// Whether a file of the index is gone, changed or cannot be read: a refresh removes the files of
+/// the build before it, also under a running query, and a store may refuse a request.
 fn is_unreadable(error: &KrishivError) -> bool {
     matches!(
         error.error_class(),
         ErrorClass::FailedReadFileFileNotExist
             | ErrorClass::FailedReadFileNoHint
             | ErrorClass::FailedReadFileCannotReadFileFooter
+            | ErrorClass::KrishivObjectStoreRequestFailed
+            | ErrorClass::KrishivFileChangedDuringRead
     )
 }
 
@@ -443,8 +450,8 @@ fn only_grew(built: &str, now: &str) -> bool {
     if built.is_empty() || built == now {
         return true;
     }
-    let now: HashSet<&str> = now.split(',').collect();
-    built.split(',').all(|delete| now.contains(delete))
+    let now: HashSet<&str> = now.split('\n').collect();
+    built.split('\n').all(|delete| now.contains(delete))
 }
 
 /// The state of [`Session::open_index`] once the manifest is known.
@@ -567,7 +574,7 @@ impl Reader<'_> {
             .saturating_mul(dimension)
             .saturating_mul(size_of::<f32>())
             .saturating_add(lists.saturating_mul(size_of::<List>()));
-        self.memory.grow(bytes).await?;
+        self.memory.grow_without_abort(bytes).await?;
         let schema = centroid_schema(dimension);
         let request = request(&schema, &["list_id", "vector", "list_file", "rows"]);
         let file = stored(self.folder, table);
@@ -624,15 +631,21 @@ impl Session {
         &self,
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
-    ) -> Result<(), KrishivError> {
+    ) -> Result<Vec<Arc<dyn VectorIndex>>, KrishivError> {
+        let mut held = Vec::new();
         let mut searched = Vec::new();
         searches(plan, &mut HashSet::new(), &mut searched);
         for (scan, column) in &searched {
-            if env.catalog.vector_index(scan, column).is_some() {
+            if let Some(index) = env.catalog.vector_index(scan, column) {
+                held.push(index);
                 continue;
             }
             match Box::pin(self.open_index(scan, column, env)).await {
-                Ok(Some(index)) => env.catalog.add_vector_index(scan, column, Arc::new(index)),
+                Ok(Some(index)) => {
+                    let index: Arc<dyn VectorIndex> = Arc::new(index);
+                    env.catalog.add_vector_index(scan, column, &index);
+                    held.push(index);
+                }
                 Ok(None) => {}
                 Err(Refused::Unusable(reason)) => {
                     tracing::warn!(%column, %reason, "an AI index is not used; the search is exact");
@@ -640,7 +653,7 @@ impl Session {
                 Err(Refused::Failed(error)) => return Err(error),
             }
         }
-        Ok(())
+        Ok(held)
     }
 
     /// The table a scan reads, as the statements on its index name it; `None` for one that cannot
@@ -711,6 +724,8 @@ impl Session {
             // The metric is the index's all the same: the search is exact under it.
             Err(Refused::Unusable(reason)) => {
                 tracing::warn!(%column, %reason, "an AI index is not used; the search is exact");
+                // What was read for the lists is dropped, so its bytes go back.
+                reader.memory.shrink(reader.memory.size());
                 Lists::default()
             }
             Err(failed) => return Err(failed),
@@ -763,11 +778,11 @@ mod tests {
         assert!(only_grew("", ""));
         assert!(only_grew("", "a@1+0"));
         assert!(only_grew("a@1+0", "a@1+0"));
-        assert!(only_grew("a@1+0", "a@1+0,b@2+0"));
+        assert!(only_grew("a@1+0", "a@1+0\nb@2+0"));
         // A RESTORE brought rows back, or another deletion vector replaced the first.
         assert!(!only_grew("a@1+0", ""));
         assert!(!only_grew("a@1+0", "b@2+0"));
-        assert!(!only_grew("a@1+0,b@2+0", "a@1+0"));
+        assert!(!only_grew("a@1+0\nb@2+0", "a@1+0"));
     }
 
     #[test]

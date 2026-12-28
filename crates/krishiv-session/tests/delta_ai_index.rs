@@ -530,7 +530,8 @@ fn only_the_owner_or_an_admin_builds_an_index() {
     }
     table(&ana, "t", 4);
     ok(&ana, "GRANT SELECT ON TABLE t TO user:bob");
-    assert!(rows(&bob, "CREATE AI INDEX i ON t (v)").is_err());
+    let denied = ErrorClass::KrishivInsufficientPermissions;
+    refused(&bob, "CREATE AI INDEX i ON t (v)", denied);
     // Every privilege on the table: what is left to refuse him is that he does not own it.
     ok(&root, "GRANT ALL PRIVILEGES ON TABLE t TO user:bob");
     ok(&root, "GRANT CREATE ON SCHEMA default TO user:bob");

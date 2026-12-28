@@ -131,13 +131,28 @@ fn narrow(x: f64) -> f32 {
 /// equally near ones, and 0 when no distance is a number.
 fn nearest(row: &[f32], dim: usize, centroids: &[f32]) -> (u32, f32) {
     let mut best = (0, f32::INFINITY);
+    // The distance of `best` in `f64`, kept while it is past `f32`.
+    let mut wide = f64::INFINITY;
     for (i, c) in (0_u32..).zip(centroids.chunks_exact(dim)) {
         let d = squared_l2(row, c);
         if d < best.1 {
             best = (i, d);
+        } else if d.is_infinite() && best.1.is_infinite() {
+            let w = squared_l2_wide(row, c);
+            if w < wide {
+                (best.0, wide) = (i, w);
+            }
         }
     }
     best
+}
+
+/// `squared_l2` for distances past `f32`, so that they keep their order.
+fn squared_l2_wide(a: &[f32], b: &[f32]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2))
+        .sum()
 }
 
 /// Writes the nearest centroid of every row of `data` into `out`; the first
@@ -194,7 +209,7 @@ pub fn train(
         if !moved {
             break;
         }
-        let counts = fill_empty(&mut lists, &mut dists, k);
+        let counts = fill_empty(&mut lists, &mut dists, k, stop)?;
         sum_lists(data, dim, &lists, &mut sums, opts, stop)?;
         average(&mut centroids, &sums, &counts, dim, opts.spherical);
     }
@@ -311,7 +326,13 @@ impl List {
 }
 
 /// Gives every empty list a row (see [`train`]). Returns the rows per list.
-fn fill_empty(lists: &mut [u32], dists: &mut [f32], k: usize) -> Vec<usize> {
+/// `stop` is asked before each empty list: each one costs a pass over the rows.
+fn fill_empty(
+    lists: &mut [u32],
+    dists: &mut [f32],
+    k: usize,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<usize>, KMeansError> {
     let mut state = vec![List::default(); k];
     for (row, (&l, &d)) in lists.iter().zip(dists.iter()).enumerate() {
         if let Some(s) = state.get_mut(l as usize) {
@@ -321,6 +342,9 @@ fn fill_empty(lists: &mut [u32], dists: &mut [f32], k: usize) -> Vec<usize> {
     }
     let empty: Vec<usize> = (0..k).filter(|&i| state[i].rows == 0).collect();
     for e in empty {
+        if stop() {
+            return Err(KMeansError::Stopped);
+        }
         // The first of equally large ones.
         let largest = (0..k)
             .rev()
@@ -344,7 +368,7 @@ fn fill_empty(lists: &mut [u32], dists: &mut [f32], k: usize) -> Vec<usize> {
         }
         state[from] = left;
     }
-    state.into_iter().map(|s| s.rows).collect()
+    Ok(state.into_iter().map(|s| s.rows).collect())
 }
 
 /// The sum of every list's rows, in row order. A thread takes a range of

@@ -44,6 +44,24 @@ pub(super) fn score_attr(output: &BoundColumn) -> Attr {
     }
 }
 
+/// The search column, a column of `input`, as the column at the same position of `out`: an input
+/// used again as a fresh instance states other ids.
+pub(super) fn column_over(column: &Arc<Expr>, input: &LogicalPlan, out: &[Attr]) -> Arc<Expr> {
+    let ExprNode::Resolved(ResolvedExpr::Column(named)) = &column.node else {
+        return Arc::clone(column);
+    };
+    let at = input
+        .resolved_output()
+        .and_then(|stated| stated.iter().position(|c| c.id == named.id));
+    match at.and_then(|at| out.get(at)) {
+        Some(now) if now.col.id != named.id => Arc::new(
+            Expr::new(ExprNode::Resolved(ResolvedExpr::Column(now.col.clone())))
+                .with_origin(column.origin),
+        ),
+        _ => Arc::clone(column),
+    }
+}
+
 impl Resolver<'_> {
     /// Resolves the call `p`.
     pub(super) fn vector_search(

@@ -1419,7 +1419,9 @@ impl QueryFunctions {
             return temporary || udf;
         }
         let builtin = if table {
+            // Krishiv's own `vector_search` gives way to the session's function of its name.
             self.builtin_table(name, profile)
+                && !(temporary && name.eq_ignore_ascii_case("vector_search"))
         } else {
             name == "qualify"
                 || Builtin::from_name(name).is_some()

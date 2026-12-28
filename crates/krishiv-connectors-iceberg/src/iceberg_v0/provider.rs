@@ -516,7 +516,8 @@ impl IcebergTableProvider {
 }
 
 /// The deletes of one data file as text, in an order of their own: a manifest rewrite may list the
-/// same delete files in another one.
+/// same delete files in another one. One per line: a quoted path holds no line break, but may
+/// hold a comma.
 fn deletes_text(deletes: &TaskDeletes) -> String {
     let mut names: Vec<String> = deletes
         .deletion_vector
@@ -534,7 +535,7 @@ fn deletes_text(deletes: &TaskDeletes) -> String {
         })
         .collect();
     names.sort_unstable();
-    names.join(",")
+    names.join("\n")
 }
 
 impl TableProvider for IcebergTableProvider {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The AI indexes a query opened for its `vector_search` calls.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use krishiv_exec::VectorIndex;
 use krishiv_plan::{ReadSource, Scan, TableVersion};
@@ -13,7 +13,9 @@ struct OpenedIndex {
     source: ReadSource,
     version: Option<TableVersion>,
     column: String,
-    index: Arc<dyn VectorIndex>,
+    /// The planning and then the planned query own it: this catalog lives as long as the frame
+    /// it analyzed, and must not keep an index's memory.
+    index: Weak<dyn VectorIndex>,
 }
 
 /// The indexes one query opened, by scan and column.
@@ -27,8 +29,8 @@ impl VectorIndexes {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .find(|i| i.source == scan.source && i.version == scan.version && i.column == column)
-            .map(|i| Arc::clone(&i.index))
+            .filter(|i| i.source == scan.source && i.version == scan.version && i.column == column)
+            .find_map(|i| i.index.upgrade())
     }
 }
 
@@ -42,18 +44,20 @@ impl QueryCatalog {
             .filter(|key| super::entry_key(name).as_ref() == Some(key) && name.len() > 1)
     }
 
-    /// Keeps the index a `vector_search` over `scan`'s `column` may use.
-    pub(crate) fn add_vector_index(&self, scan: &Scan, column: &str, index: Arc<dyn VectorIndex>) {
+    /// Records the index a `vector_search` over `scan`'s `column` may use, for as long as the
+    /// caller holds it.
+    pub(crate) fn add_vector_index(&self, scan: &Scan, column: &str, index: &Arc<dyn VectorIndex>) {
         let mut opened = self
             .vector_indexes
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        opened.retain(|i| i.index.strong_count() > 0);
         opened.push(OpenedIndex {
             source: scan.source.clone(),
             version: scan.version,
             column: column.to_owned(),
-            index,
+            index: Arc::downgrade(index),
         });
     }
 }
