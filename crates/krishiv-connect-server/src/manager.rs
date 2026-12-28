@@ -38,8 +38,8 @@
 //! exclusively around the copy (`clone`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use krishiv_common::PrincipalKind;
@@ -54,6 +54,7 @@ use krishiv_common::error::{
 use krishiv_connect::wire::ClientVersion;
 use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::auth::{Authenticated, Method, Role, Surface};
+use krishiv_session::pipeline_graph::PipelineGraphBuilder;
 use krishiv_session::{DataFrame, QueryId, Session, Transport};
 
 use crate::artifacts::SessionArtifacts;
@@ -208,6 +209,9 @@ pub struct SessionEntry {
     /// `remove_cached_remote_relation_command` or with the session. A frame's rows and files end
     /// when the last frame that reads them is dropped.
     cached_frames: Mutex<HashMap<String, DataFrame>>,
+    /// The dataflow graphs the client is defining (`pipeline_command`, Spark's
+    /// `DataflowGraphRegistry`): id to graph, ended by `drop_dataflow_graph` or with the session.
+    pipelines: Mutex<HashMap<String, Arc<HeldGraph>>>,
     /// The relations of `Catalog.createTable` the session ran (by `plan_id`): a client sends the
     /// relation again with every action, and the table is created once per relation.
     created_tables: tokio::sync::Mutex<crate::execute::catalog_call::CreatedTables>,
@@ -249,6 +253,40 @@ impl Drop for ArgumentViews<'_> {
     }
 }
 
+/// A dataflow graph the session holds.
+pub(crate) struct HeldGraph {
+    builder: Mutex<PipelineGraphBuilder>,
+    started: AtomicBool,
+}
+
+impl std::fmt::Debug for HeldGraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldGraph")
+            .field("started", &self.started)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HeldGraph {
+    fn new(builder: PipelineGraphBuilder) -> Self {
+        Self {
+            builder: Mutex::new(builder),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    /// The graph's definition, locked.
+    pub(crate) fn builder(&self) -> MutexGuard<'_, PipelineGraphBuilder> {
+        self.builder.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Marks the graph as started for as long as it is held; `false` when it already was. Spark runs
+    /// a graph at most once.
+    pub(crate) fn start(&self) -> bool {
+        !self.started.swap(true, Ordering::AcqRel)
+    }
+}
+
 impl SessionEntry {
     /// The `Catalog.createTable` relations this session ran.
     pub(crate) fn created_tables(
@@ -279,6 +317,34 @@ impl SessionEntry {
     pub(crate) fn remove_cached_frame(&self, id: &str) {
         let removed = self
             .cached_frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        drop(removed);
+    }
+
+    /// Holds the dataflow graph `graph` under `id`.
+    pub(crate) fn add_pipeline(&self, id: String, graph: PipelineGraphBuilder) {
+        self.pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, Arc::new(HeldGraph::new(graph)));
+    }
+
+    /// The dataflow graph held under `id`.
+    pub(crate) fn pipeline(&self, id: &str) -> Option<Arc<HeldGraph>> {
+        self.pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
+    /// Lets go of the dataflow graph held under `id`, outside the lock; an id that is not held is
+    /// not an error (Spark's `dropDataflowGraph`).
+    pub(crate) fn remove_pipeline(&self, id: &str) {
+        let removed = self
+            .pipelines
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
@@ -410,6 +476,13 @@ impl SessionEntry {
                 .unwrap_or_else(PoisonError::into_inner),
         );
         drop(held);
+        let graphs = std::mem::take(
+            &mut *self
+                .pipelines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        drop(graphs);
         ops
     }
 }
@@ -635,6 +708,7 @@ impl SessionManager {
             operations: Arc::default(),
             python,
             cached_frames: Mutex::default(),
+            pipelines: Mutex::default(),
             created_tables: tokio::sync::Mutex::default(),
             last_access: AtomicU64::new(self.now_ms()),
             gate: tokio::sync::RwLock::new(()),

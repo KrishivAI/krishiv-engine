@@ -270,9 +270,9 @@ pub static STREAM_COMMIT_EVERY_CHECKPOINTS: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
-    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// How many checkpoint epochs may await their manifest at once (S2 R11).
@@ -287,9 +287,9 @@ pub static STREAM_MAX_IN_FLIGHT_CHECKPOINTS: ConfigEntry = ConfigEntry {
           the epoch coordinator (0.4).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
-    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// How many times an epoch is attempted before the query fails (S0 §2.7, S2 R17).

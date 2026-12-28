@@ -14,8 +14,8 @@ use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, view};
 use crate::pipelines::{
-    Decision, DeployRequest, LifecycleState, MemberSpec, OwnerIdentity, PipelineKey, PipelineRun,
-    RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
+    Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
+    OwnerIdentity, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
 };
 
 /// Records each job as `(member, kind, user)`. A member in `fails` fails; with a gate, each job says it began and then
@@ -218,6 +218,36 @@ async fn a_selected_member_brings_what_reads_it_and_nothing_else() {
         "KRISHIV_PIPELINE_GRAPH_INVALID",
     );
     assert!(recorder.take().is_empty());
+}
+
+/// The order is over members, so a table with two flows does not move what comes after it.
+#[tokio::test]
+async fn a_table_with_two_flows_runs_before_its_readers_and_selects_them_all() {
+    let f = Fixture::new().await;
+    let flow = |name: &str| {
+        FlowSpec::new(
+            dataset(name),
+            Definition::Sql("SELECT k FROM src".to_owned()),
+        )
+    };
+    let mut table = MemberSpec::new(dataset("t"), MemberKind::StreamingTable);
+    table.flows = vec![flow("t"), flow("t_more")];
+    let members = vec![
+        table,
+        mv("mv1", "SELECT k FROM t"),
+        mv("mv2", "SELECT k FROM mv1"),
+    ];
+    let (key, _) = deployed(&f, members).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("t"), first("mv1"), first("mv2")]);
+
+    let mut request = everything(&key);
+    request.refresh_selection = vec![dataset("t")];
+    start(&f.session, request, &recorder).await.unwrap();
+    assert_eq!(recorder.take(), [again("t"), again("mv1"), again("mv2")]);
 }
 
 #[tokio::test]
