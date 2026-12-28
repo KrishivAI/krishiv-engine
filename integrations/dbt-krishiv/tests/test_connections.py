@@ -299,7 +299,10 @@ def test_each_statement_carries_the_tags_of_the_node_that_runs_it(monkeypatch):
     for name in ("model.p.a", "model.p.b"):
         connection.name = name
         connection.handle.cursor().execute("SELECT 1")
-    sent = [options[TAGS_HEADER].split(",") for options in fake.options[-2:]]
+    values = [options[TAGS_HEADER] for options in fake.options]
+    # Each value follows a clearing one, or the driver would keep the tags of earlier statements.
+    assert values[::2] == [""] * (len(values) // 2)
+    sent = [value.split(",") for value in values[1::2][-2:]]
     assert [tags[1] for tags in sent] == ["dbt-model:model.p.a", "dbt-model:model.p.b"]
     assert all(tags[0].startswith("dbt-run:") for tags in sent)
 

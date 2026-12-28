@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Tableau's SQL-92 dialect with the places where Spark SQL, which Krishiv follows, differs. -->
-<dialect name='KrishivDialect' class='krishiv_jdbc' base='DefaultSQLDialect' version='18.1'>
+<dialect name='KrishivDialect' class='krishiv_jdbc' version='18.1'>
   <sql-format>
     <format-date-literal formula="CAST('%1' AS DATE)" format='yyyy-MM-dd'/>
     <format-datetime-literal formula="CAST('%1' AS TIMESTAMP)" format='yyyy-MM-dd HH:mm:ss.SSS'/>

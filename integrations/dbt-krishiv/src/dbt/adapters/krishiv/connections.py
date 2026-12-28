@@ -216,7 +216,9 @@ class Cursor:
 
     def _run(self, sql: str) -> pa.Table:
         if self._tags is not None:
-            # Set each time: dbt gives one connection to one node after another.
+            # Set each time: dbt gives one connection to one node after another. The driver
+            # appends a header value to the ones already set; only an empty value removes them.
+            self._cursor.adbc_statement.set_options(**{TAGS_HEADER: ""})
             self._cursor.adbc_statement.set_options(**{TAGS_HEADER: ",".join(self._tags())})
         self._cursor.execute(sql)
         return self._cursor.fetch_arrow_table()
