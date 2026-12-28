@@ -36,6 +36,7 @@ mod limit;
 mod partition_prune;
 mod project;
 mod range;
+mod repartition;
 mod replicate;
 mod runtime_filter;
 mod sample;
@@ -64,6 +65,7 @@ pub use late_fetch::{FetchSlot, LateFetch};
 pub use limit::Limit;
 pub use project::{Project, ProjectItem};
 pub(crate) use range::Range;
+pub(crate) use repartition::Repartition;
 pub use replicate::ReplicateRows;
 #[cfg(test)]
 pub(crate) use runtime_filter::RowStage;

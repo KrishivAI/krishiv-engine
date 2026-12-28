@@ -337,4 +337,38 @@ mod tests {
         let path = GrantObject::Path(OptionValue::from_user("path", "s3://u:pw@b/p"));
         assert!(!format!("{path:?}").contains("pw"), "{path:?}");
     }
+
+    #[test]
+    fn a_grantee_shows_its_kind_and_name() {
+        for (grantee, shown) in [
+            (Grantee::User("ann".to_owned()), "user:ann"),
+            (Grantee::Group("ops".to_owned()), "group:ops"),
+            (Grantee::Role("reader".to_owned()), "role:reader"),
+        ] {
+            assert_eq!(grantee.to_string(), shown);
+        }
+    }
+
+    #[test]
+    fn only_tables_and_views_take_column_privileges() {
+        let name = || vec!["a".to_owned()];
+        let one = || "a".to_owned();
+        for (object, kind, columns) in [
+            (GrantObject::Catalog(one()), "CATALOG", false),
+            (GrantObject::Namespace(name()), "NAMESPACE", false),
+            (GrantObject::Table(name()), "TABLE", true),
+            (GrantObject::View(name()), "VIEW", true),
+            (GrantObject::Function(name()), "FUNCTION", false),
+            (
+                GrantObject::Path(OptionValue::from_user("path", one())),
+                "PATH",
+                false,
+            ),
+            (GrantObject::Connection(one()), "CONNECTION", false),
+            (GrantObject::SecretScope(one()), "SECRET SCOPE", false),
+        ] {
+            assert_eq!(object.kind(), kind);
+            assert_eq!(object.has_columns(), columns, "{kind}");
+        }
+    }
 }

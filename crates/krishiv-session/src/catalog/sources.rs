@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! How a stored table is read through its file source.
+//! How a catalog table is read: its file source and its `_metadata` column.
 
-use super::*;
+use super::{FileMetadata, ReadSource};
 
 /// The `_metadata` column of a table read through the file source
 /// `provider` (Spark: file sources; row positions only from Parquet).

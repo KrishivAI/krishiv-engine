@@ -387,16 +387,20 @@ fn a_usage_record_splits_the_bytes_by_storage_location() {
         "CREATE TABLE t USING parquet LOCATION '{path}' AS SELECT id FROM range(0, 1000)"
     ));
     run("SELECT sum(id) FROM t".to_owned());
+    // A write of files ends twice (pending, then committed): as a consumer does, keep each query's last record.
     let finals = || -> Vec<UsageRecord> {
-        sink.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|e| match &e.kind {
-                QueryEventKind::Finished(f) => Some(f.usage.clone()),
-                _ => None,
-            })
-            .collect()
+        let mut records: Vec<UsageRecord> = Vec::new();
+        for e in sink.0.lock().unwrap().iter() {
+            let QueryEventKind::Finished(f) = &e.kind else {
+                continue;
+            };
+            let id = &f.usage.record_id.query_id;
+            match records.iter_mut().find(|r| &r.record_id.query_id == id) {
+                Some(kept) => *kept = f.usage.clone(),
+                None => records.push(f.usage.clone()),
+            }
+        }
+        records
     };
     let moved = || -> Vec<UsageRecord> {
         finals()

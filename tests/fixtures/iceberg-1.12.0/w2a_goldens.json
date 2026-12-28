@@ -1,0 +1,2414 @@
+{
+ "spark": "4.1.4",
+ "iceberg": "1.12.0",
+ "partial_progress": {
+  "max_commits_2_of_4_groups": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.pp4', options => map('partial-progress.enabled', 'true', 'partial-progress.max-commits', '2', 'min-input-files', '2'))",
+   "row": [
+    {
+     "rewritten_data_files_count": 12,
+     "added_data_files_count": 4,
+     "rewritten_bytes_count": 7272,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 0
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "6",
+      "changed-partition-count": "2",
+      "deleted-data-files": "6",
+      "deleted-records": "6",
+      "manifests-created": "4",
+      "manifests-kept": "0",
+      "manifests-replaced": "3",
+      "total-data-files": "8",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "12"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "6",
+      "changed-partition-count": "2",
+      "deleted-data-files": "6",
+      "deleted-records": "6",
+      "manifests-created": "4",
+      "manifests-kept": "1",
+      "manifests-replaced": "6",
+      "total-data-files": "4",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "12"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 2
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 3
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     10,
+     0
+    ],
+    [
+     11,
+     1
+    ],
+    [
+     12,
+     2
+    ],
+    [
+     13,
+     3
+    ],
+    [
+     20,
+     0
+    ],
+    [
+     21,
+     1
+    ],
+    [
+     22,
+     2
+    ],
+    [
+     23,
+     3
+    ]
+   ]
+  },
+  "max_commits_10_of_3_groups": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.pp3', options => map('partial-progress.enabled', 'true', 'partial-progress.max-commits', '10', 'min-input-files', '2'))",
+   "row": [
+    {
+     "rewritten_data_files_count": 9,
+     "added_data_files_count": 3,
+     "rewritten_bytes_count": 5454,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 0
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "deleted-data-files": "3",
+      "deleted-records": "3",
+      "manifests-created": "4",
+      "manifests-kept": "0",
+      "manifests-replaced": "3",
+      "total-data-files": "7",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "9"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "deleted-data-files": "3",
+      "deleted-records": "3",
+      "manifests-created": "4",
+      "manifests-kept": "1",
+      "manifests-replaced": "6",
+      "total-data-files": "5",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "9"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "deleted-data-files": "3",
+      "deleted-records": "3",
+      "manifests-created": "4",
+      "manifests-kept": "2",
+      "manifests-replaced": "9",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "9"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 2
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "max_commits_0": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.ppe', options => map('partial-progress.enabled', 'true', 'partial-progress.max-commits', '0'))",
+   "error": {
+    "class": "IllegalArgumentException",
+    "message": "Cannot set partial-progress.max-commits to 0, the value must be positive when partial-progress.enabled is true"
+   },
+   "snapshots_added": [],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "max_commits_0_without_enabled": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.ppe', options => map('partial-progress.max-commits', '0'))",
+   "row": [
+    {
+     "rewritten_data_files_count": 0,
+     "added_data_files_count": 0,
+     "rewritten_bytes_count": 0,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 0
+    }
+   ],
+   "snapshots_added": [],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "concurrency_0": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.ppe', options => map('max-concurrent-file-group-rewrites', '0'))",
+   "error": {
+    "class": "IllegalArgumentException",
+    "message": "Cannot set max-concurrent-file-group-rewrites to 0, the value must be positive."
+   },
+   "snapshots_added": [],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "max_failed_commits_negative": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.ppe', options => map('partial-progress.enabled', 'true', 'partial-progress.max-failed-commits', '-1', 'min-input-files', '2'))",
+   "error": {
+    "class": "java.lang.RuntimeException",
+    "message": "partial-progress.enabled is true but 0 rewrite commits failed. This is more than the maximum allowed failures of -1. Check the logs to determine why the individual commits failed. If this is persistent it may help to increase partial-progress.max-commits which will split the rewrite operation into smaller commits."
+   },
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "deleted-data-files": "3",
+      "deleted-records": "3",
+      "manifests-created": "4",
+      "manifests-kept": "0",
+      "manifests-replaced": "3",
+      "total-data-files": "1",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "3"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "five_groups_max_commits_4_max_failed_0": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.pp5_f0', options => map('partial-progress.enabled', 'true', 'partial-progress.max-commits', '4', 'min-input-files', '2', 'partial-progress.max-failed-commits', '0'))",
+   "error": {
+    "class": "java.lang.RuntimeException",
+    "message": "partial-progress.enabled is true but 1 rewrite commits failed. This is more than the maximum allowed failures of 0. Check the logs to determine why the individual commits failed. If this is persistent it may help to increase partial-progress.max-commits which will split the rewrite operation into smaller commits."
+   },
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "4",
+      "changed-partition-count": "2",
+      "deleted-data-files": "4",
+      "deleted-records": "4",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "total-data-files": "8",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "4",
+      "changed-partition-count": "2",
+      "deleted-data-files": "4",
+      "deleted-records": "4",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "4",
+      "total-data-files": "6",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "2",
+      "manifests-created": "3",
+      "manifests-kept": "2",
+      "manifests-replaced": "2",
+      "total-data-files": "5",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 2
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 3
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 4
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     4,
+     4
+    ],
+    [
+     10,
+     0
+    ],
+    [
+     11,
+     1
+    ],
+    [
+     12,
+     2
+    ],
+    [
+     13,
+     3
+    ],
+    [
+     14,
+     4
+    ]
+   ]
+  },
+  "five_groups_max_commits_4": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.pp5_default', options => map('partial-progress.enabled', 'true', 'partial-progress.max-commits', '4', 'min-input-files', '2'))",
+   "row": [
+    {
+     "rewritten_data_files_count": 10,
+     "added_data_files_count": 5,
+     "rewritten_bytes_count": 6060,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 0
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "4",
+      "changed-partition-count": "2",
+      "deleted-data-files": "4",
+      "deleted-records": "4",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "total-data-files": "8",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "4",
+      "changed-partition-count": "2",
+      "deleted-data-files": "4",
+      "deleted-records": "4",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "4",
+      "total-data-files": "6",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "2",
+      "manifests-created": "3",
+      "manifests-kept": "2",
+      "manifests-replaced": "2",
+      "total-data-files": "5",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 2
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 3
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 4
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     4,
+     4
+    ],
+    [
+     10,
+     0
+    ],
+    [
+     11,
+     1
+    ],
+    [
+     12,
+     2
+    ],
+    [
+     13,
+     3
+    ],
+    [
+     14,
+     4
+    ]
+   ]
+  }
+ },
+ "rewrite_position_delete_files": {
+  "v2_before": {
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "v2_default": {
+   "sql": "CALL c.system.rewrite_position_delete_files(table => 'db.pd2')",
+   "row": [
+    {
+     "rewritten_delete_files_count": 0,
+     "added_delete_files_count": 0,
+     "rewritten_bytes_count": 0,
+     "added_bytes_count": 0
+    }
+   ],
+   "snapshots_added": [],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "v2_rewrite_all": {
+   "sql": "CALL c.system.rewrite_position_delete_files(table => 'db.pd2', options => map('rewrite-all', 'true'))",
+   "row": [
+    {
+     "rewritten_delete_files_count": 3,
+     "added_delete_files_count": 3,
+     "rewritten_bytes_count": 4847,
+     "added_bytes_count": 4847
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-delete-files": "3",
+      "added-position-delete-files": "3",
+      "added-position-deletes": "5",
+      "changed-partition-count": "2",
+      "manifests-created": "4",
+      "manifests-kept": "2",
+      "manifests-replaced": "3",
+      "removed-delete-files": "3",
+      "removed-position-delete-files": "3",
+      "removed-position-deletes": "5",
+      "total-data-files": "4",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "5",
+      "total-records": "30"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     4,
+     0
+    ],
+    [
+     5,
+     1
+    ],
+    [
+     6,
+     0
+    ],
+    [
+     7,
+     1
+    ],
+    [
+     8,
+     0
+    ],
+    [
+     9,
+     1
+    ],
+    [
+     10,
+     0
+    ],
+    [
+     11,
+     1
+    ],
+    [
+     12,
+     0
+    ],
+    [
+     13,
+     1
+    ],
+    [
+     14,
+     0
+    ],
+    [
+     15,
+     1
+    ],
+    [
+     16,
+     0
+    ],
+    [
+     17,
+     1
+    ],
+    [
+     18,
+     0
+    ],
+    [
+     19,
+     1
+    ],
+    [
+     100,
+     0
+    ],
+    [
+     102,
+     0
+    ],
+    [
+     103,
+     1
+    ],
+    [
+     104,
+     0
+    ],
+    [
+     105,
+     1
+    ],
+    [
+     106,
+     0
+    ],
+    [
+     107,
+     1
+    ],
+    [
+     108,
+     0
+    ],
+    [
+     109,
+     1
+    ]
+   ]
+  },
+  "v2_where": {
+   "sql": "CALL c.system.rewrite_position_delete_files(table => 'db.pd2', options => map('rewrite-all', 'true'), where => 'p = 0')",
+   "row": [
+    {
+     "rewritten_delete_files_count": 1,
+     "added_delete_files_count": 1,
+     "rewritten_bytes_count": 1631,
+     "added_bytes_count": 1631
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-delete-files": "1",
+      "added-position-delete-files": "1",
+      "added-position-deletes": "2",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "removed-delete-files": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "2",
+      "total-data-files": "4",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "5",
+      "total-records": "30"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "v2_rewrite_data_files_only_option": {
+   "sql": "CALL c.system.rewrite_position_delete_files(table => 'db.pd2', options => map('remove-dangling-deletes', 'true'))",
+   "error": {
+    "class": "IllegalArgumentException",
+    "message": "Cannot use options [remove-dangling-deletes], they are not supported by the action or the rewriter BIN-PACK"
+   },
+   "snapshots_added": [],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 10,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "dangling_setup": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.pdd', options => map('min-input-files', '1', 'delete-file-threshold', '1', 'remove-dangling-deletes', 'false'), where => 'id < 10')",
+   "row": [
+    {
+     "rewritten_data_files_count": 1,
+     "added_data_files_count": 1,
+     "rewritten_bytes_count": 660,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 0
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "3",
+      "manifests-created": "2",
+      "manifests-kept": "4",
+      "manifests-replaced": "1",
+      "total-data-files": "3",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "2",
+      "total-records": "7"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "dangling_rewrite_all": {
+   "sql": "CALL c.system.rewrite_position_delete_files(table => 'db.pdd', options => map('rewrite-all', 'true'))",
+   "row": [
+    {
+     "rewritten_delete_files_count": 2,
+     "added_delete_files_count": 1,
+     "rewritten_bytes_count": 3167,
+     "added_bytes_count": 1582
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-delete-files": "1",
+      "added-position-delete-files": "1",
+      "added-position-deletes": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "3",
+      "manifests-kept": "3",
+      "manifests-replaced": "2",
+      "removed-delete-files": "2",
+      "removed-position-delete-files": "2",
+      "removed-position-deletes": "2",
+      "total-data-files": "3",
+      "total-delete-files": "1",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "1",
+      "total-records": "7"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 3,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     2,
+     0
+    ],
+    [
+     3,
+     0
+    ],
+    [
+     12,
+     0
+    ],
+    [
+     13,
+     0
+    ],
+    [
+     100,
+     1
+    ],
+    [
+     101,
+     1
+    ]
+   ]
+  },
+  "v3_before": {
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "v3_default": {
+   "sql": "CALL c.system.rewrite_position_delete_files(table => 'db.pd3')",
+   "row": [
+    {
+     "rewritten_delete_files_count": 0,
+     "added_delete_files_count": 0,
+     "rewritten_bytes_count": 0,
+     "added_bytes_count": 0
+    }
+   ],
+   "snapshots_added": [],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "v3_rewrite_all": {
+   "sql": "CALL c.system.rewrite_position_delete_files(table => 'db.pd3', options => map('rewrite-all', 'true'))",
+   "row": [
+    {
+     "rewritten_delete_files_count": 2,
+     "added_delete_files_count": 2,
+     "rewritten_bytes_count": 3219,
+     "added_bytes_count": 86
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-delete-files": "2",
+      "added-dvs": "2",
+      "added-position-deletes": "3",
+      "changed-partition-count": "2",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "2",
+      "removed-delete-files": "2",
+      "removed-position-delete-files": "2",
+      "removed-position-deletes": "3",
+      "total-data-files": "2",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "3",
+      "total-records": "10"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PUFFIN"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PUFFIN"
+    }
+   ],
+   "rows": [
+    [
+     3,
+     1
+    ],
+    [
+     4,
+     0
+    ],
+    [
+     5,
+     1
+    ],
+    [
+     6,
+     0
+    ],
+    [
+     7,
+     1
+    ],
+    [
+     8,
+     0
+    ],
+    [
+     9,
+     1
+    ]
+   ]
+  },
+  "v3_only_dvs_rewrite_all": {
+   "sql": "CALL c.system.rewrite_position_delete_files(table => 'db.pd3', options => map('rewrite-all', 'true'))",
+   "row": [
+    {
+     "rewritten_delete_files_count": 0,
+     "added_delete_files_count": 0,
+     "rewritten_bytes_count": 0,
+     "added_bytes_count": 0
+    }
+   ],
+   "snapshots_added": [],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PUFFIN"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PUFFIN"
+    }
+   ]
+  },
+  "v3_mixed_delete": {
+   "sql": "DELETE FROM c.db.pd3b WHERE id = 4",
+   "row": [],
+   "snapshots_added": [
+    {
+     "operation": "delete",
+     "summary": {
+      "added-delete-files": "1",
+      "added-dvs": "1",
+      "added-position-deletes": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "removed-delete-files": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "2",
+      "total-data-files": "2",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "4",
+      "total-records": "10"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 3,
+     "file_format": "PUFFIN"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "v3_mixed_rewrite_all": {
+   "sql": "CALL c.system.rewrite_position_delete_files(table => 'db.pd3b', options => map('rewrite-all', 'true'))",
+   "row": [
+    {
+     "rewritten_delete_files_count": 2,
+     "added_delete_files_count": 2,
+     "rewritten_bytes_count": 1635,
+     "added_bytes_count": 88
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-delete-files": "2",
+      "added-dvs": "2",
+      "added-position-deletes": "4",
+      "changed-partition-count": "2",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "2",
+      "removed-delete-files": "2",
+      "removed-dvs": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "4",
+      "total-data-files": "2",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "4",
+      "total-records": "10"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 5,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 3,
+     "file_format": "PUFFIN"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 1,
+     "file_format": "PUFFIN"
+    }
+   ],
+   "rows": [
+    [
+     3,
+     1
+    ],
+    [
+     5,
+     1
+    ],
+    [
+     6,
+     0
+    ],
+    [
+     7,
+     1
+    ],
+    [
+     8,
+     0
+    ],
+    [
+     9,
+     1
+    ]
+   ]
+  }
+ },
+ "remove_dangling_deletes": {
+  "pos_true": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.dd_pos_true', options => map('min-input-files', '1', 'delete-file-threshold', '1', 'remove-dangling-deletes', 'true'), where => 'id < 4')",
+   "row": [
+    {
+     "rewritten_data_files_count": 1,
+     "added_data_files_count": 1,
+     "rewritten_bytes_count": 660,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 1
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "3",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "1",
+      "total-data-files": "3",
+      "total-delete-files": "1",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "1",
+      "total-records": "6"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "3",
+      "manifests-replaced": "1",
+      "removed-delete-files": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "1",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     2,
+     0
+    ],
+    [
+     3,
+     0
+    ],
+    [
+     4,
+     0
+    ],
+    [
+     5,
+     0
+    ],
+    [
+     100,
+     1
+    ],
+    [
+     101,
+     1
+    ]
+   ]
+  },
+  "pos_false": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.dd_pos_false', options => map('min-input-files', '1', 'delete-file-threshold', '1', 'remove-dangling-deletes', 'false'), where => 'id < 4')",
+   "row": [
+    {
+     "rewritten_data_files_count": 1,
+     "added_data_files_count": 1,
+     "rewritten_bytes_count": 660,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 0
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "3",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "1",
+      "total-data-files": "3",
+      "total-delete-files": "1",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "1",
+      "total-records": "6"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 1,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     2,
+     0
+    ],
+    [
+     3,
+     0
+    ],
+    [
+     4,
+     0
+    ],
+    [
+     5,
+     0
+    ],
+    [
+     100,
+     1
+    ],
+    [
+     101,
+     1
+    ]
+   ]
+  },
+  "eq_true": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.dd_eq_true', options => map('min-input-files', '1', 'delete-file-threshold', '1', 'remove-dangling-deletes', 'true'), where => 'id < 4')",
+   "row": [
+    {
+     "rewritten_data_files_count": 1,
+     "added_data_files_count": 1,
+     "rewritten_bytes_count": 660,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 1
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "3",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "1",
+      "total-data-files": "3",
+      "total-delete-files": "1",
+      "total-equality-deletes": "1",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "3",
+      "manifests-replaced": "1",
+      "removed-delete-files": "1",
+      "removed-equality-delete-files": "1",
+      "removed-equality-deletes": "1",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     2,
+     0
+    ],
+    [
+     3,
+     0
+    ],
+    [
+     4,
+     0
+    ],
+    [
+     5,
+     0
+    ],
+    [
+     100,
+     1
+    ],
+    [
+     101,
+     1
+    ]
+   ]
+  },
+  "eq_false": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.dd_eq_false', options => map('min-input-files', '1', 'delete-file-threshold', '1', 'remove-dangling-deletes', 'false'), where => 'id < 4')",
+   "row": [
+    {
+     "rewritten_data_files_count": 1,
+     "added_data_files_count": 1,
+     "rewritten_bytes_count": 660,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 0
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "3",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "1",
+      "total-data-files": "3",
+      "total-delete-files": "1",
+      "total-equality-deletes": "1",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 2,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 1,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     2,
+     0
+    ],
+    [
+     3,
+     0
+    ],
+    [
+     4,
+     0
+    ],
+    [
+     5,
+     0
+    ],
+    [
+     100,
+     1
+    ],
+    [
+     101,
+     1
+    ]
+   ]
+  },
+  "no_groups": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.dd_pos_false', options => map('remove-dangling-deletes', 'true'))",
+   "row": [
+    {
+     "rewritten_data_files_count": 0,
+     "added_data_files_count": 0,
+     "rewritten_bytes_count": 0,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 1
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "3",
+      "manifests-replaced": "1",
+      "removed-delete-files": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "1",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ]
+  },
+  "older_deletes_dropped_by_the_rewrite": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.dd_all', options => map('min-input-files', '1', 'delete-file-threshold', '1', 'remove-dangling-deletes', 'true'), where => 'id < 4')",
+   "row": [
+    {
+     "rewritten_data_files_count": 1,
+     "added_data_files_count": 1,
+     "rewritten_bytes_count": 660,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 0
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "3",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "2",
+      "removed-delete-files": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "1",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "4"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ]
+  }
+ },
+ "use_starting_sequence_number": {
+  "true_equality_delete": {
+   "format_version": 2,
+   "use_starting_sequence_number": true,
+   "concurrent": "equality delete",
+   "committed": true,
+   "entries": [
+    [
+     1,
+     1,
+     0
+    ],
+    [
+     2,
+     1,
+     0
+    ],
+    [
+     1,
+     2,
+     2
+    ]
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "3",
+      "manifests-created": "2",
+      "manifests-kept": "1",
+      "manifests-replaced": "1",
+      "total-data-files": "1",
+      "total-delete-files": "1",
+      "total-equality-deletes": "1",
+      "total-position-deletes": "0",
+      "total-records": "3"
+     }
+    }
+   ],
+   "rows": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ]
+  },
+  "false_equality_delete": {
+   "format_version": 2,
+   "use_starting_sequence_number": false,
+   "concurrent": "equality delete",
+   "error": {
+    "class": "org.apache.iceberg.exceptions.ValidationException",
+    "message": "Cannot commit, found new delete for replaced data file"
+   },
+   "snapshots_added": [],
+   "rows": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ]
+  },
+  "true_position_delete": {
+   "format_version": 2,
+   "use_starting_sequence_number": true,
+   "concurrent": "position delete",
+   "error": {
+    "class": "org.apache.iceberg.exceptions.ValidationException",
+    "message": "Cannot commit, found new position delete for replaced data file"
+   },
+   "snapshots_added": [],
+   "rows": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ]
+  },
+  "false_position_delete": {
+   "format_version": 2,
+   "use_starting_sequence_number": false,
+   "concurrent": "position delete",
+   "error": {
+    "class": "org.apache.iceberg.exceptions.ValidationException",
+    "message": "Cannot commit, found new delete for replaced data file"
+   },
+   "snapshots_added": [],
+   "rows": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ]
+  },
+  "true_v3_dv": {
+   "format_version": 3,
+   "use_starting_sequence_number": true,
+   "concurrent": "deletion vector",
+   "error": {
+    "class": "org.apache.iceberg.exceptions.ValidationException",
+    "message": "Cannot commit, found new position delete for replaced data file"
+   },
+   "snapshots_added": [],
+   "rows": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ]
+  },
+  "false_v3_dv": {
+   "format_version": 3,
+   "use_starting_sequence_number": false,
+   "concurrent": "deletion vector",
+   "error": {
+    "class": "org.apache.iceberg.exceptions.ValidationException",
+    "message": "Cannot commit, found new delete for replaced data file"
+   },
+   "snapshots_added": [],
+   "rows": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ]
+  },
+  "true_equality_delete_then_append": {
+   "format_version": 2,
+   "use_starting_sequence_number": true,
+   "concurrent": "equality delete, then append",
+   "committed": true,
+   "entries": [
+    [
+     1,
+     1,
+     0
+    ],
+    [
+     1,
+     3,
+     0
+    ],
+    [
+     2,
+     1,
+     0
+    ],
+    [
+     2,
+     2,
+     2
+    ]
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "3",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "2",
+      "removed-delete-files": "1",
+      "removed-equality-delete-files": "1",
+      "removed-equality-deletes": "1",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "5"
+     }
+    }
+   ],
+   "rows": [
+    [
+     1
+    ],
+    [
+     2
+    ],
+    [
+     3
+    ],
+    [
+     10
+    ],
+    [
+     11
+    ]
+   ]
+  }
+ }
+}

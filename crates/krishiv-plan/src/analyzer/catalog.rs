@@ -170,6 +170,11 @@ pub trait Catalog: Send + Sync {
     fn as_soft_delete(&self) -> Option<&dyn super::CatalogSoftDelete> {
         None
     }
+
+    /// The catalog's metric views, when it keeps them ([`super::CatalogViews`]).
+    fn as_views(&self) -> Option<&dyn super::CatalogViews> {
+        None
+    }
     /// The table `id` (as written; the catalog applies `form`, as Spark's
     /// catalogs do) at `version`, or the current one; `None` when it does
     /// not exist.
@@ -752,6 +757,20 @@ pub trait FileSchemaResolver: Send + Sync {
         let _ = format;
         false
     }
+
+    /// What reading `format` with `options` reaches besides its paths (design 0.3.3-postgres-reader
+    /// 6.5): the analyzer asks for `SELECT` on each before the schema is asked for.
+    ///
+    /// # Errors
+    ///
+    /// The options do not say what would be reached.
+    fn also_reads(
+        &self,
+        _format: &str,
+        _options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Vec<OptionValue>, KrishivError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Names the columns of a read through a registered connector (IE-11d). The session implements
@@ -803,11 +822,14 @@ impl MemoryCatalog {
         columns: Vec<TableColumn>,
         version: Option<TableVersion>,
     ) -> Self {
-        let namespace: Vec<String> = namespace.iter().map(|s| s.to_lowercase()).collect();
+        let namespace: Vec<String> = namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect();
         let ident = TableIdent {
             catalog: self.name.clone(),
             namespace: namespace.clone(),
-            name: name.to_lowercase(),
+            name: krishiv_types::fold_name(name),
         };
         let meta = TableMeta {
             ident: ident.clone(),
@@ -842,7 +864,7 @@ impl Catalog for MemoryCatalog {
             if form.case_sensitive {
                 s.clone()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let key = (id.namespace.iter().map(fold).collect(), fold(&id.name));

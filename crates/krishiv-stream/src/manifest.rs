@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The checkpoint manifest of a checkpoint epoch (S0 §5.2): source offsets, state snapshots,
 //! watermarks, ended splits, the key-group hash and the sinks' lake-commit groups. Written once,
-//! create-if-absent, as `manifests/<e>.json` in the [`checkpoint_file`] form. The JSON uses lists
+//! create-if-absent, as the body of a checkpoint entry of the log ([`crate::log_entry`]). The JSON uses lists
 //! of entries (never maps with encoded keys) and hex for opaque bytes.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,18 +11,22 @@ use krishiv_exec::exchange::stream::InputState;
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
-    EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, WatermarkId,
+    EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId,
+    WatermarkId,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_file::{self, CheckpointFileError, WriterId, WrittenBy};
-use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
+use crate::checkpoint_file::{self, CheckpointFileError, RawFile, WriterId, WrittenBy};
+use crate::plan_check::{
+    OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator, check_names,
+};
 use crate::sink::{PreparedTxn, TxnPayload};
 use crate::ttl::{StateTtl, TtlClock};
 
 /// The plan feature of a checkpoint whose state was ever written with a TTL (S14). It is a
-/// feature of the checkpoint and not of a plan, so the plan codec does not know it: a build
-/// without state TTL refuses the checkpoint by this id.
+/// feature of the checkpoint and not of a plan, so the plan codec does not know it. A build
+/// without state TTL refuses the checkpoint: at the operators' unknown `ttl` field while one has
+/// a TTL, else by this id.
 pub const STATE_TTL_FEATURE: &str = "state-ttl";
 
 /// The ids of `features` this build lacks: neither `reader` has them nor the checkpoint format.
@@ -58,7 +62,8 @@ pub struct Manifest {
     pub split_watermarks: BTreeMap<SourceSplit, (i64, InputState)>,
     /// Splits that reached `End`, per source (kept for the life of the checkpoint).
     pub ended_splits: BTreeMap<SourceId, Vec<SplitId>>,
-    /// The `H_kg` version of the state's key groups; another version refuses to restore.
+    /// The `H_kg` version of the state's key groups, the highest among the pipeline's stateful
+    /// operators; a pipeline that needs another version refuses to restore.
     pub key_group_hash: u32,
     /// The number of key groups.
     pub key_groups: u32,
@@ -82,6 +87,12 @@ pub struct Manifest {
     /// restore, under both `onCorruptCheckpoint` values (design D5). Unknown ids are kept, so the
     /// refusal can name them.
     pub plan_features: BTreeSet<String>,
+    /// Per source that has one, what it read ([`StreamSource::identity`](crate::source::StreamSource::identity)),
+    /// taken with `source_offsets`. A restart refuses another one.
+    pub source_identities: BTreeMap<SourceId, SourceIdentity>,
+    /// Per split of a source that reports it, the end of what the source held when
+    /// `source_offsets` were taken; compared at a restart when there is no identity.
+    pub high_water: BTreeMap<SourceSplit, SourceOffset>,
 }
 
 /// The version of this build, written into every manifest it creates.
@@ -118,12 +129,6 @@ pub struct SinkGroup {
 }
 
 impl Manifest {
-    /// The manifest's path under the checkpoint root.
-    #[must_use]
-    pub fn path(epoch: EpochId) -> String {
-        format!("manifests/{}.json", epoch.0)
-    }
-
     /// The path of the epoch record this manifest belongs to.
     #[must_use]
     pub fn epoch_record_ref(&self) -> String {
@@ -136,14 +141,22 @@ impl Manifest {
     /// # Errors
     /// When a sink lists an at-least-once txn (`TxnPayload::None` never goes into a manifest).
     pub fn encode(&self, writer: WriterId) -> Result<Vec<u8>, CheckpointFileError> {
-        let json = wire::ManifestJson::from_manifest(self).map_err(|message| {
-            CheckpointFileError::Body {
-                kind: KIND,
-                message,
-                written_by: None,
-            }
-        })?;
-        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, writer, &json)
+        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, writer, &self.to_body(KIND)?)
+    }
+
+    /// The manifest as the JSON body of a file of `kind`.
+    ///
+    /// # Errors
+    /// As [`Self::encode`].
+    pub(crate) fn to_body(
+        &self,
+        kind: &'static str,
+    ) -> Result<impl Serialize + use<>, CheckpointFileError> {
+        wire::ManifestJson::from_manifest(self).map_err(|message| CheckpointFileError::Body {
+            kind,
+            message,
+            written_by: None,
+        })
     }
 
     /// Reads a manifest file.
@@ -154,35 +167,37 @@ impl Manifest {
     /// `plan_features` when a lenient pass still reads them (E22: a newer build's plan is refused
     /// by its features, not by the field it added).
     pub fn decode(bytes: &[u8]) -> Result<Self, CheckpointFileError> {
-        let versions = MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION;
-        let strict = checkpoint_file::decode::<wire::ManifestJson>(KIND, versions.clone(), bytes)
-            .and_then(|(_, json)| {
-                json.into_manifest()
-                    .map_err(|message| CheckpointFileError::Body {
-                        kind: KIND,
-                        message,
-                        written_by: None,
-                    })
-            });
-        match strict {
-            Err(CheckpointFileError::Body { kind, message, .. }) => {
-                let written_by =
-                    checkpoint_file::decode::<wire::WrittenByJson>(KIND, versions, bytes)
-                        .ok()
-                        .map(|(_, w)| {
-                            Box::new(WrittenBy {
-                                engine_version: w.engine_version,
-                                plan_features: w.plan_features,
-                            })
-                        });
-                Err(CheckpointFileError::Body {
-                    kind,
-                    message,
-                    written_by,
-                })
-            }
-            other => other,
-        }
+        let file = RawFile::open(bytes)?;
+        file.check(
+            KIND,
+            &(MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION),
+        )?;
+        Self::from_body(KIND, file.body(KIND)?)
+    }
+
+    /// Reads the intact body of a file of `kind`.
+    ///
+    /// # Errors
+    /// [`CheckpointFileError::Body`], with what a lenient pass reads as in [`Self::decode`].
+    pub(crate) fn from_body(kind: &'static str, body: &[u8]) -> Result<Self, CheckpointFileError> {
+        checkpoint_file::parse::<wire::ManifestJson>(kind, body)
+            .map_err(|e| match e {
+                CheckpointFileError::Body { message, .. } => message,
+                e => e.to_string(),
+            })
+            .and_then(wire::ManifestJson::into_manifest)
+            .map_err(|message| CheckpointFileError::Body {
+                kind,
+                message,
+                written_by: checkpoint_file::parse::<wire::WrittenByJson>(kind, body)
+                    .ok()
+                    .map(|w| {
+                        Box::new(WrittenBy {
+                            engine_version: w.engine_version,
+                            plan_features: w.plan_features,
+                        })
+                    }),
+            })
     }
 }
 
@@ -242,6 +257,20 @@ mod wire {
         engine_version: String,
         /// Sorted and unique (ADR 0040).
         plan_features: Vec<String>,
+        /// Absent when no source has one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        source_identities: Vec<IdentityJson>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        high_water: Vec<SplitOffsetJson>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct IdentityJson {
+        source: u32,
+        version: u16,
+        /// Hex.
+        bytes: String,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -252,7 +281,11 @@ mod wire {
         kind: String,
         /// Hex: a u64 does not survive every JSON reader as a number.
         lineage: String,
+        /// Hex, in the same hash version.
+        detail: String,
         lineage_version: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         states: Vec<StateJson>,
         /// Absent without a TTL, so such a manifest reads the same to a build without S14.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -439,6 +472,38 @@ mod wire {
         }
     }
 
+    fn split_offsets_json(offsets: &BTreeMap<SourceSplit, SourceOffset>) -> Vec<SplitOffsetJson> {
+        offsets
+            .iter()
+            .map(|(s, o)| SplitOffsetJson {
+                source: s.source.0,
+                split: s.split.as_str().to_owned(),
+                offset: OffsetJson {
+                    version: o.version,
+                    bytes: hex(&o.bytes),
+                },
+            })
+            .collect()
+    }
+
+    fn split_offsets(
+        what: &str,
+        entries: Vec<SplitOffsetJson>,
+    ) -> Parse<BTreeMap<SourceSplit, SourceOffset>> {
+        unique(
+            what,
+            entries.into_iter().map(|e| {
+                Ok((
+                    source_split(e.source, &e.split),
+                    SourceOffset {
+                        version: e.offset.version,
+                        bytes: unhex(&e.offset.bytes)?,
+                    },
+                ))
+            }),
+        )
+    }
+
     fn schema_json(fields: &[StructField]) -> Parse<String> {
         Ok(DataType::Struct(StructType::new(fields.iter().cloned())).json())
     }
@@ -459,7 +524,9 @@ mod wire {
                 ordinal: op.ordinal,
                 kind: d.kind.spark_name().to_owned(),
                 lineage: format!("{:016x}", d.lineage),
+                detail: format!("{:016x}", d.detail),
                 lineage_version: op.lineage_version,
+                name: d.name.clone(),
                 states: d
                     .states
                     .iter()
@@ -484,6 +551,8 @@ mod wire {
                 .ok_or_else(|| format!("unknown operator kind {:?}", self.kind))?;
             let lineage = u64::from_str_radix(&self.lineage, 16)
                 .map_err(|_| format!("bad lineage {:?}", self.lineage))?;
+            let detail = u64::from_str_radix(&self.detail, 16)
+                .map_err(|_| format!("bad detail {:?}", self.detail))?;
             let mut states = BTreeMap::new();
             for s in self.states {
                 let schemas = StateSchemas {
@@ -520,6 +589,9 @@ mod wire {
                     descriptor: OperatorDescriptor {
                         kind,
                         lineage,
+                        detail,
+                        name: self.name,
+                        previous: None,
                         states,
                     },
                     ttl,
@@ -528,8 +600,9 @@ mod wire {
         }
     }
 
-    /// Ordinals `0..len` once each; every operator id below `next`.
+    /// State names valid and unique; ordinals `0..len` once each; every operator id below `next`.
     fn check_operators(ops: &BTreeMap<StateOperatorId, StoredOperator>, next: u32) -> Parse<()> {
+        check_names(ops.values().map(|op| &op.descriptor))?;
         let mut ordinals: Vec<u32> = ops.values().map(|op| op.ordinal).collect();
         ordinals.sort_unstable();
         if ordinals.iter().zip(0u32..).any(|(&o, i)| o != i) {
@@ -629,8 +702,25 @@ mod wire {
         list.into_iter().map(TxnJson::into_txn).collect()
     }
 
+    /// Both directions check this, so that no build writes a manifest it cannot read back.
+    fn check_ttl_feature<'a>(
+        operators: &BTreeMap<StateOperatorId, StoredOperator>,
+        mut features: impl Iterator<Item = &'a String>,
+    ) -> Parse<()> {
+        if operators.values().any(|op| op.ttl.is_some())
+            && !features.any(|f| f == STATE_TTL_FEATURE)
+        {
+            return Err(format!(
+                "an operator has a TTL without the plan feature {STATE_TTL_FEATURE}"
+            ));
+        }
+        Ok(())
+    }
+
     impl ManifestJson {
         pub(super) fn from_manifest(m: &Manifest) -> Parse<Self> {
+            check_ttl_feature(&m.operators, m.plan_features.iter())?;
+            check_names(m.operators.values().map(|op| &op.descriptor))?;
             let txns = |list: &[PreparedTxn]| -> Parse<Vec<TxnJson>> {
                 list.iter().map(TxnJson::from_txn).collect()
             };
@@ -656,18 +746,7 @@ mod wire {
                 generation: m.generation,
                 epoch: m.epoch.0,
                 epoch_record_ref: m.epoch_record_ref(),
-                source_offsets: m
-                    .source_offsets
-                    .iter()
-                    .map(|(s, o)| SplitOffsetJson {
-                        source: s.source.0,
-                        split: s.split.as_str().to_owned(),
-                        offset: OffsetJson {
-                            version: o.version,
-                            bytes: hex(&o.bytes),
-                        },
-                    })
-                    .collect(),
+                source_offsets: split_offsets_json(&m.source_offsets),
                 state: m
                     .state
                     .iter()
@@ -730,6 +809,16 @@ mod wire {
                 next_operator_id: m.next_operator_id,
                 engine_version: m.engine_version.clone(),
                 plan_features: m.plan_features.iter().cloned().collect(),
+                source_identities: m
+                    .source_identities
+                    .iter()
+                    .map(|(source, identity)| IdentityJson {
+                        source: source.0,
+                        version: identity.version,
+                        bytes: hex(&identity.bytes),
+                    })
+                    .collect(),
+                high_water: split_offsets_json(&m.high_water),
             })
         }
 
@@ -782,13 +871,7 @@ mod wire {
             if self.plan_features.iter().any(String::is_empty) {
                 return Err("a plan feature id is empty".to_owned());
             }
-            if operators.values().any(|op| op.ttl.is_some())
-                && !self.plan_features.iter().any(|f| f == STATE_TTL_FEATURE)
-            {
-                return Err(format!(
-                    "an operator has a TTL without the plan feature {STATE_TTL_FEATURE}"
-                ));
-            }
+            check_ttl_feature(&operators, self.plan_features.iter())?;
             let sinks = unique(
                 "sinks",
                 self.sinks.into_iter().map(|s| {
@@ -824,18 +907,7 @@ mod wire {
                 query_id: query_id(&self.query_id)?,
                 generation: self.generation,
                 epoch,
-                source_offsets: unique(
-                    "source_offsets",
-                    self.source_offsets.into_iter().map(|e| {
-                        Ok((
-                            source_split(e.source, &e.split),
-                            SourceOffset {
-                                version: e.offset.version,
-                                bytes: unhex(&e.offset.bytes)?,
-                            },
-                        ))
-                    }),
-                )?,
+                source_offsets: split_offsets("source_offsets", self.source_offsets)?,
                 state,
                 watermarks: unique(
                     "watermarks",
@@ -887,6 +959,17 @@ mod wire {
                 next_operator_id: self.next_operator_id,
                 engine_version: self.engine_version,
                 plan_features: self.plan_features.into_iter().collect(),
+                source_identities: unique(
+                    "source_identities",
+                    self.source_identities.into_iter().map(|e| {
+                        let identity = SourceIdentity {
+                            version: e.version,
+                            bytes: unhex(&e.bytes)?,
+                        };
+                        Ok((SourceId(e.source), identity))
+                    }),
+                )?,
+                high_water: split_offsets("high_water", self.high_water)?,
             })
         }
     }

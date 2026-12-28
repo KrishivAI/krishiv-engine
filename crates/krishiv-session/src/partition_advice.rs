@@ -47,7 +47,7 @@ struct Seen {
 /// Unicode-aware (`EV` and `ev`, `Ä` and `ä` are one table). Both the history's side and the scanned tables
 /// of `EXPLAIN` go through it.
 fn table_key(name: &str) -> String {
-    name.to_lowercase()
+    krishiv_types::fold_name(name)
 }
 
 /// The advice for every table the history under `dir` has finished queries on, by table name. A history that

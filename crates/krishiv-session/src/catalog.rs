@@ -54,6 +54,7 @@ mod frozen_reads;
 use frozen_reads::frozen_target;
 pub(crate) use frozen_reads::{freeze_reads, frozen_reads, thaw};
 mod global_views;
+mod identities;
 use self::global_views::is_shared_name;
 pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
 mod key_facts;
@@ -63,8 +64,9 @@ pub(crate) use self::pinning::pin_temp_tables;
 mod scans;
 mod script_results;
 mod session_catalog;
-mod source_reads;
+mod sources;
 pub(crate) use session_catalog::key_of;
+pub(crate) use sources::{file_metadata, table_source};
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
@@ -80,7 +82,6 @@ pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
 pub(crate) use self::session_catalog::TempRename;
-pub(crate) use self::source_reads::{file_metadata, table_source};
 
 /// The session catalog's name, as Spark names it.
 pub(crate) const CATALOG: &str = "spark_catalog";
@@ -113,7 +114,7 @@ pub(crate) fn taken_global_name(name: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         quote(name)
     } else {
-        quote(&name.to_lowercase())
+        quote(&krishiv_types::fold_name(name))
     }
 }
 
@@ -355,7 +356,12 @@ impl FileScans {
 }
 
 /// A snapshot pinned by hidden name, and how many actions pinned it.
-type Pinned = (Arc<dyn TableProvider>, usize);
+struct Pinned {
+    table: Arc<dyn TableProvider>,
+    /// What the snapshot was filled from.
+    reads: Arc<[crate::events::ReadIdentity]>,
+    actions: usize,
+}
 
 /// The session catalog as one query sees it: the catalog resolver and the
 /// table providers of its scans.
@@ -499,13 +505,22 @@ impl QueryCatalog {
     }
 
     /// Keeps the snapshot `table` for this query's scans of the hidden `name`.
-    pub(crate) fn pin_cached(&self, name: String, table: Arc<dyn TableProvider>) {
+    pub(crate) fn pin_cached(
+        &self,
+        name: String,
+        table: Arc<dyn TableProvider>,
+        reads: Arc<[crate::events::ReadIdentity]>,
+    ) {
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
-        let slot = pinned
-            .entry(name)
-            .or_insert_with(|| (Arc::clone(&table), 0));
-        slot.0 = table;
-        slot.1 += 1;
+        let actions = pinned.get(&name).map_or(0, |p| p.actions) + 1;
+        pinned.insert(
+            name,
+            Pinned {
+                table,
+                reads,
+                actions,
+            },
+        );
     }
 
     /// Lets go of one pin of the hidden `name` ([`Self::pin_cached`]); the
@@ -513,8 +528,8 @@ impl QueryCatalog {
     pub(crate) fn unpin_cached(&self, name: &str) {
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = pinned.get_mut(name) {
-            slot.1 = slot.1.saturating_sub(1);
-            if slot.1 == 0 {
+            slot.actions = slot.actions.saturating_sub(1);
+            if slot.actions == 0 {
                 pinned.remove(name);
             }
         }
@@ -570,7 +585,7 @@ impl QueryCatalog {
     /// permanent table; else the bare name of a temporary entry (a temporary
     /// view or table is found by its bare name however the scan spells it).
     fn entry_of(&self, name: &[String]) -> Option<(String, Arc<TempTable>)> {
-        let last = name.last()?.to_lowercase();
+        let last = krishiv_types::fold_name(name.last()?);
         [entry_key(name)?, last]
             .into_iter()
             .find_map(|key| self.loaded(&key).map(|t| (key, t)))
@@ -580,7 +595,7 @@ impl QueryCatalog {
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&name.to_lowercase())
+            .get(&krishiv_types::fold_name(name))
             .cloned()
     }
 
@@ -822,12 +837,12 @@ impl QueryCatalog {
                             ..
                         } => {
                             let key = if options.is_empty() {
-                                FilesKey::View(last.to_lowercase())
+                                FilesKey::View(krishiv_types::fold_name(last))
                             } else {
                                 // The key `open_files` and the provider build: the entry's own.
                                 reference_key(
                                     self.entry_of(name)
-                                        .map_or_else(|| last.to_lowercase(), |(k, _)| k),
+                                        .map_or_else(|| krishiv_types::fold_name(last), |(k, _)| k),
                                     *known,
                                     *permanent,
                                     source,
@@ -1074,7 +1089,7 @@ fn resolve(
     let first = loaded
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&name.to_lowercase())
+        .get(&krishiv_types::fold_name(name))
         .cloned();
     match first {
         Some(t) if !form.case_sensitive || session.get(name, true).is_some() => Some(t),
@@ -1088,11 +1103,11 @@ fn resolve(
 fn entry_key(name: &[String]) -> Option<String> {
     match name {
         [] => None,
-        [one] => Some(one.to_lowercase()),
+        [one] => Some(krishiv_types::fold_name(one)),
         [.., namespace, table] => Some(format!(
             "{}.{}",
-            namespace.to_lowercase(),
-            table.to_lowercase()
+            krishiv_types::fold_name(namespace),
+            krishiv_types::fold_name(table)
         )),
     }
 }
@@ -1111,12 +1126,8 @@ impl QueryCatalog {
         };
         let key = format!(
             "{}.{}",
-            meta.ident
-                .namespace
-                .first()
-                .map_or("", String::as_str)
-                .to_lowercase(),
-            meta.ident.name.to_lowercase()
+            krishiv_types::fold_name(meta.ident.namespace.first().map_or("", String::as_str)),
+            krishiv_types::fold_name(&meta.ident.name)
         );
         let entry = self.loaded(&key);
         let Some(TempTable::Files {
@@ -1166,7 +1177,7 @@ impl QueryCatalog {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let first = spellings
-            .entry(name.to_lowercase())
+            .entry(krishiv_types::fold_name(name))
             .or_insert_with(|| name.to_owned());
         if first == name {
             return Ok(());
@@ -1193,7 +1204,10 @@ impl QueryCatalog {
         let (namespace, name) = if form.case_sensitive {
             (namespace.clone(), id.name.clone())
         } else {
-            (namespace.to_lowercase(), id.name.to_lowercase())
+            (
+                krishiv_types::fold_name(namespace),
+                krishiv_types::fold_name(&id.name),
+            )
         };
         let table = self.session.store.table(&namespace, &name)?;
         if table.view.is_some() {
@@ -1222,18 +1236,22 @@ impl QueryCatalog {
             .filter_map(|(c, s)| Some((c.clone(), s.avg_col_len.parse::<f64>().ok()?)))
             .collect();
         // Keys are lower case whatever the session's case sensitivity: `entry_key` spells scans that way.
-        let qualified = format!("{}.{}", namespace.to_lowercase(), name.to_lowercase());
+        let qualified = format!(
+            "{}.{}",
+            krishiv_types::fold_name(&namespace),
+            krishiv_types::fold_name(&name)
+        );
         {
             let mut stored = self.widths.lock().unwrap_or_else(PoisonError::into_inner);
             stored.insert(qualified.clone(), widths.clone());
             if !form.qualified {
-                stored.insert(name.to_lowercase(), widths);
+                stored.insert(krishiv_types::fold_name(&name), widths);
             }
         }
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
         loaded.insert(qualified, Arc::clone(&entry));
         if !form.qualified {
-            loaded.insert(name.to_lowercase(), entry);
+            loaded.insert(krishiv_types::fold_name(&name), entry);
         }
         Some(TableMeta {
             ident: TableIdent {
@@ -1288,7 +1306,7 @@ impl Catalog for QueryCatalog {
                 && let Some(source) = &self.system.information
                 && let Some((columns, table)) = source.provider(&id.name).await?
             {
-                let name = id.name.to_lowercase();
+                let name = krishiv_types::fold_name(&id.name);
                 self.loaded
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1382,7 +1400,7 @@ impl Catalog for QueryCatalog {
                 } => file_metadata(format),
                 _ => FileMetadata::None,
             };
-            let name = id.name.to_lowercase();
+            let name = krishiv_types::fold_name(&id.name);
             self.loaded
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1516,7 +1534,7 @@ impl TableProviderResolver for QueryCatalog {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .get(last)
-                        .map(|(table, _)| Arc::clone(table));
+                        .map(|p| Arc::clone(&p.table));
                     if let Some(cached) = pinned.or_else(|| self.cache.table(last)) {
                         return Ok(cached);
                     }
@@ -1541,7 +1559,7 @@ impl TableProviderResolver for QueryCatalog {
                     } => {
                         let key = self
                             .entry_of(name)
-                            .map_or_else(|| last.to_lowercase(), |(k, _)| k);
+                            .map_or_else(|| krishiv_types::fold_name(last), |(k, _)| k);
                         // The source `file_scans` opened: a permanent table's
                         // reference options are merged in, and for a cloud
                         // path they are part of the store's key.
@@ -1644,6 +1662,11 @@ pub(crate) struct StoredViews<'a> {
     /// function's frozen path or namespace as [`Self::qualify`] qualifies them for a body, never
     /// through the reader's session (review r7 R7-1; Spark v4.2.0 `Analyzer.scala` lines 260-270).
     pub(crate) stored_body: bool,
+    /// The metric views of declared catalogs the query found (`None` in a SQL function's body).
+    pub(crate) declared: Option<DeclaredViews>,
+    /// Whether a name is that of a file format, so that ``format.`path` `` can be a direct read of
+    /// files (`None` where no declared view is expanded).
+    pub(crate) file_format: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and
@@ -1724,6 +1747,10 @@ pub(crate) struct ReadCandidate {
     pub(crate) written: Vec<String>,
     /// The namespace and name the catalog stores, when the name is a permanent view.
     pub(crate) view: Option<(String, String)>,
+    /// The metric view of a declared catalog the name is.
+    pub(crate) declared: Option<TableIdent>,
+    /// Whether the catalog says [`Self::declared`] exists but does not show it to the caller.
+    pub(crate) withheld: bool,
 }
 
 /// What [`expand_views`] found besides the expanded plan.
@@ -1749,6 +1776,9 @@ pub(crate) struct Expansion {
     pub(crate) reached: Vec<ReachedView>,
     /// The inlined query of each temporary view read (`AnalysisContext::temp_view_texts`).
     pub(crate) temp_texts: Vec<Arc<LogicalPlan>>,
+    /// The inlined source of each metric view of a declared catalog read: nothing of the reading
+    /// session resolves in it, as in a stored view's text (`AnalysisContext::stored_view_texts`).
+    pub(crate) source_texts: Vec<Arc<LogicalPlan>>,
     /// The inlined query of each temporary view read that has a default collation of its own,
     /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
     pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
@@ -1809,5 +1839,5 @@ pub(crate) fn reserved_temp_view_name(name: &str) -> KrishivError {
 mod tests;
 
 mod expand;
-pub(crate) use expand::ReachedView;
 use expand::*;
+pub(crate) use expand::{DeclaredViews, ReachedView};

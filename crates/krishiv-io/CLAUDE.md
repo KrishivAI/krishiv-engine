@@ -28,6 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `runtime_filter/`: `RuntimeFilter`, `ScanFilter`, `KeyFilter` and `KeyFilterBuilder`, `KeyFilterOptions::side`, `merge.rs` `KeyFilter::merge`
 - `write.rs` FileWriter
 - `commit.rs` `SaveMode` + `DirectoryWrite`
+- `spark_sink_log.rs` readers of Spark's `_spark_metadata` sink log
 - `io/` IoScheduler, IoContext, coalescing, metadata cache, the cloud stores, multipart `Upload`, `block_cache.rs` `CachingStore`
 - `decode.rs` the sans-IO decoder
 - `write.rs` the encoder: `ArrowWriter` over a drained buffer, Spark codec names and file suffixes
@@ -70,6 +71,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/excel/` the Excel reader, a Krishiv extension with Databricks Runtime 17.1's option names
 - `src/csv/mod.rs` CSV format; `src/text/codec.rs` the Hadoop codecs of CSV/JSON/text files and which suffixes name them per Spark line
 - `src/xml_format/` the Spark `xml` data source
+- `src/libsvm/` the Spark `libsvm` data source
 
 ## Extension points
 - New format: implement `FileFormat` in a module like `src/parquet/`, route all bytes through `IoContext`, and instantiate `krishiv_testkit::file_format_conformance!`.

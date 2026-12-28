@@ -32,6 +32,7 @@ fn ack(epoch: u64, partition: u32) -> BarrierAck {
         event_time: Vec::new(),
         watermarks: Vec::new(),
         split_watermarks: Vec::new(),
+        late_rows: Vec::new(),
         ended_splits: Vec::new(),
         new_splits: Vec::new(),
         state: Vec::new(),
@@ -481,4 +482,23 @@ fn a_late_end_of_a_forgotten_epoch_is_a_repeat_or_an_error() {
         AckOutcome::Dropped(Dropped::Forgotten),
         "a barrier repeat is still dropped"
     );
+}
+
+/// A replay skips the epochs of another branch: only an epoch named with `allow_gap` may follow a gap.
+#[test]
+fn only_a_named_gap_opens() {
+    let mut t = EpochTracker::new(GEN, 2);
+    t.allow_gap(EpochId(4));
+    start(&mut t, 0, false);
+    finish_acks(&mut t, 0);
+    let error = t.open(EpochId(3), false).unwrap_err();
+    assert_eq!(class(&error), "INTERNAL_ERROR");
+
+    start(&mut t, 4, false);
+    finish_acks(&mut t, 4);
+    // The gap is used up, and an epoch at or below the newest never opens.
+    t.allow_gap(EpochId(2));
+    assert!(t.open(EpochId(2), false).is_err());
+    assert!(t.open(EpochId(6), false).is_err());
+    t.open(EpochId(5), false).unwrap();
 }
