@@ -2,12 +2,14 @@
 //! Incremental view maintenance (P4-T040, design `0.4-M1-incrementalization.md`): whether a
 //! materialized view's query refreshes incrementally ([`classify`]), its rewrite to ΔQ
 //! ([`incrementalize`], over the total orders of [`total_order`]), the keys of its output
-//! ([`unique_keys`], [`output_key`]), the bounds of a filter over the clock ([`temporal_filter`]) and the
-//! arrangements of a ΔQ that hold the same rows ([`arrangements`]).
+//! ([`unique_keys`], [`output_key`]), the bounds of a filter over the clock ([`temporal_filter`]), the
+//! join order that keeps the least state ([`order_joins`]) and the arrangements of a ΔQ that hold the same rows
+//! ([`arrangements`]).
 
 mod arrangements;
 mod classify;
 mod join_condition;
+mod join_order;
 mod keys;
 mod ordered;
 mod rewrite;
@@ -19,6 +21,7 @@ pub use classify::{
     AnnotatedNode, Classification, classify, classify_with, refresh_reasons, refresh_reasons_with,
 };
 pub use join_condition::{MaintainedJoinCondition, maintained_join_condition};
+pub use join_order::order_joins;
 pub use keys::{output_key, unique_keys};
 pub use ordered::total_order;
 pub use rewrite::{IncrementalPlan, IvmOptions, Rewrite, incrementalize};

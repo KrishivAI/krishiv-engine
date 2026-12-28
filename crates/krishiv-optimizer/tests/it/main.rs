@@ -20,6 +20,7 @@ mod eager_null_filter;
 mod group_code;
 mod ivm_arrangements;
 mod ivm_classify;
+mod ivm_join_order;
 mod ivm_rewrite;
 mod ivm_temporal;
 mod join_cost;
