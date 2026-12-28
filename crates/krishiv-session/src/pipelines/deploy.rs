@@ -706,22 +706,32 @@ async fn analyse_for_both(
     if is_owner && caller.groups.is_empty() && caller.delegated_by.is_none() {
         return Ok(found);
     }
-    if !is_owner {
-        // The table would show the caller rows the policy hides from them.
-        for read in found.definitions.iter().flat_map(|d| &d.securables) {
-            let decision = session
-                .state
-                .policy
-                .check(caller, &read.securable, read.privilege)
-                .await?;
-            if matches!(decision, AccessDecision::AllowWith(_)) {
-                return Err(super::unsupported(
-                    "deploying another user's pipeline over tables with row filters or column masks",
-                ));
-            }
+    let runs_as = owner_principal(owner);
+    let policy = &session.state.policy;
+    // The table would show rows the policy hides from the caller, unless the caller owns the
+    // pipeline and its runs get the same filters and masks.
+    for read in found.definitions.iter().flat_map(|d| &d.securables) {
+        let decision = policy
+            .check(caller, &read.securable, read.privilege)
+            .await?;
+        if !matches!(decision, AccessDecision::AllowWith(_)) {
+            continue;
+        }
+        if !is_owner {
+            return Err(super::unsupported(
+                "deploying another user's pipeline over tables with row filters or column masks",
+            ));
+        }
+        if policy
+            .check(&runs_as, &read.securable, read.privilege)
+            .await?
+            != decision
+        {
+            return Err(super::unsupported(
+                "deploying a pipeline over tables with row filters or column masks that its runs, which have no groups, would not apply",
+            ));
         }
     }
-    let runs_as = owner_principal(owner);
     analyse_graph(&analysing, request, graph, &runs_as, added, case_sensitive)
         .await
         .map_err(|MemberError { member, .. }| {
