@@ -167,6 +167,8 @@ pub struct GraphTable {
     pub partition_cols: Vec<String>,
     /// The clustering columns.
     pub clustering_columns: Vec<String>,
+    /// The columns of a `PRIMARY KEY (...)` maintenance clause; empty without one.
+    pub primary_key: Vec<String>,
     /// The table properties.
     pub properties: BTreeMap<String, String>,
     /// The comment.

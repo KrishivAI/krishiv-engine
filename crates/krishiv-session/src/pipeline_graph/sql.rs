@@ -15,8 +15,9 @@ use krishiv_common::error::{
 use krishiv_common::names::{check_column_name_duplication, quote_parts};
 use krishiv_sql::ast::{
     ColumnDef, ColumnName, CreateFlow, CreatePermanentView, CreatePipelineDataset, CreateTable,
-    DdlName, ExprKind, Literal, PartitionField, PartitionFieldKind, PermanentViewColumn,
-    PipelineDatasetKind, Query, Set, SetKind, Statement, TableElement, TableOption, TimeZone, Use,
+    DdlName, ExprKind, IncrementalMode, Literal, PartitionField, PartitionFieldKind,
+    PermanentViewColumn, PipelineDatasetKind, Query, RefreshSchedule, Set, SetKind, Statement,
+    TableElement, TableOption, TimeZone, Use,
 };
 use krishiv_sql::lexer::{Sym, TokenKind, tokenize};
 use krishiv_sql::{ParserOptions, parse_multipart_identifier, parse_statement, redact_sql};
@@ -93,6 +94,38 @@ fn split_statements(text: &str) -> Vec<(usize, &str)> {
         statements.push((line_at(start, left_out), &text[start..]));
     }
     statements
+}
+
+/// The `PRIMARY KEY` of a materialized view's maintenance clauses. A deployment keeps no other one, so a
+/// clause that asks for more than the default is refused rather than dropped.
+fn maintenance(
+    origin: &Origin<'_>,
+    dataset: &CreatePipelineDataset,
+) -> Result<Vec<String>, KrishivError> {
+    let Some(view) = &dataset.maintenance else {
+        return Ok(Vec::new());
+    };
+    let refused = if let Some(clause) = view.duplicate_clause {
+        Some(format!("A second {clause} clause"))
+    } else if !matches!(view.refresh, None | Some(RefreshSchedule::Manual)) {
+        Some("A REFRESH schedule".to_owned())
+    } else if !matches!(view.incremental, None | Some(IncrementalMode::Auto)) {
+        Some("INCREMENTAL ALWAYS or NEVER".to_owned())
+    } else if view.on_definition_change_error {
+        Some("ON DEFINITION CHANGE ERROR".to_owned())
+    } else {
+        None
+    };
+    match refused {
+        Some(clause) => Err(origin.refuse(format!(
+            "{clause} is not supported in a pipeline definition"
+        ))),
+        None => Ok(view
+            .primary_key
+            .iter()
+            .map(|key| key.value.clone())
+            .collect()),
+    }
 }
 
 /// Where a statement was written.
@@ -217,6 +250,7 @@ impl SqlFile<'_> {
         let table = &dataset.table;
         let name = GraphName::qualified(self.name_parts(origin, &table.name)?, &self.scope)?;
         let (partition_cols, clustering_columns) = organization(origin, table)?;
+        let primary_key = maintenance(origin, dataset)?;
         let graph_table = GraphTable {
             name: name.clone(),
             kind: match dataset.kind {
@@ -235,6 +269,7 @@ impl SqlFile<'_> {
             }),
             partition_cols,
             clustering_columns,
+            primary_key,
             properties: options_of(&table.tblproperties, origin.sql),
             comment: table.comment.clone(),
             location: origin.location(),

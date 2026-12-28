@@ -318,6 +318,7 @@ fn members(graph: &RegisteredGraph) -> Result<PipelineGraph, KrishivError> {
         member
             .clustering_columns
             .clone_from(&table.clustering_columns);
+        member.primary_key.clone_from(&table.primary_key);
         member.table_properties.clone_from(&table.properties);
         member.comment.clone_from(&table.comment);
         member.location = location(&table.location);

@@ -2229,6 +2229,7 @@ pub krishiv_session::pipeline_graph::GraphTable::kind: krishiv_session::pipeline
 pub krishiv_session::pipeline_graph::GraphTable::location: krishiv_session::pipeline_graph::SourceLocation
 pub krishiv_session::pipeline_graph::GraphTable::name: krishiv_session::pipeline_graph::GraphName
 pub krishiv_session::pipeline_graph::GraphTable::partition_cols: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::pipeline_graph::GraphTable::primary_key: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipeline_graph::GraphTable::properties: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub krishiv_session::pipeline_graph::GraphTable::schema: core::option::Option<krishiv_types::nested::StructType>
 impl core::clone::Clone for krishiv_session::pipeline_graph::GraphTable

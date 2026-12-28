@@ -908,3 +908,31 @@ async fn runs_past_the_history_retention_are_dropped() {
     let last = run().await;
     assert_eq!(history().await, [last]);
 }
+
+#[tokio::test]
+async fn a_queued_selection_of_a_dataset_a_deploy_dropped_fails_the_run() {
+    let f = Fixture::new().await;
+    let base = mv("base", "SELECT k, v FROM src");
+    let other = mv("other", "SELECT v FROM src");
+    let (key, _) = deployed(&f, vec![base.clone(), other]).await;
+    let recorder = Arc::new(Recorder::gated());
+    let running = spawn(&f.session, everything(&key), &recorder);
+    recorder.began().await;
+
+    let mut request = everything(&key);
+    request.refresh_selection = vec![vec!["other".to_owned()]];
+    let queued = spawn(&f.session, request, &recorder);
+    let locks = &f.session.state.runtime.pipeline_runs;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while locks.waiters().values().sum::<usize>() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second run is queued");
+    deploy(&f.session, f.request("p", vec![base])).await;
+    recorder.release(8);
+    running.await.unwrap().unwrap();
+    let error = fails_with(queued.await.unwrap(), "has no dataset");
+    assert!(error.contains("other"), "{error}");
+}
