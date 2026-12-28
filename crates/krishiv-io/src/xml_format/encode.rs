@@ -55,7 +55,8 @@ impl XmlEncoder {
         };
         let mut root_start = format!("<{}", opts.root_tag);
         // Spark meets these in the write task, so they are its write failure.
-        let failed = |e: krishiv_common::KrishivError| FormatError::WriteFailed(e.to_string());
+        let failed =
+            |e: krishiv_common::error::KrishivError| FormatError::WriteFailed(e.to_string());
         writer.check_name(&opts.root_tag).map_err(failed)?;
         for (k, v) in &opts.root_attributes {
             writer.check_name(k).map_err(failed)?;

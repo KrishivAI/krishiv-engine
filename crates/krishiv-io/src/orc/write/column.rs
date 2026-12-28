@@ -180,8 +180,19 @@ impl ColumnWriter {
             ty.message(7, &attribute);
             ty
         };
+        // A string may be stored as binary (bytes that need not be UTF-8): the type, not
+        // the storage, says it is a string.
+        let string = matches!(spark, DataType::String | DataType::CollatedString(_));
         let name = spark.type_name();
         let (values, typed, ty) = match field.data_type() {
+            ArrowType::Binary | ArrowType::LargeBinary | ArrowType::BinaryView if string => (
+                Values::Bytes {
+                    data: BytesMut::new(),
+                    lengths: lengths(),
+                },
+                TypedStats::string(),
+                tagged(kind::STRING, "string"),
+            ),
             ArrowType::Boolean => (
                 Values::Boolean(BooleanEncoder::new()),
                 TypedStats::Boolean { trues: 0 },

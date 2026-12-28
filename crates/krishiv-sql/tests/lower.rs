@@ -4,6 +4,7 @@
 //! unsupported constructs are named; literals are typed as Spark types
 //! them; deep statements lower on a small stack and long join lists hit the
 //! depth cap.
+#![cfg(feature = "lower")]
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
 use std::fmt::Write as _;

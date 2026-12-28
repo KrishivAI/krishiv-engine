@@ -1076,6 +1076,15 @@ fn a_write_refuses_what_only_a_read_takes() {
 }
 
 #[test]
+fn a_write_refuses_a_negative_decimal_scale() {
+    for amount in [DataType::Decimal64(10, -2), DataType::Decimal128(10, -2)] {
+        let schema = Arc::new(Schema::new(vec![Field::new("amount", amount, true)]));
+        let e = ExcelFormat.check_write(&schema, &options(&[])).unwrap_err();
+        assert!(e.to_string().contains("amount"), "{e}");
+    }
+}
+
+#[test]
 fn unsupported_column_types_are_refused() {
     let env = Env::new();
     let file = env.fixture("people.xlsx");

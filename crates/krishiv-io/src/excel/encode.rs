@@ -128,7 +128,9 @@ pub(super) fn check(schema: &Schema, o: &FormatOptions) -> FormatResult<()> {
         ))));
     }
     for field in schema.fields() {
-        if !Kind::of_field(field).is_ok_and(|k| supported(&k)) {
+        // A read gives NULL for every value of a negative scale, so such a column is refused.
+        let writable = |k: &Kind| supported(k) && !matches!(k, Kind::Decimal(_, s) if *s < 0);
+        if !Kind::of_field(field).is_ok_and(|k| writable(&k)) {
             return Err(unsupported_column("Excel", field));
         }
     }

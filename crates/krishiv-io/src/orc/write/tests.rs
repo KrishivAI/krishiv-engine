@@ -305,6 +305,24 @@ fn dictionary_arrays_are_written_as_their_values() {
 }
 
 #[test]
+fn a_string_stored_as_binary_is_written_as_a_string() {
+    let field = krishiv_types::DataType::String
+        .to_arrow_field_with_storage("s", DataType::BinaryView, true)
+        .unwrap();
+    let values = BinaryViewArray::from_iter([Some(b"abc".as_slice()), None]);
+    let schema = Arc::new(Schema::new(vec![field]));
+    let b = RecordBatch::try_new(schema, vec![Arc::new(values)]).unwrap();
+    let back = read(&encode(
+        &b.schema(),
+        std::slice::from_ref(&b),
+        "zstd",
+        false,
+    ));
+    let got: Vec<_> = back.column(0).as_string_view().iter().collect();
+    assert_eq!(got, [Some("abc"), None]);
+}
+
+#[test]
 fn a_batch_of_another_type_is_an_error() {
     let b = batch(vec![("a", Arc::new(Int32Array::from(vec![1])))]);
     let other = batch(vec![("a", Arc::new(Int64Array::from(vec![1])))]);

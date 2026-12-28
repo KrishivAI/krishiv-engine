@@ -94,7 +94,7 @@ struct Opts {
     time_type: bool,
     /// `schema_of_xml`: infer decimals for numbers with a fraction.
     prefers_decimal: bool,
-    /// `schema_of_xml`: field names match exactly (`spark.sql.caseSensitive`), not without regard to case.
+    /// `spark.sql.caseSensitive`: field names match exactly, in inference and in the read, not without regard to case.
     case_sensitive: bool,
     /// Read no attributes (to the inference, an element with attributes and a text is its text).
     exclude_attribute: bool,
@@ -745,6 +745,8 @@ impl Reading<'_> {
                 n.to_owned()
             }
         };
+        // `spark.sql.caseSensitive` keeps `a` and `A` apart, as inference does.
+        let exact = self.o.case_sensitive;
         // A wide struct looks names up in a map built once per record, not by a scan per attribute and child.
         let by_name: Option<std::rc::Rc<HashMap<String, usize>>> = (fields.len() > 8).then(|| {
             let key = fields.as_ptr() as usize;
@@ -752,17 +754,28 @@ impl Reading<'_> {
             std::rc::Rc::clone(cache.entry(key).or_insert_with(|| {
                 let mut m = HashMap::with_capacity(fields.len());
                 for (i, f) in fields.iter().enumerate() {
-                    m.entry(f.name().to_ascii_lowercase()).or_insert(i);
+                    let name = f.name();
+                    let key = if exact {
+                        name.clone()
+                    } else {
+                        name.to_ascii_lowercase()
+                    };
+                    m.entry(key).or_insert(i);
                 }
                 std::rc::Rc::new(m)
             }))
         });
         let find = |name: &str| {
             match &by_name {
+                Some(m) if exact => m.get(name).copied(),
                 Some(m) => m.get(lower(name).as_ref()).copied(),
-                None => fields
-                    .iter()
-                    .position(|f| f.name().eq_ignore_ascii_case(name)),
+                None => fields.iter().position(|f| {
+                    if exact {
+                        f.name() == name
+                    } else {
+                        f.name().eq_ignore_ascii_case(name)
+                    }
+                }),
             }
             .filter(|&i| corrupt != Some(fields[i].name().as_str()))
         };
@@ -1741,7 +1754,13 @@ impl std::fmt::Debug for XmlWriter {
 
 #[cfg(test)]
 mod tests {
-    use super::{infer_rows_ddl, parse_document_with, schema_of_xml_ddl};
+    use std::sync::Arc;
+
+    use arrow_array::cast::AsArray as _;
+    use arrow_array::types::Int64Type;
+    use arrow_schema::{DataType, Field};
+
+    use super::{XmlEnv, XmlReader, infer_rows_ddl, parse_document_with, schema_of_xml_ddl};
 
     #[test]
     fn the_element_bound_is_a_malformed_record_just_past_it() {
@@ -1821,5 +1840,34 @@ mod tests {
             infer_rows_ddl(rows, &[], false, "_c").unwrap(),
             "STRUCT<A: ARRAY<BIGINT>>"
         );
+    }
+
+    #[test]
+    fn a_case_sensitive_read_keeps_names_apart() {
+        let env = XmlEnv {
+            time_zone: Arc::new(krishiv_kernels::cast::FixedOffset(0)),
+            time_zone_name: Arc::from("UTC"),
+            binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
+            spark_version: krishiv_kernels::SparkVersion::V4_2,
+            legacy_time_parser: false,
+            exception_time_parser: false,
+            query_start_micros: 0,
+            timestamp_write_default: "yyyy-MM-dd HH:mm:ss",
+        };
+        let on = [("spark.sql.caseSensitive".to_owned(), "true".to_owned())];
+        // Above eight fields the names are looked up in a map, so both paths are read.
+        for extra in [0, 8] {
+            let mut fields = vec![
+                Field::new("A", DataType::Int64, true),
+                Field::new("a", DataType::Int64, true),
+            ];
+            fields.extend((0..extra).map(|i| Field::new(format!("x{i}"), DataType::Int64, true)));
+            let reader = XmlReader::new("from_xml", fields.into(), &on, &env).unwrap();
+            let docs = arrow_array::StringArray::from(vec!["<r><A>1</A><a>2</a></r>"]);
+            let read = reader.read(&docs).unwrap();
+            let read = read.as_struct();
+            assert_eq!(read.column(0).as_primitive::<Int64Type>().value(0), 1);
+            assert_eq!(read.column(1).as_primitive::<Int64Type>().value(0), 2);
+        }
     }
 }

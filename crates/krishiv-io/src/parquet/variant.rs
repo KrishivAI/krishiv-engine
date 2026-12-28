@@ -101,6 +101,8 @@ impl Variants {
     /// (shared, counted in `ParquetMetaData::memory_size`).
     pub(crate) fn heap_size(&self) -> usize {
         use super::variant_check::{Annotated, Step};
+        // `(String, u64)` stands for one bucket: the name plus its control
+        // byte and growth slack (the set stores no hash).
         let roots = self.roots.capacity() * std::mem::size_of::<(String, u64)>()
             + self.roots.iter().map(String::capacity).sum::<usize>();
         let annotated = self.annotated.capacity() * std::mem::size_of::<Annotated>()
@@ -708,19 +710,7 @@ fn write_failed(e: &parquet::errors::ParquetError) -> FormatError {
     FormatError::WriteFailed(e.to_string())
 }
 
-/// Whether an Arrow type holds a variant at any depth.
-pub(super) fn holds_variant(t: &DataType) -> bool {
-    if krishiv_types::arrow::is_variant_struct(t) {
-        return true;
-    }
-    match t {
-        DataType::Struct(c) => c.iter().any(|f| holds_variant(f.data_type())),
-        DataType::List(e) | DataType::LargeList(e) | DataType::Map(e, _) => {
-            holds_variant(e.data_type())
-        }
-        _ => false,
-    }
-}
+pub(super) use krishiv_types::arrow::holds_variant;
 
 /// `t` (the Parquet type of a field of type `arrow`) with its variant
 /// groups annotated.

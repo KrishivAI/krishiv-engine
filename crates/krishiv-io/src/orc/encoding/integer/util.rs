@@ -553,7 +553,8 @@ fn write_varint<N: VarintSerde>(writer: &mut BytesMut, value: N) {
     let mask = N::from_u8(0x7F);
     for (i, b) in bytes.iter_mut().enumerate() {
         let shift = i * 7;
-        *b |= low_byte((value >> shift) & mask);
+        // Logical shift: a zigzagged value may have its top bit set.
+        *b |= low_byte(value.unsigned_shr(shift as u32) & mask);
     }
 
     writer.put_slice(&bytes);
@@ -888,6 +889,20 @@ mod tests {
             let out = roundtrip_varint::<_, UnsignedEncoding>(value);
             prop_assert_eq!(out, value);
         }
+    }
+
+    /// Other ORC readers decode into 64 bits, so the bytes must not carry
+    /// sign bits past the value's own width.
+    #[test]
+    fn varint_bytes_of_values_with_the_top_bit_set() {
+        let mut buf = BytesMut::new();
+        write_varint_zigzagged::<i16, SignedEncoding>(&mut buf, i16::MAX);
+        assert_eq!(buf.as_ref(), [0xFE, 0xFF, 0x03]);
+        buf.clear();
+        write_varint_zigzagged::<i128, SignedEncoding>(&mut buf, i128::MIN);
+        let mut expected = [0xFF; 19];
+        expected[18] = 0x03;
+        assert_eq!(buf.as_ref(), expected);
     }
 
     #[test]

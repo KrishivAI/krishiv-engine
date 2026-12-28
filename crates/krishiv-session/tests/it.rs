@@ -110,6 +110,8 @@ mod binary_math_null_left;
 mod binary_output_style;
 #[path = "bitwise_predicate_number.rs"]
 mod bitwise_predicate_number;
+#[path = "builtins_no_paths.rs"]
+mod builtins_no_paths;
 #[path = "builtins_only.rs"]
 mod builtins_only;
 #[path = "cache.rs"]
@@ -256,6 +258,10 @@ mod file_bool_options;
 mod from_corrupt_badrecord;
 #[path = "from_corrupt_goldens.rs"]
 mod from_corrupt_goldens;
+#[path = "from_schema_goldens.rs"]
+mod from_schema_goldens;
+#[path = "frozen_temp_views.rs"]
+mod frozen_temp_views;
 #[path = "full_outer_join.rs"]
 mod full_outer_join;
 #[path = "function_call_forms.rs"]
@@ -312,6 +318,8 @@ mod identifier_routines;
 mod idle_runs;
 #[path = "ignore_corrupt_parquet.rs"]
 mod ignore_corrupt_parquet;
+#[path = "ignored_settings_goldens.rs"]
+mod ignored_settings_goldens;
 #[path = "in_null_semantics.rs"]
 mod in_null_semantics;
 #[path = "in_subquery_positions.rs"]
@@ -474,6 +482,8 @@ mod path_filters;
 mod pipe_boundary;
 #[path = "pipe_set.rs"]
 mod pipe_set;
+#[path = "pipe_syntax_profile.rs"]
+mod pipe_syntax_profile;
 #[path = "pipeline_statements.rs"]
 mod pipeline_statements;
 #[path = "pivot_empty_cells.rs"]
@@ -526,6 +536,8 @@ mod reader_table_options;
 mod recursion;
 #[path = "regexp_extract_all.rs"]
 mod regexp_extract_all;
+#[path = "relist.rs"]
+mod relist;
 #[path = "request_tags.rs"]
 mod request_tags;
 #[path = "resource_groups_file.rs"]
@@ -678,6 +690,8 @@ mod system_streams;
 mod system_tables;
 #[path = "table_commands.rs"]
 mod table_commands;
+#[path = "table_constraint_goldens.rs"]
+mod table_constraint_goldens;
 #[path = "table_ref_options.rs"]
 mod table_ref_options;
 #[path = "tablesample.rs"]
@@ -736,6 +750,8 @@ mod timestamp_ntz_cast_zone;
 mod timestamp_ntz_default;
 #[path = "to_char_datetime.rs"]
 mod to_char_datetime;
+#[path = "to_json_options.rs"]
+mod to_json_options;
 #[path = "to_json_pretty.rs"]
 mod to_json_pretty;
 #[path = "top_k_by_window.rs"]
@@ -800,6 +816,8 @@ mod vector_topk;
 mod views_alter;
 #[path = "views_schema_binding.rs"]
 mod views_schema_binding;
+#[path = "warehouse_restart.rs"]
+mod warehouse_restart;
 #[path = "width_bucket.rs"]
 mod width_bucket;
 #[path = "window_agg_order_by.rs"]

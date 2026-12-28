@@ -49,6 +49,7 @@ fn usage(seq: u64) -> UsageRecord {
         rows_read: None,
         files_read: None,
         bytes_written: None,
+        bytes_by_location: Vec::new(),
         rows_written: None,
         files_written: None,
         spill_bytes: None,
@@ -267,7 +268,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 2);
+        assert_eq!(doc["minor"], 3);
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["actor"], "agent-7");
         assert_eq!(doc["query"]["tags"]["k"], "v");
