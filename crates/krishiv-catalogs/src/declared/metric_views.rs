@@ -6,6 +6,7 @@
 //! fields, the columns as Spark's schema JSON) is this engine's reading of the YAML. A loaded view is read
 //! from its YAML again, and only the names, types and comments of its columns come from the stored schema.
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use krishiv_common::error::{
@@ -273,6 +274,16 @@ fn content(view: StoredView) -> Result<MetricViewContent, &'static str> {
     // By position: `CREATE VIEW v (a, b)` renames the columns, and the YAML keeps its own names.
     if declared.clone().count() != schema.fields().len() {
         return Err("the schema of the metric view does not have as many columns as its YAML");
+    }
+    // `CREATE VIEW` refuses these. Names that differ only in case are a valid view of a creator with
+    // `spark.sql.caseSensitive=true`, so only an exact repeat is the catalog's fault.
+    let mut names = HashSet::new();
+    if !schema
+        .fields()
+        .iter()
+        .all(|field| names.insert(field.name()))
+    {
+        return Err("the schema of the metric view has two columns with the same name");
     }
     let fields = declared
         .zip(schema.fields())

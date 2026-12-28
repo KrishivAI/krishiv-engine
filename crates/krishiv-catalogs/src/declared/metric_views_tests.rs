@@ -365,6 +365,22 @@ fn load_tells_a_missing_view_from_a_hidden_definition() {
     columns.push(columns[0].clone());
     let wide = service(move |_| Reply::Json(200, wide.to_string()));
     assert_no_token(&load(&wide).unwrap_err());
+    // So is a column name that repeats exactly; `k` and `K` are two columns of a case-sensitive creator.
+    let renamed = |name: &str| {
+        let total = r#"{"name": "total""#;
+        assert!(STORED.contains(total));
+        let body = STORED.replace(total, &format!(r#"{{"name": "{name}""#));
+        service(move |_| Reply::Json(200, body.clone()))
+    };
+    let error = load(&renamed("k")).unwrap_err();
+    assert_no_token(&error);
+    assert!(
+        error.to_string().contains("two columns with the same name"),
+        "{error}"
+    );
+    let content = load(&renamed("K")).unwrap().unwrap().content.unwrap();
+    let names: Vec<_> = content.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["k", "K"]);
     assert_no_token(&load(&always(200, "{}")).unwrap_err());
     assert_no_token(&load(&always(500, "{}")).unwrap_err());
 }
