@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the operation registry: tags, ids and cancellation.
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

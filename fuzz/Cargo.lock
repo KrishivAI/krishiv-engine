@@ -2133,6 +2133,7 @@ dependencies = [
  "postgres-protocol",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "thiserror",
  "tokio",
 ]
@@ -2257,6 +2258,8 @@ dependencies = [
  "libfuzzer-sys",
  "object_store",
  "prost",
+ "serde",
+ "serde_json",
  "tokio",
  "url",
 ]
@@ -2430,6 +2433,7 @@ dependencies = [
  "rustix",
  "saphyr-parser",
  "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "tokio",
  "tracing",
@@ -2451,10 +2455,13 @@ dependencies = [
 name = "krishiv-state"
 version = "0.3.0"
 dependencies = [
+ "arrow-array",
+ "arrow-schema",
  "bytes",
  "futures",
  "krishiv-common",
  "krishiv-kernels",
+ "krishiv-memory",
  "krishiv-types",
 ]
 
@@ -2479,12 +2486,15 @@ name = "krishiv-stream"
 version = "0.3.0"
 dependencies = [
  "arrow-array",
+ "arrow-buffer",
  "arrow-cast",
  "arrow-schema",
  "bytes",
  "futures",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-io",
+ "krishiv-kernels",
  "krishiv-memory",
  "krishiv-plan-codec",
  "krishiv-state",

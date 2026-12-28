@@ -61,7 +61,7 @@ impl HistoryRow {
                     f.error_class.clone(),
                     None,
                 ),
-                QueryEventKind::Cancelled { reason, usage } => (
+                QueryEventKind::Cancelled { reason, usage, .. } => (
                     "cancelled",
                     usage,
                     usage.statement_class.clone(),
