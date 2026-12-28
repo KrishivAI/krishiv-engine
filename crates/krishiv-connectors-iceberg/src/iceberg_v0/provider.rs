@@ -28,7 +28,7 @@
 //!   [`Pruner`] when the scan is built; every filter is still evaluated on the
 //!   rows ([`FilterPushdown::Inexact`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -40,7 +40,7 @@ use krishiv_common::config::{
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
-    TableProvider, WriteMode, WriteRequest,
+    TableProvider, WriteClustering, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -62,7 +62,7 @@ use super::sink::{IcebergWriteSink, WriteTarget};
 use super::statistics_file::enabled as statistics_enabled;
 use super::table::IcebergTable;
 use super::types::arrow_schema;
-use super::write::DEFAULT_MAX_OPEN_FILES;
+use super::write::{DEFAULT_MAX_OPEN_FILES, IcebergClustering};
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
     DataFileEntry, FileFormatKind, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
@@ -72,6 +72,25 @@ use futures::future::BoxFuture;
 
 /// The table property naming a name mapping for files without field ids.
 const NAME_MAPPING: &str = "schema.name-mapping.default";
+
+/// Whether a write clusters its rows by partition before the writers, from the
+/// `distribution-mode` write option, else the table's `write.distribution-mode`.
+/// `range` clusters like `hash`; no sort is added.
+fn hash_distribution(
+    options: &BTreeMap<String, String>,
+    properties: &HashMap<String, String>,
+) -> Result<bool, KrishivError> {
+    let mode = options
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("distribution-mode"))
+        .map(|(_, value)| value)
+        .or_else(|| properties.get("write.distribution-mode"));
+    match mode.map(|mode| mode.to_ascii_lowercase()).as_deref() {
+        None | Some("hash" | "range") => Ok(true),
+        Some("none") => Ok(false),
+        Some(other) => Err(unsupported(format!("write distribution mode {other}"))),
+    }
+}
 
 fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
@@ -590,6 +609,19 @@ impl TableProvider for IcebergTableProvider {
             self.clone(),
             op,
         )))
+    }
+
+    fn write_clustering(
+        &self,
+        request: &WriteRequest,
+    ) -> krishiv_exec::Result<Option<Arc<dyn WriteClustering>>> {
+        let Some(target) = &self.write else {
+            return Ok(None);
+        };
+        if !hash_distribution(&request.options, target.base.properties())? {
+            return Ok(None);
+        }
+        Ok(IcebergClustering::new(&target.base)?.map(|c| Arc::new(c) as Arc<dyn WriteClustering>))
     }
 
     /// The append sink (`sink.rs`) or an overwrite's (`overwrite.rs`),
@@ -1326,4 +1358,24 @@ fn constants(
         out.insert(f.store.clone(), f.path.clone(), values);
     }
     Ok((fields, out))
+}
+
+#[cfg(test)]
+mod distribution_tests {
+    use super::*;
+
+    #[test]
+    fn the_write_option_wins_over_the_table_property() {
+        let option = |v: &str| BTreeMap::from([("Distribution-Mode".to_owned(), v.to_owned())]);
+        let property =
+            |v: &str| HashMap::from([("write.distribution-mode".to_owned(), v.to_owned())]);
+        let mode = |o: &BTreeMap<_, _>, p: &HashMap<_, _>| hash_distribution(o, p);
+        let (none, unset) = (BTreeMap::new(), HashMap::new());
+        assert!(mode(&none, &unset).unwrap());
+        assert!(!mode(&none, &property("none")).unwrap());
+        assert!(mode(&none, &property("range")).unwrap());
+        assert!(mode(&option("HASH"), &property("none")).unwrap());
+        assert!(!mode(&option("none"), &property("hash")).unwrap());
+        assert!(mode(&option("spread"), &unset).is_err());
+    }
 }
