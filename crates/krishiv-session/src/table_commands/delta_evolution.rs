@@ -291,17 +291,30 @@ impl Session {
             let logged = self
                 .logged_columns(&source, Some(label.clone()), &env)
                 .await?;
+            // The overwrite may have changed or removed a column's CHAR/VARCHAR declaration.
+            let declared = env
+                .catalog
+                .delta
+                .column_metadata(&source, Some(label.clone()), "__CHAR_VARCHAR_TYPE_STRING")
+                .await?;
             let mut changed = (*entry).clone();
             changed.columns = logged
                 .into_iter()
-                .map(|l| match entry.columns.iter().find(|c| c.name == l.name) {
-                    Some(old) => StoreColumn {
-                        data_type: l.data_type,
-                        nullable: l.nullable,
-                        default: l.default,
-                        ..old.clone()
-                    },
-                    None => l,
+                .map(|l| {
+                    let char_varchar = declared
+                        .iter()
+                        .find(|(n, _)| *n == l.name)
+                        .and_then(|(_, d)| d.clone());
+                    match entry.columns.iter().find(|c| c.name == l.name) {
+                        Some(old) => StoreColumn {
+                            data_type: l.data_type,
+                            nullable: l.nullable,
+                            default: l.default,
+                            char_varchar,
+                            ..old.clone()
+                        },
+                        None => StoreColumn { char_varchar, ..l },
+                    }
                 })
                 .collect();
             // `overwriteSchema` may partition the table anew.

@@ -1365,7 +1365,7 @@ impl Session {
                 self.state.catalog.store.bump();
                 self.forget_column_stats(&name);
                 self.forget_cached(&name);
-                let lineage = write_lineage(&analysis.env, &analysis.analyzed, || {
+                let mut lineage = write_lineage(&analysis.env, &analysis.analyzed, || {
                     column_mapping::updated(
                         target_columns.as_deref().unwrap_or_default(),
                         assignments.iter().zip(
@@ -1377,6 +1377,16 @@ impl Session {
                         &analysis.analyzed.output,
                     )
                 });
+                if let Some(written) = lineage.as_mut() {
+                    let columns = target_columns.as_deref().unwrap_or_default();
+                    for column in column_mapping::retaining(columns, &assignments) {
+                        let sql = format!("SELECT `{}` FROM {from}", column.replace('`', "``"));
+                        // Lineage never fails a write.
+                        if let Ok(kept) = plain.analyze_variable_query(&sql).await {
+                            column_mapping::retain(written, &column, &kept.analyzed);
+                        }
+                    }
+                }
                 self.record_lineage(crate::session::command_row(), lineage);
                 return Ok(done);
             }

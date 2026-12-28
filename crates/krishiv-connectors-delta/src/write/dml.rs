@@ -889,7 +889,12 @@ pub(crate) async fn stage(
     }
     let removed = totals(table.units(), actions);
     let dv_changes = dvs.as_ref().map_or(0, |d| d.descriptors.len());
-    if removed.files == 0 && written.files == 0 && dv_changes == 0 {
+    // A MERGE that evolves the schema commits the new columns even when no row changes.
+    if removed.files == 0
+        && written.files == 0
+        && dv_changes == 0
+        && plan.evolution.as_ref().is_none_or(|e| e.ops.is_empty())
+    {
         // Nothing to commit.
         *plan.outcome.lock().unwrap_or_else(PoisonError::into_inner) = None;
         return Ok(None);

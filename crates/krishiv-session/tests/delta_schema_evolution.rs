@@ -704,3 +704,47 @@ fn show_tblproperties_reports_the_column_mapping_mode_once_set() {
         vec![serde_json::json!(["delta.columnMapping.mode", "name"])]
     );
 }
+
+#[test]
+fn a_merge_that_changes_no_row_still_adds_its_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(&s, "CREATE TABLE t (id INT) USING delta").unwrap();
+    run(
+        &s,
+        "MERGE WITH SCHEMA EVOLUTION INTO t USING (SELECT 1 AS id, 2 AS extra) src \
+         ON t.id = src.id WHEN MATCHED THEN UPDATE SET *",
+    )
+    .unwrap();
+    run(&s, "SELECT extra FROM t").unwrap();
+}
+
+#[test]
+fn overwrite_schema_drops_a_char_length_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").display().to_string();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE t (id INT, c CHAR(3)) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    block_on(async {
+        s.sql("SELECT 1 AS id, 'abc' AS c")
+            .await?
+            .write()
+            .format("delta")
+            .mode("overwrite")
+            .option("overwriteSchema", "true")
+            .save(path.as_str())
+            .await
+    })
+    .unwrap();
+    run(&s, "INSERT INTO t VALUES (2, 'longer than three')").unwrap();
+}

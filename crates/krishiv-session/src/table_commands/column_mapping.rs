@@ -13,6 +13,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::lineage::{FilterKind, Leaf, Lineage, Source, Transform, lineage};
 use krishiv_plan::analyzer::{AnalyzedPlan, TableColumn};
 use krishiv_plan::{BoundColumn, Expr};
+use krishiv_types::DataType;
 
 use super::merge::{MergeStatement, Resolved};
 use super::row_level::Assignment;
@@ -185,6 +186,53 @@ fn shown(written: WriteLineage) -> Option<Arc<WriteLineage>> {
         return None;
     }
     Some(Arc::new(written))
+}
+
+/// The top-level columns where an `UPDATE` of nested fields leaves some field as it is: the value it
+/// writes depends on the column's own value too, which the check query does not read.
+pub(super) fn retaining(columns: &[StoreColumn], assignments: &[Assignment]) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|c| {
+            let paths: Vec<&[String]> = assignments
+                .iter()
+                .filter(|a| a.nested())
+                .filter_map(|a| a.parts.split_first())
+                .filter(|(first, _)| first.eq_ignore_ascii_case(&c.name))
+                .map(|(_, rest)| rest)
+                .collect();
+            !paths.is_empty() && keeps_a_field(&c.data_type, &paths)
+        })
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// Whether some field of `data_type` is under none of the assigned `paths`.
+fn keeps_a_field(data_type: &DataType, paths: &[&[String]]) -> bool {
+    let DataType::Struct(fields) = data_type else {
+        return false;
+    };
+    fields.fields().iter().any(|field| {
+        let inner: Vec<&[String]> = paths
+            .iter()
+            .filter_map(|p| p.split_first())
+            .filter(|(first, _)| first.eq_ignore_ascii_case(field.name()))
+            .map(|(_, rest)| rest)
+            .collect();
+        inner.is_empty()
+            || (inner.iter().all(|p| !p.is_empty()) && keeps_a_field(field.data_type(), &inner))
+    })
+}
+
+/// Adds what `kept`, a query of the target's `column` alone, reads to that column's sources.
+pub(super) fn retain(written: &mut Arc<WriteLineage>, column: &str, kept: &AnalyzedPlan) {
+    let Some(read) = pass(kept).and_then(|l| l.columns.into_iter().next()) else {
+        return;
+    };
+    let columns = &mut Arc::make_mut(written).columns;
+    if let Some(target) = columns.iter_mut().find(|c| c.name == column) {
+        target.sources.extend(read.sources);
+    }
 }
 
 /// What an `UPDATE` puts in each column, in the order of `columns` (the statement's order when the store does

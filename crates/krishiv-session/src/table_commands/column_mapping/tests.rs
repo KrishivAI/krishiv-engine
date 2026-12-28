@@ -328,3 +328,18 @@ fn an_update_of_a_struct_field_writes_its_top_level_column() {
     // The column is rebuilt, so it is not an identity even when the field's type stays.
     assert_eq!(named(&out), [("s", output(0, true))]);
 }
+
+#[test]
+fn a_nested_update_that_keeps_a_field_still_reads_its_column() {
+    let field = |name: &str| krishiv_types::StructField::new(name, DataType::Integer, true);
+    let mut columns = store_columns(&["s"]);
+    columns[0].data_type =
+        DataType::Struct(krishiv_types::StructType::new([field("a"), field("b")]));
+    let assign = |name: &str| Assignment {
+        column: format!("s.{name}"),
+        parts: vec!["s".to_owned(), name.to_owned()],
+        ..set("s", false)
+    };
+    assert_eq!(super::retaining(&columns, &[assign("a")]), ["s"]);
+    assert!(super::retaining(&columns, &[assign("a"), assign("b")]).is_empty());
+}
