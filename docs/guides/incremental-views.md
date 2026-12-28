@@ -42,8 +42,12 @@ Krishiv version is refused.
 ## What refreshes incrementally
 
 - Scans, filters, projections, `UNION ALL`, `DISTINCT` and `explode`.
-- Inner joins. With an equality condition a change looks up its matching rows; without one (`a.x < b.y`, `CROSS
-  JOIN`) each changed row is compared with the whole other table, so keep one side small.
+- Inner and cross joins. With an equality condition a change looks up its matching rows; joins without one are
+  described below.
+- `LEFT`, `RIGHT` and `FULL OUTER`, `LEFT SEMI` and `LEFT ANTI` joins, `INTERSECT` and `EXCEPT`, and `IN`, `EXISTS`,
+  `NOT IN` and `NOT EXISTS` subqueries that are planned as such joins. A row that gains its first match or loses its
+  last one is updated in the result. Without an equality condition each changed row is compared with the whole other
+  table, so keep one side small.
 - Uncorrelated scalar subqueries that are an aggregate without `GROUP BY`, such as `(SELECT max(y) FROM u)`. When
   the subquery's value changes, every row of the outer query is compared again.
 - `count`, `count_if`, `regr_count`, integer and DECIMAL `sum` and `try_sum`, and DECIMAL `avg`, also with one or
@@ -88,9 +92,9 @@ Sketch aggregates and user-defined aggregates are not incremental.
 | Operator | What it is | What to do |
 |---|---|---|
 | `temporal_filter` | a filter or join condition that reads the current time | filter on a stored column |
-| `outer_join` | LEFT, RIGHT or FULL OUTER JOIN, or a correlated scalar subquery | if unmatched rows are not needed, use an inner join |
-| `semi_join` | IN, EXISTS, INTERSECT or LEFT SEMI JOIN (semi join) | write an IN or EXISTS subquery as an inner join on a distinct key |
-| `anti_join` | NOT IN, NOT EXISTS, EXCEPT or LEFT ANTI JOIN (anti join) | accept a full refresh |
+| `outer_join` | a correlated scalar subquery that is not an aggregate without GROUP BY | aggregate the subquery, for example with max(...) |
+| `semi_join` | an IN or EXISTS subquery that is not planned as a join, for example EXISTS with no column of the outer query | write the subquery as a LEFT SEMI JOIN |
+| `anti_join` | a NOT IN or NOT EXISTS subquery that is not planned as a join, for example NOT EXISTS with no column of the outer query | write the subquery as a LEFT ANTI JOIN |
 | `non_equi_join` | a join with no equality condition | add an equality key |
 | `cross_join` | a scalar subquery that is not an aggregate without GROUP BY | aggregate the subquery, for example with max(...) |
 | `non_linear_aggregate` | an aggregate with no incremental rule, such as a user-defined aggregate | use an aggregate from the incremental list |
