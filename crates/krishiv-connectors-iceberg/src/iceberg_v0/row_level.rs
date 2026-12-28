@@ -30,7 +30,9 @@
 //!   untranslatable, or the table's current schema changed since planning:
 //!   every row); `serializable` (the default of
 //!   `write.{delete,update,merge}.isolation-level`) checks added data files
-//!   and new deletes for the replaced files, `snapshot` the deletes only. A
+//!   and new deletes for the replaced files, `snapshot` the deletes only. The
+//!   filter narrows the added data files only: new deletes are judged against
+//!   every row of the replaced files (`validate`; Java narrows both). A
 //!   removed file no longer live is "Missing required files to delete"
 //!   (`failMissingDeletePaths`, which Java's `validateNoConflicting*` turn on),
 //!   from the filter on every attempt.

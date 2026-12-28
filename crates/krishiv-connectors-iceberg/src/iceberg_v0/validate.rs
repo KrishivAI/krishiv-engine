@@ -85,6 +85,12 @@
 //!   ([`Checks::new_deletes_for_replaced`]); `row_level.rs` asks for exactly
 //!   those, and the removed files' existence comes from the filter's
 //!   `failMissingDeletePaths` (`filter.rs`).
+//! - **New deletes of replaced files ignore the filter** (a divergence): Java
+//!   passes its conflict detection filter into
+//!   `validateNoNewDeletesForDataFiles` (1.10.0), so a concurrent equality
+//!   delete whose metrics exclude the condition is skipped, and the rows it
+//!   deletes come back in the replacement, which has a newer sequence number.
+//!   Krishiv judges every new delete against the replaced files.
 //! - **Message texts (findings 8, 9), unverified:** "Missing required files
 //!   to delete: ..." joins with `", "`, where Java's `ManifestFilterManager`
 //!   may join with `","` (`Joiner.on(",")`, recalled); the DV description in
@@ -691,7 +697,7 @@ pub(crate) fn check(history: &History, v: &Validation, judge: &Judge) -> Option<
     }
     if v.new_deletes()
         && !history.v1
-        && let Some(f) = new_deletes_for_replaced(history, v, judge, &pruner)
+        && let Some(f) = new_deletes_for_replaced(history, v, judge)
     {
         return Some(f);
     }
@@ -755,12 +761,12 @@ fn fired(
 /// delete"). Java prints the `DataFile`; Krishiv its path. A delete
 /// index that cannot be built or assigned counts as a conflict too
 /// (conservative).
-fn new_deletes_for_replaced(
-    history: &History,
-    v: &Validation,
-    judge: &Judge,
-    pruner: &Pruner<'_>,
-) -> Option<Fired> {
+///
+/// [`Validation::filter`] does not narrow this check, unlike Java's (which
+/// passes its conflict detection filter): the write copies every row it keeps
+/// out of a replaced file, also rows outside the condition, so a delete of
+/// any of them counts.
+fn new_deletes_for_replaced(history: &History, v: &Validation, judge: &Judge) -> Option<Fired> {
     use std::sync::Arc;
 
     use crate::plan::deletes::DeleteIndex;
@@ -768,9 +774,6 @@ fn new_deletes_for_replaced(
     for c in history.changes.iter().filter(|c| {
         ADDED_DELETES_OPS.contains(&c.operation) && c.manifest.content == ManifestContent::Deletes
     }) {
-        if !pruner.manifest_may_match(&c.manifest) {
-            continue;
-        }
         for e in &c.entries {
             let LiveEntry::Delete(d) = e else { continue };
             if d.entry.status == EntryStatus::Deleted
@@ -778,7 +781,6 @@ fn new_deletes_for_replaced(
                 || d.entry
                     .data_sequence_number
                     .is_some_and(|s| s <= history.start_sequence)
-                || !pruner.file_may_match(&judged(&d.entry.file))
             {
                 continue;
             }
