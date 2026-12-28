@@ -11,8 +11,8 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{
-    BarrierFrame, BarrierKind, LocalStreamChannel, StreamChannelConfig, StreamExchangeReader,
-    StreamExchangeWriter, StreamFrame,
+    AlignmentSpan, BarrierFrame, BarrierKind, LocalStreamChannel, StreamChannelConfig,
+    StreamExchangeReader, StreamExchangeWriter, StreamFrame,
 };
 use krishiv_exec::physical::{PhysNode, StreamExchangePlan};
 use krishiv_exec::{ExecConfig, OperatorId, QueryContext, QueryId, WorkloadClass};
@@ -1555,4 +1555,64 @@ async fn an_unrepresentable_idle_backoff_is_an_error() {
     let e = task.run(&query(pool(1 << 20))).await.unwrap_err();
     assert_eq!(e.error_class().name(), "INTERNAL_ERROR");
     assert!(e.to_string().contains("past the clock's range"), "{e}");
+}
+
+/// An input whose every barrier took `wait` to align.
+struct AligningInput {
+    inner: ListInput,
+    wait: Duration,
+    clock: Option<Arc<dyn Clock>>,
+}
+
+impl FrameInput for AligningInput {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
+        self.inner.next()
+    }
+
+    fn set_clock(&mut self, clock: &Arc<dyn Clock>) {
+        self.clock = Some(Arc::clone(clock));
+    }
+
+    fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        let start = self.clock.as_ref()?.now();
+        Some(AlignmentSpan {
+            start,
+            end: start + self.wait,
+        })
+    }
+}
+
+/// The task's meter adds up the alignment of each barrier; an input that aligns nothing adds none.
+#[tokio::test]
+async fn the_alignment_of_each_barrier_is_metered() {
+    let frames = || {
+        ListInput::new([
+            barrier(1),
+            StreamFrame::Data(batch(1)),
+            barrier(2),
+            StreamFrame::End,
+        ])
+    };
+    let aligning = AligningInput {
+        inner: frames(),
+        wait: Duration::from_nanos(30),
+        clock: None,
+    };
+    let mut task = StreamTask::new(
+        aligning,
+        PassThrough::default(),
+        ListOutput::default(),
+        ManualClock::new(),
+    );
+    let times = task.run(&query(pool(1 << 20))).await.unwrap();
+    assert_eq!(times.align_ns, 2 * 30);
+
+    let mut task = StreamTask::new(
+        frames(),
+        PassThrough::default(),
+        ListOutput::default(),
+        ManualClock::new(),
+    );
+    let times = task.run(&query(pool(1 << 20))).await.unwrap();
+    assert_eq!(times.align_ns, 0);
 }

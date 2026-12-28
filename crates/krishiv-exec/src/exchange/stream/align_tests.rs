@@ -2,6 +2,8 @@
 //! Tests of [`EpochAligner`] (S2 R4, R5; design `0.4-S2-epoch-coordinator` §6 T1, T3, T4).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use krishiv_common::error::ErrorClass;
 use krishiv_types::stream::{EpochContext, EpochId, WatermarkView};
@@ -368,4 +370,97 @@ fn a_watermark_change_between_epochs_waits_for_the_next_epoch_start() {
         next.accept(0, f).unwrap();
         next.release();
     }
+}
+
+/// A clock the test moves by hand.
+#[derive(Debug)]
+struct HandClock {
+    start: Instant,
+    ms: AtomicU64,
+}
+
+impl HandClock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            start: Instant::now(),
+            ms: AtomicU64::new(0),
+        })
+    }
+
+    fn advance(&self, ms: u64) {
+        self.ms.fetch_add(ms, Ordering::Relaxed);
+    }
+
+    fn at(&self, ms: u64) -> Instant {
+        self.start + Duration::from_millis(ms)
+    }
+}
+
+impl Clock for HandClock {
+    fn now(&self) -> Instant {
+        self.at(self.ms.load(Ordering::Relaxed))
+    }
+
+    fn sleep_until(
+        &self,
+        _deadline: Instant,
+    ) -> Result<futures::future::BoxFuture<'static, ()>, krishiv_memory::MemoryError> {
+        Ok(Box::pin(async {}))
+    }
+}
+
+/// The alignment span runs from the first input's barrier to the last one's, is taken once, and
+/// belongs to its own epoch only.
+#[test]
+fn an_alignment_is_timed_from_the_first_barrier_to_the_last() {
+    let k = BarrierKind::EpochOnly;
+    let clock = HandClock::new();
+    let mut a = EpochAligner::new("test", 3).unwrap();
+    a.set_clock(Arc::<HandClock>::clone(&clock));
+    for i in 0..3 {
+        a.accept(i, start(0)).unwrap();
+    }
+    clock.advance(5);
+    a.accept(1, barrier(0, k)).unwrap();
+    clock.advance(10);
+    a.accept(0, barrier(0, k)).unwrap();
+    assert_eq!(a.take_alignment(), None, "still aligning");
+    clock.advance(20);
+    a.accept(2, barrier(0, k)).unwrap();
+    clock.advance(40);
+    let span = AlignmentSpan {
+        start: clock.at(5),
+        end: clock.at(35),
+    };
+    assert_eq!(a.take_alignment(), Some(span));
+    assert_eq!(a.take_alignment(), None, "taken once");
+}
+
+/// An input that ends completes the alignment the others wait in.
+#[test]
+fn an_input_that_ends_completes_the_timed_alignment() {
+    let clock = HandClock::new();
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    a.set_clock(Arc::<HandClock>::clone(&clock));
+    for i in 0..2 {
+        a.accept(i, start(0)).unwrap();
+    }
+    a.accept(0, barrier(0, BarrierKind::EpochOnly)).unwrap();
+    clock.advance(7);
+    a.accept(1, StreamFrame::End).unwrap();
+    let span = a.take_alignment().unwrap();
+    assert_eq!(span.end - span.start, Duration::from_millis(7));
+}
+
+/// Without a clock nothing is timed.
+#[test]
+fn an_aligner_without_a_clock_times_nothing() {
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    for i in 0..2 {
+        a.accept(i, start(0)).unwrap();
+    }
+    for i in 0..2 {
+        a.accept(i, barrier(0, BarrierKind::EpochOnly)).unwrap();
+    }
+    assert_eq!(a.take_alignment(), None);
 }
