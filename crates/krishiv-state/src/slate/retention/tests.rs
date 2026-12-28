@@ -44,9 +44,14 @@ async fn open(
     generation: u32,
     from: Option<&StateSnapshot>,
 ) -> Box<dyn StateHandle> {
-    b.open(&ns(), generation, 0..16, from)
-        .await
-        .unwrap_or_else(|e| panic!("{e}"))
+    b.open(
+        &ns(),
+        generation,
+        0..16,
+        from.map_or(&[], std::slice::from_ref),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e}"))
 }
 
 async fn commit(h: &mut Box<dyn StateHandle>, epoch: u64, k: &str) -> StateSnapshot {

@@ -47,7 +47,11 @@ jobs:
           hour=$((10#$(date -u +%H)))
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$hour" -ge 6 ] && [ "$hour" -lt 18 ]; then
             echo "go=false" >> "$GITHUB_OUTPUT"
-            echo "A scheduled run that starts at $hour:xx UTC is outside the night window (18:00-06:00): skipped." >> "$GITHUB_STEP_SUMMARY"
+            msg="A scheduled run that starts at $hour:xx UTC is outside the night window (18:00-06:00): skipped. Start it by hand (workflow_dispatch)."
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            # A green run with every fuzz job skipped reads as a week fuzzed (AUDIT-F28).
+            echo "::error::$msg"
+            exit 1
           else
             echo "go=true" >> "$GITHUB_OUTPUT"
           fi
