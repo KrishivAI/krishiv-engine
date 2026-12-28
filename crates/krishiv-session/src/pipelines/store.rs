@@ -142,6 +142,9 @@ pub(crate) struct PipelineCatalog {
     epochs: BTreeMap<String, u64>,
     /// The members of each pipeline refreshed since its last epoch, also by runs no longer in `runs`.
     out_of_step: BTreeMap<String, BTreeSet<DatasetName>>,
+    /// The last version that removed each member a deploy took out: a run of an older version that
+    /// is still open records no refresh of it.
+    removed_at: BTreeMap<String, BTreeMap<DatasetName, u64>>,
     /// The running runs a stop asked to end. A later resume does not take the stop back.
     stopping: BTreeSet<String>,
 }
@@ -301,6 +304,7 @@ impl PipelineCatalog {
         let version = deployment.version;
 
         let unnamed = name.is_none() && self.name_of(&id).is_none();
+        self.forget_removed(&id, &deployment);
         let row = self.rows.entry(id.clone()).or_insert_with(|| PipelineRow {
             current_version: version,
             owner: deployment.owner.clone(),
@@ -348,6 +352,45 @@ impl PipelineCatalog {
         let dropped = age_out(versions, &members, &retention);
         carry(row, &dropped, &members, &retention.refreshed);
         Ok(())
+    }
+
+    /// Drops the refresh state of the members `deployment` no longer has (a temporary view has
+    /// none): a member added again is a new one, refreshed from the start.
+    fn forget_removed(&mut self, id: &str, deployment: &PipelineDeployment) {
+        let kept: BTreeSet<&DatasetName> = deployment
+            .members
+            .iter()
+            .filter(|member| member.kind != StoredKind::TemporaryView)
+            .map(|member| &member.ident)
+            .collect();
+        let mut removed = BTreeSet::new();
+        if let Some(refreshed) = self.refreshed.get_mut(id) {
+            refreshed.retain(|member, _| {
+                let stays = kept.contains(member);
+                if !stays {
+                    removed.insert(member.clone());
+                }
+                stays
+            });
+        }
+        // An open run may refresh a member it has not recorded yet.
+        let previous = self.deployments.get(id).into_iter().flatten();
+        removed.extend(
+            previous
+                .flat_map(|(_, old)| old.members.iter())
+                .filter(|member| !kept.contains(&member.ident))
+                .map(|member| member.ident.clone()),
+        );
+        if let Some(defs) = self.refreshed_defs.get_mut(id) {
+            defs.retain(|member, _| kept.contains(member));
+        }
+        if let Some(members) = self.out_of_step.get_mut(id) {
+            members.retain(|member| kept.contains(member));
+        }
+        let at = self.removed_at.entry(id.to_owned()).or_default();
+        for member in removed {
+            at.insert(member, deployment.version);
+        }
     }
 
     /// Every condition of a deploy, before anything changes.
