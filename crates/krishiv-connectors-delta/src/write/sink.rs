@@ -34,22 +34,19 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 pub(crate) use super::checkpoint::CancelOnDrop;
 #[cfg(test)]
 pub(super) use super::checkpoint::CheckpointSlot;
-use super::checkpoint::spawn_checkpoint;
 pub use super::checkpoint::{checkpoint_failures, checkpoints_skipped};
+use super::committer::DeltaCommitter;
 use super::dml::RowLevelPlan;
 use super::files::{DriverWriter, FileLimits, Plan, Written, delete_files};
 use super::filter::{FilterRefusal, partition_predicate};
 use super::replace::{Replace, ReplaceWritten, commit_replace, plan_replace};
 use super::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
 use crate::commit::replace::ReplaceState;
-use crate::commit::{CommitOperation, ReadSet, RetryLimits, StagedCommit, StagedRemoves, commit};
+use crate::commit::{CommitOperation, ReadSet, RetryLimits, StagedCommit, StagedRemoves};
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_create, check_write};
 use crate::table::{DeltaTable, hadoop_path, partition_scalar};
-
-/// The default `delta.checkpointInterval`.
-const DEFAULT_CHECKPOINT_INTERVAL: u64 = 10;
 
 /// What a Delta write does to the rows already in the table.
 #[derive(Debug, Clone)]
@@ -329,7 +326,7 @@ impl TableProvider for NewDeltaTable {
             idempotency_key: request.idempotency_key(),
             reads_target: false,
             limits: RetryLimits::default(),
-            files: file_limits(request)?,
+            files: file_limits(&request.options)?,
             options: UserOptions::of(request),
         }))
     }
@@ -428,7 +425,7 @@ pub(crate) fn writer(
             .get(READS_TARGET_OPTION)
             .is_some_and(|v| v == "true"),
         limits,
-        files: file_limits(request)?,
+        files: file_limits(&request.options)?,
         options: UserOptions::of(request),
     }))
 }
@@ -461,6 +458,7 @@ pub(super) fn row_level_sink(
     write_id: String,
     idempotency_key: Option<String>,
     limits: RetryLimits,
+    files: FileLimits,
 ) -> Arc<dyn Sink> {
     Arc::new(DeltaWriteSink {
         target: Target::Existing(table.clone()),
@@ -469,17 +467,18 @@ pub(super) fn row_level_sink(
         idempotency_key,
         reads_target: true,
         limits,
-        files: FileLimits::default(),
+        files,
         options: UserOptions::default(),
     })
 }
 
 /// The file limits of a write: Delta's `maxRecordsPerFile` write option (`DeltaOptions`, case
 /// insensitive; read as a long, a value not above 0 is no limit) and the default target size.
-fn file_limits(request: &WriteRequest) -> Result<FileLimits, KrishivError> {
+pub(super) fn file_limits(
+    options: &std::collections::BTreeMap<String, String>,
+) -> Result<FileLimits, KrishivError> {
     let mut limits = FileLimits::default();
-    if let Some((key, raw)) = request
-        .options
+    if let Some((key, raw)) = options
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("maxRecordsPerFile"))
     {
@@ -1174,7 +1173,8 @@ fn global_of(global: &GlobalState) -> Result<&WriteGlobal, KrishivError> {
 pub(crate) enum Failure {
     /// Before its commit, or its commit surely did not land: the files are deleted.
     NotCommitted(KrishivError),
-    /// The commit may have landed: the files stay.
+    /// The files are not the handler's to delete: the commit may have landed, or the committer
+    /// has already settled them.
     Unknown(KrishivError),
 }
 
@@ -1593,34 +1593,18 @@ impl DeltaWriteSink {
         staged: StagedCommit,
         orphans: Vec<object_store::path::Path>,
     ) -> Result<bool, Failure> {
-        let engine = &g.engine;
-        let name = table.name().to_owned();
-        let snapshot = Arc::clone(table.snapshot());
-        let mut orphans = orphans;
+        let committer = DeltaCommitter::new(&g.engine, table.name(), table.snapshot(), self.limits);
+        let (key, read, mut part) = committer
+            .prepare(staged, orphans)
+            .map_err(Failure::NotCommitted)?;
         // The deletion vector files of a merge-on-read change are this attempt's files too.
-        orphans.extend(g.release_writers());
-        let committed = commit(engine, snapshot, staged, self.limits)
+        part.files.extend(g.release_writers());
+        // The committer deletes the files that no commit can hold.
+        let outcome = committer
+            .commit(key, vec![part], read)
             .await
-            .map_err(Failure::Unknown)?;
-        if committed.deduplicated {
-            // An earlier attempt of this statement committed: this one's files are orphans.
-            delete_files(engine, &orphans).await;
-            return Ok(true);
-        }
-        let interval = table
-            .snapshot()
-            .table_properties()
-            .checkpoint_interval
-            .map_or(DEFAULT_CHECKPOINT_INTERVAL, std::num::NonZero::get);
-        if committed
-            .commits_since_checkpoint
-            .is_some_and(|n| n >= interval)
-        {
-            // The commit has landed: the checkpoint runs detached from the statement (its
-            // cancellation and its end), so it can never turn a landed write into a failure.
-            spawn_checkpoint(engine, committed.version, name);
-        }
-        Ok(false)
+            .map_err(|f| Failure::Unknown(f.error))?;
+        Ok(outcome.committed.deduplicated)
     }
 }
 

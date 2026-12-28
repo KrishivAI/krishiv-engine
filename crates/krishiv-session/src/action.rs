@@ -179,9 +179,18 @@ pub(crate) struct ActionsCancelled {
 pub(crate) struct Actions {
     next: AtomicU64,
     live: Mutex<HashMap<u64, Arc<Action>>>,
+    clock: Arc<crate::work_clock::WorkClock>,
 }
 
 impl Actions {
+    /// No actions yet; each one counts as work of `clock`.
+    pub(crate) fn with_clock(clock: Arc<crate::work_clock::WorkClock>) -> Self {
+        Self {
+            clock,
+            ..Self::default()
+        }
+    }
+
     /// The number of registered actions.
     #[cfg(test)]
     pub(crate) fn live_count(&self) -> usize {
@@ -229,6 +238,7 @@ impl Actions {
                 _outer: outer,
             }),
             action,
+            _work: self.clock.begin(),
         }
     }
 
@@ -327,6 +337,7 @@ struct Registration {
 pub(crate) struct ActionGuard {
     registration: Arc<Registration>,
     action: Arc<Action>,
+    _work: crate::WorkGuard,
 }
 
 impl std::fmt::Debug for ActionGuard {

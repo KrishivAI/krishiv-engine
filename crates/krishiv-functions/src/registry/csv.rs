@@ -31,7 +31,10 @@ use krishiv_types::DataType;
 
 use super::Execution;
 use super::defs::{Spec, scalar};
-use crate::signature::{ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs};
+use super::json_schema;
+use crate::signature::{
+    ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs, SparkProfile,
+};
 
 /// `schema_of_csv(csv[, options])`: Spark's checks in Spark's order (the
 /// options map, then whether the CSV folds, whether it is null, whether it
@@ -126,11 +129,10 @@ pub(super) fn check_options_map(c: &CallTypes<'_>, i: usize) -> Option<Result<()
 /// `PARSE_SYNTAX_ERROR`, `UNSUPPORTED_DATATYPE`, `KRISHIV_UNSUPPORTED_FEATURE`
 /// and the other DDL errors for a malformed schema; `INVALID_SCHEMA.NON_STRUCT_TYPE`
 /// when it is not a struct.
-pub(super) fn struct_of_ddl(
-    ddl: &str,
-    grammar: krishiv_types::TypeGrammar,
-) -> Result<DataType, KrishivError> {
-    let single = krishiv_types::parse_data_type_in(ddl, grammar);
+pub(super) fn struct_of_ddl(ddl: &str, c: &CallTypes<'_>) -> Result<DataType, KrishivError> {
+    let grammar = c.type_grammar();
+    let json = || json_schema(ddl, grammar).filter(|_| c.profile() != SparkProfile::V3_5);
+    let single = krishiv_types::parse_data_type_in(ddl, grammar).or_else(|e| json().ok_or(e));
     match single {
         Ok(parsed) => {
             if matches!(parsed, DataType::Struct(_)) {
@@ -182,7 +184,7 @@ fn from_csv(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     match folded {
         Some(Constant::Error(e)) => Err(e.clone()),
         Some(Constant::String(s)) => {
-            let struct_type = struct_of_ddl(s, c.type_grammar())?;
+            let struct_type = struct_of_ddl(s, c)?;
             if let DataType::Struct(fields) = &struct_type
                 && let Some(nested) = fields.fields().iter().find(|f| {
                     matches!(

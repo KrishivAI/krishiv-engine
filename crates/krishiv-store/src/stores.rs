@@ -891,6 +891,10 @@ impl StoreRegistry {
     ) -> Result<OpenedStore> {
         let url = parse_object_url(text)?;
         let store = self.store_with_options(&url, options)?;
+        #[cfg(feature = "cloud")]
+        let place = place_of(self.config.as_ref(), options, &url)?;
+        #[cfg(not(feature = "cloud"))]
+        let place = StorePlace::default();
         Ok(OpenedStore {
             id: self.id_of(&url, self.scope_for(&url), options),
             store,
@@ -898,6 +902,7 @@ impl StoreRegistry {
             display: url.display,
             policy: policy_for(url.scheme),
             scope: self.cache_scope.clone(),
+            place,
         })
     }
 }
@@ -979,6 +984,56 @@ pub struct OpenedStore {
     pub policy: StorePolicy,
     /// Whose credentials the store reads with: the block-cache scope to register it under (E15).
     pub scope: CacheScope,
+    /// The configured region and endpoint, for per-location usage.
+    pub place: StorePlace,
+}
+
+/// What a store's configuration says about where it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StorePlace {
+    /// The configured region; `None` when none is, even if the client assumes one.
+    pub region: Option<String>,
+    /// The store talks to an endpoint of its own, not the cloud's.
+    pub custom_endpoint: bool,
+}
+
+/// The place of the store [`StoreRegistry::store_with_options`] builds for `url`.
+#[cfg(feature = "cloud")]
+fn place_of(
+    config: &dyn StoreSettings,
+    options: &BTreeMap<String, OptionValue>,
+    url: &ParsedUrl,
+) -> Result<StorePlace> {
+    use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
+    if url.scheme != ObjectScheme::S3 {
+        return Ok(StorePlace::default());
+    }
+    let builder = s3_endpoint_region(AmazonS3Builder::from_env(), config, options)?;
+    Ok(StorePlace {
+        region: builder.get_config_value(&AmazonS3ConfigKey::Region),
+        custom_endpoint: builder
+            .get_config_value(&AmazonS3ConfigKey::Endpoint)
+            .is_some(),
+    })
+}
+
+/// Applies the `fs.s3a.*` endpoint and region settings to `builder`.
+#[cfg(feature = "cloud")]
+fn s3_endpoint_region(
+    mut builder: object_store::aws::AmazonS3Builder,
+    config: &dyn StoreSettings,
+    options: &BTreeMap<String, OptionValue>,
+) -> Result<object_store::aws::AmazonS3Builder> {
+    if let Some(endpoint) = text(config, options, S3_ENDPOINT)? {
+        builder = builder.with_allow_http(allows_http(Some(&endpoint)));
+        builder = builder.with_endpoint(endpoint);
+    }
+    if let Some(region) = text(config, options, S3_ENDPOINT_REGION)? {
+        builder = builder.with_region(checked_region(S3_ENDPOINT_REGION, region)?);
+    } else if let Some(region) = text(config, options, S3_REGION)? {
+        builder = builder.with_region(checked_region(S3_REGION, region)?);
+    }
+    Ok(builder)
 }
 
 impl fmt::Debug for OpenedStore {
@@ -1572,10 +1627,7 @@ fn s3_store(
 ) -> Result<Arc<dyn ObjectStore>> {
     use object_store::aws::{AmazonS3Builder, AwsCredential};
     let mut builder = AmazonS3Builder::from_env().with_bucket_name(&url.bucket);
-    if let Some(endpoint) = text(config, options, S3_ENDPOINT)? {
-        builder = builder.with_allow_http(allows_http(Some(&endpoint)));
-        builder = builder.with_endpoint(endpoint);
-    }
+    builder = s3_endpoint_region(builder, config, options)?;
     // Under a credential scope the source is the only credential: session keys do not apply.
     let provider = scope.map(|c| RefreshingProvider::<AwsCredential>::from_cache(Arc::clone(c)));
     if let Some(provider) = &provider {
@@ -1590,11 +1642,6 @@ fn s3_store(
         if let Some(token) = cred(config, options, S3_SESSION_TOKEN)? {
             builder = builder.with_token(token.expose_secret());
         }
-    }
-    if let Some(region) = text(config, options, S3_ENDPOINT_REGION)? {
-        builder = builder.with_region(checked_region(S3_ENDPOINT_REGION, region)?);
-    } else if let Some(region) = text(config, options, S3_REGION)? {
-        builder = builder.with_region(checked_region(S3_REGION, region)?);
     }
     if let Some(path_style) = path_style {
         builder = builder.with_virtual_hosted_style_request(!path_style);
