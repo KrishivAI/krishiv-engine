@@ -6,6 +6,7 @@
 //! one checks every length, and a stored decimal keeps its digits. Text is encoded by `lance-jsonb`,
 //! once a strict JSON parser has accepted it. As in every Lance writer, a number that is not a whole
 //! one of 64 bits is then stored as a 64-bit float.
+//! `lance-jsonb` also sorts the keys of an object, so text can come back with them in another order.
 //!
 //! A value is a header (its kind and item count) and one entry (kind and length) per item, both
 //! big-endian 32-bit words, and then the items' bytes. An object has the entries of all its keys,
@@ -52,7 +53,14 @@ pub(crate) fn encode(text: &str) -> Result<Vec<u8>, Reason> {
     const INVALID: Reason = "is not valid JSON";
     validate(text)?;
     let bytes = lance_jsonb::parse_value(text.as_bytes())
-        .map_err(|_| INVALID)?
+        .map_err(|e| {
+            // Its error codes are private, so the message tells them apart.
+            if e.to_string().contains("duplicate") {
+                "has an object with a duplicate key"
+            } else {
+                INVALID
+            }
+        })?
         .to_vec();
     // An entry has 28 bits for a length, and a longer one would be cut.
     if bytes.len() > ENTRY_LENGTH as usize {
@@ -61,11 +69,30 @@ pub(crate) fn encode(text: &str) -> Result<Vec<u8>, Reason> {
     Ok(bytes)
 }
 
-/// Whether `text` is one JSON value, by the standard's grammar.
+/// Whether `text` is one JSON value, by the standard's grammar, nested no deeper than is read.
 pub(crate) fn validate(text: &str) -> Result<(), Reason> {
-    serde_json::from_str::<serde_json::Value>(text)
-        .map(|_| ())
-        .map_err(|_| "is not valid JSON")
+    // `IgnoredAny` is skipped without recursion, so serde_json's limit of 127 levels does not apply.
+    serde_json::from_str::<serde::de::IgnoredAny>(text).map_err(|_| "is not valid JSON")?;
+    let bytes = text.as_bytes();
+    let (mut at, mut depth) = (0, 0_usize);
+    while let Some(&byte) = bytes.get(at) {
+        at += match byte {
+            b'"' => string_length(bytes.get(at..).unwrap_or_default()),
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return Err("is nested more than 1000 levels deep");
+                }
+                1
+            }
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                1
+            }
+            _ => 1,
+        };
+    }
+    Ok(())
 }
 
 /// Whether [`encode`] keeps the value of every number in the valid JSON `text`.
@@ -460,8 +487,18 @@ mod tests {
         let deepest = decode(&nested(MAX_DEPTH)).unwrap();
         assert_eq!(deepest.len(), 2 * MAX_DEPTH);
         assert!(decode(&nested(MAX_DEPTH + 1)).is_err());
-        let text = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
-        assert!(encode(&text).is_err());
+        let text = |levels| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        for levels in [200, MAX_DEPTH] {
+            let stored = encode(&text(levels)).unwrap();
+            assert_eq!(decode(&stored).unwrap(), text(levels));
+        }
+        assert!(encode(&text(MAX_DEPTH + 1)).is_err());
+    }
+
+    #[test]
+    fn a_duplicate_key_is_named() {
+        let reason = encode(r#"{"a":1,"a":2}"#).unwrap_err();
+        assert_eq!(reason, "has an object with a duplicate key");
     }
 
     #[test]

@@ -48,6 +48,7 @@ lance-select.workspace = true
 lance-table.workspace = true
 lance-table-runtime.workspace = true
 object_store.workspace = true
+serde = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 url.workspace = true

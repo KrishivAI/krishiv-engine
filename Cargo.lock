@@ -4213,6 +4213,7 @@ dependencies = [
  "object_store",
  "prost-types",
  "roaring",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
