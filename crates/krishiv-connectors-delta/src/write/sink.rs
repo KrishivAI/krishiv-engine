@@ -1578,7 +1578,19 @@ impl DeltaWriteSink {
         // DataFrame append, a dynamic `INSERT OVERWRITE`; probe
         // `ops/reports/2026-11-18-o2-empty-append.md` in krishiv-internal), and the kernel refuses
         // a blind append without files. A truncate or `replaceWhere` still commits its removes.
-        if matches!(self.mode, Mode::Append | Mode::Dynamic) && written.adds.is_empty() {
+        // An append that adds a column still commits its metadata (delta-spark 4.4.1 writes one
+        // version with `metaData` and no `add`).
+        let adds_column = matches!(self.mode, Mode::Append)
+            && self.options.evolution.as_ref().is_some_and(|e| {
+                use crate::commit::actions::SchemaOp::{AddColumn, AddColumnAt};
+                e.ops
+                    .iter()
+                    .any(|op| matches!(op, AddColumn(_) | AddColumnAt { .. }))
+            });
+        if matches!(self.mode, Mode::Append | Mode::Dynamic)
+            && written.adds.is_empty()
+            && !adds_column
+        {
             g.release_writers();
             return Ok(());
         }
