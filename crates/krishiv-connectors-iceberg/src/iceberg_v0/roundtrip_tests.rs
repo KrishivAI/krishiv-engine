@@ -27,7 +27,7 @@ use std::sync::Arc;
 use iceberg::spec::{
     DataContentType, DataFileFormat, Manifest, ManifestContentType, ManifestStatus, TableMetadata,
 };
-use krishiv_exec::planner::{RowLevelOperation, TableProvider as _};
+use krishiv_exec::planner::{RowLevelOperation, TableProvider as _, WriteMode, WriteRequest};
 use krishiv_exec::testing::Batches;
 use krishiv_exec::{Sink, Source};
 use krishiv_types::batch::Batch;
@@ -35,7 +35,9 @@ use serde_json::{Value, json};
 
 use super::append_tests::MAX;
 use super::cow_tests::Dml;
-use super::provider_tests::{Env, env_in};
+use super::maintenance::rewrite_manifests::{RewriteManifestsArgs, rewrite_manifests};
+use super::provider_tests::{Env, env_in, provider_session};
+use super::rewrite_manifests_tests::clock;
 use super::scan::read_manifest_files;
 use super::sink_tests::{Catalog, input_schema, local_path, provider, range, request, rows, run};
 use super::write_conformance_tests::{krishiv_rows, snapshot_json, spark_rows, text};
@@ -89,6 +91,8 @@ fn publish_to_hadoop_catalog(name: &str, location: &str) -> String {
     let next = meta.join(format!("v{}.metadata.json", hint + 1));
     std::fs::copy(local_path(location), &next).unwrap();
     std::fs::write(meta.join("version-hint.text"), (hint + 1).to_string()).unwrap();
+    // Hadoop's checksum of the old hint; a stale one makes Spark log errors.
+    let _ = std::fs::remove_file(meta.join(".version-hint.text.crc"));
     format!("file:{}", next.display())
 }
 
@@ -241,11 +245,50 @@ fn krishiv_meets_spark_tables() {
         );
     }
     race_tables(&env, &spark, &mut record);
+    append_variants(&env, &spark, &mut record);
     std::fs::write(
         out_dir().join("KRISHIV-RT.json"),
         serde_json::to_vec_pretty(&Value::Object(record)).unwrap(),
     )
     .unwrap();
+}
+
+/// Step 2's `VARIANT` tables (v3): Krishiv appends to each the rows it reads
+/// from Spark's file, shredded on the table that asks for it; Spark reads both
+/// copies in step 3.
+const VARIANT_TABLES: [&str; 2] = ["variant", "variant_shredded"];
+
+fn append_variants(env: &Env, spark: &Value, record: &mut serde_json::Map<String, Value>) {
+    for name in VARIANT_TABLES {
+        let location = spark[name]["metadata"].as_str().unwrap();
+        let catalog = Catalog::with_metadata(metadata_at(location), location.to_owned());
+        let batches = provider_session(provider(env, location, &catalog))
+            .run("SELECT id, v FROM t ORDER BY id")
+            .unwrap();
+        let schema = batches[0].schema();
+        let request = WriteRequest::new(WriteMode::Append, "`db`.`t`", Arc::clone(&schema));
+        let sink = provider(env, location, &catalog).writer(&request).unwrap();
+        let input = Batches::new(schema, batches.into_iter().map(Batch::new).collect());
+        run(env, sink, input, None).0.unwrap();
+        // Spark's manifest (with variant bounds on the shredded table) and
+        // Krishiv's, rewritten into one.
+        let rewritten = env
+            .rt
+            .block_on(rewrite_manifests(
+                &*catalog,
+                &env.reg.file_io(),
+                &clock(),
+                MAX,
+                &RewriteManifestsArgs::default(),
+                None,
+            ))
+            .unwrap();
+        assert_eq!((rewritten.rewritten, rewritten.added), (2, 1), "{name}");
+        record.insert(
+            name.to_owned(),
+            json!({ "metadata": publish_to_hadoop_catalog(name, &catalog.location()) }),
+        );
+    }
 }
 
 /// The concurrent-writer tables (PR-53b, added 2026-11-20): v2, copy-on-write, partitioned by `x`.
@@ -481,6 +524,16 @@ fn krishiv_reads_spark_on_top() {
     let spark = read_json("SPARK-READBACK.json");
     let env = local_env();
     check_races(&env, &created, &krishiv, &spark);
+    // Spark reads its VARIANT rows and Krishiv's copy of each.
+    for name in VARIANT_TABLES {
+        let want: Vec<Value> = created[name]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| [row.clone(), row.clone()])
+            .collect();
+        assert_eq!(spark[name]["rows"], Value::Array(want), "{name}");
+    }
     for name in TABLES {
         let k = &krishiv[name];
         let s = &spark[name];
