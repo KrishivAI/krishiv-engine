@@ -202,6 +202,28 @@ impl SourceOffset {
     }
 }
 
+/// Which object a source reads, apart from its name: opaque bytes the source wrote, with the
+/// source's format version (Kafka: the id of each topic). A topic deleted and created again under
+/// its name has another identity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceIdentity {
+    /// The source's identity format version.
+    pub version: u16,
+    /// The encoded identity.
+    pub bytes: Arc<[u8]>,
+}
+
+impl SourceIdentity {
+    /// An identity from its version and bytes.
+    #[must_use]
+    pub fn new(version: u16, bytes: &[u8]) -> Self {
+        Self {
+            version,
+            bytes: Arc::from(bytes),
+        }
+    }
+}
+
 /// What the tasks need per epoch, sent in band by the `EpochStart` frame; offsets, flags and confs
 /// stay off the data path (S0 §2.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
