@@ -590,7 +590,7 @@ impl QueryCatalog {
         let folded = qualified
             .iter()
             .map(|k| krishiv_types::fold_name(k))
-            .chain([krishiv_types::fold_name(&last)]);
+            .chain([krishiv_types::fold_name(last)]);
         written
             .chain(folded)
             .find_map(|key| self.loaded(&key).map(|t| (key, t)))
