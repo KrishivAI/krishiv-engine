@@ -1381,4 +1381,19 @@ mod tests {
         server.join().unwrap();
         assert!(t.partition_columns.is_empty());
     }
+
+    #[test]
+    fn an_unknown_table_is_absent_and_the_contract_suite_passes() {
+        let (address, server) = serve(1, |method, seq, o| {
+            reply_with(o, method, seq, |o| exception(o, 2, "no such table"))
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(krishiv_plan::analyzer::contract::read_only_contract(
+            &catalog(&address),
+        ))
+        .unwrap();
+        server.join().unwrap();
+    }
 }

@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_plan::analyzer::{NameForm, TableIdent, TableMeta};
+use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::{BoxFuture, Catalog, NameForm, TableIdent, TableMeta};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory,
@@ -90,6 +91,28 @@ fn load(
     id: &TableIdent,
 ) -> Result<Option<TableMeta>, KrishivError> {
     load_as(catalog, &CatalogCaller::server("lake"), id)
+}
+
+/// A declared catalog as one caller sees it, so the shared catalog contract runs on it.
+struct AsCaller(Arc<dyn CallerCatalog>, CatalogCaller);
+
+impl Catalog for AsCaller {
+    fn name(&self) -> &str {
+        "lake"
+    }
+
+    fn epoch(&self) -> u64 {
+        self.0.epoch()
+    }
+
+    fn load_table<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        version: Option<TableVersion>,
+        form: NameForm,
+    ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        self.0.load_table(&self.1, id, version, form)
+    }
 }
 
 #[expect(
@@ -671,4 +694,29 @@ fn delegated_config_is_kept_per_principal_and_claims() {
         .collect();
     // Other groups, same claims: the same entry; other claims: a fetch of its own.
     assert_eq!(configs, ["Bearer x-alice-jwt", "Bearer x-alice-jwt"]);
+}
+
+#[test]
+fn an_unknown_table_is_absent_and_the_contract_suite_passes() {
+    let server = catalog_server();
+    let d = decl(
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+        ],
+        DeclMode::Embedded,
+    );
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let catalog = AsCaller(
+        IcebergRestFactory.build(&d, &deps).unwrap(),
+        CatalogCaller::server("lake"),
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(krishiv_plan::analyzer::contract::read_only_contract(
+        &catalog,
+    ))
+    .unwrap();
 }
