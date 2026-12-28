@@ -125,6 +125,9 @@ class _Parser:
             self.take("<")
             item = self.type()
             self.take(">")
+            # SQLAlchemy refuses an ARRAY of ARRAY: nesting is one ARRAY with `dimensions`.
+            if isinstance(item, sqltypes.ARRAY):
+                return sqltypes.ARRAY(item.item_type, dimensions=(item.dimensions or 1) + 1)
             return sqltypes.ARRAY(item)
         if name == "map":
             self.take("<")
