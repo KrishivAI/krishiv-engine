@@ -1,5 +1,5 @@
 ---
-description: "The Krishiv Platform's access model: verbs, grants, workspace and organization roles, what you can see, and how to find out why you cannot do something."
+description: "The Krishiv Data Platform's access model: verbs, grants, workspace and organization roles, what you can see, and how to find out why you cannot do something."
 ---
 
 # Access model

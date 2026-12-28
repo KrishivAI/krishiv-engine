@@ -1,5 +1,5 @@
 ---
-description: "Workspace context for agents in the Krishiv Platform: business terms, table relationships and verified queries, who writes them, who sees them, the API routes and the tools that answer them."
+description: "Workspace context for agents in the Krishiv Data Platform: business terms, table relationships and verified queries, who writes them, who sees them, the API routes and the tools that answer them."
 ---
 
 # Context

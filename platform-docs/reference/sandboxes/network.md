@@ -1,5 +1,5 @@
 ---
-description: "What code in a Krishiv Platform sandbox can reach on the network, under each backend, and the workspace settings that restrict it."
+description: "What code in a Krishiv Data Platform sandbox can reach on the network, under each backend, and the workspace settings that restrict it."
 ---
 
 # Network access from sandboxes

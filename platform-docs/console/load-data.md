@@ -237,17 +237,16 @@ a load that the compute refuses is there as `compute.run`.
 
 ## Connections
 
-> **Draft.** The API lists, creates, changes and deletes connections, but a connection needs a secret with the
+> **Draft.** The console and the API list, create, change and drop connections, but a connection needs a secret with the
 > password, and nothing yet lets you create a secret, in the console or through the API. Nothing connects to the
-> database yet either: a connection cannot be tested, and a database cannot be registered in the catalog with it. Until
-> then the console offers no new connection.
+> database yet either: a connection cannot be tested, and a database cannot be registered in the catalog with it.
 
 A connection says how Krishiv signs in to one PostgreSQL database outside the platform: where the server is, which
 database, which user, and which secret holds the password. It belongs to a workspace. A connection is for reading; it
 never writes to the database.
 
 **Catalog** lists the connections that you may use under **Connections**. Open one to see its host and database. People
-who manage it also see the user and the read limits.
+who manage it also see the user, the read limits and which secrets it uses.
 
 ### What you need
 
@@ -285,7 +284,14 @@ a form. `GET /api/v1/w/{ws}/connectors` lists the kinds of connection.
 
 A change that leaves a slot out keeps its secret. `replication_password` sent as `null` is emptied.
 
-Create a connection with the API. This is the body of `POST /api/v1/w/{ws}/connections`:
+### Create one
+
+1. In **Catalog**, choose **New connection**, then **Postgres**.
+2. Enter a name, the host, the database, the database user and the secret's name, `catalog.schema.secret`. The form
+   never asks for the password itself. **More options** holds the certificate check and the read limits.
+3. Choose **Create and continue**. A field that the server refuses is marked, and what you entered stays.
+
+With the API, this is the body of `POST /api/v1/w/{ws}/connections`:
 
 ```json
 {
@@ -316,12 +322,19 @@ grants.
 
 If you do not see a connection that others use, ask its owner for `USE`.
 
-### Change or delete one
+### Change or drop one
 
-`PATCH` changes only what you send. An option sent as `null` goes back to its default.
+Open the connection. These need `MANAGE` on it:
 
-Deleting a connection is final: it does not go to **Recently deleted**, and its grants go with it. The secrets stay. A
-connection that a catalog reads through cannot be deleted; the answer names the catalogs that you may see.
+- **Edit** changes the name and the options. If someone else changed the connection meanwhile, their changes are added
+  to the form and yours are kept, and you save again.
+- **Replace**, beside a secret, names another secret.
+- **Drop connection** is in the menu beside the name.
+
+With the API, `PATCH` changes only what you send. An option sent as `null` goes back to its default.
+
+Dropping a connection is final: it does not go to **Recently deleted**, and its grants go with it. The secrets stay. A
+connection that a catalog reads through cannot be dropped; the answer names the catalogs that you may see.
 
 When a person leaves, their connections go to the person named to take over their objects.
 

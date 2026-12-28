@@ -1,5 +1,5 @@
 ---
-description: "How long the Krishiv Platform keeps records, what removes them, what a legal hold stops, and what deleting a workspace removes."
+description: "How long the Krishiv Data Platform keeps records, what removes them, what a legal hold stops, and what deleting a workspace removes."
 ---
 
 # Retention and deletion

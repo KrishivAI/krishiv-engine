@@ -1,5 +1,5 @@
 ---
-description: "Agents in the Krishiv Platform: an agent is a principal with an owner, its own credentials and grants, and a suspend switch."
+description: "Agents in the Krishiv Data Platform: an agent is a principal with an owner, its own credentials and grants, and a suspend switch."
 ---
 
 # Agents

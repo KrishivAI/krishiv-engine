@@ -1,5 +1,5 @@
 ---
-description: "The system.ai.agent_activity table: one row per tool call through the Krishiv platform MCP, its columns and who may read it."
+description: "The system.ai.agent_activity table: one row per tool call through the Krishiv Data Platform MCP, its columns and who may read it."
 ---
 
 # `system.ai.agent_activity`

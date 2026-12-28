@@ -1,5 +1,5 @@
 ---
-description: "What a client of the Krishiv Platform API can rely on between releases: open values, preview routes and deprecations."
+description: "What a client of the Krishiv Data Platform API can rely on between releases: open values, preview routes and deprecations."
 ---
 
 # Deprecations and compatibility

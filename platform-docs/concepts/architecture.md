@@ -18,7 +18,7 @@ The platform separates three things: the **control plane** that decides, the **c
 address. It signs people in, decides each request against the [grants](../reference/identity/access.md), holds the
 catalog, and starts, watches and stops computes.
 
-**Computes.** A compute is one or more Krishiv engines with a size that you choose. It runs SQL and Spark Connect
+**Computes.** A compute is one or more engines with a size that you choose. It runs SQL and Spark Connect
 sessions. A workspace can have several, so that a heavy job and a dashboard do not share one engine. Stop a compute and
 the tables stay: they are in storage.
 

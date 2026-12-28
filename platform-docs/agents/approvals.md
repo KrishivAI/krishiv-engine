@@ -1,5 +1,5 @@
 ---
-description: "Proposals in the Krishiv Platform: an agent never changes anything itself; it files a proposal that a person approves, rejects or lets expire."
+description: "Proposals in the Krishiv Data Platform: an agent never changes anything itself; it files a proposal that a person approves, rejects or lets expire."
 ---
 
 # Approvals

@@ -1,12 +1,12 @@
 ---
-description: "The tools of the Krishiv platform MCP: vocabulary 0.2 (run_query, query_history, list_computes, get_compute, get_table_context, list_verified_queries, search_terms, propose_change, server_status), tool classes, run_query's caps and the tools planned next."
+description: "The tools of the Krishiv Data Platform MCP: vocabulary 0.2 (run_query, query_history, list_computes, get_compute, list_pipelines, get_pipeline, get_table_context, list_verified_queries, search_terms, propose_change, server_status), tool classes, run_query's caps and the tools planned next."
 ---
 
 # Tools
 
 > Tools listed as planned, and text marked *(design)*, are not served yet.
 
-The platform MCP's tools are its vocabulary. This version is vocabulary `0.2`, with nine tools.
+The platform MCP's tools are its vocabulary. This version is vocabulary `0.2`, with eleven tools.
 
 | Tool | Class | Returns table data | What it does |
 |---|---|---|---|
@@ -14,6 +14,8 @@ The platform MCP's tools are its vocabulary. This version is vocabulary `0.2`, w
 | `query_history` | read | no | The queries you may see in the workspace, newest first. |
 | `list_computes` | read | no | The computes you may run a query on. |
 | `get_compute` | read | no | One of those computes, with the limits of a `run_query` call. |
+| `list_pipelines` | read | no | The pipelines of the workspace that you may see. Preview. |
+| `get_pipeline` | read | no | One of those pipelines: its owner, the principal it runs as and its current version. Preview. |
 | `get_table_context` | read | no | One table's description and columns, its relationships to other tables and the terms about it. |
 | `list_verified_queries` | read | no | Questions with SQL that a person vouches for. |
 | `search_terms` | read | no | Business terms of the workspace and what they mean. |
@@ -81,6 +83,12 @@ it exists or not. Neither starts a compute.
 
 `get_compute` also answers `limits`, what one `run_query` call may use: `max_rows`, `max_bytes`, `max_seconds` and
 `calls_at_once`.
+
+## `list_pipelines` and `get_pipeline`
+
+`list_pipelines` takes `limit` and `page_token`. `get_pipeline` takes `pipeline`, the name or the id, which is
+required. Both answer what the pipelines API answers to you; a pipeline you may not see is `not_found`. `next_page_token` is
+`null` on the last page. Neither starts or stops a run.
 
 ## Context tools
 

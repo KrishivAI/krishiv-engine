@@ -1,5 +1,5 @@
 ---
-description: "What works today when Grafana reads the Krishiv engine over Apache Arrow Flight SQL: the plugin is archived, timestamps need a cast and some types give an empty panel."
+description: "What works today when Grafana reads the Krishiv Data Engine over Apache Arrow Flight SQL: the plugin is archived, timestamps need a cast and some types give an empty panel."
 ---
 
 # Grafana

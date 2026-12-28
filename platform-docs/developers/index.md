@@ -1,5 +1,5 @@
 ---
-description: "Which tool to use to build on Krishiv Platform: the HTTP API, the Python and TypeScript SDKs, an orchestrator, projects as code, OpenTofu or Terraform, webhooks or the platform MCP."
+description: "Which tool to use to build on Krishiv Data Platform: the HTTP API, the Python and TypeScript SDKs, an orchestrator, projects as code, OpenTofu or Terraform, webhooks or the platform MCP."
 ---
 
 # Developers

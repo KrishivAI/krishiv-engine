@@ -1,5 +1,5 @@
 ---
-description: "Running the Krishiv Platform behind a reverse proxy: the settings that tell platformd the caller's address, and why sign-in needs them."
+description: "Running the Krishiv Data Platform behind a reverse proxy: the settings that tell platformd the caller's address, and why sign-in needs them."
 ---
 
 # Behind a reverse proxy

@@ -26,6 +26,7 @@ The API's list, `GET /api/v1/w/{ws}/jobs`, narrows further than the page does:
 | `paused` | `true`: only paused jobs. `false`: only the others. |
 | `last_result` | The jobs whose latest ended run is `succeeded`, `failed`, `cancelled` or `timed_out`. Skipped runs do not count. |
 | `shared=with_me` | The jobs of other owners that a grant lets you read. |
+| `compute` | The jobs whose current version names exactly this compute, for example `shared:analytics`. |
 
 Each job carries `next_run_at`, which is null when the job is paused or has no schedule.
 
@@ -105,6 +106,19 @@ page does not show logs yet.
 
 **Cancel run** stops a run that is queued, waiting or running. Its running tasks are stopped first, so the state is
 **Cancelling** until they have.
+
+## Keep a query's result
+
+A SQL task with `"capture_result": true` in its definition keeps the result of its last statement: the columns and
+the first rows, at most 100 rows and 1 MiB. It is off by default, and only a definition sent to the API sets it.
+
+`GET /api/v1/w/{ws}/runs/{run}/tasks/{task_key}/output` answers it, for the latest attempt or the one named by `pass`
+and `attempt`. `state` is `captured`, `not_requested` or `unavailable`, with a `reason`. A result that was cut says
+`truncated`.
+
+The rows were read with the permissions the run had, so only the person the run runs as reads them, and each read is
+recorded in the audit log. Anybody else who may read the run asks with `rows=false`, which answers the row count, the
+size and `truncated`, without column names or rows. An output is removed with the task's log.
 
 ## Repair a failed run
 

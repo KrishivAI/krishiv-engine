@@ -46,7 +46,7 @@ You are now the first administrator, in a workspace named `default`. The console
 
 ## 3. Your first compute
 
-A compute is a Krishiv engine that runs your statements. Setup made one, also named `default`, and started it. Open
+A compute is an engine server that runs your statements. Setup made one, also named `default`, and started it. Open
 **Computes** to see its state.
 
 ## 4. Load the sample data

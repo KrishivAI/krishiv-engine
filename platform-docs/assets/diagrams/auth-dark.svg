@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-labelledby="title desc">
-<title id="title">How a request is decided in the Krishiv Platform</title>
+<title id="title">How a request is decided in the Krishiv Data Platform</title>
 <desc id="desc">On the left, who calls. A person signs in with a password and a passkey, or with single sign-on, and gets a session; from it they can make personal and CLI tokens. A service principal has a service token. An agent has a credential of its own. All of them call platformd, which takes three steps: the caller, the token's limits, and the access decision from roles, grants and ownership. The answer is allowed, 403 when the verb is missing, or 404 when the object is hidden. platformd writes changes, sign-ins and refusals to the audit log.</desc>
 <style>
   text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #eceded; }

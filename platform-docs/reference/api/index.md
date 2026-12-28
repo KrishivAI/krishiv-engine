@@ -1,5 +1,5 @@
 ---
-description: "The Krishiv Platform API: its roots, errors, paging, idempotency, versions and long-running operations."
+description: "The Krishiv Data Platform API: its roots, errors, paging, idempotency, versions and long-running operations."
 ---
 
 # API overview

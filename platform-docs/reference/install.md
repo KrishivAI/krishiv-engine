@@ -26,7 +26,7 @@ opened.
 ## Computes
 
 The setup makes one compute, `default`, and starts it. A compute is a `krishiv server` process **inside the
-`platformd` container**: the image carries the Krishiv engine this release was tested with, so nothing else is
+`platformd` container**: the image carries the Krishiv Data Engine this release was tested with, so nothing else is
 downloaded and the install needs no access to the Docker socket. Up to ten computes can run at a time. Their ports and
 the listener they read the catalogs over are on the container's loopback and are not published.
 

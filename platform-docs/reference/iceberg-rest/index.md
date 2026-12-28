@@ -1,5 +1,5 @@
 ---
-description: "The Krishiv Platform's Iceberg REST catalog: warehouses, namespaces, tables and views."
+description: "The Krishiv Data Platform's Iceberg REST catalog: warehouses, namespaces, tables and views."
 ---
 
 # Iceberg REST catalog

@@ -1,5 +1,5 @@
 ---
-description: "Who can hold access in the Krishiv Platform, what a grant and a role give, and how each request is decided."
+description: "Who can hold access in the Krishiv Data Platform, what a grant and a role give, and how each request is decided."
 ---
 
 # Access

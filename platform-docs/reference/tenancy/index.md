@@ -1,5 +1,5 @@
 ---
-description: "Organizations and workspaces in the Krishiv Platform: what each owns, the naming rules, and deleting and restoring a workspace."
+description: "Organizations and workspaces in the Krishiv Data Platform: what each owns, the naming rules, and deleting and restoring a workspace."
 ---
 
 # Organizations and workspaces

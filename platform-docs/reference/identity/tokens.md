@@ -1,5 +1,5 @@
 ---
-description: "Tokens of the Krishiv Platform: which kind for what, how long each lives, how revocation works and its bounds, and how BI tools and drivers connect."
+description: "Tokens of the Krishiv Data Platform: which kind for what, how long each lives, how revocation works and its bounds, and how BI tools and drivers connect."
 ---
 
 # Tokens and drivers

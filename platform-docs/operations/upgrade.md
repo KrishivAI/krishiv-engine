@@ -152,6 +152,8 @@ docker run --rm -v ~/krishiv-backup:/backup:ro \
     echo restored'
 ```
 
+If it stops partway, run the same command again, and do not start the platform until it has printed `restored`.
+
 When it has printed `restored`, put the old Compose file back and start:
 
 ```sh

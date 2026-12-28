@@ -1,5 +1,5 @@
 ---
-description: "Start a Krishiv Platform job from Airflow, Dagster, Prefect or any other orchestrator: sign in, start a run safely, follow it to its end and cancel it."
+description: "Start a Krishiv Data Platform job from Airflow, Dagster, Prefect or any other orchestrator: sign in, start a run safely, follow it to its end and cancel it."
 ---
 
 # Run jobs from an orchestrator
@@ -92,6 +92,19 @@ The [API overview](../reference/api/index.md) has the error shape.
 | `429` | Wait for `Retry-After`, then send it again. |
 | `401`, `403`, `404` | Stop: check the token, its scope and workspace, the role and the job's name. |
 | `422` `idempotency_mismatch` | Stop: the key was used before for a different request. |
+
+## Test your tool against a throwaway install
+
+The repository's `deploy/compose/` has two scripts that exercise these routes; they need `curl`, `jq` and `python3`,
+and the first also Docker Compose on the install's host.
+**Never point the first at a real install:** it claims a new install's setup link and makes an admin.
+
+1. Install with [Compose](../reference/install.md).
+2. `JOB_TOKEN_FILE=job-token deploy/compose/scan-token.sh <install folder>` makes a service principal, a small SQL
+   job `job-check`, and a `run` token in `job-token` (the workspace id in `job-token.workspace`). Add the Compose project name after
+   the folder if it is not `krishiv`. The script also prints the admin's `write` token; keep it out of shared logs.
+3. `TOKEN="$(cat job-token)" WORKSPACE="$(cat job-token.workspace)" deploy/compose/job-check.sh` starts a run, sends
+   the request again, follows the run and cancels it. With an engine older than 0.4.0, add `EXPECT=failed`.
 
 ## Not supported yet
 

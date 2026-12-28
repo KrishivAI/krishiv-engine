@@ -1,5 +1,5 @@
 ---
-description: "Signing in to the Krishiv Platform: the setup link, passwords and second steps, single sign-on, the CLI, and the people, teams and service principals of an organization."
+description: "Signing in to the Krishiv Data Platform: the setup link, passwords and second steps, single sign-on, the CLI, and the people, teams and service principals of an organization."
 ---
 
 # Signing in and principals

@@ -1,5 +1,5 @@
 ---
-description: "The TypeScript SDK of Krishiv Platform: build it from a checkout, sign in with a token, start a compute, and handle errors, paging and long work."
+description: "The TypeScript SDK of Krishiv Data Platform: build it from a checkout, sign in with a token, start a compute, and handle errors, paging and long work."
 ---
 
 # TypeScript SDK

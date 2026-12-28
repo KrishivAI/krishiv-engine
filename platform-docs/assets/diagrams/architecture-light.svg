@@ -53,7 +53,7 @@
   <path class="arrow" d="M620 250 L700 250" marker-end="url(#a)" marker-start="url(#b)"/>
   <rect class="key" x="330" y="440" width="280" height="100" rx="6"/>
   <text class="t" x="470.0" y="477" text-anchor="middle">Computes</text>
-  <text class="s" x="470.0" y="496" text-anchor="middle">one or more Krishiv engines,</text>
+  <text class="s" x="470.0" y="496" text-anchor="middle">one or more engines,</text>
   <text class="s" x="470.0" y="515" text-anchor="middle">each with its own size</text>
   <path class="arrow" d="M470 348 L470 440" marker-end="url(#a)"/>
   <text class="s" x="482" y="390" text-anchor="start">statements, over TLS</text>

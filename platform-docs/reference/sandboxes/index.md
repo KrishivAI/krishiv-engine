@@ -1,5 +1,5 @@
 ---
-description: "Sandboxes in the Krishiv Platform: what they are, the profiles, the isolation classes, the backends, and how to turn them on."
+description: "Sandboxes in the Krishiv Data Platform: what they are, the profiles, the isolation classes, the backends, and how to turn them on."
 ---
 
 # Sandboxes and backends

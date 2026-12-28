@@ -4,7 +4,7 @@ description: "The console's Computes, Compute policies, Usage and Budgets pages:
 
 # Computes and cost
 
-A compute is a Krishiv engine that runs your statements. **Computes** in the console shows the ones you may use,
+A compute is an engine server that runs your statements. **Computes** in the console shows the ones you may use,
 **Usage** shows what ran on them, and **Budgets** compares a month's use with an amount you set.
 
 ## The list of computes

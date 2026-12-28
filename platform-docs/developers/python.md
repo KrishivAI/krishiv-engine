@@ -1,5 +1,5 @@
 ---
-description: "The Python SDK of Krishiv Platform: install it from a checkout, sign in with a token, start a compute and wait for it, and handle errors, paging and retries."
+description: "The Python SDK of Krishiv Data Platform: install it from a checkout, sign in with a token, start a compute and wait for it, and handle errors, paging and retries."
 ---
 
 # Python SDK

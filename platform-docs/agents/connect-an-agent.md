@@ -1,5 +1,5 @@
 ---
-description: "Connect an MCP client such as Claude Code, Codex or Cursor to the Krishiv platform MCP: the address, signing in, sessions and the setup for each client."
+description: "Connect an MCP client such as Claude Code, Codex or Cursor to the Krishiv Data Platform MCP: the address, signing in, sessions and the setup for each client."
 ---
 
 # Connect an agent
