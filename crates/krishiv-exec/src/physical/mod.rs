@@ -1504,8 +1504,9 @@ impl PhysicalPlan {
         }
     }
 
-    /// The scans planned under a security barrier, sorted. Read on the coordinator only (the
-    /// profile's scan entries); the plan codec does not carry them.
+    /// The scans planned under a security barrier, sorted: the profile leaves their entries out,
+    /// and instantiation withholds their errors. The plan codec does not carry them, so whoever
+    /// runs a decoded plan restores them with [`PhysicalPlan::with_guarded_of`].
     pub fn guarded(&self) -> &[ScanId] {
         &self.guarded
     }
@@ -1515,6 +1516,13 @@ impl PhysicalPlan {
         guarded.sort_unstable();
         guarded.dedup();
         self.guarded = guarded;
+        self
+    }
+
+    /// The same plan with the guarded scans of `planned`, the plan it was decoded from.
+    #[must_use]
+    pub fn with_guarded_of(mut self, planned: &Self) -> Self {
+        self.guarded.clone_from(&planned.guarded);
         self
     }
 

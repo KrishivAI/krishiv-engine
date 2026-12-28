@@ -499,7 +499,8 @@ fn every_tpch_query_runs_the_barrier_rows_under_a_rejecting_policy() {
     }
     assert!(nonempty >= 15, "{nonempty} of 22 queries return rows");
     // The control: a leak below the policy's filter (what a broken pushdown arm would build) runs
-    // on the rejected rows, and the query fails.
+    // on the rejected rows, and the query fails. The reader is told of a refusal, not of the
+    // error of what runs below the barrier.
     let plan = tpch.analyzed("SELECT p_partkey FROM part").unwrap();
     let root = Arc::clone(plan.root())
         .transform_up(&mut |p| {
@@ -527,10 +528,12 @@ fn every_tpch_query_runs_the_barrier_rows_under_a_rejecting_policy() {
         .unwrap()
         .with_worker(|w| w.with_udfs(Arc::clone(&udfs)));
     let e = super::run(&runnable).unwrap_err();
-    assert!(
-        e.to_string().contains("ran on a row the policy rejects"),
+    assert_eq!(
+        e.error_class().name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
         "{e}"
     );
+    assert!(!e.to_string().contains("ran on a row"), "{e}");
 }
 
 /// `plan` with every scan of `table` behind a barrier (no policy filter: the barrier alone).

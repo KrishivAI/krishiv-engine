@@ -494,7 +494,15 @@ impl DataFrame {
                     diff: String::new(),
                 }),
         );
-        for r in rules {
+        // Counts and estimates of a table read through a policy count the rows it hides (E14).
+        let guarded = analyzed.plan.root().reads_through_barrier();
+        if guarded {
+            steps.clear();
+        }
+        for mut r in rules {
+            if guarded {
+                r.note.clear();
+            }
             let plan = r.plan.to_string();
             if plan == before && r.note.is_empty() {
                 continue;

@@ -504,6 +504,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LEGACY_CODING_ERROR_ACTION,
     ),
     (
+        "krishiv.connect.inflightDecodeBytes",
+        &CONNECT_INFLIGHT_DECODE_BYTES,
+    ),
+    (
         "krishiv.connect.session.idleTimeout",
         &CONNECT_SESSION_IDLE_TIMEOUT,
     ),
@@ -1159,6 +1163,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.catalog.delegation.maxExchangesPerMinute",
         &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
+    ),
+    (
+        "krishiv.connect.maxConcurrentAnalysesPerPrincipal",
+        &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
     ),
     (
         "krishiv.connect.session.planCompression.threshold",

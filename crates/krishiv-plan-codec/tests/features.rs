@@ -139,6 +139,10 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("aggregate_mode_regr_bit_listagg").features,
         ["mode_regr_bit_listagg_aggs"]
     );
+    assert_eq!(
+        message("aggregate_mode_built").features,
+        ["mode_built_values", "nested_types"]
+    );
     // An offset of zero is the baseline `Limit`.
     let zero = plan_of(PhysNode::Limit {
         input: Box::new(PhysNode::OneRow),
@@ -567,6 +571,14 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             &krishiv_exec::aggregate::AggregateFunction::RegrR2
         )),
         Some(Feature::ModeRegrBitListaggAggs)
+    );
+    assert_eq!(
+        feature_of(Construct::AggregateFunction(
+            &krishiv_exec::aggregate::AggregateFunction::ModeBuilt {
+                value: krishiv_exec::aggregate::BuiltValue::Literal,
+            }
+        )),
+        Some(Feature::ModeBuiltValues)
     );
     assert_eq!(
         feature_of(Construct::AggregateFunction(
@@ -4168,6 +4180,21 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
             CodecError::UnsupportedFeatures {
                 missing: vec![feature.to_owned()]
             },
+        );
+    }
+}
+
+#[test]
+fn an_unknown_binary_output_style_is_refused_at_encode() {
+    for style in ["hex", "HEX_DISCRETE", "nonsense", ""] {
+        let plan = plan_of_env(inventory::scan(), {
+            let mut env = inventory::env();
+            env.binary_output_style = Some(std::sync::Arc::from(style));
+            env
+        });
+        assert!(
+            matches!(to_message(&plan), Err(CodecError::Unsupported(_))),
+            "{style:?}"
         );
     }
 }

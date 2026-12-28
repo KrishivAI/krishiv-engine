@@ -20,7 +20,8 @@ krishiv.events.file.path = /var/log/krishiv/events
 ```
 
 The setting is a startup setting, so it goes on `krishiv server`, on `krishiv sql --conf` or on the embedded
-session's builder, not on `SET`. With no path set no event is built and queries pay nothing.
+session's builder, not on `SET`. With no path set no file is written
+and no progress is sampled; the events only feed the in-memory `system.query_history` and `system.usage`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -70,6 +71,7 @@ know: later versions only add.
 ## Limits
 
 - Delivery never blocks or fails a query. A full queue drops events, counted in `krishiv.events.dropped`.
-- The final usage of a query can still be read from `system.queries` while the row is held.
+- The final usage of a query can also be read from `system.queries` while the row is held, and after the query ended
+  from `system.usage` and `system.query_history`.
 - Audit events and an OTLP sink are not available yet. The event schema is experimental: do not
   treat `record_id` as a billing key.

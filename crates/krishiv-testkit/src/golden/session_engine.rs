@@ -1286,8 +1286,10 @@ mod tests {
         // The grammar follows the tag's profile, as the session's does.
         let e = e.with_tag("v3.5.9");
         assert!(e.options().spark_3_5_grammar && !e.options().spark_4_3_grammar);
+        assert!(e.options().spark_4_1_grammar);
         let e = e.with_tag("v4.3.0");
         assert!(!e.options().spark_3_5_grammar && e.options().spark_4_3_grammar);
+        assert!(!e.options().spark_4_1_grammar);
         Ok(())
     }
 
