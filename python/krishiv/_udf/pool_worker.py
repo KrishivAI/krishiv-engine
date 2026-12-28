@@ -41,6 +41,18 @@ crosses the socket: an Arrow IPC stream in a memfd does.
   pickled instance, or the planned read) and then ``len`` bytes of JSON, the request; ``step`` is ``create``,
   ``plan`` or ``read``; answered by ``sourced`` ``{blob, len}`` + a memfd of the same shape, or ``error``. A
   ``create`` or ``plan`` error carries ``action`` and ``type``, Spark's names for the step that failed.
+- server → worker: ``stateful`` ``{udf, len, max_rows, conf}`` + a sealed memfd holding the task's fixed facts as
+  JSON (``stateful.py``: the key schema, and for eval type 208 the state schema, the timeout and the input's
+  column names) + the state socket, over which PySpark's own client asks for state (211 to 214; unused by 208).
+  The task runs for as long as its streaming task lives. The worker asks for each call with ``want``, answered by
+  ``call`` ``{mode, len, batch_ms, watermark_ms, watermark_present}`` + a sealed memfd holding one record batch
+  (the keys, then a column with each key's row count, or its expiry in a ``timed_out`` call; no descriptor in a
+  call without keys), or by ``end``, after which the worker sends ``done``. Within a call ``want`` asks for the
+  call's rows, answered by ``frame`` or ``end`` as in a relation task; ``result`` carries rows as there. For 208
+  the worker asks ``want_state`` ``{from}``, answered by ``states`` ``{len}`` + a sealed memfd holding the
+  pickled states of the keys from that one on (at least one of them, a null where there is none), and sends
+  ``state`` ``{len}`` + a memfd holding the states changed (``key``, ``change``, ``value``, ``timeout``).
+  ``finished`` ends a call: its rows left unread are dropped. ``error`` ends the task.
 - EOF on the socket: the worker exits 0.
 
 ``error`` is ``{kind, message}``: ``kind`` ``python`` is an exception raised while loading or running the UDF
@@ -282,27 +294,84 @@ class _Frames:
         if self.ended:
             raise _ProtocolError("a frame asked for after the end")
         self.results.flush()
-        _send(self.sock, {"t": "want"})
-        data, fds, flags, _addr = socket.recv_fds(self.sock, MAX_MESSAGE, 2)
+        kind, msg, batch = _ask(self.sock, {"t": "want"})
+        if kind == "frame" and batch is not None:
+            return ("batch", int(msg["side"]), batch)
+        if kind in ("end_group", "end") and batch is None:
+            self.ended = kind == "end"
+            return (kind,)
+        raise _ProtocolError(f"unexpected frame {kind!r}")
+
+
+def _ask(sock: socket.socket, request: dict[str, Any]) -> tuple[str, dict[str, Any], Any]:
+    """Sends ``request`` inside a task; the answer's kind, the answer and its batch (None without a descriptor)."""
+    _send(sock, request)
+    data, fds, flags, _addr = socket.recv_fds(sock, MAX_MESSAGE, 2)
+    try:
+        if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            raise _ProtocolError("a frame or its descriptor was truncated")
+        if not data:
+            raise _ProtocolError("the server closed the socket inside a task")
+        if len(fds) > 1:
+            raise _ProtocolError(f"a frame with {len(fds)} descriptors")
         try:
-            if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
-                raise _ProtocolError("a frame or its descriptor was truncated")
-            if not data:
-                raise _ProtocolError("the server closed the socket inside a task")
-            try:
-                msg = json.loads(data)
-                kind = msg["t"]
-            except (ValueError, KeyError, TypeError) as e:
-                raise _ProtocolError(f"unreadable frame: {e}") from None
-            if kind == "frame" and len(fds) == 1:
-                return ("batch", int(msg["side"]), _read_batch(fds[0], int(msg["len"])))
-            if kind in ("end_group", "end") and not fds:
-                self.ended = kind == "end"
-                return (kind,)
-            raise _ProtocolError(f"unexpected frame {kind!r} with {len(fds)} descriptors")
+            msg = json.loads(data)
+            kind = str(msg["t"])
+            length = int(msg["len"]) if fds else 0
+        except (ValueError, KeyError, TypeError) as e:
+            raise _ProtocolError(f"unreadable frame: {e}") from None
+        return kind, msg, _read_batch(fds[0], length) if fds else None
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+class _Calls:
+    """The calls of a stateful task (``stateful.Calls``)."""
+
+    def __init__(self, sock: socket.socket, max_rows: int) -> None:
+        self.sock = sock
+        self.results = _Results(sock, max_rows, aggregate=True)
+
+    def next_call(self) -> dict[str, Any] | None:
+        kind, call, keys = _ask(self.sock, {"t": "want"})
+        if kind == "end" and keys is None:
+            return None
+        if kind != "call":
+            raise _ProtocolError(f"unexpected frame {kind!r} between calls")
+        call["keys"] = keys
+        return call
+
+    def rows(self) -> Any | None:
+        self.results.flush()
+        kind, _msg, batch = _ask(self.sock, {"t": "want"})
+        if kind == "frame" and batch is not None:
+            return batch
+        if kind == "end" and batch is None:
+            return None
+        raise _ProtocolError(f"unexpected frame {kind!r} for a call's rows")
+
+    def states(self, start: int) -> Any:
+        self.results.flush()
+        kind, _msg, batch = _ask(self.sock, {"t": "want_state", "from": start})
+        if kind != "states" or batch is None:
+            raise _ProtocolError(f"unexpected frame {kind!r} for group states")
+        return batch
+
+    def changes(self, batch: Any) -> None:
+        self.results.flush()
+        fd, length = _write_batch(batch)
+        try:
+            _send(self.sock, {"t": "state", "len": length}, [fd])
         finally:
-            for fd in fds:
-                os.close(fd)
+            os.close(fd)
+
+    def result(self, batch: Any) -> None:
+        self.results.add(batch)
+
+    def finished(self) -> None:
+        self.results.flush()
+        _send(self.sock, {"t": "finished"})
 
 
 class _Worker:
@@ -314,6 +383,8 @@ class _Worker:
         from pyspark import cloudpickle  # ty: ignore[unresolved-import]  # pool workers only
 
         from krishiv._udf.relations import RELATION_EVAL_TYPES
+        from krishiv._udf.stateful import EVAL_TYPES as STATEFUL_EVAL_TYPES
+        from krishiv._udf.stateful import Stateful
         from krishiv._udf.worker import make_wrapper
 
         command = _read_memfd(fd, int(msg["len"])).to_pybytes()
@@ -328,6 +399,9 @@ class _Worker:
             # A UDTF's command is its class alone (Spark Connect's `PythonUDTF.command`).
             self.udfs[int(msg["id"])] = _Udtf(command, eval_type)
             return
+        if eval_type in STATEFUL_EVAL_TYPES:
+            self.udfs[int(msg["id"])] = Stateful(command, eval_type)
+            return
         func, return_type = cloudpickle.loads(command)
         if eval_type in RELATION_EVAL_TYPES:
             self.udfs[int(msg["id"])] = _Relation(func, return_type, eval_type)
@@ -339,9 +413,10 @@ class _Worker:
         import pyarrow as pa
 
         from krishiv._udf._host import set_runner_conf
+        from krishiv._udf.stateful import Stateful
 
         wrapper = self.udfs[int(msg["udf"])]
-        if isinstance(wrapper, (_Relation, _Udtf, _Source)):
+        if isinstance(wrapper, (_Relation, _Udtf, _Source, Stateful)):
             raise _ProtocolError("a batch for a relation UDF")
         batch = _read_batch(fd, int(msg["len"]))
         set_runner_conf(dict(msg.get("conf") or {}))
@@ -380,6 +455,25 @@ class _Worker:
         for batch in runner(frames, int(msg["key_count"]), int(msg["arity"])):
             results.add(batch)
         results.flush()
+        _send(self.sock, {"t": "done"})
+
+    def run_stateful(self, msg: dict[str, Any], spec_fd: int, state_fd: int) -> None:
+        """Runs one stateful task to its ``done``; a UDF error propagates as in :meth:`run_task`."""
+        from krishiv._udf import stateful
+        from krishiv._udf._host import set_runner_conf
+
+        udf = self.udfs[int(msg["udf"])]
+        if not isinstance(udf, stateful.Stateful):
+            raise _ProtocolError("a stateful task for a UDF that is not stateful")
+        try:
+            spec = json.loads(_read_memfd(spec_fd, int(msg["len"])).to_pybytes())
+        except ValueError as e:
+            raise _ProtocolError(f"an unreadable stateful task: {e}") from None
+        if not isinstance(spec, dict):
+            raise _ProtocolError("a stateful task that is not a JSON object")
+        set_runner_conf(dict(msg.get("conf") or {}))
+        max_rows = int(msg.get("max_rows") or 0)
+        stateful.run(udf, spec, state_fd, _Calls(self.sock, max_rows), max_rows)
         _send(self.sock, {"t": "done"})
 
     def analyze(self, msg: dict[str, Any], fd: int) -> tuple[int, int]:
@@ -477,17 +571,18 @@ class _Worker:
             try:
                 msg = json.loads(data)
                 kind = msg["t"]
-                wanted = int("udtf_len" in msg) if kind == "task" else 1
-                if kind not in ("udf", "batch", "task", "analyze", "source") or len(fds) != wanted:
+                wanted = int("udtf_len" in msg) if kind == "task" else 2 if kind == "stateful" else 1
+                known = kind in ("udf", "batch", "task", "analyze", "source", "stateful")
+                if not known or len(fds) != wanted:
+                    for fd in fds:
+                        os.close(fd)
                     _error(self.sock, "protocol", f"unexpected message {kind!r} with {len(fds)} descriptors")
                     return
             except (ValueError, KeyError, TypeError) as e:
+                for fd in fds:
+                    os.close(fd)
                 _error(self.sock, "protocol", f"unreadable message: {e}")
                 return
-            finally:
-                extra = fds[1:] if len(fds) > 1 else []
-                for fd in extra:
-                    os.close(fd)
             if kind == "source":
                 try:
                     if not self.serve_source(msg, fds[0]):
@@ -511,9 +606,12 @@ class _Worker:
                 finally:
                     os.close(result_fd)
                 continue
-            if kind == "task":
+            if kind in ("task", "stateful"):
                 try:
-                    self.run_task(msg, fds[0] if fds else None)
+                    if kind == "stateful":
+                        self.run_stateful(msg, fds[0], fds[1])
+                    else:
+                        self.run_task(msg, fds[0] if fds else None)
                 except _ProtocolError as e:
                     _error(self.sock, "protocol", str(e))
                     return
@@ -574,6 +672,7 @@ def main(sock: socket.socket | None = None, paths: list[str] | None = None) -> N
         import pyspark  # ty: ignore[unresolved-import]  # pool workers only
 
         import krishiv._udf.relations  # fail at start, not at the first task
+        import krishiv._udf.stateful  # fail at start, not at the first stateful task
         import krishiv._udf.udtf  # fail at start, not at the first UDTF
         import krishiv._udf.worker  # noqa: F401  # fail at start, not at the first batch
     except Exception as e:  # a missing package is reported to the server, then the worker exits

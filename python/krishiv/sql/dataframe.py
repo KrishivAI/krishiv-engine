@@ -12,6 +12,7 @@ import json
 import random
 import re
 import sys
+import threading
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import reduce
@@ -20,13 +21,13 @@ from typing import TYPE_CHECKING, Any, cast
 from krishiv import _native
 from krishiv.errors import (
     AnalysisException,
+    IllegalArgumentException,
     PySparkAttributeError,
     PySparkException,
     PySparkTypeError,
     PySparkValueError,
     not_expected_type,
     not_implemented,
-    not_implemented_attribute,
     unsupported_attribute,
 )
 from krishiv.sql import _convert, _stats
@@ -53,6 +54,7 @@ from krishiv.storagelevel import StorageLevel
 if TYPE_CHECKING:
     from krishiv.sql.readwriter import DataFrameWriter, DataFrameWriterV2
     from krishiv.sql.session import SparkSession
+    from krishiv.sql.streaming import DataStreamWriter
 
 _HOW = {
     "": "inner",
@@ -79,6 +81,17 @@ _HOW = {
 
 #: The most rows ``show`` prints, as Spark: ``ByteArrayMethods.MAX_ROUNDED_ARRAY_LENGTH - 1``.
 _SHOW_MAX = 2**31 - 17
+
+#: Set by the first `spark.readStream` read of the process: before it no frame is a stream, so
+#: `observe` need not analyse a batch frame to find out.
+_STREAMS_READ = threading.Event()
+
+_OBSERVATION_ON_STREAM = (
+    "Observation does not support streaming Datasets."  # Spark's text has no space here.
+    "This is because there will be multiple observed metrics as microbatches are constructed. "
+    "Please register a StreamingQueryListener and get the metric for each microbatch in "
+    "QueryProgressEvent.progress, or use query.lastProgress or query.recentProgress."
+)
 
 #: The session key of the notebook preview size, as Spark's ``spark.sql.repl.eagerEval.maxNumRows``.
 EAGER_MAX_ROWS_KEY = "spark.sql.repl.eagerEval.maxNumRows"
@@ -260,8 +273,6 @@ class DataFrame:
         # would then hide the message.
         if name == "rdd":
             raise unsupported_attribute("DataFrame.rdd (RDDs; use the DataFrame API)")
-        if name == "writeStream":  # the property raised an AttributeError: Python lands here
-            raise not_implemented_attribute("DataFrame.writeStream (streaming)")
         if name.startswith("_") or name not in self.columns:
             raise PySparkAttributeError(
                 errorClass="ATTRIBUTE_NOT_SUPPORTED",
@@ -630,6 +641,8 @@ class DataFrame:
                 errorClass="NOT_LIST_OF_COLUMN", messageParameters={"arg_name": "exprs", "arg_type": "tuple"}
             )
         try:
+            if isinstance(observation, Observation) and _STREAMS_READ.is_set() and self.isStreaming:
+                raise IllegalArgumentException(_OBSERVATION_ON_STREAM)
             if isinstance(observation, str):
                 # The engine's analysis refuses an empty name (INVALID_OBSERVED_METRICS.MISSING_NAME, as
                 # classic Spark's string form does), so no client-side check here.
@@ -2280,8 +2293,8 @@ class DataFrame:
     # More of the PySpark DataFrame API.
     @property
     def isStreaming(self) -> bool:
-        """Always ``False``: the engine runs no streaming DataFrames."""
-        return False
+        """Whether this :class:`DataFrame` reads a stream (:attr:`SparkSession.readStream`)."""
+        return _native._stream_is_streaming(self._df)
 
     def isEmpty(self) -> bool:
         """Whether this :class:`DataFrame` has no rows."""
@@ -2432,16 +2445,29 @@ class DataFrame:
         f(self.toLocalIterator())
 
     @property
-    def writeStream(self) -> Any:
-        """Not available: streaming writes are not part of 0.3 (``NOT_IMPLEMENTED``)."""
-        raise not_implemented_attribute("DataFrame.writeStream (streaming)")
+    def writeStream(self) -> DataStreamWriter:
+        """Writes this streaming :class:`DataFrame`, as ``pyspark.sql.DataFrame.writeStream``.
+
+        A batch :class:`DataFrame` raises ``WRITE_STREAM_NOT_ALLOWED``.
+        """
+        from krishiv.sql.streaming import DataStreamWriter
+
+        if not self.isStreaming:
+            raise AnalysisException(
+                "[WRITE_STREAM_NOT_ALLOWED] `writeStream` can be called only on streaming Dataset/DataFrame. "
+                "SQLSTATE: 42601",
+                errorClass="WRITE_STREAM_NOT_ALLOWED",
+                messageParameters={},
+                sqlState="42601",
+            )
+        return DataStreamWriter(self)
 
     def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame:
-        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
+        """Not available: the engine runs no stateful streaming operator yet (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.withWatermark (streaming)")
 
     def dropDuplicatesWithinWatermark(self, subset: list[str] | None = None) -> DataFrame:
-        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
+        """Not available: the engine runs no stateful streaming operator yet (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.dropDuplicatesWithinWatermark (streaming)")
 
     @property

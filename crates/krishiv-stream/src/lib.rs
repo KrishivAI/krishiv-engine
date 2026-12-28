@@ -38,6 +38,7 @@ pub mod sinks;
 pub mod source;
 pub mod source_ids;
 pub mod sources;
+pub mod stateful;
 pub mod task;
 pub mod trigger;
 pub mod ttl;
