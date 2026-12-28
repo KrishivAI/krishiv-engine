@@ -355,6 +355,17 @@ mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
 #[cfg(feature = "unity-session")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the commit loop asks a catalog in the next step of #1665"
+    )
+)]
+mod unity_commit;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_commit_tests;
+#[cfg(feature = "unity-session")]
 mod unity_iceberg;
 #[cfg(feature = "unity-session")]
 mod unity_scan;

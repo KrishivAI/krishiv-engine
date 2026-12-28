@@ -60,8 +60,8 @@ pub struct UnityTable {
     /// The partition columns, in order of `partition_index`.
     pub partition_columns: Vec<String>,
     /// `MANAGED` or `EXTERNAL`, as UC says. A `MANAGED` Delta table of a v0.7.0 server may be catalog-managed: its
-    /// log has commits UC ratified and has not backfilled, so a by-path read of `location` can be stale. T021 decides
-    /// (design P3-lakehouse §3) before any reader opens one; until then nothing reads it.
+    /// log can miss commits UC ratified and has not backfilled, so a by-path read of `location` can be stale. A
+    /// reader opens one with the commits `load_managed_table_as` answers.
     pub table_type: Option<String>,
     /// The table's string-valued properties.
     pub properties: BTreeMap<String, String>,

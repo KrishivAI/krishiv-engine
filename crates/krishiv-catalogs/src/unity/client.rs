@@ -28,6 +28,12 @@ use crate::auth::tokens::{RestAuth, Tokens};
 use crate::http::body::{json_depth_within, parse_limited};
 use crate::http::transport::{Request, Response, Transport};
 
+mod managed;
+
+pub use managed::{
+    UcCommit, UcCommitAnswer, UcManagedTable, UcNewManagedTable, UcProtocol, UcStagingTable,
+};
+
 /// The API root under the server's URI.
 const API: [&str; 3] = ["api", "2.1", "unity-catalog"];
 
@@ -688,7 +694,7 @@ impl UnityClient {
         run().map_err(|e| self.write_failure(e, &relation, "TABLE"))
     }
 
-    /// One write: `POST` of `body`, or a `DELETE` without one. The answer's body is not read.
+    /// [`Self::write_answer`] when the answer's content does not matter.
     fn write(
         &self,
         caller: &RestCaller,
@@ -696,6 +702,17 @@ impl UnityClient {
         query: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<(), WriteFailure> {
+        self.write_answer(caller, segments, query, body).map(|_| ())
+    }
+
+    /// One write: `POST` of `body`, or a `DELETE` without one. An empty answer is `Value::Null`.
+    fn write_answer(
+        &self,
+        caller: &RestCaller,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<Value, WriteFailure> {
         let url = self.url(segments, query)?;
         let json = body
             .map(|b| {
@@ -717,7 +734,6 @@ impl UnityClient {
         };
         let deadline = Instant::now() + self.config.limits.request_timeout;
         self.send_checked(caller, &request, deadline, true)
-            .map(|_| ())
             .map_err(|error| WriteFailure { error, sent: true })
     }
 

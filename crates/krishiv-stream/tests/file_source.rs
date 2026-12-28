@@ -13,6 +13,7 @@ use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::Result as ExecResult;
 use krishiv_stream::sources::file::{
     FileDecoder, FileEntry, FileSource, FileSourceOptions, FileStore,
@@ -82,12 +83,20 @@ struct MemStore {
     /// path -> (size, modified ms, value).
     files: Mutex<BTreeMap<String, (u64, i64, i64)>>,
     archived: Mutex<Vec<String>>,
+    /// The bytes of the files that are not rows: the sink log's.
+    texts: Mutex<BTreeMap<String, String>>,
 }
 
 impl MemStore {
     fn put(&self, path: &str, size: u64, modified_ms: i64, value: i64) {
         if let Ok(mut f) = self.files.lock() {
             f.insert(path.to_owned(), (size, modified_ms, value));
+        }
+    }
+    fn put_text(&self, path: &str, text: &str) {
+        self.put(path, 1, 0, 0);
+        if let Ok(mut t) = self.texts.lock() {
+            t.insert(path.to_owned(), text.to_owned());
         }
     }
     fn left(&self) -> Vec<String> {
@@ -115,6 +124,9 @@ impl FileStore for MemStore {
         ready(Ok(all.unwrap_or_default())).boxed()
     }
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<Vec<u8>>> {
+        if let Some(text) = self.texts.lock().ok().and_then(|t| t.get(path).cloned()) {
+            return ready(Ok(text.into_bytes())).boxed();
+        }
         let value = self
             .files
             .lock()
@@ -348,7 +360,7 @@ fn hidden_files_are_skipped() -> TestResult {
 fn hidden_directories_are_skipped_and_partition_directories_are_not() -> TestResult {
     let store = Arc::new(MemStore::default());
     store.put("in/_temporary/0/part-0.json", 10, 1, 8);
-    store.put("in/_spark_metadata/0", 10, 2, 9);
+    store.put("in/_checkpoint/0", 10, 2, 9);
     store.put("in/.hidden/x.json", 10, 3, 7);
     store.put("in/_k=1/f.json", 10, 4, 5);
     let mut run = Run::new(source(&store, &[])?)?;
@@ -563,5 +575,73 @@ fn the_file_source_names_itself_and_refuses_what_is_not_its_own() -> TestResult 
     // The continuous profile is not served; a commit of the offsets only trims the log.
     assert!(source.combine_positions(split.clone(), &[]).is_err());
     now(source.committed(&Offsets::from([(split, end)])))?;
+    Ok(())
+}
+
+/// A batch of Spark's sink log naming `paths`.
+fn sink_batch(paths: &[&str]) -> String {
+    let entries = paths
+        .iter()
+        .map(|path| format!("\n{{\"path\":\"{path}\",\"action\":\"add\"}}"));
+    format!("v1{}", entries.collect::<String>())
+}
+
+/// Spark 4.2.0: a stream over a file sink's output reads the files the log lists.
+#[test]
+fn a_sink_log_limits_the_stream_to_its_files() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/part-0", 10, 1, 1);
+    store.put("w/out/stray", 10, 2, 9);
+    store.put_text(
+        "w/out/_spark_metadata/0",
+        &sink_batch(&["file:///w/out/part-0"]),
+    );
+    let mut run = Run::new(source_at(&store, &[], "w/out")?)?;
+    assert_eq!(run.drain()?, vec![vec![1]]);
+    // A file the sink commits later is read; one it does not is not.
+    store.put("w/out/part-1", 10, 3, 2);
+    store.put("w/out/stray-1", 10, 4, 9);
+    store.put_text(
+        "w/out/_spark_metadata/1",
+        &sink_batch(&["file:///w/out/part-1"]),
+    );
+    assert_eq!(run.drain()?, vec![vec![2]]);
+    Ok(())
+}
+
+/// `fileStreamSink.ignoreMetadata` reads the directory as any other.
+#[test]
+fn an_ignored_sink_log_leaves_every_file() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/part-0", 10, 1, 1);
+    store.put("w/out/stray", 10, 2, 9);
+    store.put_text(
+        "w/out/_spark_metadata/0",
+        &sink_batch(&["file:///w/out/part-0"]),
+    );
+    let source = source_at(&store, &[], "w/out")?.with_sink_log_conf(true, 10);
+    assert_eq!(Run::new(source)?.drain()?, vec![vec![1, 9]]);
+    Ok(())
+}
+
+/// Spark 4.2.0 refuses to clean up a sink's output.
+#[test]
+fn a_sink_log_refuses_clean_source() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/part-0", 10, 1, 1);
+    store.put_text(
+        "w/out/_spark_metadata/0",
+        &sink_batch(&["file:///w/out/part-0"]),
+    );
+    let source = source_at(&store, &[("cleanSource", "delete")], "w/out")?;
+    let error = Run::new(source)?.drain().err().ok_or("no error")?;
+    // The message does not carry the name of a legacy class.
+    let error = error.downcast::<KrishivError>()?;
+    assert_eq!(error.error_class(), ErrorClass::LegacyErrorTemp2261);
+    assert!(
+        error
+            .message()
+            .contains("Clean up source files is not supported")
+    );
     Ok(())
 }

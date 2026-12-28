@@ -51,14 +51,19 @@ pub(super) fn session(format: &str, location: &str, columns: &str) -> (Server, S
             r#"{"error_code": "TABLE_NOT_FOUND", "message": "no"}"#.into(),
         ),
     });
+    let session = session_over(&server);
+    (server, session)
+}
+
+/// A session whose catalog `lake` is the Unity Catalog `server`.
+fn session_over(server: &Server) -> Session {
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(UnityFactory))
         .setting("krishiv.catalog.lake.type", "unity")
         .setting("krishiv.catalog.lake.uri", server.base.as_str())
         .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
     let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
-    let session = Session::builder().runtime(runtime).build().unwrap();
-    (server, session)
+    Session::builder().runtime(runtime).build().unwrap()
 }
 
 pub(super) fn url(dir: &Path) -> String {
@@ -116,6 +121,117 @@ fn a_catalog_managed_delta_table_is_refused() {
         "{text}"
     );
     assert!(text.contains("catalog-managed"), "{text}");
+}
+
+/// A session over a server whose `db.t` is a `MANAGED` Delta table at `dir`; UC's Delta API answers with
+/// `commits` and `latest`.
+fn managed_session(dir: &Path, commits: serde_json::Value, latest: i64) -> (Server, Session) {
+    let location = url(dir);
+    let managed = serde_json::json!({
+        "metadata": {
+            "etag": "e", "table-type": "MANAGED", "table-uuid": "8f4c1a52-6f0e-4d5e-9d0b-0b8f0f3f8a11",
+            "location": location, "created-time": 1, "updated-time": 2,
+            "columns": {"type": "struct", "fields": [
+                {"name": "id", "type": "long", "nullable": true, "metadata": {}},
+                {"name": "name", "type": "string", "nullable": true, "metadata": {}}]},
+            "partition-columns": [], "properties": {}
+        },
+        "commits": commits,
+        "latest-table-version": latest
+    })
+    .to_string();
+    session_answering(dir, 200, managed)
+}
+
+/// A managed table in `dir` whose Delta API answers with `status` and `body`.
+fn session_answering(dir: &Path, status: u16, body: String) -> (Server, Session) {
+    let location = url(dir);
+    let table = format!(
+        r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "MANAGED",
+            "data_source_format": "DELTA", "storage_location": "{location}", "columns": [{}]}}"#,
+        id_name()
+    );
+    let server = serve(move |r| match path(r) {
+        "/api/2.1/unity-catalog/tables/lake.db.t" => Reply::Json(200, table.clone()),
+        "/api/2.1/unity-catalog/delta/v1/catalogs/lake/schemas/db/tables/t" => {
+            Reply::Json(status, body.clone())
+        }
+        _ => Reply::Json(
+            404,
+            r#"{"error_code": "TABLE_NOT_FOUND", "message": "no"}"#.into(),
+        ),
+    });
+    let session = session_over(&server);
+    (server, session)
+}
+
+const MANAGED: &str = r#"{"minReaderVersion":3,"minWriterVersion":7,"readerFeatures":["vacuumProtocolCheck","catalogManaged"],"writerFeatures":["vacuumProtocolCheck","catalogManaged","inCommitTimestamp"]}"#;
+const TIMESTAMPS: &str = r#"{"delta.enableInCommitTimestamps":"true"}"#;
+
+#[test]
+fn a_managed_delta_table_is_read_at_the_catalog_s_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let file = write_rows(&dir);
+    write_log(&dir, &file, MANAGED, TIMESTAMPS);
+    let (_server, s) = managed_session(&dir, serde_json::json!([]), 0);
+    assert_eq!(rows(&s, QUERY), pairs(&[(1, "a"), (2, "b")]));
+
+    // Version 1, which removes the file, is known to the catalog only.
+    let staged = "00000000000000000001.5b1f0c5e-0000-4000-8000-000000000001.json";
+    let text = format!(
+        r#"{{"commitInfo":{{"timestamp":2,"inCommitTimestamp":2,"operation":"DELETE"}}}}
+{{"remove":{{"path":"{file}","deletionTimestamp":2,"dataChange":true}}}}
+"#
+    );
+    std::fs::create_dir_all(dir.join("_delta_log/_staged_commits")).unwrap();
+    std::fs::write(dir.join("_delta_log/_staged_commits").join(staged), &text).unwrap();
+    let commits = serde_json::json!([{"version": 1, "timestamp": 2, "file-name": staged,
+        "file-size": text.len(), "file-modification-timestamp": 2}]);
+    let (_server, s) = managed_session(&dir, commits, 1);
+    assert_eq!(rows(&s, QUERY), pairs(&[]));
+
+    // The catalog is ahead of everything found.
+    let (_server, s) = managed_session(&dir, serde_json::json!([]), 1);
+    let (class, text) = refusal(&s);
+    assert_eq!(
+        class,
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{text}"
+    );
+    assert!(text.contains("do not hold every commit"), "{text}");
+}
+
+/// The log alone may lack the newest commits, so without the catalog's answer nothing is read.
+#[test]
+fn a_managed_table_is_not_read_when_the_delta_api_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let file = write_rows(&dir);
+    write_log(&dir, &file, MANAGED, TIMESTAMPS);
+    for (status, kind) in [
+        (403, "PermissionDeniedException"),
+        (404, "NoSuchTableException"),
+        (500, "InternalServerErrorException"),
+    ] {
+        let body = serde_json::json!({
+            "error": {"message": "no answer", "type": kind, "code": status}
+        });
+        let (_server, s) = session_answering(&dir, status, body.to_string());
+        assert!(run(&s, QUERY).is_err(), "status {status}");
+    }
+    let (_server, s) = session_answering(&dir, 200, "{}".into());
+    assert!(run(&s, QUERY).is_err(), "an answer without a version");
+}
+
+#[test]
+fn a_managed_table_that_is_not_catalog_managed_is_read_from_its_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let file = write_rows(&dir);
+    write_log(&dir, &file, PLAIN, "{}");
+    let (_server, s) = managed_session(&dir, serde_json::json!([]), 0);
+    assert_eq!(rows(&s, QUERY), pairs(&[(1, "a"), (2, "b")]));
 }
 
 #[test]

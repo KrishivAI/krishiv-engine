@@ -72,11 +72,13 @@ correctly, but a change rewrites the whole file.
 Writers commit with optimistic concurrency and retry after losing a race; `krishiv.write.commitRetryTimeout` bounds
 all the attempts of one commit.
 
+`UPDATE`, `DELETE` and `MERGE` honour `krishiv.write.idempotencyKey`: a statement repeated with the same key changes
+nothing and reports zero rows. See [make a retried write safe](lakehouse-tables.md#make-a-retried-write-safe).
+
 ## What is refused
 
 | You write | What happens |
 |---|---|
-| `UPDATE`, `DELETE` or `MERGE` while `krishiv.write.idempotencyKey` is set | `KRISHIV_UNSUPPORTED_FEATURE`; unset the key for the statement. See [make a retried write safe](lakehouse-tables.md#make-a-retried-write-safe) |
 | `UPDATE`, or a `DELETE` that rewrites rows, on a table with the change data feed on | refused |
 | A whole-file `DELETE` (no condition, or partition columns only) on such a table | commits |
 
@@ -88,6 +90,6 @@ data feed off, append-only off, and the view's retention). If someone changes ei
 and the version. Krishiv does not put the schema back itself: a Delta log has no atomic check of the table's identity
 together with a commit on a path-only table, so a rewrite of the metadata could land in a table that replaced this one.
 Restore the schema and properties with `ALTER TABLE`, or drop the view's table and refresh again. Tables with
-coordinated commits or a catalog-managed commit are refused by Krishiv altogether.
+coordinated commits, and catalog-managed tables, are refused as the table of a view.
 
 See [Iceberg and Delta tables, and catalogs](lakehouse-tables.md) for the rest of what a Delta table supports.

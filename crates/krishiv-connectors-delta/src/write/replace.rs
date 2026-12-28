@@ -19,10 +19,10 @@ use super::sink::{Failure, NewTable, Planned, create_builder, ready};
 use crate::commit::replace::{
     Capture, ProtocolSummary, ReplaceBuild, ReplaceCommitter, ReplaceState,
 };
-use crate::commit::{StagedRemoves, WRITE_ID_TAG, winner};
+use crate::commit::{StagedRemoves, WRITE_ID_TAG, kernel_refuses, winner};
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
-use crate::features::{WriteProtocol, check_create, check_write};
+use crate::features::{WriteProtocol, check_create, check_write, table_operation};
 use crate::table::DeltaTable;
 
 /// A replace: the table the statement makes and the one it read.
@@ -69,7 +69,12 @@ pub(super) fn plan_replace(
     let name = new.name.as_str();
     check_create(name, &new.properties, &new.schema)?;
     let snapshot = rep.old.snapshot();
-    check_write(name, &WriteProtocol::of(snapshot))?;
+    let protocol = WriteProtocol::of(snapshot);
+    check_write(name, &protocol)?;
+    // A replace still commits through the kernel.
+    if kernel_refuses(&protocol.read, protocol.min_writer_version) {
+        return Err(table_operation(name, "REPLACE TABLE"));
+    }
     // A replace never drops a feature: the read table's `allowColumnDefaults` stays supported.
     let column_defaults = new.column_defaults
         || WriteProtocol::of(snapshot)

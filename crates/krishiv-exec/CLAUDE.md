@@ -50,11 +50,13 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `grace.rs` spill partitions, flush-phase grace join
 - `block.rs` a partition's chunks kept few: the probe side's tiered merge, the build side's cut into the arena's 2^14-row blocks
 - `broadcast.rs` `BroadcastTables`, a worker resource
+- `planner/aggregate.rs` aggregate lowering; a `GROUP BY` key that other column keys determine is not hashed (`tests/planner/dependent_keys.rs`)
 
 ## Key files
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
-- `src/mv_table.rs` the MV table contract the lake connectors implement
+- `src/mv_table.rs` the MV table contract the lake connectors implement; `src/mv_table/writer.rs` the writer in a sink's mark
+- `src/mv_table/lost_mark.rs` what a sink does with a group commit when its mark is lost
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
 - `src/carrier.rs` moves a value between decimal, string, binary and list carriers and between the calendar struct and `Interval(MonthDayNano)`
 - `src/operator.rs` Source, Operator and Sink traits
@@ -62,6 +64,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/runner.rs` `QueryRunner` and the scheduler
 - `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema
 - `src/profile/hints.rs` `hints(plan, metrics, settings)`, the advisor
+- `exchange/stream/` the stream exchange: `route.rs`, `align.rs` `EpochAligner` (the one alignment state machine), `reader.rs`, `writer.rs`
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes as plan data
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites

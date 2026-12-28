@@ -216,7 +216,6 @@ column with an alias to read it by name.
 
 ## Errors without Spark's position or class
 
-- `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
 - A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
@@ -451,10 +450,13 @@ that keeps state across its iterator (a running total, a call count) sees other 
 operator also reads all its input and keeps all its output before the next operator reads any, so a `LIMIT` above
 it does not stop it early.
 
-## Python UDF calls over Spark Connect
+## Named arguments of a Python UDF under the Spark 3.5 profile
 
-A Python UDF called with keyword arguments (`f(b=df.x, a=df.y)`) fails with `KRISHIV_UNSUPPORTED_FEATURE`; Spark passes
-them by name. Pass the arguments by position. A Python table function takes keyword arguments as in Spark.
+`SELECT f(a => k)` on a registered Python UDF fails with `NAMED_PARAMETERS_NOT_SUPPORTED` when the query is analyzed.
+Spark 3.5.9 accepts the query and then fails every such call at run time with `INTERNAL_ERROR` ("Cannot evaluate
+expression"). From Spark 4.0 on, both engines pass the arguments by name.
+
+## Python UDF calls over Spark Connect
 
 A grouped-aggregate UDF with `Iterator` hints over a window fails with `KRISHIV_UNSUPPORTED_FEATURE`. Spark 4.2.0 cannot
 run it either and fails with `INTERNAL_ERROR`.
@@ -665,6 +667,8 @@ setting was on is refused at the call, as in Spark. Pinned by `crates/krishiv-se
   With `relativeError` above 0 the result may differ from Spark's Greenwald-Khanna summary in the last rank;
   `relativeError=0` is exact. An empty `probabilities` raises `CANNOT_BE_EMPTY` (Spark fails with a
   `NullPointerException`).
+- Over Spark Connect, `randomSplit` and `sample` with replacement are not supported yet and fail with
+  `KRISHIV_UNSUPPORTED_FEATURE`. The rest of this list about `randomSplit` is the embedded Python API.
 - `sample`, `randomSplit` and `sampleBy` draw one number per row from Spark's `XORShiftRandom` (`rand(seed)`, seeded
   with `seed + partition`) and keep the rows Spark keeps only when the partitions and the order of the rows inside
   them are Spark's. Krishiv ignores `numSlices` (`spark.range(0, 20, 1, 4)` is one partition), reads a `union` as one
@@ -973,6 +977,10 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   not know. `get_all` lists a registered key under its Spark name when it has one, else under its `krishiv.*` name.
   Setting a key the registry marks admin-only answers `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501, gRPC
   `PERMISSION_DENIED`) for a non-admin role (no role exists before authentication, so the local user is the admin).
+- **Column names of a URL with a password.** A column named after a URL literal shows the password as
+  `*********(redacted)` (`parse_url(http://bob:*********(redacted)@h.example/p, HOST)`), where Spark 4.2.0 puts the
+  password itself in the name. The values the query returns are the same as Spark's, so `parse_url(..., 'USERINFO')`
+  still returns it. Give the column an alias to choose its name.
 - **Interrupt by tag** fails with `UNSUPPORTED_FEATURE.INTERRUPT_TYPE` until operation tags can be interrupted.
 - **AddArtifacts.** Names are checked before anything is written and more strictly than Spark: one of the prefixes
   `cache/`, `pyfiles/`, `archives/` or `files/`, `/`-separated, without empty, `.` or `..` segments, `\`, control or
@@ -1010,9 +1018,8 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   cases has not been checked against Spark yet: Krishiv reports `CANCELLED` for an `ExecutePlan` whose client went
   away during analysis, `FAILED` for one that failed there, and `TERMINATING` for an interrupted operation that has
   not stopped yet.
-- **`ml_command.clean_cache` answers with no result.** PySpark sends it when its process exits; Krishiv has no ML
-  cache, so the operation succeeds with no response (only `result_complete` when reattachable). Spark sends an
-  `ml_command_result`, whose content for this command is not verified; PySpark ignores it. Its operation id is not
+- **`ml_command.clean_cache` has nothing to clean.** PySpark sends it when its process exits; Krishiv has no ML
+  cache and answers with the integer 0, as Spark does when it removed nothing. Its operation id is not
   remembered after it ends, so the same id may be reused (Spark refuses a reused id with `OPERATION_ABANDONED`;
   clients send fresh ids). Every other `ml_command` fails with SQLSTATE 56K00.
 - **A raw-proto `lateral_join` with a right, full, semi or anti join type** fails with `INVALID_LATERAL_JOIN_TYPE`
@@ -1130,9 +1137,18 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
 - **Operation names.** A CTAS commit records the kernel's `CREATE TABLE` (delta-spark: `CREATE TABLE
   AS SELECT`) with the kernel's parameters; a v1 `saveAsTable` overwrite of an existing table is
   recorded as `WRITE` (delta-spark: `CREATE OR REPLACE TABLE AS SELECT`).
-- **commitInfo fields.** `isBlindAppend` is omitted when false (the kernel owns the field);
+- **Writer versions 3 to 6.** Krishiv writes these tables with its own commit code, because `delta_kernel` refuses them.
+  The table keeps its protocol. A write is refused, and names the feature, when the table uses a CHECK constraint, a
+  generated column or an identity column, which Krishiv does not enforce. `REPLACE TABLE` and changes to the columns are
+  refused too. `krishiv.experimental.delta.ownCommit` uses the same commit code for every table.
+- **commitInfo fields.** `isBlindAppend` is omitted when false (the kernel owns the field; Krishiv's own commit code writes
+  `false`);
   `isDynamicPartitionOverwrite` is the string `"true"`, not a boolean; a `replaceWhere` writes no
   `numDeletedRows`; `partitionBy` is always `"[]"`.
+- **Checkpoints.** For writer versions 3 to 6 Krishiv writes one classic Parquet checkpoint, as delta-spark does, but
+  `_last_checkpoint` has no `checksum` (delta-spark reads it at once all the same). A writer that is stopped on an
+  object store can leave an unfinished multipart upload. Krishiv does not remove it: set a lifecycle rule on the bucket
+  that aborts incomplete uploads.
 - **Constraint text.** The nested `DELTA_VIOLATE_CONSTRAINT_WITH_VALUES` message of a
   `replaceWhere` mismatch names the constraint by the filter's text, where delta-spark prints its
   expression tree.
@@ -1472,15 +1488,17 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
   before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
   retained row.
-- **`mode(col)` when several values are equally frequent.** For numbers, strings, booleans, dates and timestamps
-  Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer than 128 groups that Spark runs in two
-  phases over one input partition. The pick can differ from Spark's in these cases:
+- **`mode(col)` when several values are equally frequent.** For numbers (decimals included), strings, booleans,
+  dates and timestamps Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer than 128 groups that
+  Spark runs in two phases over one input partition. The pick can differ from Spark's in these cases:
   - the input has several partitions: Spark's own pick depends on which partition arrives first;
   - the input has one partition and the profile is Spark 4.3, which then aggregates in one phase if the plan needs no
     shuffle;
   - a Spark task aggregates 128 groups or more (`spark.sql.objectHashAggregate.sortBased.fallbackThreshold`): Spark
     then falls back to sorting, and the picks of some groups change with the order of the input;
-  - the values are decimals, structs or arrays (Krishiv keeps the first struct or array it read);
+  - the values are structs or arrays (Krishiv keeps the first one it read);
+  - the values are decimals and Spark runs on Java 18 or older, which hashes a few decimals of 16 or 17 digits in
+    another way;
   - the values are binaries on Spark 4.2 and earlier, where Spark's own pick differs from run to run.
 
   `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` pick by value and have no such case.
@@ -1530,7 +1548,7 @@ Each line names what does not work and what to use instead.
 - **Python spatial functions** (`st_asbinary`, `st_geomfromwkb`, `st_srid` and the other `st_*` functions) are not
   available. Keep geometries as WKB in a `BINARY` column.
 
-## `UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)
+## `UNDROP` and `SHOW .. DROPPED` (Krishiv extensions)
 
 Spark has no soft delete. Krishiv parses Databricks' forms (`UNDROP TABLE|SCHEMA|CATALOG { name | WITH ID 'id' }`,
 `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [{ FROM | IN } name] [LIMIT n]`); only a catalog that keeps dropped objects
@@ -1538,11 +1556,6 @@ answers them, every other catalog `KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`. `SH
 `name`, `kind`, `dropped_at` (a timestamp), `dropped_by`, not the columns Databricks documents (`catalogName`,
 `schemaName`, `tableName`, `tableId`, `tableType`, `deletedAt`, ...). `SHOW TABLES DROPPED` without `IN` lists the
 current schema, as Databricks does.
-
-`DESCRIBE HISTORY name [LIMIT n]` is Delta's statement. When it is the whole statement it is the history of `name`:
-`DESCRIBE history c` is the history of the table `c`, where Spark describes the column `c` of the table `history`
-(`DESCRIBE history`, `DESCRIBE history PARTITION (..)`, `DESCRIBE EXTENDED history AS JSON` and `DESCRIBE history.t` still
-describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax error.
 
 `Catalog.createTable` over Spark Connect answers a lazy read of the table by the name given. A client that keeps the
 result and runs it again after a `USE` that changes the current schema reads the table of that name in the new schema;
@@ -1598,3 +1611,33 @@ what Spark 3.5.9, 4.0.0 and 4.1.0 return:
 
 Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
 result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.
+
+## Delta Lake's SQL (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`)
+
+In a build with Delta, Krishiv reads delta-spark's own statements as a Spark session with
+`spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension` does: delta-spark's grammar is tried first on every
+statement, and a statement it does not match to the end is Spark's (its result and error, position included). This is
+on while `spark.sql.extensions` is unset (Krishiv's default) or names that class, and off when the key is set to
+anything else, the empty string included; off, every statement is plain Spark's.
+
+With it on, two statements change meaning against plain Spark with the key unset: `DESCRIBE history c` and
+`DESC detail c` are Delta's history and detail of the table `c`, where plain Spark describes the column `c` of a table
+named `history` / `detail`. `DESCRIBE history`, `DESCRIBE history.t` and `DESCRIBE history c d` are still Spark's.
+`VACUUM` and `DESCRIBE HISTORY t` parse here and fail to parse in plain Spark.
+
+A number delta-spark's visitor cannot convert (`VACUUM t RETAIN 10L HOURS`, `DESCRIBE HISTORY t LIMIT 99999999999`) is
+`PARSE_SYNTAX_ERROR` at the number here until a Spark run shows what delta-spark surfaces (a Java
+`NumberFormatException` there).
+
+`VACUUM` runs; `VACUUM ... USING INVENTORY`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL` are `KRISHIV_UNSUPPORTED_FEATURE`
+until a later release runs them. Where `VACUUM` differs from delta-spark:
+
+- **Nested empty directories.** Directories go after the files, deepest first, so a directory that holds only an empty
+  directory goes in the same run. In delta-spark that depends on the order its rows happen to have. `numDeletedFiles` in
+  `VACUUM END` can be higher for it.
+- **Object stores.** They have no directories. A prefix whose objects are all in use or already gone can still be a row of
+  `DRY RUN` and is counted in `numFilesToDelete`, but no request is made for it and it is not counted as deleted.
+- **A live file in another store.** When the table's log names a live file outside the table's own store, `VACUUM` stops
+  before it deletes anything.
+- **Settings.** A `spark.databricks.delta.vacuum.*` or `retentionDurationCheck.enabled` value that is neither `true` nor
+  `false` fails the statement; delta-spark refuses it at `SET`.

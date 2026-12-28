@@ -14,6 +14,13 @@ a declaration of this type and names the type.
 
 **What to do instead, without it.** Read the table's storage location directly with the [object store](object-stores.md) settings, or export it to Delta or Parquet.
 
+## Managed Delta tables
+
+A managed Delta table can be read. Unity Catalog decides which commits of such a table count, and the newest ones may not be in
+`_delta_log` yet, so Krishiv asks the server for them each time a query opens the table. If the server cannot answer, or
+the server and the log together do not hold every commit up to the latest version, the query fails: it never returns an
+older state of the table. Reading a managed table by its path is refused, and so is writing to one.
+
 ## Known limits of DDL
 
 - `CREATE TABLE ... USING delta` is refused in a declared Unity catalog: registering the table would write no `_delta_log`,

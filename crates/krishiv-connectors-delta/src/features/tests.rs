@@ -241,7 +241,7 @@ fn writer(version: i32, features: &[&str]) -> WriteProtocol {
             configuration: HashMap::new(),
         },
         min_writer_version: version,
-        invariants_in_use: false,
+        used: BTreeSet::new(),
     }
 }
 
@@ -251,17 +251,17 @@ fn delta_write_refusals() {
     for yes in WRITABLE {
         assert!(check_write("t", &writer(7, &[yes])).is_ok(), "{yes}");
     }
-    for v in [1, 2] {
+    for v in 1..=6 {
         assert!(check_write("t", &writer(v, &[])).is_ok(), "{v}");
     }
-    for v in [3, 4, 5, 6, 8] {
+    for v in [0, 8] {
         let e = check_write("t", &writer(v, &[])).unwrap_err();
         assert_eq!(
             e.error_class(),
             ErrorClass::DeltaInvalidProtocolVersion,
             "{v}"
         );
-        assert!(e.to_string().contains("[1, 2, 7]"), "{e}");
+        assert!(e.to_string().contains("[1, 2, 3, 4, 5, 6, 7]"), "{e}");
     }
     for no in [
         "rowTracking",
@@ -269,9 +269,6 @@ fn delta_write_refusals() {
         "clustering",
         "materializePartitionColumns",
         "variantShredding-preview",
-        "checkConstraints",
-        "generatedColumns",
-        "identityColumns",
         "catalogManaged",
         "coordinatedCommits-preview",
         "geospatial",
@@ -284,6 +281,25 @@ fn delta_write_refusals() {
             ErrorClass::DeltaUnsupportedFeaturesForWrite,
             "{no}"
         );
+    }
+    // A feature that only constrains rows refuses the write while the table uses it: listed at
+    // writer 7, implied by the version before.
+    for (gated, legacy) in [
+        ("checkConstraints", 3),
+        ("generatedColumns", 4),
+        ("identityColumns", 6),
+    ] {
+        for mut p in [writer(7, &[gated]), writer(legacy, &[])] {
+            assert!(check_write("t", &p).is_ok(), "{gated}");
+            p.used.insert(gated);
+            let e = check_write("t", &p).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::DeltaUnsupportedFeaturesForWrite,
+                "{gated}"
+            );
+            assert!(e.to_string().contains(&format!(": {gated}.")), "{e}");
+        }
     }
     // Every refused feature, in the protocol's order.
     let e = check_write(
@@ -305,7 +321,7 @@ fn delta_write_refusals() {
 #[test]
 fn an_invariant_in_use_refuses_the_write() {
     let mut p = writer(7, &["invariants"]);
-    p.invariants_in_use = true;
+    p.used.insert("invariants");
     let e = check_write("t", &p).unwrap_err();
     assert_eq!(
         e.error_class(),
@@ -313,7 +329,7 @@ fn an_invariant_in_use_refuses_the_write() {
     );
     assert!(e.to_string().contains(": invariants."), "{e}");
     let mut legacy = writer(2, &[]);
-    legacy.invariants_in_use = true;
+    legacy.used.insert("invariants");
     assert!(check_write("t", &legacy).is_err());
     legacy.min_writer_version = 1;
     assert!(check_write("t", &legacy).is_ok());

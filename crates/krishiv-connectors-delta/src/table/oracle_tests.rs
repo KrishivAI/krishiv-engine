@@ -84,7 +84,7 @@ impl Env {
     }
 
     /// The table at `dir`, which outlives the environment (another engine reads it next).
-    pub(super) fn at(dir: PathBuf) -> Self {
+    pub(crate) fn at(dir: PathBuf) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         Self::rooted(tmp, dir, &MemoryConfig::default(), IoConfig::default())
     }
@@ -315,7 +315,7 @@ fn typed(a: &dyn Array, row: usize, table: &Field) -> Value {
 }
 
 /// The rows of `batches` in the typed form, ordered by the first column (`id`).
-pub(super) fn rows(batches: &[RecordBatch], table: &SchemaRef) -> Vec<Vec<Value>> {
+pub(crate) fn rows(batches: &[RecordBatch], table: &SchemaRef) -> Vec<Vec<Value>> {
     let mut out: Vec<Vec<Value>> = batches
         .iter()
         .flat_map(|b| {
@@ -665,7 +665,7 @@ fn the_shredded_oracle_table_has_a_shredded_file() {
 
 /// A protocol the oracle cannot write (section 3.5's rows delta-spark 4.4.1 refuses to create),
 /// appended as a new commit to an oracle table.
-fn with_commit(name: &str, actions: &[Value]) -> Env {
+pub(super) fn with_commit(name: &str, actions: &[Value]) -> Env {
     let env = Env::fixture(name);
     let log = env.dir.join("_delta_log");
     let next = std::fs::read_dir(&log)
@@ -682,7 +682,7 @@ fn with_commit(name: &str, actions: &[Value]) -> Env {
     env
 }
 
-fn protocol(reader: &[&str], writer: &[&str]) -> Value {
+pub(super) fn protocol(reader: &[&str], writer: &[&str]) -> Value {
     json!({ "protocol": {
         "minReaderVersion": 3,
         "minWriterVersion": 7,
@@ -692,7 +692,7 @@ fn protocol(reader: &[&str], writer: &[&str]) -> Value {
 }
 
 /// The first `metaData` action of the oracle table `name`.
-fn metadata_of(name: &str) -> Value {
+pub(super) fn metadata_of(name: &str) -> Value {
     std::fs::read_to_string(
         fixtures()
             .join(name)

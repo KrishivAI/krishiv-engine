@@ -201,6 +201,14 @@ SQLSTATE `22003`.
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
 ~~~
 
+## KRISHIV_DELTA_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the "commitInfo" of version <version> in "_delta_log". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear.
+~~~
+
 ## KRISHIV_EXPERIMENTAL_FEATURE_DISABLED
 
 SQLSTATE `0A000`.
@@ -628,12 +636,28 @@ SQLSTATE `22018`.
 The JSON string <json> is malformed. Provide valid JSON.
 ~~~
 
+## KRISHIV_MCP_COST_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The estimated cost of this query, <cost>, is over the limit <maxCost> of the MCP server, so it was not run. Read fewer rows or columns, or add a filter.
+~~~
+
 ## KRISHIV_MCP_QUEUE_FULL
 
 SQLSTATE `53400`.
 
 ~~~text
 The MCP server already has <maxQueued> calls waiting behind the running query, so this call is refused. Retry when one of them has finished.
+~~~
+
+## KRISHIV_MCP_RESULT_TOO_WIDE
+
+SQLSTATE `54000`.
+
+~~~text
+The statement was cancelled: its first <rows> rows are more than the MCP server holds for one answer. Select fewer columns, shorten long values with substr, or lower max_rows.
 ~~~
 
 ## KRISHIV_MCP_STATEMENT_NOT_ALLOWED
@@ -692,6 +716,14 @@ SQLSTATE `42K0E`.
 The observation <name> was read before a DataFrame was observed with it. Call `DataFrame.observe` with it first. (PySpark's `NO_OBSERVE_BEFORE_GET`.)
 ~~~
 
+## KRISHIV_OBJECT_STORE_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
+~~~
+
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -714,6 +746,14 @@ SQLSTATE `53400`.
 
 ~~~text
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
+~~~
+
+## KRISHIV_PREPARED_COMMIT_CORRUPT
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
 ~~~
 
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
@@ -940,6 +980,14 @@ SQLSTATE `42501`.
 This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows.
 ~~~
 
+## KRISHIV_SINK_WRITER_CONFLICT
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
+~~~
+
 ## KRISHIV_SPILL_CAP_EXCEEDED
 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1108,6 +1156,14 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
 ~~~
 
+## KRISHIV_STREAM_COMMIT_MARK_LOST
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> no longer says whether group <group> of the query <queryId> was committed by the sink <sinkId>: the newest mark in the table is <stored>, but group <expected> was committed. Nothing was committed. Restart once with the sink option "onLostCommitMark": "commit" adds the files that the table does not hold (rows can be duplicated if such files were compacted), "skip" drops them (rows are lost if they were not in the table).
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
@@ -1122,6 +1178,14 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
+## KRISHIV_SUBSCRIPTION_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position, after reading the table if the missed changes matter.
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE

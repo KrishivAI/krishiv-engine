@@ -54,6 +54,21 @@ pub static DELTA_MAX_COMMIT_ATTEMPTS: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.databricks.delta.maxCommitAttempts"),
 };
 
+/// Experimental: Krishiv's own Delta commit path for every table.
+pub static DELTA_OWN_COMMIT: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.delta.ownCommit",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: write the commits of every Delta table with Krishiv's own commit path. \
+          Off, only tables whose protocol the kernel library cannot write (writer versions 3 to \
+          6, and tables with CHECK constraints, generated or identity columns in their \
+          protocol) use it. Commits that change a table's columns do not use it.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Longest time a Delta commit retries.
 pub static WRITE_COMMIT_RETRY_TIMEOUT: ConfigEntry = ConfigEntry {
     key: "krishiv.write.commitRetryTimeout",
@@ -81,9 +96,9 @@ pub static WRITE_IDEMPOTENCY_KEY: ConfigEntry = ConfigEntry {
           deduplicated across statements. Set it per logical write: while it is set on a session, \
           every later write to the same table with the same key writes nothing. A key lasts as long \
           as the commit that holds it (Delta `txn` retention, Iceberg snapshot expiry, the \
-          commit log). Iceberg's writer honours the key, but no SQL or DataFrame write reaches it \
-          yet. A directory without a commit log refuses a key. UPDATE, DELETE and MERGE refuse a key set \
-          on the session (row-level writes do not take one yet). A writer from before this \
+          commit log). A directory without a commit log refuses a key. UPDATE, DELETE and MERGE take \
+          the session's key too: a repeated statement changes nothing and reports zero rows. They \
+          refuse a key on a table whose commits cannot record one. A writer from before this \
           setting drops the keys of a commit-log checkpoint it writes.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
