@@ -332,6 +332,22 @@ async fn a_session_lost_while_running_is_an_error() {
 }
 
 #[tokio::test]
+async fn a_lost_session_is_reported_after_a_failed_cleanup() {
+    let rig = Rig::start().await;
+    let run = rig.ready(&[]).await;
+    rig.publish(&["a"], Qos::AtLeastOnce);
+    run.payloads(1).await;
+    rig.acknowledged().await;
+    // The reconnect finds no session, and the connection that removes the new one is lost.
+    rig.fake.fault(Kind::Connect, Fault::Pass);
+    rig.fake.fault(Kind::Connect, Fault::Lost);
+    rig.fake.restart_empty();
+    let error = run.failure().await;
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+    assert!(rig.fake.faultless());
+}
+
+#[tokio::test]
 async fn qos_0_has_no_session_to_lose() {
     let rig = Rig::start().await;
     let run = rig.ready(&[("qos", "0")]).await;

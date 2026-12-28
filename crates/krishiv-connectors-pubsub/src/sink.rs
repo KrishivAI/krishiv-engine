@@ -219,13 +219,20 @@ impl PubsubWriter {
         self.bytes = 0;
         let mut chains = Vec::new();
         for (topic, messages) in std::mem::take(&mut self.waiting) {
-            let ordered = messages.iter().any(|m| !m.ordering_key.is_empty());
-            let requests = requests(&topic, messages);
-            if ordered {
-                // Messages with one ordering key are delivered in the order they were published in.
-                chains.push(requests);
-            } else {
-                chains.extend(requests.into_iter().map(|request| vec![request]));
+            // A request holds the messages of one ordering key only.
+            let mut keys: BTreeMap<String, Vec<PubsubMessage>> = BTreeMap::new();
+            for message in messages {
+                let key = message.ordering_key.clone();
+                keys.entry(key).or_default().push(message);
+            }
+            for (key, messages) in keys {
+                let requests = requests(&topic, messages);
+                if key.is_empty() {
+                    chains.extend(requests.into_iter().map(|request| vec![request]));
+                } else {
+                    // Messages with one ordering key are delivered in the order they were published in.
+                    chains.push(requests);
+                }
             }
         }
         let sink = &self.sink;

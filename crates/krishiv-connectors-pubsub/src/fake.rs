@@ -257,6 +257,13 @@ fn done<A>(state: &Shared, method: &str, call: impl FnOnce(&mut State) -> A) -> 
 }
 
 fn publish(state: &Shared, request: PublishRequest) -> Result<Response<PublishResponse>, Status> {
+    // The service refuses a request with several ordering keys.
+    let mut keys = request.messages.iter().map(|m| &m.ordering_key);
+    if let Some(first) = keys.next()
+        && keys.any(|key| key != first)
+    {
+        return Err(Status::invalid_argument(SERVER_TEXT));
+    }
     let short = matches!(locked(state).faults.first(), Some((_, Fault::Short)));
     done(state, method::PUBLISH, |state| {
         let count = request.messages.len() - usize::from(short);
@@ -323,7 +330,11 @@ impl<const PUBLISHER: bool> Service<http::Request<Body>> for Api<PUBLISHER> {
                     let call = service_fn(move |request: Request<PublishRequest>| {
                         std::future::ready(publish(&state, request.into_inner()))
                     });
-                    Grpc::new(ProstCodec::default()).unary(call, request).await
+                    // The service takes larger requests than tonic does by default.
+                    Grpc::new(ProstCodec::default())
+                        .max_decoding_message_size(10_000_000)
+                        .unary(call, request)
+                        .await
                 }
                 method::ACKNOWLEDGE => {
                     let call = service_fn(move |request: Request<AcknowledgeRequest>| {

@@ -269,8 +269,9 @@ async fn receivers_share_the_messages() {
 #[tokio::test]
 #[ignore = "needs Mosquitto in Docker: tests/scripts/mqtt_server.sh"]
 async fn qos_0_never_gives_a_message_twice() {
-    let root = checkpoint();
     for (name, receivers) in [("one", "1"), ("three", "3")] {
+        // A checkpoint keeps the topics of its source.
+        let root = checkpoint();
         let topic = format!("{name}/1");
         let reading = [
             ("topics", topic.as_str()),

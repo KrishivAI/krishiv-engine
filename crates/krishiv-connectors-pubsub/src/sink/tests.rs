@@ -240,6 +240,37 @@ async fn messages_with_an_ordering_key_stay_in_order() {
 }
 
 #[tokio::test]
+async fn each_ordering_key_has_its_own_requests() {
+    let fake = Fake::start().await;
+    let rows = batch(vec![
+        (
+            "value",
+            strings(&[Some("a1"), Some("b1"), Some("none"), Some("a2")]),
+        ),
+        (
+            "orderingKey",
+            strings(&[Some("a"), Some("b"), None, Some("a")]),
+        ),
+    ]);
+    write(&mut writer(&fake, &[TOPIC]), &rows).await.unwrap();
+    let mut requests: Vec<(String, Vec<u8>)> = fake
+        .state()
+        .published
+        .iter()
+        .map(|r| {
+            let data: Vec<&[u8]> = r.messages.iter().map(|m| &m.data[..]).collect();
+            (r.messages[0].ordering_key.clone(), data.join(&b' '))
+        })
+        .collect();
+    requests.sort();
+    let expected = [("", "none"), ("a", "a1 a2"), ("b", "b1")];
+    assert_eq!(
+        requests,
+        expected.map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+    );
+}
+
+#[tokio::test]
 async fn a_lost_answer_sends_the_request_again() {
     let fake = Fake::start().await;
     fake.fault(method::PUBLISH, Fault::Lost);

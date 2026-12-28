@@ -34,6 +34,8 @@ pub(crate) enum Kind {
 /// What goes wrong at a packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fault {
+    /// Nothing goes wrong; the faults behind it wait for a later packet.
+    Pass,
     /// The connection ends and the packet has no effect.
     Lost,
     /// The packet has its effect, and the connection ends before the answer.
@@ -191,10 +193,6 @@ impl Fake {
     /// Loses every session, as a broker without a disk does at a restart.
     pub(crate) fn restart_empty(&self) {
         self.state().sessions.clear();
-    }
-
-    pub(crate) fn clients(&self) -> Vec<String> {
-        self.state().sessions.keys().cloned().collect()
     }
 
     /// A client's subscriptions.
@@ -380,7 +378,7 @@ impl State {
                 return None;
             }
             Some(Fault::Lost) => return None,
-            Some(Fault::Unanswered) | None => {}
+            Some(Fault::Pass | Fault::Unanswered) | None => {}
         }
         if connect.clean {
             self.sessions.remove(&connect.client_id);

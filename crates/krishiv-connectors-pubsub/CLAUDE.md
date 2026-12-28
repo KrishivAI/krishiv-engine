@@ -15,7 +15,7 @@ the inbox of `krishiv-stream` (`inbox/`), one lane per receiver; `sink.rs` write
   subscription needs no marker.
 - The source is `may_duplicate` and never `may_lose`, also with an exactly-once-delivery subscription.
 - The sink is at least once: `prepare` returns only after the service gave an id for every message. A writer whose call failed
-  refuses further calls. Messages with an ordering key go out one request at a time per topic.
+  refuses further calls. A request holds one ordering key; the requests of a key go out one at a time.
 - No message content, credential or text from the service in an error; the status code only.
 - An `http://` endpoint (the emulator) refuses credentials, so a token never crosses a plain connection.
 - `#![forbid(unsafe_code)]`.

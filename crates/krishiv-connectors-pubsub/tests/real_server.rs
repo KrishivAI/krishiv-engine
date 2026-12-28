@@ -204,8 +204,8 @@ async fn one_receiver_keeps_the_order_of_a_key() {
     }
     let rows = run.holds(&numbered(0..1500)).await;
     let keys = rows.iter().flat_map(|b| {
-        let column = b.column_by_name("orderingKey").unwrap().clone();
-        let text = arrow_cast::cast(&column, &arrow_schema::DataType::Utf8).unwrap();
+        let column = b.column_by_name("orderingKey").unwrap();
+        let text = arrow_cast::cast(column, &arrow_schema::DataType::Utf8).unwrap();
         text.as_string::<i32>()
             .iter()
             .map(|k| k.map(str::to_owned))

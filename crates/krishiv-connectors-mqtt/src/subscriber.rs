@@ -110,6 +110,7 @@ impl Subscriber {
             serial: 0,
             fresh: true,
             connected: false,
+            lost: false,
         };
         Self {
             messages,
@@ -164,6 +165,8 @@ struct Task {
     fresh: bool,
     /// The current connection has subscribed.
     connected: bool,
+    /// The session is lost and the query has to stop; its empty successor is not removed yet.
+    lost: bool,
 }
 
 impl Task {
@@ -187,6 +190,8 @@ impl Task {
                     tracing::warn!(detail = e.log_detail(), "MQTT source connects again: {e}");
                 }
                 ended => {
+                    // A failed cleanup does not hide the loss.
+                    let ended = if self.lost { Ended::SessionLost } else { ended };
                     let _ = self.to_lane.send(Err(ended));
                     return;
                 }
@@ -198,6 +203,9 @@ impl Task {
 
     /// Runs one connection. Returns without an error when the lane is gone.
     async fn serve(&mut self) -> Result<(), Ended> {
+        if self.lost {
+            return self.end_lost().await;
+        }
         let kept = self.subscription.qos != Qos::AtMostOnce;
         while let Some(old) = self.subscription.retired.last() {
             self.broker.forget(old).await?;
@@ -219,9 +227,8 @@ impl Task {
             if kept && self.expected {
                 if !self.tolerant {
                     drop(link);
-                    // The empty session must not look like the old one at the next start.
-                    self.broker.forget(&id).await?;
-                    return Err(Ended::SessionLost);
+                    self.lost = true;
+                    return self.end_lost().await;
                 }
                 tracing::warn!(
                     "the MQTT broker lost the session of a source; messages may be missing"
@@ -243,6 +250,13 @@ impl Task {
             self.subscribed();
         }
         self.pump(&mut link).await
+    }
+
+    /// Removes the empty session, which must not look like the old one at the next start, and
+    /// reports the loss.
+    async fn end_lost(&self) -> Result<(), Ended> {
+        self.broker.forget(&self.subscription.client_id).await?;
+        Err(Ended::SessionLost)
     }
 
     fn subscribed(&mut self) {
