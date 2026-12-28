@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::Decimal128Type;
+use arrow_array::types::{Decimal128Type, Float64Type};
 use arrow_array::{ArrayRef, Decimal128Array, Int32Array, Int64Array, IntervalYearMonthArray};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 use krishiv_common::error::ErrorClass;
@@ -47,10 +47,18 @@ enum Outcome {
     Error(String),
 }
 
+/// The `double` an integral AVG emits as its bits.
+#[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
+fn bits(v: i128) -> f64 {
+    f64::from_bits(u64::try_from(v).expect("the bits of a double"))
+}
+
+/// A `double` is written with an exponent, as Spark writes every value of the fixture (all are above `1e7`).
 fn outcome(spec: &IvmAggSpec, s: &AggState) -> Outcome {
     match s.emit(spec) {
         Ok(v) => Outcome::Value(v.map(|v| match spec.result_type() {
             DataType::Decimal128(_, scale) | DataType::Decimal64(_, scale) => plain(v, *scale),
+            DataType::Float64 => format!("{:E}", bits(v)),
             _ => v.to_string(),
         })),
         Err(e) => Outcome::Error(e.error_class().name().to_owned()),
@@ -198,7 +206,7 @@ fn function(name: &str) -> F {
 
 /// Every fixture result: equal to Spark's where no partial sum leaves the range; where one does (the range
 /// guard), equal to Spark's answer for the prefix-safe order, or the exact sum when the fixture has no such
-/// order. A decimal sum past its type is the one-partition error (`ARITHMETIC_OVERFLOW`); a merged partitioned
+/// order; an integral AVG past 2^53 is the mean of the exact sum. A decimal sum past its type is the one-partition error (`ARITHMETIC_OVERFLOW`); a merged partitioned
 /// run gives `NUMERIC_VALUE_OUT_OF_RANGE` there.
 #[test]
 fn spark_4_2_0_sum_order_fixture() {
@@ -208,6 +216,7 @@ fn spark_4_2_0_sum_order_fixture() {
     let mut checked = 0;
     let mut guarded = 0;
     let mut pinned_guarded = 0;
+    let mut guarded_means = 0;
     for c in cases() {
         for ansi in [false, true] {
             let mode = format!("ansi={ansi}");
@@ -217,14 +226,7 @@ fn spark_4_2_0_sum_order_fixture() {
             for (name, result) in results {
                 let f = function(name);
                 let integral = matches!(c.arg, DataType::Int32 | DataType::Int64);
-                if integral && matches!(f, F::Avg | F::TryAvg) {
-                    // AVG of an integral input sums in double: `float_aggregate`, never incremental.
-                    assert!(
-                        IvmAggSpec::new(&AggregateExpr::new(f, 0, c.arg.clone(), "a"), ansi)
-                            .is_err()
-                    );
-                    continue;
-                }
+                let mean = integral && matches!(f, F::Avg | F::TryAvg);
                 let s = spec(f.clone(), c.arg.clone(), ansi);
                 let st = state(&c.rows);
                 let ours = outcome(&s, &st);
@@ -232,6 +234,16 @@ fn spark_4_2_0_sum_order_fixture() {
                 if st.range_guard_hit(&s) {
                     guarded += 1;
                     match c.safe {
+                        // Spark's double sum depends on the order past 2^53: 2^53 + 1 + 1 loses both ones, and
+                        // 1 + 1 + 2^53 is exact. The exact sum gives the second for both.
+                        _ if mean => {
+                            let pin = match c.name {
+                                "long_[2^53,1,1]" => "long_[1,1,2^53]",
+                                name => name,
+                            };
+                            assert_eq!(ours, spark(&sections[c.section][&mode][pin][name]), "{at}");
+                            guarded_means += 1;
+                        }
                         Some(safe) => {
                             assert_eq!(
                                 ours,
@@ -285,8 +297,9 @@ fn spark_4_2_0_sum_order_fixture() {
             }
         }
     }
-    assert_eq!(checked, 160, "every applicable fixture result is checked");
+    assert_eq!(checked, 200, "every applicable fixture result is checked");
     assert!(guarded > 0);
+    assert_eq!(guarded_means, 36, "every mean but the int one is past 2^53");
     assert!(
         pinned_guarded > 0,
         "a guarded case without a safe twin is checked against its own pin"
@@ -407,8 +420,8 @@ fn interval_sums_check_ansi_on_or_off() {
 #[test]
 fn only_invertible_calls_have_a_spec() {
     for (f, t) in [
-        (F::Avg, DataType::Int64),
         (F::Avg, DataType::Float64),
+        (F::TryAvg, DataType::Float32),
         (F::Sum, DataType::Float64),
         (F::Min, DataType::Int64),
     ] {
@@ -423,11 +436,64 @@ fn only_invertible_calls_have_a_spec() {
 }
 
 #[test]
+fn an_integral_mean_is_exact_and_guarded_from_2_53() {
+    const E: i128 = 1 << 53;
+    for (f, ansi) in [(F::Avg, true), (F::Avg, false), (F::TryAvg, true)] {
+        let s = spec(f, DataType::Int64, ansi);
+        assert!(s.keeps_sum());
+        let mean = |rows: &[i128]| state(rows).emit(&s).unwrap().map(bits);
+        assert_eq!(mean(&[]), None);
+        assert_eq!(mean(&[1, 2]), Some(1.5));
+        assert_eq!(mean(&[-1, -2, -2]), Some(-5.0 / 3.0));
+        assert_eq!(mean(&[i128::from(i64::MIN)]), Some(-(2_f64.powi(63))));
+        // A zero sum is +0.0, as Spark's sum that starts from 0.0.
+        assert_eq!(mean(&[-3, 3]).map(f64::to_bits), Some(0.0_f64.to_bits()));
+        // Each part may reach 2^53, both at once too; one past it is counted, whether the sum is back in range
+        // or past it as well.
+        for (rows, hit) in [
+            (vec![E], false),
+            (vec![E - 1, 1, -E], false),
+            (vec![E, 1], true),
+            (vec![E, 1, -1], true),
+            (vec![-E, -1], true),
+            (vec![-E, -1, E], true),
+        ] {
+            assert_eq!(state(&rows).range_guard_hit(&s), hit, "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn an_integral_mean_takes_rows_out() {
+    let s = spec(F::Avg, DataType::Int32, true);
+    let mut g = GroupState::new(1);
+    g.apply(&[Some(7)], 1).unwrap();
+    g.apply(&[Some(-2)], 2).unwrap();
+    g.apply(&[None], 1).unwrap();
+    assert_eq!(g.calls()[0].emit(&s).unwrap().map(bits), Some(1.0));
+    let specs = [s.clone()];
+    let mut encoded = Vec::new();
+    g.encode(&specs, &mut encoded).unwrap();
+    assert_eq!(GroupState::decode(&specs, &encoded).unwrap(), g);
+    g.apply(&[Some(-2)], -2).unwrap();
+    assert_eq!(g.calls()[0].emit(&s).unwrap().map(bits), Some(7.0));
+    g.apply(&[Some(7)], -1).unwrap();
+    assert_eq!(
+        g.calls()[0].emit(&s).unwrap(),
+        None,
+        "only the NULL is left"
+    );
+}
+
+#[test]
 fn value_at_reads_each_argument_family() {
     let s = spec(F::Sum, DataType::Int32, true);
     let ints: ArrayRef = Arc::new(Int32Array::from(vec![Some(-7), None]));
     assert_eq!(s.value_at(&ints, 0).unwrap(), Some(-7));
     assert_eq!(s.value_at(&ints, 1).unwrap(), None);
+    let mean = spec(F::Avg, DataType::Int32, true);
+    assert_eq!(mean.value_at(&ints, 0).unwrap(), Some(-7));
+    assert_eq!(mean.value_at(&ints, 1).unwrap(), None);
     let d = spec(F::Sum, DataType::Decimal128(10, 2), true);
     let decs: ArrayRef = Arc::new(
         Decimal128Array::from(vec![Some(123)])
@@ -450,6 +516,17 @@ fn emit_array_builds_the_result_type() {
     let l = spec(F::Count, DataType::Int64, true);
     let a = emit_array(&l, &[Some(3)]).unwrap();
     assert_eq!(a.as_any().downcast_ref::<Int64Array>().unwrap().value(0), 3);
+    let mean = spec(F::Avg, DataType::Int8, true);
+    let values = [-1.5_f64, 0.0].map(|v| Some(i128::from(v.to_bits())));
+    let a = emit_array(&mean, &[values[0], None, values[1]]).unwrap();
+    assert_eq!(
+        a.as_primitive::<Float64Type>().iter().collect::<Vec<_>>(),
+        [Some(-1.5), None, Some(0.0)]
+    );
+    assert!(
+        emit_array(&mean, &[Some(-1)]).is_err(),
+        "not the bits of a double"
+    );
     let ym = spec(F::Sum, DataType::Interval(IntervalUnit::YearMonth), true);
     let a = emit_array(&ym, &[Some(-4)]).unwrap();
     assert_eq!(

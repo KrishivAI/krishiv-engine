@@ -184,9 +184,13 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT i, sum(d) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(float_aggregate)]",
     ),
-    // A non-decimal AVG sums in double (Spark 4.2.0 `Average.sumDataType`).
+    // An AVG over integers divides its exact sum; only one over floats depends on the order.
     (
         "SELECT i, avg(l), try_avg(i), avg(ti) FROM n GROUP BY i",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT i, avg(l), avg(d) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(float_aggregate)]",
     ),
     (

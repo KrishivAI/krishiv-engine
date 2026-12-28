@@ -84,12 +84,12 @@ Krishiv version is refused.
   table, so keep one side small.
 - Uncorrelated scalar subqueries that are an aggregate without `GROUP BY`, such as `(SELECT max(y) FROM u)`. When
   the subquery's value changes, every row of the outer query is compared again.
-- `count`, `count_if`, `regr_count`, integer and DECIMAL `sum` and `try_sum`, and DECIMAL `avg`, also with one or
-  several `DISTINCT` argument sets.
+- `count`, `count_if`, `regr_count`, and `sum`, `try_sum`, `avg` and `try_avg` of integers and DECIMALs, also with
+  one or several `DISTINCT` argument sets.
 
 Other aggregates stay incremental but recompute the groups a change touches:
 
-- a floating-point `sum` or `try_sum`, and `avg` of any type other than DECIMAL (integers included);
+- `sum`, `try_sum`, `avg` and `try_avg` of FLOAT or DOUBLE;
 - `min`, `max`, `min_by`, `max_by`, `mode`, `median` and the percentile functions;
 - the `approx_*` functions and `histogram_numeric`;
 - the `bit_*` and `bool_*` folds, `every`, `some` and `any`;

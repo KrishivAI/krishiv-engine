@@ -785,11 +785,20 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
             .and_then(|a| expr::data_type(a))
             .is_none_or(|t| matches!(t, DataType::Float | DataType::Double))
     };
-    let decimal_arg = || {
+    let exact_mean_arg = || {
         f.args
             .first()
             .and_then(|a| expr::data_type(a))
-            .is_some_and(|t| matches!(t, DataType::Decimal(_)))
+            .is_some_and(|t| {
+                matches!(
+                    t,
+                    DataType::Byte
+                        | DataType::Short
+                        | DataType::Integer
+                        | DataType::Long
+                        | DataType::Decimal(_)
+                )
+            })
     };
     match f.id {
         FunctionId::Registry { .. } | FunctionId::Builtin(_) => {
@@ -806,11 +815,12 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                         Rule::Linear
                     }
                 }
-                // Spark sums a non-decimal AVG in double (`Average.sumDataType`), so its value
-                // depends on the input order (Spark 4.2.0: avg(bigint) over [2^53, 1, 1] and
-                // [1, 1, 2^53] differ in the last digit); only a decimal AVG is exact.
+                // The mean of integers or decimals is their exact sum divided by the count. Spark sums
+                // integers in double (`Average.sumDataType`), so past 2^53 its value depends on the
+                // input order (Spark 4.2.0: avg(bigint) over [2^53, 1, 1] and [1, 1, 2^53] differ in
+                // the last digit): there the range guard counts the group.
                 "avg" | "mean" | "try_avg" => {
-                    if decimal_arg() {
+                    if exact_mean_arg() {
                         Rule::Linear
                     } else {
                         Rule::Recompute(RecomputeCause::FloatAggregate)

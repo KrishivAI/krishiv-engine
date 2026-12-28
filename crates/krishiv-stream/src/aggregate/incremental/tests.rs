@@ -387,6 +387,38 @@ async fn a_sum_that_an_order_of_the_rows_would_overflow_is_counted() {
         .expect_err("the total is beyond a bigint");
 }
 
+/// The mean of integers is their exact sum over the count, also after a restore. Past 2^53 Spark's own answer depends on
+/// the order of the rows, so the group is counted until the rows that took it there are gone.
+#[tokio::test]
+async fn the_mean_of_integers_is_exact_and_counted_past_2_53() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mean = AggregateExpr::new(AggregateFunction::Avg, 1, ArrowType::Int64, "mean");
+    let spec = spec(&backend, true, vec![mean]);
+    let mut run = Run::new(spec.clone()).await;
+    let guarded = |run: &mut Run| run.op.range_guard_groups(&mut run.local).expect("the task");
+    let snapshots = run
+        .checkpoint(&[&[
+            (A, Some(1), 1),
+            (A, Some(20), 1),
+            (A, Some(5), 1),
+            (B, None, 1),
+        ]])
+        .await;
+    assert_eq!(
+        run.sink,
+        sink(&[&[A, Some("8.666666666666666")], &[B, None]])
+    );
+    let mut run = run.restart(spec, snapshots).await;
+    run.step(&[&[(A, Some(20), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("3.0")], &[B, None]]));
+    assert_eq!(guarded(&mut run), 0);
+    let big = 1_i64 << 53;
+    run.step(&[&[(A, Some(big), 1)]]).await;
+    assert_eq!(guarded(&mut run), 1);
+    run.step(&[&[(A, Some(big), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("3.0")], &[B, None]]));
+}
+
 /// Without ANSI the sum wraps, and is right again once the rows that took it out of range are gone.
 #[tokio::test]
 async fn a_wrapped_sum_comes_back_into_range() {

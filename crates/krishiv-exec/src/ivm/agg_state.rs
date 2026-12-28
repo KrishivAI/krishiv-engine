@@ -19,8 +19,9 @@
 //! Spark's `Average.evaluate` (decimal `NUMERIC_VALUE_OUT_OF_RANGE` with ANSI when the mean does not fit,
 //! intervals `HALF_UP`). A decimal sum past its type is the one-partition answer (`local[1]`): Spark gives
 //! `NUMERIC_VALUE_OUT_OF_RANGE` instead when every input partition's partial fits and only the merge
-//! overflows (fixture `ivm-sum-order.json`, section `partitioned`). AVG over an integral or floating-point
-//! input sums in `double` and is never incremental (`float_aggregate`), so [`IvmAggSpec::new`] refuses it.
+//! overflows (fixture `ivm-sum-order.json`, section `partitioned`). AVG over an integral input is the exact sum
+//! rounded once to `double` and divided by the count. AVG and SUM over a floating-point input are never
+//! incremental (`float_aggregate`), so [`IvmAggSpec::new`] refuses them.
 //!
 //! **Range guard.** Spark checks some sums at every addition (`try_sum`, ANSI integral `sum`, intervals) and
 //! decimal sums at partition ends and merges, so its answer depends on order and partitioning exactly when a
@@ -28,6 +29,11 @@
 //! and the exact sum is Spark's answer in any order. When one of them does not but the exact sum fits,
 //! [`AggState::range_guard_hit`] is true: the exact sum is still emitted (a value Spark gives for the
 //! prefix-safe order) and the refresh counts the group in `ivm_range_guard_groups`.
+//!
+//! Spark sums an integral AVG in `double`, which is exact up to 2^53. While `pos` and `neg` are both within it,
+//! every value, prefix and partial is an exact `double`, and the exact sum gives Spark's bits in any order. Past
+//! it Spark's last bits depend on order; the exact sum is emitted and the group is counted, whatever its sum: no
+//! input order needs to give that value.
 //!
 //! The encoded form ([`GroupState::encode`]) is a state value; the specs are not stored (the plan fingerprint
 //! pins them):
@@ -53,8 +59,8 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    Decimal64Type, Decimal128Type, DurationMicrosecondType, Int8Type, Int16Type, Int32Type,
-    Int64Type, IntervalYearMonthType,
+    Decimal64Type, Decimal128Type, DurationMicrosecondType, Float64Type, Int8Type, Int16Type,
+    Int32Type, Int64Type, IntervalYearMonthType,
 };
 use arrow_array::{Array, ArrayRef, PrimitiveArray};
 use arrow_buffer::i256;
@@ -167,6 +173,8 @@ enum Family {
     Any,
     /// `tinyint` .. `bigint`; the result is `bigint`.
     Integral,
+    /// `tinyint` .. `bigint` under AVG, which Spark sums in `double`; the result is `double`.
+    IntegralMean,
     /// `decimal(p, s)`: `in_scale` is the argument's scale, `buffer` the sum's precision (`min(38, p + 10)`),
     /// `(out_p, out_s)` the result type's.
     Decimal {
@@ -215,6 +223,11 @@ impl IvmAggSpec {
                 DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64,
                 _,
             ) => Family::Integral,
+            (
+                Op::Avg | Op::TryAvg,
+                DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64,
+                DataType::Float64,
+            ) => Family::IntegralMean,
             (
                 _,
                 DataType::Decimal64(p, s) | DataType::Decimal128(p, s),
@@ -266,16 +279,16 @@ impl IvmAggSpec {
         }
         let v = match (self.family, column.data_type()) {
             (Family::Any, _) => 0,
-            (Family::Integral, DataType::Int8) => {
+            (Family::Integral | Family::IntegralMean, DataType::Int8) => {
                 column.as_primitive::<Int8Type>().value(row).into()
             }
-            (Family::Integral, DataType::Int16) => {
+            (Family::Integral | Family::IntegralMean, DataType::Int16) => {
                 column.as_primitive::<Int16Type>().value(row).into()
             }
-            (Family::Integral, DataType::Int32) => {
+            (Family::Integral | Family::IntegralMean, DataType::Int32) => {
                 column.as_primitive::<Int32Type>().value(row).into()
             }
-            (Family::Integral, DataType::Int64) => {
+            (Family::Integral | Family::IntegralMean, DataType::Int64) => {
                 column.as_primitive::<Int64Type>().value(row).into()
             }
             (Family::Decimal { .. }, DataType::Decimal64(..)) => {
@@ -301,14 +314,17 @@ impl IvmAggSpec {
         Ok(Some(v))
     }
 
-    /// Whether `v` fits the sum's type: `bigint` (integral, day-time), `int` (year-month), or fewer than
-    /// `buffer` digits (decimal).
+    /// Whether `v` fits the sum's type: `bigint` (integral, day-time), `int` (year-month), fewer than `buffer`
+    /// digits (decimal), or the integers a `double` holds exactly (the mean of integers).
     fn fits(&self, v: i256) -> bool {
         match self.family {
             Family::Any => true,
             Family::Integral | Family::DayTime => {
                 v.to_i128().is_some_and(|v| i64::try_from(v).is_ok())
             }
+            Family::IntegralMean => v
+                .to_i128()
+                .is_some_and(|v| v.unsigned_abs() <= EXACT_DOUBLE),
             Family::YearMonth => v.to_i128().is_some_and(|v| i32::try_from(v).is_ok()),
             Family::Decimal { buffer, .. } => {
                 let bound = i256::from_i128(pow10(buffer));
@@ -322,7 +338,7 @@ impl IvmAggSpec {
         match self.family {
             Family::Any => 0,
             Family::Decimal { .. } => 32,
-            Family::Integral | Family::YearMonth | Family::DayTime => 16,
+            Family::Integral | Family::IntegralMean | Family::YearMonth | Family::DayTime => 16,
         }
     }
 
@@ -336,6 +352,9 @@ impl IvmAggSpec {
         }
     }
 }
+
+/// 2^53: every integer up to this magnitude is a `double`.
+const EXACT_DOUBLE: u128 = 1 << f64::MANTISSA_DIGITS;
 
 /// `10^p` for `p ≤ 38`.
 fn pow10(p: u8) -> i128 {
@@ -448,17 +467,19 @@ impl AggState {
 
     /// Whether the group is one the range guard counts (`ivm_range_guard_groups`): `pos` or `neg` leaves the
     /// result type's range while the exact sum fits it, so Spark's own answer depends on order and the exact
-    /// sum is emitted as a value Spark gives for some order.
+    /// sum is emitted as a value Spark gives for some order. For the mean of integers the exact sum may be past
+    /// 2^53 too.
     #[must_use]
     pub fn range_guard_hit(&self, spec: &IvmAggSpec) -> bool {
         spec.order_sensitive()
             && self.count > 0
-            && spec.fits(self.sum)
+            && (spec.family == Family::IntegralMean || spec.fits(self.sum))
             && !(spec.fits(self.pos) && spec.fits(self.neg))
     }
 
     /// The output value in the result type's unit (COUNT and integral SUM: the `bigint`; decimal: the unscaled
-    /// value at the result scale; intervals: months or microseconds); `None` for NULL.
+    /// value at the result scale; intervals: months or microseconds; the mean of integers: the bits of the
+    /// `double`, `f64::to_bits`); `None` for NULL.
     ///
     /// # Errors
     /// Spark's overflow of the call (see the module docs): `ARITHMETIC_OVERFLOW`,
@@ -481,6 +502,10 @@ impl AggState {
             Family::Any => Err(internal(
                 "incremental sum without an argument family".to_owned(),
             )),
+            Family::IntegralMean => {
+                let mean = double(exact()?) / double(self.count.into());
+                Ok(Some(mean.to_bits().into()))
+            }
             Family::Integral if fits => exact().map(Some),
             Family::Integral => match spec.op {
                 Op::Sum if spec.ansi => Err(long_overflow()),
@@ -778,6 +803,15 @@ impl Reader<'_> {
     }
 }
 
+/// `v` as the nearest `double`, ties to even, as Spark's cast of a `bigint`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the rounding is AVG's: Spark sums and divides in double"
+)]
+fn double(v: i128) -> f64 {
+    v as f64
+}
+
 /// A column of [`AggState::emit`] values of `spec`'s result type.
 ///
 /// # Errors
@@ -793,6 +827,12 @@ pub fn emit_array(spec: &IvmAggSpec, values: &[Option<i128>]) -> Result<ArrayRef
     let t = spec.result_type.clone();
     Ok(match &t {
         DataType::Int64 => Arc::new(PrimitiveArray::<Int64Type>::from(narrow::<i64>(values)?)),
+        DataType::Float64 => Arc::new(
+            narrow::<u64>(values)?
+                .into_iter()
+                .map(|v| v.map(f64::from_bits))
+                .collect::<PrimitiveArray<Float64Type>>(),
+        ),
         DataType::Decimal64(..) => Arc::new(
             PrimitiveArray::<Decimal64Type>::from(narrow::<i64>(values)?).with_data_type(t),
         ),
