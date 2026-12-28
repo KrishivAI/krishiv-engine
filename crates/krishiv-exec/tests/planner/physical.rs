@@ -520,14 +520,30 @@ fn hash_exchanges_route_by_the_named_function() {
         .partitions(&keys, 4, &mut out)
         .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
-    let unsupported: [&dyn Array; 1] = [&arrow_array::ListArray::from_iter_primitive::<
-        arrow_array::types::Int32Type,
-        _,
-        _,
-    >(vec![Some(vec![Some(1)])])];
-    assert!(
-        HashScheme::KeyGroupV1
-            .partitions(&unsupported, 4, &mut out)
-            .is_err()
+    let lists = arrow_array::ListArray::from_iter_primitive::<arrow_array::types::Int32Type, _, _>(
+        (0..100).map(|i| (i % 7 != 0).then(|| vec![Some(i), None, Some(i % 3)])),
     );
+    let unsupported: [&dyn Array; 1] = [&lists];
+    // Version 1 has no bytes for an array key; version 2 has, and is version 1
+    // on every key version 1 routes.
+    let list = unsupported[0].data_type();
+    assert!(!HashScheme::KeyGroupV1.routes(list));
+    assert!(HashScheme::KeyGroupV2.routes(list));
+    HashScheme::KeyGroupV2
+        .partitions(&unsupported, 4, &mut out)
+        .unwrap_or_else(|e| panic!("{e}"));
+    routing::hash_columns(&unsupported, &mut h).unwrap_or_else(|e| panic!("{e}"));
+    let want: Vec<u32> = h.iter().map(|&h| routing::partition_of(h, 4)).collect();
+    assert_eq!(want.len(), 100);
+    assert_eq!(out, want);
+    let (mut v1, mut v2) = (Vec::new(), Vec::new());
+    for (scheme, out) in [
+        (HashScheme::KeyGroupV1, &mut v1),
+        (HashScheme::KeyGroupV2, &mut v2),
+    ] {
+        scheme
+            .partitions(&keys, 64, out)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert_eq!(v1, v2);
 }

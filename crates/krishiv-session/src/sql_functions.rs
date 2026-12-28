@@ -11,6 +11,8 @@
 //! [`FunctionRegistry::version`], so a cached resolved plan keyed by the
 //! analysis context's fingerprint never outlives the function it inlined.
 
+mod bodies;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -19,8 +21,8 @@ use krishiv_plan::analyzer::{FunctionLookup, FunctionRegistry, SparkProfile, Sql
 use krishiv_plan::function::Builtin;
 use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, SourceId};
 
-use crate::catalog::{ReadCandidate, SessionCatalog, StoredViews, expand_views_in};
-use crate::store::{BoundFunctions, CatalogStore, StoredFunctions};
+use crate::catalog::{ReadCandidate, SessionCatalog};
+use crate::store::{BoundFunctions, CatalogStore, CatalogTable, StoredFunctions};
 use krishiv_common::error::KrishivError;
 
 /// A defined function and the statement that defined it.
@@ -398,6 +400,10 @@ struct Bodies {
     /// The stored views the query's own expansions inlined, with their versions
     /// ([`QueryFunctions::note_views`], review r10 M10).
     views_noted: Mutex<BTreeMap<(String, String), u64>>,
+    /// The bodies expanded before the analysis, with the outcome of their views' schema binding checks.
+    prepared: Mutex<bodies::Preparation>,
+    /// The views of called functions whose stored schema changes with the query.
+    evolved: Mutex<Vec<(Arc<CatalogTable>, CatalogTable)>>,
 }
 
 /// The catalog-store lookups of one body's expansion (see [`crate::catalog::Expansion`]).
@@ -809,152 +815,6 @@ impl QueryFunctions {
             .map(|e| e.text.clone())
     }
 
-    /// `def` with the views its body reads inlined: the temporary ones for
-    /// a temporary function, and the permanent ones of its namespace for a
-    /// stored one (which sees no temporary view: it could not have been
-    /// created reading one).
-    ///
-    /// A stored function's bare function names resolve in its own
-    /// namespace, not the caller's, so no temporary function or session
-    /// UDF of the same name shadows them.
-    fn expanded(&self, def: &Arc<SqlFunction>, profile: SparkProfile) -> Arc<SqlFunction> {
-        let mut cache = self
-            .bodies
-            .expanded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let key = cache_key(def);
-        if let Some(hit) = cache.get(&key) {
-            return Arc::clone(hit);
-        }
-        let stored_in = def.qualifier.get(1).cloned();
-        if stored_in.is_some() && self.views.is_none() {
-            let out = self.qualified(def, profile);
-            cache.insert(key, Arc::clone(&out));
-            return out;
-        }
-        let wrapper = one_row_project(vec![Arc::clone(&def.body)]);
-        let next_source = |views: &ViewSource| (views.next_source)();
-        // The calls of a view a body reads resolve as in any stored view's text (review r5 Z1), and a
-        // stored body's own calls, at every level, through its frozen path or namespace (r7 R7-1).
-        let qualify = |e: &Arc<Expr>, namespace: &str, path: &[Vec<String>], rule: CallRule<'_>| {
-            self.qualify_calls(e, namespace, path, profile, rule)
-        };
-        let qualify_table =
-            |name: &str, namespace: &str, path: &[Vec<String>], rule: CallRule<'_>| {
-                self.qualify_table_call(name, namespace, path, profile, rule)
-            };
-        let expansion = match &self.views {
-            Some(views) => {
-                let stored = StoredViews {
-                    // A temporary function reads the session's temporary views, a stored one never.
-                    session_qualifier: stored_in.is_none() && profile >= SparkProfile::V4_2,
-                    parser: views.parser,
-                    // A body reads a view as written; schema binding modes
-                    // apply to the views a query reads itself.
-                    binding_enabled: false,
-                    outside_session: self.outside_session,
-                    // A body's definer views are not trusted by identity (no `DefinerTexts`).
-                    cte_precedence: krishiv_plan::analyzer::CtePrecedencePolicy::Corrected,
-                    path: if def.path.is_empty() {
-                        self.path.clone()
-                    } else {
-                        def.path.clone()
-                    },
-                    next_source: &|| next_source(views),
-                    qualify: Some(&qualify),
-                    qualify_table: Some(&qualify_table),
-                    stored_body: stored_in.is_some(),
-                    namespace: stored_in
-                        .clone()
-                        .unwrap_or_else(|| self.catalog.current_namespace()),
-                };
-                expand_views_in(
-                    &self.catalog,
-                    &wrapper,
-                    self.case_sensitive,
-                    Some(&stored),
-                    stored_in.clone(),
-                    (!def.path.is_empty()).then(|| def.path.clone()),
-                )
-            }
-            None => expand_views_in(
-                &self.catalog,
-                &wrapper,
-                self.case_sensitive,
-                None,
-                None,
-                None,
-            ),
-        };
-        // A body no view expansion can read (a snapshot name, a cycle)
-        // stays as written: the analyzer then reports the table missing.
-        let body = match expansion {
-            Ok(expansion) => {
-                // A definer view read by a body is read as an invoker one (fails closed): the
-                // lookups of its text are the caller's too (P3-T062 §2.4).
-                let mine = BodyReads {
-                    key: key.clone(),
-                    function: stored_in.as_ref().map(|ns| (ns.clone(), def.name.clone())),
-                    reads: expansion.reads,
-                    definer_reads: expansion
-                        .definers
-                        .into_iter()
-                        .flat_map(|d| d.reads)
-                        .collect(),
-                    deferred: expansion
-                        .deferred
-                        .map(|e| (e, expansion.deferred_in_definer)),
-                    views: expansion.reached,
-                };
-                self.bodies
-                    .reads
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(mine);
-                self.bodies
-                    .views_read
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .extend(expansion.views);
-                self.bodies
-                    .keeps_read
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .extend(expansion.keeps);
-                match &expansion.plan.node {
-                    PlanNode::Project { exprs, .. } => exprs.first().cloned(),
-                    _ => None,
-                }
-            }
-            // Time travel on a temporary relation is refused where the query's reads are checked:
-            // the body as written would bind to a database table `session`.`v` instead.
-            Err(e) if stored_in.is_none() && is_time_travel_refusal(&e) => {
-                self.bodies
-                    .reads
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(BodyReads {
-                        key: key.clone(),
-                        deferred: Some((e, false)),
-                        ..BodyReads::default()
-                    });
-                None
-            }
-            Err(_) => None,
-        };
-        let out = match body {
-            Some(body) if !Arc::ptr_eq(&body, &def.body) => Arc::new(SqlFunction {
-                body,
-                ..(**def).clone()
-            }),
-            _ => Arc::clone(def),
-        };
-        let out = self.qualified(&out, profile);
-        cache.insert(key, Arc::clone(&out));
-        out
-    }
-
     /// `def` with, for a stored function, the bare calls of its body and of its parameters'
     /// defaults qualified (review r7 R7-1: nothing of the caller's session answers in them).
     fn qualified(&self, def: &Arc<SqlFunction>, profile: SparkProfile) -> Arc<SqlFunction> {
@@ -1010,16 +870,11 @@ impl QueryFunctions {
                     let ExprNode::Function(call) = &e.node else {
                         return Ok(e);
                     };
-                    // A call written `ns.f()` inside a stored body is the defining catalog's, whatever
-                    // catalog is current when the body is expanded.
-                    if self.outside_session
-                        && let [q] = call.qualifier.as_slice()
-                        && !q.eq_ignore_ascii_case("session")
-                        && !q.eq_ignore_ascii_case("system")
-                        && !q.eq_ignore_ascii_case("builtin")
+                    if let [q] = call.qualifier.as_slice()
+                        && let Some(catalog) = self.defining_catalog(q, rule)
                     {
                         let mut call = call.clone();
-                        call.qualifier = vec![crate::catalog::CATALOG.to_owned(), q.clone()];
+                        call.qualifier = vec![catalog.to_owned(), q.clone()];
                         let mut next = (*e).clone();
                         next.node = ExprNode::Function(call);
                         return Ok(Arc::new(next));
@@ -1060,10 +915,27 @@ impl QueryFunctions {
 }
 
 impl QueryFunctions {
+    /// The catalog a call written `schema.f()` in an expanded text belongs to: the one its text was
+    /// written in, whatever catalog is current when it is expanded. `None` when the call stays as
+    /// written: `schema` is one of the `system` schemas, or the reader's catalog is that one.
+    fn defining_catalog<'r>(&self, schema: &str, rule: CallRule<'r>) -> Option<&'r str> {
+        if ["session", "system", "builtin"]
+            .iter()
+            .any(|s| schema.eq_ignore_ascii_case(s))
+        {
+            return None;
+        }
+        match rule {
+            CallRule::Source(created) => Some(&created.catalog),
+            _ => self.outside_session.then_some(crate::catalog::CATALOG),
+        }
+    }
+
     /// The qualifier [`Self::qualify_calls`] gives a bare call of `name` that no built-in answers:
     /// the first catalog schema of `path` holding a stored function of that name; for a view, else
     /// the path's first catalog schema, else (a view stored with no path) its own `namespace`; for
-    /// a body, else `namespace`; for a definer view, where it was bound ([`CallRule::Bound`]).
+    /// a body, else `namespace`; for a definer view, where it was bound ([`CallRule::Bound`]); for
+    /// the source of a declared catalog's view, else where that view was created.
     /// `None`: a view whose path holds no catalog schema, or a definer view that bound no function
     /// of the name, keeps the call bare (the analyzer refuses it in a stored view's text, never the
     /// reader's).
@@ -1077,7 +949,7 @@ impl QueryFunctions {
         let in_view = match rule {
             CallRule::Bound(bound) => return bound.names.get(name).cloned(),
             CallRule::View | CallRule::TempView(_) => true,
-            CallRule::Body => false,
+            CallRule::Body | CallRule::Source(_) => false,
         };
         let name = fold(name, self.case_sensitive);
         let from_path = path.iter().find_map(|entry| match entry.as_slice() {
@@ -1087,6 +959,14 @@ impl QueryFunctions {
             }
             _ => None,
         });
+        if let CallRule::Source(created) = rule {
+            // Never the reader's: a name the path does not hold is an unresolved routine of the
+            // namespace the view was created in.
+            return from_path.or_else(|| {
+                let catalog = std::slice::from_ref(&created.catalog);
+                Some([catalog, created.namespace.as_slice()].concat())
+            });
+        }
         // A routine gone from the frozen path stays unresolved: it is looked up in the path's first
         // schema, never the namespace outside the path.
         let first = path.iter().find_map(|entry| match entry.as_slice() {
@@ -1127,15 +1007,21 @@ impl QueryFunctions {
         profile: SparkProfile,
         rule: CallRule<'_>,
     ) -> Option<String> {
-        if name.contains(krishiv_plan::TABLE_FUNCTION_NAME_SEP)
-            || self.builtin_table(name, profile)
+        let sep = krishiv_plan::TABLE_FUNCTION_NAME_SEP;
+        if let Some((schema, function)) = name.split_once(sep) {
+            let catalog = (!function.contains(sep))
+                .then(|| self.defining_catalog(schema, rule))
+                .flatten()?;
+            return Some(format!("{catalog}{sep}{name}"));
+        }
+        if self.builtin_table(name, profile)
             || matches!(rule, CallRule::TempView(called) if self.still_temporary(called, name, profile))
         {
             return None;
         }
         let mut parts = self.stored_qualifier(name, namespace, path, rule)?;
         parts.push(name.to_owned());
-        Some(parts.join(&krishiv_plan::TABLE_FUNCTION_NAME_SEP.to_string()))
+        Some(parts.join(&sep.to_string()))
     }
 }
 
@@ -1153,6 +1039,10 @@ pub(crate) enum CallRule<'a> {
     /// still looked up by name; every other call resolves as [`Self::View`] does, so a temporary
     /// function created later never takes it over.
     TempView(&'a BTreeSet<String>),
+    /// The source of a declared catalog's metric view: through the path captured with the view,
+    /// else in the catalog and namespace it was created in (ADR 0008, Update 2026-12-23). No
+    /// temporary function or session UDF of the reader answers a bare call.
+    Source(&'a krishiv_plan::analyzer::ResolvedIn),
 }
 
 impl QueryFunctions {

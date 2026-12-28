@@ -29,7 +29,7 @@ mod eq_narrow_tests;
 #[cfg(test)]
 mod file_metrics_tests;
 #[cfg(test)]
-mod prop_tests;
+pub(crate) mod prop_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
