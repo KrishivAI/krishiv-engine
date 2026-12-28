@@ -229,6 +229,12 @@ fn merge(
 fn refused(result: Result<impl Sized, KrishivError>, class: ErrorClass, text: &str) {
     let error = result.err().expect("refused");
     assert_eq!(error.error_class(), class, "{error}");
+    let state = match class {
+        ErrorClass::KrishivPreparedCommitCorrupt => "58030",
+        ErrorClass::KrishivUnsupportedFeature => "0A000",
+        _ => "XX000",
+    };
+    assert_eq!(error.sql_state(), Some(state), "{error}");
     assert!(error.to_string().contains(text), "{error}");
 }
 

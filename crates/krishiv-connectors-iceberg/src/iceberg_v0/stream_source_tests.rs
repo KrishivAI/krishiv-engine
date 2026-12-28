@@ -211,10 +211,29 @@ fn small_cuts_hand_over_with_no_gap_and_no_duplicate() {
     let mut snapshots: Vec<i64> = read.iter().map(|u| u.0).collect();
     snapshots.dedup();
     assert_eq!(snapshots, order);
-    assert!(
-        read.is_sorted_by_key(|u| (order.iter().position(|s| *s == u.0), &u.1)),
-        "{read:?}"
-    );
+    // Exactly the start snapshot's files, then the files each later snapshot added.
+    let mut before: Vec<String> = Vec::new();
+    let mut expected_units = Vec::new();
+    for id in &order {
+        let snapshot = f
+            .table
+            .snapshot(&crate::plan::VersionSpec::Id(*id))
+            .unwrap();
+        let (plan, _) = f.rt.block_on(f.table.plan_files(&snapshot)).unwrap();
+        let mut live: Vec<String> = plan
+            .tasks
+            .iter()
+            .map(|t| t.file.file.path.clone())
+            .collect();
+        live.sort();
+        expected_units.extend(
+            live.iter()
+                .filter(|p| !before.contains(p))
+                .map(|p| (*id, p.clone())),
+        );
+        before = live;
+    }
+    assert_eq!(read, expected_units);
     let mut at = start.clone();
     let mut seen = Vec::new();
     loop {

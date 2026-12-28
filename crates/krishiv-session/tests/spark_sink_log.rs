@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use futures::executor::block_on;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_io::uri_path;
 use krishiv_session::Session;
 
@@ -55,11 +56,11 @@ fn log_batch(root: &Path, name: &str, files: &[&Path]) {
     std::fs::write(dir.join(name), text).unwrap();
 }
 
-fn ids(s: &Session, path: &Path) -> Result<Vec<i64>, String> {
+fn ids(s: &Session, path: &Path) -> Result<Vec<i64>, KrishivError> {
     let sql = format!("SELECT id FROM parquet.`{}`", path.display());
-    let df = block_on(s.sql(&sql)).map_err(|e| e.to_string())?;
+    let df = block_on(s.sql(&sql))?;
     let mut out = Vec::new();
-    for b in block_on(df.collect()).map_err(|e| e.to_string())? {
+    for b in block_on(df.collect())? {
         let c = b
             .column(0)
             .as_any()
@@ -109,8 +110,9 @@ fn a_logged_file_that_is_gone_fails_the_read() {
     log_batch(&root, "0", &[&first, &second]);
     std::fs::remove_file(&second).unwrap();
     let error = ids(&s, &root).unwrap_err();
-    assert!(
-        error.starts_with("[FAILED_READ_FILE.FILE_NOT_EXIST]"),
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::FailedReadFileFileNotExist,
         "{error}"
     );
 }
@@ -124,7 +126,8 @@ fn a_missing_batch_of_the_log_fails_the_read() {
     log_batch(&root, "1", &[&first]);
     let error = ids(&s, &root).unwrap_err();
     let missing = "/_spark_metadata/0 doesn't exist (latestId: 1, compactInterval: 10)";
-    assert!(error.contains(missing), "{error}");
+    assert_eq!(error.error_class(), ErrorClass::InternalError, "{error}");
+    assert!(error.to_string().contains(missing), "{error}");
 }
 
 /// A directory a Spark 4.2.0 stream wrote, with a compacted log and a data file the log does

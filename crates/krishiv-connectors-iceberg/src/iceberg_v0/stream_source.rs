@@ -62,9 +62,11 @@ pub type TableLoader =
 pub struct IcebergStreamOptions {
     /// `stream-from-timestamp`: start at the oldest snapshot committed at or after this time (ms).
     pub from_timestamp_ms: Option<i64>,
-    /// `streaming-skip-delete-snapshots`.
+    /// `streaming-skip-delete-snapshots`: pass over a `delete` snapshot and go on with the next
+    /// one; the deleted rows are not taken back from earlier batches. Without it the query fails.
     pub skip_delete: bool,
-    /// `streaming-skip-overwrite-snapshots`.
+    /// `streaming-skip-overwrite-snapshots`: pass over an `overwrite` snapshot, so the rows it
+    /// added or rewrote are never read. Without it the query fails.
     pub skip_overwrite: bool,
     /// `streaming-max-files-per-micro-batch`.
     pub max_files: Option<u64>,

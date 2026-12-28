@@ -756,6 +756,37 @@ fn available_now_reads_the_files_listed_at_the_start_by_the_limit() -> TestResul
     Ok(())
 }
 
+/// `AvailableNow` over a sink's output lists through the sink log: the logged files are read,
+/// also under a hidden directory, and visible files the log does not name are not.
+#[test]
+fn available_now_over_a_sink_output_reads_the_logged_files_only() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/_stage/part-0", 10, 1, 1);
+    store.put("w/out/.staging/part-1", 10, 2, 2);
+    store.put("w/out/stray", 10, 3, 9);
+    store.put_text(
+        "w/out/_spark_metadata/0",
+        &sink_batch(&["w/out/_stage/part-0", "w/out/.staging/part-1"]),
+    );
+    let source = source_at(&store, &[], "w/out")?;
+    let split = SplitId::new("0");
+    let offsets = Offsets::from([(
+        split.clone(),
+        now(source.initial_offset(split.clone(), true))?,
+    )]);
+    let targets = now(source.prepare_available_now(&offsets))?;
+    let end = now(source.latest_offset_until(&offsets, &ReadLimit::All, &targets))?;
+    let units = now(source.read_units(
+        split.clone(),
+        offsets[&split].clone(),
+        Some(end[&split].clone()),
+    ))?;
+    let paths: Vec<String> = source.log().into_iter().flatten().map(|f| f.path).collect();
+    assert_eq!(paths, ["w/out/_stage/part-0", "w/out/.staging/part-1"]);
+    assert_eq!(units.len(), 2);
+    Ok(())
+}
+
 /// The cuts of an `AvailableNow` run come from the files listed at its start, as Spark's
 /// `allFilesForTriggerAvailableNow`: a file deleted meanwhile is still cut and its read fails, so
 /// it is not dropped without a word.

@@ -593,7 +593,7 @@ impl StreamSource for FileSource {
         start: &'a BTreeMap<SplitId, SourceOffset>,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
         async move {
-            let listed = self.store.list().await?;
+            let listed = self.through_sink_log(self.store.list().await?).await?;
             let mut log = self.lock();
             log.available_now = Some(listed);
             // The targets are the listing kept above; the offsets only name the splits.
