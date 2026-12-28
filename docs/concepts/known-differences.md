@@ -87,7 +87,8 @@ release, as Spark does. Spark computes the warehouse directory's default from it
 directory); unset, Krishiv answers no value for it (`<undefined>` in `SET`) and keeps managed tables in its own
 default warehouse. That default warehouse is temporary: it is deleted when the runtime ends, so managed table
 files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
-static key) to keep them, and to read it back.
+static key) to keep them, and to read it back. On Unix, only the user running Krishiv can open the
+default warehouse directory (mode 0700).
 
 The setting keeps the files, not the catalog entry. The session catalog is in memory, so after a restart on the same
 warehouse its tables and persistent views are not listed, reading one is `TABLE_OR_VIEW_NOT_FOUND`, and creating a
