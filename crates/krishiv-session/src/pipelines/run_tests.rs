@@ -15,7 +15,7 @@ use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
-    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger,
+    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
 };
 
 /// Records each job as `(member, kind, user)`. A member in `fails` fails; with a gate, each job says it began and then
@@ -757,7 +757,9 @@ async fn persisted_function_body_change_is_definition_change() {
 async fn a_full_refresh_of_an_unchanged_streaming_table_needs_force() {
     let f = Fixture::new().await;
     let members = vec![table("base", "SELECT k, v FROM STREAM src")];
+    // A Spark declarative pipeline has its own flag for a full refresh and takes no `force`.
     let (key, mut request) = deployed_strict(&f, members).await;
+    request.surface = Surface::Api;
     let recorder = Arc::new(Recorder::default());
     start(&f.session, everything(&key), &recorder)
         .await

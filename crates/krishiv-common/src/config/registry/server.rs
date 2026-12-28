@@ -62,6 +62,18 @@ pub static CONNECT_MAX_INBOUND_MESSAGE_SIZE: ConfigEntry = startup(
     Some("spark.connect.grpc.maxInboundMessageSize"),
 );
 
+/// Threat T-D1: many large plans at once.
+pub static CONNECT_INFLIGHT_DECODE_BYTES: ConfigEntry = startup(
+    "krishiv.connect.inflightDecodeBytes",
+    ConfigGroup::General,
+    ValueType::Size,
+    ConfigValue::Size(1024 * MIB),
+    "Bytes of request messages over 64 KiB that are decoded or being handled at once, \
+     over all requests; a request past it is refused as unavailable, which clients retry. \
+     One message larger than the whole limit is still admitted alone.",
+    None,
+);
+
 /// Server keepalive pings.
 pub static CONNECT_KEEPALIVE_ENABLED: ConfigEntry = startup(
     "krishiv.connect.keepAlive.enabled",
@@ -320,6 +332,16 @@ pub static CONNECT_MAX_CONNECTIONS: ConfigEntry = startup(
     ValueType::PositiveInt,
     ConfigValue::Int(1024),
     "Most open Spark Connect connections; past it the server accepts no new one until one closes.",
+    None,
+);
+
+/// Concurrent `AnalyzePlan` requests of one principal.
+pub static CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL: ConfigEntry = startup(
+    "krishiv.connect.maxConcurrentAnalysesPerPrincipal",
+    ConfigGroup::General,
+    ValueType::PositiveInt,
+    ConfigValue::Int(8),
+    "Most Spark Connect AnalyzePlan requests of one principal that run at once; further ones wait.",
     None,
 );
 

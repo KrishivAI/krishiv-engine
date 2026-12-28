@@ -513,7 +513,7 @@ The value <value> of the option <option> of the <format> data source is invalid:
 SQLSTATE `22023`.
 
 ~~~text
-The format string or its arguments are invalid: <reason>. Spark raises a Java `java.util.IllegalFormatException` here without an error class.
+The format string or its arguments are invalid: <reason>. Spark raises the Java `<exception>` here without an error class.
 ~~~
 
 ## KRISHIV_INVALID_OPERATION_TAG
@@ -948,6 +948,14 @@ SQLSTATE `42501`.
 The dataset <member> runs client code (<item>) that the owner of the pipeline did not deploy. Client code runs as the owner, so only the owner can deploy a change to it. Nothing was changed.
 ~~~
 
+## KRISHIV_PREPARED_COMMIT_CORRUPT
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
+~~~
+
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
 
 SQLSTATE `22023`.
@@ -1180,6 +1188,14 @@ SQLSTATE `42501`.
 This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows.
 ~~~
 
+## KRISHIV_SINK_WRITER_CONFLICT
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
+~~~
+
 ## KRISHIV_SPILL_CAP_EXCEEDED
 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1394,6 +1410,14 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_KEY_HASH_MISMATCH
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location.
 ~~~
 
 ## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
