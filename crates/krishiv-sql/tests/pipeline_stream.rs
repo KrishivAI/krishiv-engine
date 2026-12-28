@@ -38,6 +38,21 @@ fn a_stream_in_a_definition_reads_its_table() {
     lower_definition(&query("SELECT s.id FROM STREAM(t) AS s"), SourceId(0)).unwrap();
     // `AS` right after `STREAM` makes it the name of the table.
     lower(&query("SELECT s.id FROM stream AS s"), SourceId(0)).unwrap();
+    // So do the words a join starts with.
+    for join in [
+        "JOIN",
+        "INNER JOIN",
+        "LEFT JOIN",
+        "RIGHT OUTER JOIN",
+        "FULL JOIN",
+        "LEFT SEMI JOIN",
+        "ANTI JOIN",
+        "NATURAL LEFT JOIN",
+        "CROSS JOIN",
+    ] {
+        let sql = format!("SELECT * FROM stream {join} u");
+        lower(&query(&sql), SourceId(0)).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
 }
 
 #[test]
