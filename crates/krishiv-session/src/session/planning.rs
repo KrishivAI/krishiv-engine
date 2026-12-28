@@ -195,6 +195,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<PhysicalPlan, KrishivError> {
         krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
+        krishiv_plan::analyzer::refuse_kept_for_stream(analyzed.plan.root())?;
         let optimized = krishiv_optimizer::optimize_stream(&analyzed.plan)?;
         let tables =
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>;

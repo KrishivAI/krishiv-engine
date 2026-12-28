@@ -379,7 +379,10 @@ fn a_query_that_loses_its_checkpoint_folder_ends_with_the_refusal() {
         batches(&batches_of_query, 1);
         policy.closed.store(true, Ordering::SeqCst);
         let e = query.await_termination().await.unwrap_err();
-        assert!(e.to_string().contains("closed"), "{e}");
+        // The denial names the privilege and the folder, never the policy's reason.
+        let text = e.to_string();
+        assert!(text.contains("lacks the MODIFY privilege on path"), "{e}");
+        assert!(!text.contains("closed"), "{e}");
         assert!(!query.is_active());
         Ok::<_, KrishivError>(())
     })

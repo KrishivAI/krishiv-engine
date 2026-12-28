@@ -230,7 +230,7 @@ fn a_failed_query_keeps_its_temporary_checkpoint_until_the_session_ends() {
 }
 
 #[test]
-fn force_delete_removes_a_failed_querys_temporary_checkpoint() {
+fn force_delete_removes_the_temporary_checkpoint_of_a_failed_query() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir, &[(FORCE_DELETE_TEMP, "true")]);
     let new = starting(

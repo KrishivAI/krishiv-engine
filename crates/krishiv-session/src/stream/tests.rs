@@ -294,7 +294,7 @@ fn a_failure_while_running_ends_the_query_with_stream_failed() {
 }
 
 #[test]
-fn a_panic_on_the_query_thread_is_the_querys_failure() {
+fn a_panic_on_the_query_thread_fails_the_query() {
     let s = session(&[]);
     let q = block_on(launch(
         &s.state,
@@ -368,7 +368,7 @@ fn a_wait_with_a_limit_says_whether_the_query_ended() {
 }
 
 #[test]
-fn waits_on_the_querys_own_thread_are_refused_and_stop_returns() {
+fn waits_on_the_own_thread_of_the_query_are_refused_and_stop_returns() {
     let s = session(&[]);
     let (give, take) = mpsc::channel::<StreamingQuery>();
     let (tx, rx) = mpsc::channel();
