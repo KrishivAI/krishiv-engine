@@ -760,3 +760,27 @@ fn a_package_and_its_bundle_are_read_up_to_the_limit() {
     let folder_given = read().unwrap_err().to_string();
     assert!(folder_given.contains("not a file"), "{folder_given}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_or_a_pipe_in_place_of_a_package_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let real = root.join("real");
+    std::fs::write(&real, b"bytes").unwrap();
+    let none = root.join("none");
+
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let read = |package: &std::path::Path| crate::read_files("x", package, &none, 16);
+    assert_eq!(read(&real).unwrap(), (b"bytes".to_vec(), None));
+    assert!(read(&link).is_err());
+
+    let pipe = root.join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(read(&pipe).is_err());
+}

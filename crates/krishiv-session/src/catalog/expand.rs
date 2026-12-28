@@ -797,12 +797,14 @@ impl Expander<'_> {
         };
         self.record_read(candidate);
         // A connector's table is a read of the connector under the table's name; a time travel
-        // clause stays on the table read, which refuses it.
+        // clause stays on the table read, which refuses it. Reader options that choose a snapshot are
+        // refused here: the connector read would drop them and answer with the current rows.
         if time_travel.is_none()
             && let Some(entry) = entry
                 .as_ref()
                 .filter(|e| crate::table_commands::connector_tables::is_connector_table(e))
         {
+            super::declared::refuse_snapshot_options(name, options)?;
             let read = crate::table_commands::connector_tables::table_read(entry);
             return Ok(Arc::new(
                 LogicalPlan::new(PlanNode::SubqueryAlias {

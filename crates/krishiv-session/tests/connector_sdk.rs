@@ -1655,3 +1655,68 @@ fn an_older_reader_of_a_connector_entry_reads_no_files() {
     let error = futures::executor::block_on(read.collect()).unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::InvalidEmptyLocation);
 }
+
+#[test]
+fn a_stored_connector_table_refuses_a_time_travel_option() {
+    let s = session(true);
+    run(&s, "CREATE TABLE tt USING range OPTIONS (n '6')").unwrap();
+    let read = s.read().option("versionAsOf", "1").table("tt");
+    assert_eq!(
+        block_on(read.collect()).unwrap_err().error_class(),
+        ErrorClass::UnsupportedFeatureTimeTravel
+    );
+}
+
+/// Allows everything but `Manage`.
+struct NoManage;
+
+impl krishiv_session::AccessPolicy for NoManage {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        _: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        Box::pin(async move {
+            Ok(if privilege == krishiv_session::Privilege::Manage {
+                krishiv_session::AccessDecision::Deny {
+                    reason: "no Manage".to_owned(),
+                }
+            } else {
+                krishiv_session::AccessDecision::Allow
+            })
+        })
+    }
+}
+
+#[test]
+fn a_connector_write_with_a_server_option_needs_manage() {
+    let j = Arc::new(Journal::default());
+    let s = Session::builder()
+        .principal(krishiv_session::Principal::new(
+            "w",
+            krishiv_session::PrincipalKind::User,
+        ))
+        .access_policy(Arc::new(NoManage))
+        .build()
+        .unwrap();
+    s.with_connector(Sink(Arc::clone(&j), true)).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(10)")).unwrap();
+    let e = block_on(
+        df.write()
+            .format("sink")
+            .option("fs.azure.endpoint", "http://10.0.0.1")
+            .save(""),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("lacks the MANAGE privilege"), "{e}");
+    assert!(j.events.lock().unwrap().is_empty());
+}

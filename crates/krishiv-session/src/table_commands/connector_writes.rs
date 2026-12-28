@@ -65,6 +65,14 @@ impl Session {
             }
             .into());
         }
+        // A server-scoped store key (a stored option, or one of this write) sends the server's own
+        // credentials where the writer says: asked before the connector is opened.
+        self.authorize_store_options(
+            krishiv_sql::StatementClass::Write,
+            &analysis.env.config,
+            options.keys().map(String::as_str),
+        )
+        .await?;
         let mode = match mode {
             SaveMode::Append | SaveMode::ErrorIfExists => WriteMode::Append,
             SaveMode::Overwrite => WriteMode::Truncate,

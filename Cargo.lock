@@ -3973,6 +3973,7 @@ version = "0.3.0"
 dependencies = [
  "flate2",
  "krishiv-common",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
