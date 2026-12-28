@@ -49,4 +49,6 @@ bound one request, one piece of metadata and one schema. With `auth = delegated`
 catalog decides what that user may see. `delegation` and `vended` are reserved names, not catalogs.
 
 **Limits.** Every location a catalog returns is checked against the allowed prefixes before anything is read; a table outside them fails with
-`KRISHIV_CATALOG_LOCATION_REFUSED`.
+`KRISHIV_CATALOG_LOCATION_REFUSED`. A Lance table that a catalog lists as an Iceberg table (table property
+`table_type=lance`) fails with `KRISHIV_CATALOG_TABLE_UNSUPPORTED`: its Iceberg metadata is a placeholder, not the table's schema
+or data.

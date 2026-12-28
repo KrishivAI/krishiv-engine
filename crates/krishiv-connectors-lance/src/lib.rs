@@ -21,8 +21,11 @@
 pub mod alter;
 mod blobs;
 mod error;
+mod extension;
 pub mod index;
+mod jsonb;
 mod matching;
+mod metadata;
 mod optimize;
 mod options;
 mod places;
@@ -32,6 +35,7 @@ mod scan;
 mod sink;
 mod store;
 mod stored;
+mod stream;
 mod table;
 mod target;
 #[cfg(all(test, unix))]
@@ -44,6 +48,7 @@ pub use optimize::{LanceOptimizeMetrics, LanceOptimizeOptions};
 pub use options::LanceWriteOptions;
 pub use places::ElsewhereCheck;
 pub use provider::{LanceCaches, LanceSession};
+pub use stream::{LanceStreamOptions, LanceStreamSink, LanceStreamSource, LanceStreamStart};
 pub use table::{LanceLocation, LanceReadOptions, LanceRef, LanceTable};
 pub use target::{NewLanceTable, WritableLanceTable};
 pub use vacuum::{LanceVacuumMetrics, LanceVacuumOptions};

@@ -19,11 +19,6 @@ use super::*;
 /// The table property and config key of a table's comment.
 const COMMENT: &str = "comment";
 
-/// Whether `table` is a Lance table.
-pub(super) fn is_lance_table(table: &CatalogTable) -> bool {
-    table.provider.eq_ignore_ascii_case(crate::lance::LANCE)
-}
-
 /// Whether `action` changes only what the table's own metadata holds: every other `ALTER` on a
 /// Lance table keeps its ordinary refusal.
 fn lance_alter_action(action: &AlterTableAction) -> bool {
@@ -123,14 +118,17 @@ fn moved(action: &ChangeColumnAction) -> Result<Option<Position>, KrishivError> 
     })
 }
 
+/// A column's path and its new comment (`None` drops it).
+type ColumnComment = (Vec<String>, Option<String>);
+
 /// The comments of a `COMMENT ON COLUMN` or an `ALTER COLUMN` list; a column named twice is
 /// Spark's `NOT_SUPPORTED_CHANGE_SAME_COLUMN`.
 fn column_comments(
     columns: &[(ColumnName, Option<String>)],
     name: &TableName,
     case_sensitive: bool,
-) -> Result<Vec<(Vec<String>, Option<String>)>, KrishivError> {
-    let mut comments: Vec<(Vec<String>, Option<String>)> = Vec::with_capacity(columns.len());
+) -> Result<Vec<ColumnComment>, KrishivError> {
+    let mut comments: Vec<ColumnComment> = Vec::with_capacity(columns.len());
     for (column, comment) in columns {
         let path = path_of(column)?;
         let same = |seen: &[String]| {

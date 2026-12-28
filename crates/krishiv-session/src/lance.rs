@@ -13,12 +13,19 @@
 //! only where the session's access policy allows that path.
 //!
 //! Without the feature, `lance` is not a data source (`DATA_SOURCE_NOT_FOUND`), and
-//! [`LanceReads`] is an empty stand-in that nothing reaches.
+//! [`LanceReads`] is an empty stand-in. A declared catalog's table that the catalog marks as Lance
+//! ([`declared`]) is then refused by name (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`).
 
 use std::sync::Arc;
 
 use krishiv_plan::ReadSource;
 
+mod declared;
+#[cfg(test)]
+mod declared_tests;
+pub(crate) use declared::load as load_declared;
+#[cfg(feature = "lance")]
+pub(crate) use declared::missing_table;
 #[cfg(feature = "lance")]
 mod reads;
 #[cfg(feature = "lance")]

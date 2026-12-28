@@ -415,7 +415,22 @@ impl LanceReads {
     ) -> Result<(), KrishivError> {
         let table = self.open(source).await?;
         let older = !matches!(self.wanted(source)?.read.at, LanceRef::Latest);
-        same_columns(&fields_columns(table.schema())?, scanned, || {
+        let columns = fields_columns(table.schema())?;
+        // After the table's own columns a scan may name hidden ones, in any order (a row-level
+        // statement names all); any other extra column is a changed table.
+        let hidden = table.hidden_columns();
+        let own = scanned.fields().len().min(columns.len());
+        let (own, rest) = scanned.fields().split_at(own);
+        let is_hidden = |f: &arrow_schema::Field| {
+            let mut all = hidden.iter();
+            all.any(|h| h.name() == f.name() && h.data_type() == f.data_type())
+        };
+        let scanned = if rest.iter().all(|f| is_hidden(f)) {
+            Arc::new(arrow_schema::Schema::new(own.to_vec()))
+        } else {
+            Arc::clone(scanned)
+        };
+        same_columns(&columns, &scanned, || {
             if older {
                 return "reading a version of a Lance table whose columns are not the catalog \
                         table's (read it by path: lance.`<path>` VERSION AS OF n)"

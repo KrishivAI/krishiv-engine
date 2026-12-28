@@ -22,7 +22,6 @@ use lance_table_runtime::fragment::{FileFragment, FragReadConfig};
 
 use crate::error::{from_lance, internal};
 use crate::scan::ReadSchemas;
-use crate::types::to_engine;
 
 /// Bytes read to get at one value: about one of Lance's compressed chunks.
 const CHUNK: f64 = 8192.0;
@@ -134,7 +133,9 @@ impl FilterFirst {
             let addresses = addresses
                 .as_primitive_opt::<UInt64Type>()
                 .ok_or_else(|| internal("Lance's row addresses are not 64-bit integers"))?;
-            let batch = to_engine(&record_batch_59_to_60(&batch)?, &self.schemas.pruned)?;
+            let converted = self.schemas.conversion_bound(&batch);
+            share.resize(held.saturating_add(converted)).await?;
+            let batch = self.schemas.engine_batch(&record_batch_59_to_60(&batch)?)?;
             let matching = self.matcher.matching(&batch);
             seen += batch.num_rows() as u64;
             kept += matching.count_set_bits() as u64;

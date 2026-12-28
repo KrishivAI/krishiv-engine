@@ -57,6 +57,8 @@ mod global_views;
 use self::global_views::is_shared_name;
 pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
 mod key_facts;
+#[cfg(feature = "lance")]
+mod lance_meta;
 mod ndv_sampling;
 mod pinning;
 pub(crate) use self::pinning::pin_temp_tables;
@@ -539,7 +541,11 @@ impl QueryCatalog {
             }
             _ => return FileMetadata::None,
         };
-        file_metadata(&format)
+        match file_metadata(&format) {
+            // Its hidden columns name no file.
+            FileMetadata::Lance => FileMetadata::None,
+            kind => kind,
+        }
     }
 
     /// The root of the Delta table `scan` reads, as [`crate::delta::DeltaReads::hadoop_root`] names it
@@ -1249,12 +1255,13 @@ impl QueryCatalog {
     }
 }
 
-/// The `_metadata` column of a table read through the file source
-/// `provider` (Spark: file sources; row positions only from Parquet).
+/// The hidden metadata columns of a table read through `provider`
+/// (Spark: file sources; row positions only from Parquet).
 pub(crate) fn file_metadata(provider: &str) -> FileMetadata {
     match provider.to_ascii_lowercase().as_str() {
         "parquet" => FileMetadata::WithRowIndex,
         "orc" | "csv" | "json" | "text" | "avro" | "xml" | "binaryfile" => FileMetadata::Basic,
+        "lance" => FileMetadata::Lance,
         _ => FileMetadata::None,
     }
 }
@@ -1353,6 +1360,11 @@ impl Catalog for QueryCatalog {
                     return Ok(None);
                 }
                 let meta = self.load_stored(id, form);
+                #[cfg(feature = "lance")]
+                let meta = match meta {
+                    Some(meta) => Some(self.manifest_meta(meta).await?),
+                    None => None,
+                };
                 #[cfg(feature = "delta")]
                 let meta = match meta {
                     Some(meta) => Some(self.feed_meta(meta).await?),

@@ -293,6 +293,52 @@
         {
           "artifact": "wheel",
           "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them"
+        }
+      ],
+      "key": "lance-namespace",
+      "name": "Lance Namespace catalogs"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
           "reason": "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)"
         },
         {

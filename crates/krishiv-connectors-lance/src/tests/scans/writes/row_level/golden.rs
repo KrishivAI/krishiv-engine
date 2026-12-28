@@ -186,7 +186,7 @@ fn batch(op: RowLevelOperation, rows: &[Sent]) -> RecordBatch {
 /// The rows of `table`, in table order.
 async fn stored(table: &LanceTable) -> Vec<Stored> {
     let scan = row_level(table, RowLevelOperation::Update).scan().unwrap();
-    let all = placed(scan).await;
+    let all = placed_with(scan, &["id", "s", "k"]).await;
     let int = |i: usize| all.column(i).as_primitive::<engine::Int32Type>();
     let s = arrow_cast::cast(all.column(1), &A::Utf8).unwrap();
     let s = s.as_string::<i32>();

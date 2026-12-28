@@ -6,7 +6,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{Field, SchemaRef};
 use futures::{StreamExt, TryStreamExt};
 use krishiv_common::error::{
     KrishivError, KrishivInvalidFormatOptionValue, KrishivTimeTravelNotFound,
@@ -26,6 +26,7 @@ use lance_table_runtime::{Table, TableBuilder};
 use url::Url;
 
 use crate::error::{from_lance, internal};
+use crate::metadata::MetadataColumn;
 use crate::scan::{LanceScan, ReadSchemas};
 use crate::sink::IDEMPOTENCY_PROPERTY;
 use crate::{ElsewhereCheck, LanceCaches, LanceSession};
@@ -34,7 +35,7 @@ use crate::{ElsewhereCheck, LanceCaches, LanceSession};
 const UNIT_ROWS: u64 = 262_144;
 
 /// Fragments whose row count is read from their files at once, when the manifest lacks it.
-const COUNTING: usize = 16;
+pub(crate) const COUNTING: usize = 16;
 
 /// Versions whose manifests are read at once to find the one a timestamp names.
 const VERSIONS_PAGE: usize = 32;
@@ -258,7 +259,7 @@ impl LanceLocation {
     }
 
     /// The table at `at`, a timestamp resolved to its version.
-    async fn open_ref(&self, at: &LanceRef) -> Result<Table, KrishivError> {
+    pub(crate) async fn open_ref(&self, at: &LanceRef) -> Result<Table, KrishivError> {
         let table = self.open(self.ctx.clone(), &At::Ref(at)).await?;
         let LanceRef::Timestamp(micros) = *at else {
             return Ok(table);
@@ -421,6 +422,22 @@ impl LanceTable {
         &self.inner.schema
     }
 
+    /// The hidden columns its scan can read after those of [`Self::schema`]: `_rowid`, `_rowaddr`,
+    /// `_fragid`, `_row_created_at_version` and `_row_last_updated_at_version`, without those
+    /// whose name a column of the table has.
+    #[must_use]
+    pub fn hidden_columns(&self) -> Vec<Field> {
+        let hidden = MetadataColumn::hidden_in(&self.inner.schema).into_iter();
+        hidden.map(MetadataColumn::field).collect()
+    }
+
+    /// Whether `name`, in this case, is one of [`Self::hidden_columns`] of a table without a column
+    /// of that name.
+    #[must_use]
+    pub fn names_hidden_column(name: &str) -> bool {
+        MetadataColumn::ALL.iter().any(|m| m.name() == name)
+    }
+
     /// The version that is read.
     #[must_use]
     pub fn version(&self) -> u64 {
@@ -491,7 +508,7 @@ impl Inner {
 }
 
 /// `fragment` in units of at most [`UNIT_ROWS`] rows.
-async fn units_of(fragment: &FileFragment) -> lance_core::Result<Vec<ScanUnit>> {
+pub(crate) async fn units_of(fragment: &FileFragment) -> lance_core::Result<Vec<ScanUnit>> {
     let rows = match fragment.fast_physical_rows() {
         Ok(rows) => rows,
         Err(_) => fragment.physical_rows().await?,
@@ -526,7 +543,7 @@ impl TableProvider for LanceTable {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::new(LanceScan::new(
             Arc::clone(&self.inner),
-            Arc::clone(&self.inner.schema),
+            &self.inner.schema,
         )))
     }
 
