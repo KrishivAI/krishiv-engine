@@ -116,6 +116,8 @@ pub(crate) const DEFAULT_MAX_INTERVENING: usize = 1_000;
 
 /// Check names, as the conflict error names them.
 pub(crate) const CHECK_HISTORY: &str = "history";
+/// An added file another commit added too.
+pub(crate) const CHECK_DUPLICATE: &str = "duplicate data files";
 /// See [`CHECK_HISTORY`].
 pub(crate) const CHECK_ADDED_DATA: &str = "added data files";
 /// See [`CHECK_HISTORY`].
@@ -200,6 +202,9 @@ pub(crate) struct Validation {
     /// The filter as the error message shows it (Java prints its
     /// `Expression`; `true` for none).
     pub(crate) filter_text: String,
+    /// Data files this write adds that no intervening commit may have added too
+    /// (`add_files` with `check_duplicate_files`, whose check read S0 only).
+    pub(crate) adds: BTreeSet<String>,
     /// Data files this write removes (CoW's rewritten files, `RewriteFiles`).
     pub(crate) removes: BTreeSet<String>,
     /// Data files this write's deletes reference (position deletes, DVs).
@@ -265,6 +270,7 @@ impl Validation {
             isolation: Isolation::default(),
             filter: None,
             filter_text: "true".to_owned(),
+            adds: BTreeSet::new(),
             removes: BTreeSet::new(),
             references: BTreeSet::new(),
             references_skip_deletes: false,
@@ -347,6 +353,7 @@ impl Validation {
             || self.added_dvs()
             || self.removed()
             || self.new_deletes()
+            || !self.adds.is_empty()
             || self.cherry_pick.is_some()
     }
 
@@ -355,7 +362,7 @@ impl Validation {
         let any = |on: bool, ops: &[Operation]| on && ops.contains(op);
         match content {
             ManifestContent::Data => {
-                any(self.added_data(), ADDED_FILES_OPS)
+                any(self.added_data() || !self.adds.is_empty(), ADDED_FILES_OPS)
                     || any(
                         self.removed() || self.checks.deleted_data_files,
                         FILES_EXIST_OPS,
@@ -579,6 +586,18 @@ pub(crate) fn check(history: &History, v: &Validation, judge: &Judge) -> Option<
             .is_some_and(|k| set.keys.contains(&k)),
         None => pruner.manifest_may_match(&c.manifest) && pruner.file_may_match(&judged(f)),
     };
+    if !v.adds.is_empty() {
+        let found: Vec<_> = history
+            .entries(ADDED_FILES_OPS, ManifestContent::Data, EntryStatus::Added)
+            .filter(|(_, e)| v.adds.contains(&data_entry(e).file.path))
+            .collect();
+        let text = |p: String| {
+            format!("Cannot complete import, a concurrent commit added the same data files: {p}")
+        };
+        if let Some(f) = fired(CHECK_DUPLICATE, &found, text) {
+            return Some(f);
+        }
+    }
     if v.added_data() {
         let found: Vec<_> = history
             .entries(ADDED_FILES_OPS, ManifestContent::Data, EntryStatus::Added)

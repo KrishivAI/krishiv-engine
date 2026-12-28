@@ -40,13 +40,14 @@ use super::super::append::{
     CHANGED_PARTITION_COUNT, PARTITION_SUMMARIES_INCLUDED, WriteIds, write_new_manifests,
 };
 use super::super::commit::{
-    Budget, CommitClock, CommitContext, CommitOutcome, CommitTable, commit_append,
+    Budget, CommitClock, CommitContext, CommitOutcome, CommitTable, commit_validated,
 };
 use super::super::data_file::{WrittenDataFile, data_file_as, partition_tuple};
 use super::super::scan::{parse_manifest, read_capped, read_manifest_files, schema_fields};
 use super::super::sink::{Written, random_uuid, snapshot_id};
 use super::super::storage::Registered;
 use super::super::types::{parse_name_mapping, spark_type};
+use super::super::validate::Validation;
 use super::super::write::value_at;
 use super::ProcedureTables;
 use crate::plan::file_metrics::FileMetrics;
@@ -258,7 +259,7 @@ async fn import_files(
         in_partitions(&found, &partitions)
     };
     let files = data_files(target, meta, spec, format, chosen, request).await?;
-    append(target, meta, files, true).await
+    append(target, meta, files, true, request.check_duplicates).await
 }
 
 /// `importSparkTable`: the files of a session catalog table.
@@ -284,19 +285,19 @@ pub(super) async fn import_table(
             tracked_files(target.registered, kept, request.ignore_missing_files).await?;
         let chosen = in_partitions(&found, &kept);
         let files = data_files(target, meta, spec, &format, chosen, request).await?;
-        return append(target, meta, files, true).await;
+        return append(target, meta, files, true, request.check_duplicates).await;
     }
     let found = list(target.registered, &source.location).await?;
     if spec.is_unpartitioned() {
         let chosen = top_level(target.registered, &source.location, &found)?;
         let files = data_files(target, meta, spec, &format, chosen, request).await?;
         // Java appends these files one by one, not as manifests: the summary counts partitions.
-        return append(target, meta, files, false).await;
+        return append(target, meta, files, false, request.check_duplicates).await;
     }
     let partitions = partitions(meta, spec, folders(&found), &request.filter)?;
     let chosen = in_partitions(&found, &partitions);
     let files = data_files(target, meta, spec, &format, chosen, request).await?;
-    append(target, meta, files, true).await
+    append(target, meta, files, true, request.check_duplicates).await
 }
 
 /// A tracked partition's values in the order of the table's partition columns; `None` is a NULL value.
@@ -815,7 +816,16 @@ async fn append(
     meta: &TableMetadata,
     files: Vec<(i32, DataFile)>,
     as_manifests: bool,
+    check_duplicates: bool,
 ) -> Result<Added, KrishivError> {
+    let guarded = if check_duplicates {
+        files
+            .iter()
+            .map(|(_, f)| f.file_path().to_owned())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let uncounted = as_manifests
         && !files.is_empty()
         && (meta.format_version() != FormatVersion::V1
@@ -854,10 +864,13 @@ async fn append(
         files: count("added-data-files").unwrap_or(0),
         changed_partitions: count(CHANGED_PARTITION_COUNT),
     };
+    // A rebase checks the files again: `check_duplicates` read the base only.
+    let mut validation = Validation::none();
+    validation.adds = guarded;
     // From here the commit loop owns the manifests.
     written.armed = false;
     let write_id = random_uuid();
-    commit_append(
+    commit_validated(
         target.table,
         CommitContext {
             io: target.io,
@@ -873,6 +886,7 @@ async fn append(
             idempotency_key: None,
             extra: &[],
         },
+        &validation,
     )
     .await?;
     Ok(added)
