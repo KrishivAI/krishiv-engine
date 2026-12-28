@@ -24,9 +24,9 @@ object_store.workspace = true
 prost = { workspace = true, features = ["derive", "std"] }
 tokio = { workspace = true, features = ["io-util", "rt"] }
 turmoil.workspace = true
-krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-buffer.workspace = true
 bytes.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }

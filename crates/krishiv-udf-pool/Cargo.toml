@@ -29,12 +29,12 @@ serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 tempfile.workspace = true
 tracing = { workspace = true, features = ["std"] }
-krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # The compressed-result regression test writes an LZ4 stream.
 arrow-ipc = { workspace = true, features = ["lz4"] }
 # The UDTF golden replay reads the committed, gzipped export of its cases.

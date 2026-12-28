@@ -41,7 +41,6 @@ tokio-rustls = { workspace = true, optional = true }
 tower = { workspace = true, features = ["util"], optional = true }
 hyper-util = { workspace = true, features = ["tokio"], optional = true }
 tracing.workspace = true
-krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [features]
 # Prometheus exposition of the engine metrics snapshot (`GET /metrics`).
@@ -85,6 +84,7 @@ mcp-http = [
 tls = ["dep:tokio-rustls", "krishiv-session?/tls"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # Turns on `session` for this package's own test targets, so the UI page tests (`tests/ui_pages.rs`) run
 # under default features too (the coverage gate runs them; without this they were compiled out).
 krishiv-server = { path = ".", features = ["session", "access-external", "access-check", "mcp-http"] }
