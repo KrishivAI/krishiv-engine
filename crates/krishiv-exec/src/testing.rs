@@ -199,6 +199,9 @@ pub struct Repeat {
 
 impl Repeat {
     /// `count` copies of `0..rows`.
+    ///
+    /// # Errors
+    /// Building the one-column record batch fails.
     pub fn new(rows: usize, count: u64) -> Result<Arc<Self>> {
         let values = Int64Array::from_iter_values(0..i64::try_from(rows).unwrap_or(i64::MAX));
         let data = RecordBatch::try_new(schema(), vec![Arc::new(values)])
@@ -807,6 +810,8 @@ impl<T: Sink + Source> Breaker for T {}
 pub struct Break<B>(pub Arc<dyn ExecNode>, pub Arc<B>, pub bool);
 
 impl<B: Breaker + 'static> ExecNode for Break<B> {
+    /// # Errors
+    /// `child_pipeline` or `set_breaker_source` fails.
     fn build_pipelines(self: Arc<Self>, b: &mut PipelineBuilder) -> Result<()> {
         let sink = b.child_pipeline(Arc::clone(&self.1) as Arc<dyn Sink>, Arc::clone(&self.0))?;
         b.set_breaker_source(Arc::clone(&self.1) as Arc<dyn Source>, sink)?;

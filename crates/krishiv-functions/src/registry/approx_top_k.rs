@@ -260,6 +260,10 @@ pub(super) fn estimate(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
 }
 
 /// `maxItemsTracked` in `1..=1000000` (Spark's one-argument `checkMaxItemsTracked`: the limit first).
+///
+/// # Errors
+/// `APPROX_TOP_K_MAX_ITEMS_TRACKED_EXCEEDS_LIMIT` above the limit, or the
+/// non-positive value error when `v <= 0`.
 pub fn check_max_items_tracked(v: i64) -> Result<(), KrishivError> {
     if v > i64::from(MAX_ITEMS_TRACKED_LIMIT) {
         return Err(ApproxTopKMaxItemsTrackedExceedsLimit {

@@ -41,6 +41,10 @@ use crate::text::today_in;
 /// from inside a struct or list value is read a second time, as Spark's
 /// converters read it over one parser ([`super::super::cursor`]): its
 /// values come from a JSON text `rewrite` writes from what they read.
+///
+/// # Errors
+/// A read or rewrite failure, including a malformed record under
+/// `FAILFAST`; `PERMISSIVE` turns malformed records into nulls.
 pub fn read_json(
     json: &StringArray,
     target: &ArrowType,
