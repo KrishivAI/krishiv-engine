@@ -388,6 +388,14 @@ SQLSTATE `KD001`. Only operators see its details: a server sends a client the me
 <message>
 ~~~
 
+## KRISHIV_ICEBERG_METADATA_UNREADABLE
+
+SQLSTATE `22000`.
+
+~~~text
+The Iceberg metadata file <path> cannot be used: it <reason>. The catalog names this file as the table's current metadata. If the file is damaged, restore it or point the catalog at an earlier metadata file of the table.
+~~~
+
 ## KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED
 
 SQLSTATE `55000`.
@@ -698,6 +706,22 @@ SQLSTATE `42501`.
 
 ~~~text
 A read-only session runs read statements only; this statement is of class <statementClass>.
+~~~
+
+## KRISHIV_METRIC_VIEW_ALTER_AS
+
+SQLSTATE `0A000`.
+
+~~~text
+<viewName> is a metric view, and ALTER VIEW ... AS cannot change its definition. Use CREATE OR REPLACE VIEW ... WITH METRICS.
+~~~
+
+## KRISHIV_METRIC_VIEW_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
 ~~~
 
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR

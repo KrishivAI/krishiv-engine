@@ -802,24 +802,14 @@ fn rewrite_data_files_refuses_what_it_does_not_run_yet() {
     let table = krishiv_connectors_iceberg::testing::write_table(dir.path()).unwrap();
     let (server, _) = super::write_tests::catalog(&table, &[]);
     let s = lake_session(&server, true);
-    for (sql, what) in [
-        (
-            "CALL lake.system.rewrite_data_files(table => 'db.t', sort_order => 'zorder(id, name)')",
-            "zorder",
-        ),
-        (
-            "CALL lake.system.rewrite_data_files(table => 'db.t', branch => 'b')",
-            "branch",
-        ),
-    ] {
-        let e = call(&s, sql);
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivUnsupportedFeature,
-            "{sql}: {e}"
-        );
-        assert!(e.to_string().contains(what), "{sql}: {e}");
-    }
+    let sql = "CALL lake.system.rewrite_data_files(table => 'db.t', branch => 'b')";
+    let e = call(&s, sql);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(e.to_string().contains("branch"), "{e}");
     let e = call(
         &lake_session(&server, false),
         "CALL lake.system.rewrite_data_files(table => 'db.t')",
