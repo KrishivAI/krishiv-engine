@@ -31,7 +31,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             continue
         reason = f"{e['status']} ({e['category']}): {e['reason']}"
         if e["status"] == "xfail":
-            mark = pytest.mark.xfail(strict=e.get("strict", True), reason=reason)
+            mark = pytest.mark.xfail(strict="strict" not in e, reason=reason)
         else:
             mark = pytest.mark.skip(reason=reason)
         marks[(e["cls"], e["name"], e.get("runner", ""))] = mark
