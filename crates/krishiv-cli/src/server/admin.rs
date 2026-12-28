@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use krishiv_common::config::{
-    Config, ConfigValue, METRICS_ENABLED, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS,
+    Config, ConfigValue, METRICS_ENABLED, SERVER_MEMBER_ID, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS,
     UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
 };
 use krishiv_server::guard::Guard;
@@ -69,10 +69,15 @@ pub(super) fn admin_router(
         (!public).then(|| Arc::clone(&guard)),
     );
     // `krishiv.admin.v1`: gRPC and REST on the admin listener, behind the same guard.
+    let member_id = config
+        .get(&SERVER_MEMBER_ID)
+        .and_then(ConfigValue::as_str)
+        .unwrap_or_default();
     let alias_guard = Arc::clone(&guard);
     let mut admin = krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
         .with_denials(admin_denials)
         .with_startup_auth(startup_auth)
+        .with_member_id(member_id)
         .with_ops(Arc::clone(ops));
     if let Some(auth) = revocable {
         admin = admin.with_auth(auth);

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use super::QueryLog;
+use crate::table_commands::column_mapping::WriteLineage;
 
 impl QueryLog {
     /// The tags row `id` carries now: the snapshot taken when the statement started (the
@@ -24,6 +25,13 @@ impl QueryLog {
             ns = row.planning_ns.and_then(|p| u64::try_from(p).ok());
         });
         ns
+    }
+
+    /// Sets the column lineage of row `id`, once its write succeeded (LN-E2).
+    pub(crate) fn set_column_lineage(&self, id: &str, lineage: Arc<WriteLineage>) {
+        self.history.update(&self.session_id, id, |row| {
+            row.column_lineage = Some(lineage);
+        });
     }
 
     /// Adds the statement's request tags, as `(tag, "")` pairs, to the tags of row `id`.

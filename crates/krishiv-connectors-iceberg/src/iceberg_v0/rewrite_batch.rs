@@ -16,7 +16,7 @@ use krishiv_common::error::{
     ErrorClass, InternalError, KrishivError, KrishivIcebergCommitConflict,
 };
 use krishiv_exec::planner::{
-    PartialProgress, RewriteBatch, RewriteCadence, RewriteCommit, RowLevelWrite,
+    PartialProgress, RewriteBatch, RewriteCadence, RewriteCommit, RowLevelWrite, TableWriteOutcome,
 };
 use krishiv_exec::{Result, Sink};
 use krishiv_io::PushdownExpr;
@@ -62,6 +62,8 @@ pub(crate) struct IcebergRewriteBatch {
     staged: Mutex<HashMap<usize, Staged>>,
     /// Whether a commit was attempted: the table may have moved past the snapshot the rewrite read.
     attempted: AtomicBool,
+    /// What the last commit that landed made ([`RewriteBatch::committed_outcome`]).
+    committed: Mutex<Option<TableWriteOutcome>>,
 }
 
 impl fmt::Debug for IcebergRewriteBatch {
@@ -126,6 +128,7 @@ impl IcebergRewriteBatch {
             clock,
             staged: Mutex::new(HashMap::new()),
             attempted: AtomicBool::new(false),
+            committed: Mutex::new(None),
         })
     }
 
@@ -229,7 +232,7 @@ impl IcebergRewriteBatch {
             idempotency_key: None,
             extra: &[],
         };
-        commit_overwrite(
+        let outcome = commit_overwrite(
             &self.target,
             self.clock.as_ref(),
             base,
@@ -238,7 +241,11 @@ impl IcebergRewriteBatch {
             overwrite,
             ids,
         )
-        .await
+        .await?;
+        if let Some(outcome) = outcome {
+            *lock(&self.committed) = Some(outcome);
+        }
+        Ok(())
     }
 
     async fn abort_groups(&self, groups: &[usize]) {
@@ -443,6 +450,10 @@ impl RewriteBatch for IcebergRewriteBatch {
 
     fn abort<'a>(&'a self, groups: &'a [usize]) -> BoxFuture<'a, ()> {
         Box::pin(self.abort_groups(groups))
+    }
+
+    fn committed_outcome(&self) -> Option<TableWriteOutcome> {
+        lock(&self.committed).clone()
     }
 
     fn remove_dangling_deletes(&self) -> BoxFuture<'_, Result<usize>> {
