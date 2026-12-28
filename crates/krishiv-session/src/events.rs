@@ -303,7 +303,7 @@ pub struct UsageRecord {
 pub struct SecurableRef {
     /// `table`, `view`, `function`, `path`, `namespace`, `system`, `secret`, `connection` or `column`.
     pub kind: String,
-    /// Its name as a denial names it: quoted parts, a path with its credentials redacted (ADR 0038).
+    /// Its name as a denial names it: quoted parts, a path with its credentials redacted.
     pub name: String,
     /// `SELECT`, `MODIFY`, `CREATE`, `DROP`, ...
     pub privilege: String,

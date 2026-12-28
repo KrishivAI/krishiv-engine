@@ -5091,7 +5091,7 @@ pub struct SecurableRef {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `kind` | `String` | `table`, `view`, `function`, `path`, `namespace`, `system`, `secret`, `connection` or `column`. |
-| `name` | `String` | Its name as a denial names it: quoted parts, a path with its credentials redacted (ADR 0038). |
+| `name` | `String` | Its name as a denial names it: quoted parts, a path with its credentials redacted. |
 | `privilege` | `String` | `SELECT`, `MODIFY`, `CREATE`, `DROP`, ... |
 | `columns` | `Vec<String>` | The columns of a table the query referenced, catalog spelling; empty for anything else and for a<br>read of whole rows (`count(*)`). |
 | `catalog` | `Option<String>` | The catalog of a table or view. |
