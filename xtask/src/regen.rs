@@ -366,11 +366,22 @@ fn public_api(ctx: &Ctx<'_>) -> Result<(), String> {
     }
 }
 
+/// The snapshot of `krishiv-jose` is taken with every feature, so that `verify_signature`
+/// (feature `verify`) is in it (ADR 0050 §5); the others use default features.
+fn feature_args(name: &str) -> &'static [&'static str] {
+    if name == "krishiv-jose" {
+        &["--all-features"]
+    } else {
+        &[]
+    }
+}
+
 fn public_api_of(root: &Path, name: &str) -> Result<String, String> {
     let out = Command::new("cargo")
         .current_dir(root)
         .arg(format!("+{RUSTDOC_NIGHTLY}"))
         .args(["public-api", "-ss", "-p", name])
+        .args(feature_args(name))
         .stderr(std::process::Stdio::inherit())
         .output()
         .map_err(|e| format!("cannot run cargo: {e}"))?;
@@ -390,6 +401,12 @@ mod tests {
 
     fn position(name: &str) -> usize {
         GENERATORS.iter().position(|g| g.name == name).unwrap()
+    }
+
+    #[test]
+    fn only_the_jose_snapshot_takes_every_feature() {
+        assert_eq!(feature_args("krishiv-jose"), ["--all-features"]);
+        assert!(feature_args("krishiv").is_empty());
     }
 
     #[test]
