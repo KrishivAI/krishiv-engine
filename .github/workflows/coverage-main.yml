@@ -5,6 +5,7 @@ name: Coverage (main)
 # requests are compared against. It is its own workflow, not a nightly.yml job, because the
 # nightly's time-of-day guard skipped it whenever GitHub started the scheduled run late, which
 # was nearly every night, so Codecov had no main data. One hosted runner, so it is not guarded.
+# Each push to main runs it for main only; coverage left the merge queue (2026-12-27).
 # Run it by hand (workflow_dispatch on main) when main needs a baseline at once.
 #
 # The same run covers every release branch from its cut to its release tag
@@ -13,6 +14,9 @@ name: Coverage (main)
 # that fails opens (or comments on) the issue `coverage floors failed on <branch>`; the
 # nightly lane turns it into a test row the same day (RELEASING.md "Daily gates").
 on:
+  # Every push to main: the merge queue runs no coverage (owner 2026-12-27, shorter queue runs).
+  push:
+    branches: [main]
   schedule:
     - cron: "47 20 * * *"
   workflow_dispatch:
@@ -52,6 +56,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo 'list=["main"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Two assignments, so a failed call fails the step (bash -e).
           heads=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/release/" --jq '.[] | "\(.object.sha) \(.ref)"')
           tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[] | "\(.object.sha) \(.ref)"')

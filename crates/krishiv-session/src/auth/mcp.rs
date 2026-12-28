@@ -14,8 +14,8 @@ use std::time::Instant;
 use krishiv_common::error::KrishivError;
 
 use super::config::RoleLists;
-use super::jose::{self, Alg, ClaimRules, Identity, JoseError, Jwk, Jws};
-use super::oidc::{Oidc, Verified, verify_signature};
+use super::jose::{self, Alg, ClaimRules, Identity, JoseError, Jwk, Jws, verify_signature};
+use super::oidc::{Oidc, Verified};
 use super::secret_ref::invalid;
 use super::{AuthFailure, Role};
 
@@ -283,7 +283,7 @@ impl McpTokens {
         role_of: impl Fn(&str) -> Option<Role>,
     ) -> McpVerified {
         // The shared claim check allows a token without `iat`; a revocation of a principal needs it.
-        let Some(issued_at) = jws.claims.0.get("iat").and_then(serde_json::Value::as_f64) else {
+        let Some(issued_at) = jws.claims.get("iat").and_then(serde_json::Value::as_f64) else {
             return refused("iat");
         };
         let identity = match jose::check_claims(&jws.claims, rules, unix_now) {
@@ -312,7 +312,7 @@ impl McpTokens {
             exp,
             ..
         } = identity;
-        if act.is_some() || jws.claims.0.contains_key("act") {
+        if act.is_some() || jws.claims.get("act").is_some() {
             return refused("act");
         }
         let Some(token_id) = token_id else {
@@ -363,5 +363,7 @@ fn reason_of(e: &JoseError) -> &'static str {
         JoseError::Invalid("issued in the future") => "iat in the future",
         JoseError::Invalid("lifetime") => "lifetime over 900 s",
         JoseError::Invalid(reason) => reason,
+        // A refusal a later `krishiv-jose` adds: still refused, without a named reason.
+        _ => "invalid token",
     }
 }
