@@ -124,7 +124,7 @@ impl Session {
                 }
             });
         }
-        let ctx = ProcedureContext::new(
+        let mut ctx = ProcedureContext::new(
             catalog.clone(),
             Some(std::sync::Arc::clone(&self.state.memory)),
         );
@@ -155,18 +155,43 @@ impl Session {
         }
         // The table whose cached state the call makes stale.
         let target = named.filter(|_| loaded.modifies_table());
+        if loaded.name() == "rewrite_position_delete_files"
+            && let Some(id) = &target
+            && let Some(ProcedureValue::String(text)) = args.get(2)
+        {
+            let quoted = quote_all(&name_parts(id));
+            ctx.filter = Some(self.procedure_filter(&quoted, loaded.name(), text).await?);
+        }
         let result = if loaded.name() == "rewrite_data_files"
             && let Some(id) = &target
         {
-            let mut quoted = vec![id.catalog.clone()];
-            quoted.extend(id.namespace.iter().cloned());
-            quoted.push(id.name.clone());
+            let quoted = name_parts(id);
             // The procedure opens the table for maintenance (its catalog's refusals), then the
             // session runs the rewrite.
             let rewrite = rewrite_args(&args);
             match loaded.call(&ctx, args).await {
                 Ok(_) => {
                     self.run_rewrite_data_files(&quote_all(&quoted), &quoted.join("."), &rewrite)
+                        .await
+                }
+                Err(e) => Err(e),
+            }
+        } else if loaded.name() == "compute_table_stats"
+            && let Some(id) = &target
+        {
+            let quoted = quote_all(&name_parts(id));
+            let snapshot_id = match args.get(1) {
+                Some(ProcedureValue::Long(id)) => Some(*id),
+                _ => None,
+            };
+            let columns = match args.get(2) {
+                Some(ProcedureValue::StringArray(names)) => Some(names.clone()),
+                _ => None,
+            };
+            // As above: the catalog's refusals first, then the session reads the snapshot.
+            match loaded.call(&ctx, args).await {
+                Ok(_) => {
+                    self.run_compute_table_stats(&quoted, snapshot_id, columns.as_deref())
                         .await
                 }
                 Err(e) => Err(e),
@@ -246,6 +271,14 @@ pub(crate) fn table_ident(
         namespace: parts,
         name,
     })
+}
+
+/// The parts of a table's name, catalog first.
+fn name_parts(id: &krishiv_plan::analyzer::TableIdent) -> Vec<String> {
+    let mut parts = vec![id.catalog.clone()];
+    parts.extend(id.namespace.iter().cloned());
+    parts.push(id.name.clone());
+    parts
 }
 
 /// The arguments of `rewrite_data_files`, in its signature's order (`table`, `strategy`,

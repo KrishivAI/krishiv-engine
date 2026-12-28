@@ -15,27 +15,35 @@ workspace = true
 # The SlateDB backend (ADR 0019). On by default so this crate's own tests and benches run it; dependents take
 # `default-features = false` until a binary needs durable state, so the CLI and wheels do not link SlateDB before then.
 default = ["slatedb"]
-slatedb = ["dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
+slatedb = ["dep:async-trait", "dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
 
 [dependencies]
+arrow-array.workspace = true
+arrow-schema.workspace = true
+async-trait = { workspace = true, optional = true }
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }
 krishiv-kernels = { path = "../krishiv-kernels" }
+krishiv-memory = { path = "../krishiv-memory" }
 krishiv-types = { path = "../krishiv-types" }
 object_store = { workspace = true, optional = true, features = ["fs"] }
 # `moka`: the block cache (`krishiv.state.blockCacheBytes`; not `foyer`, whose foyer-common pulls the unmaintained
 # bincode 1 and whose foyer-intrusive-collections declares no SPDX license); `wal_disable`: instances run with the WAL off
 # (a flush writes L0 SSTs, `commit_epoch` makes them durable).
 slatedb = { workspace = true, optional = true, features = ["moka", "wal_disable"] }
-tokio = { workspace = true, optional = true, features = ["rt"] }
+tokio = { workspace = true, optional = true, features = ["rt", "sync"] }
 uuid = { workspace = true, optional = true, features = ["v4"] }
 
 [dev-dependencies]
 async-trait.workspace = true
 criterion.workspace = true
 futures = { workspace = true, features = ["executor"] }
+# The live-heap peak of the wide-key test (`tests/wide.rs`), under the allocator the binaries ship.
+krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
+mimalloc.workspace = true
 proptest = { workspace = true, features = ["std"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [[bench]]

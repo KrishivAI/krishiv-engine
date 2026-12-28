@@ -1,0 +1,2713 @@
+{
+ "spark": "4.1.0",
+ "iceberg": "1.12.0",
+ "tables": {
+  "numbers": {
+   "columns": "id int, b boolean, l bigint, f float, d double, p string",
+   "inserts": [
+    "(5, true, -1L, 1.5F, -0.0D, 'x'), (1, false, 7L, CAST('NaN' AS FLOAT), 0.0D, 'y'), (9, NULL, 9223372036854775807L, -2.25F, CAST('NaN' AS DOUBLE), 'x')",
+    "(3, true, NULL, 0.1F, -1.5D, 'x'), (NULL, false, 4L, NULL, 3.25D, 'y'), (7, true, 300L, 1.5F, NULL, 'x')",
+    "(-2, false, -9223372036854775808L, CAST('-Infinity' AS FLOAT), 1e300D, 'y'), (8, NULL, 5L, 8.0F, 2.5D, 'x'), (4, true, 6L, -0.0F, -1e-300D, 'y'), (6, false, 8L, 0.0F, 9.0D, 'x')"
+   ]
+  },
+  "times": {
+   "columns": "id int, dt date, ts timestamp, tn timestamp_ntz",
+   "inserts": [
+    "(4, DATE '1969-12-31', TIMESTAMP '1969-12-31 23:59:59.5', TIMESTAMP_NTZ '1969-12-31 23:59:59.5'), (3, DATE '1970-01-01', TIMESTAMP '1969-12-31 23:59:59.25', TIMESTAMP_NTZ '1969-12-31 23:59:59.75')",
+    "(2, DATE '2024-02-29', TIMESTAMP '2024-02-29 12:00:00.9', TIMESTAMP_NTZ '2024-02-29 12:00:00.9'), (1, DATE '2024-03-01', TIMESTAMP '2024-02-29 12:00:00.1', TIMESTAMP_NTZ '2024-02-29 12:00:00.95')",
+    "(6, NULL, NULL, NULL), (5, DATE '0001-01-01', TIMESTAMP '1900-01-01 00:00:00', TIMESTAMP_NTZ '1900-01-01 00:00:00'), (7, DATE '2024-02-28', TIMESTAMP '1970-01-01 00:00:00', TIMESTAMP_NTZ '1970-01-01 00:00:00')"
+   ]
+  },
+  "texts": {
+   "columns": "id int, s string, bin binary",
+   "inserts": [
+    "(8, 'abcdefgh-z', X'0102030405060708FF'), (7, 'abcdefgh-a', X'010203040506070800'), (6, 'abcdefg\u00e9', X'')",
+    "(5, 'abcdefg', X'FF'), (4, '', NULL), (3, NULL, X'00')",
+    "(2, '\u20ac\u20ac\u20ac', X'7F80'), (1, '\u20ac\u20ac', X'0102'), (9, '\ud83d\ude00\ud83d\ude00\ud83d\ude00', X'80'), (10, 'Z', X'01')"
+   ]
+  },
+  "others": {
+   "columns": "id int, dec decimal(5,2), st struct<a:int>, arr array<int>",
+   "inserts": [
+    "(2, 1.25, named_struct('a', 5), array(1))",
+    "(1, -1.25, named_struct('a', 3), array(2))",
+    "(3, NULL, NULL, NULL)"
+   ]
+  },
+  "named-z": {
+   "columns": "id int, ICEZVALUE int",
+   "inserts": [
+    "(2, 1)",
+    "(1, 2)",
+    "(3, 3)"
+   ]
+  },
+  "named-h": {
+   "columns": "id int, icehvalue int, ICEHVALUE_ int",
+   "inserts": [
+    "(2, 1, 1)",
+    "(1, 2, 1)",
+    "(3, 3, 1)"
+   ]
+  },
+  "named-h-exact": {
+   "columns": "id int, ICEHVALUE int",
+   "inserts": [
+    "(2, 1)",
+    "(1, 2)",
+    "(3, 3)"
+   ]
+  }
+ },
+ "cases": [
+  {
+   "name": "zorder.numbers.id",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.numbers.id-l",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      3,
+      5,
+      1,
+      4,
+      6,
+      8,
+      7,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.numbers.b-id",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(b, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      6,
+      8,
+      9,
+      3,
+      4,
+      5,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.numbers.f-id",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(f, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      9,
+      4,
+      6,
+      3,
+      5,
+      7,
+      8,
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.numbers.d-id",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(d, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      7,
+      3,
+      4,
+      5,
+      null,
+      -2,
+      1,
+      8,
+      6,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.numbers.id-b-l-f-d",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, b, l, f, d)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      9,
+      6,
+      1,
+      8,
+      3,
+      5,
+      4,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.times.dt-id",
+   "table": "times",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(dt, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      6,
+      5,
+      4,
+      3,
+      1,
+      2,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.times.ts-id",
+   "table": "times",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(ts, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      6,
+      5,
+      3,
+      4,
+      7,
+      1,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.times.tn-id",
+   "table": "times",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(tn, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      6,
+      5,
+      4,
+      3,
+      7,
+      2,
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.times.id-ts-dt-tn",
+   "table": "times",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, ts, dt, tn)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      6,
+      5,
+      4,
+      3,
+      7,
+      2,
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.texts.s-id",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(s, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      4,
+      10,
+      5,
+      6,
+      7,
+      8,
+      1,
+      2,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.texts.bin-id",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(bin, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      4,
+      6,
+      10,
+      1,
+      7,
+      8,
+      2,
+      9,
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.texts.id-s-bin",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, s, bin)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      4,
+      10,
+      6,
+      7,
+      8,
+      5,
+      1,
+      2,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.two-terms",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id), zorder(l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      3,
+      5,
+      1,
+      4,
+      6,
+      8,
+      7,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.direction-ignored",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l) DESC NULLS FIRST', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      3,
+      5,
+      1,
+      4,
+      6,
+      8,
+      7,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.upper-case",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'ZORDER(ID, L)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot convert transform with more than one column reference: ZORDER(ID, L)"
+   }
+  },
+  {
+   "name": "zorder.mixed-case",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(ID, L)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      3,
+      5,
+      1,
+      4,
+      6,
+      8,
+      7,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.upper-case.sensitive",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": [
+    "spark.sql.caseSensitive",
+    "true"
+   ],
+   "args": "strategy => 'sort', sort_order => 'zorder(ID, L)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot find column 'ID' in table schema (case sensitive = true): struct<1: id: optional int, 2: b: optional boolean, 3: l: optional long, 4: f: optional float, 5: d: optional double, 6: p: optional string>"
+   }
+  },
+  {
+   "name": "zorder.same-column-twice",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.no-column",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder()', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Unable to parse sortOrder: zorder()"
+   }
+  },
+  {
+   "name": "zorder.number-argument",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(4, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.nested-transform",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(bucket(4, id))', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Unable to parse sortOrder: zorder(bucket(4, id))"
+   }
+  },
+  {
+   "name": "zorder.unknown-column",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, nope)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot find column 'nope' in table schema (case sensitive = false): struct<1: id: optional int, 2: b: optional boolean, 3: l: optional long, 4: f: optional float, 5: d: optional double, 6: p: optional string>"
+   }
+  },
+  {
+   "name": "zorder.mixed-after",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'id, zorder(id, l)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix identity sort columns and a Zorder or Hilbert sort expression: id, zorder(id, l)"
+   }
+  },
+  {
+   "name": "zorder.mixed-before",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l), id', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix identity sort columns and a Zorder or Hilbert sort expression: zorder(id, l), id"
+   }
+  },
+  {
+   "name": "zorder.binpack",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'binpack', sort_order => 'zorder(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot set rewrite mode, it has already been set to BIN-PACK"
+   }
+  },
+  {
+   "name": "zorder.binpack.mixed",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'binpack', sort_order => 'id, zorder(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix identity sort columns and a Zorder or Hilbert sort expression: id, zorder(id)"
+   }
+  },
+  {
+   "name": "zorder.unknown-strategy",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'nope', sort_order => 'zorder(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "unsupported strategy: nope. Only binpack or sort is supported"
+   }
+  },
+  {
+   "name": "zorder.unknown-strategy.mixed",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'nope', sort_order => 'id, zorder(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix identity sort columns and a Zorder or Hilbert sort expression: id, zorder(id)"
+   }
+  },
+  {
+   "name": "zorder.no-strategy",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "sort_order => 'zorder(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.partitioned",
+   "table": "numbers",
+   "by": "p",
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      1,
+      4
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      5,
+      6,
+      8,
+      7,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.partitioned.with-column",
+   "table": "numbers",
+   "by": "p",
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(p, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      4
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.partitioned.only-column",
+   "table": "numbers",
+   "by": "p",
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(p)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot ZOrder, all columns provided were identity partition columns and cannot be used"
+   }
+  },
+  {
+   "name": "zorder.partitioned.bucket",
+   "table": "numbers",
+   "by": "bucket(2, id)",
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 3,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      3,
+      5,
+      6,
+      8,
+      7,
+      9
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      1,
+      4
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.new-spec",
+   "table": "numbers",
+   "by": null,
+   "alter": "ADD PARTITION FIELD p",
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      1,
+      4
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      5,
+      6,
+      8,
+      7,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.table-order",
+   "table": "numbers",
+   "by": null,
+   "alter": "WRITE ORDERED BY id",
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.decimal",
+   "table": "others",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(dec, id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use column dec of type DecimalType(5,2) in ZOrdering, the type is unsupported"
+   }
+  },
+  {
+   "name": "zorder.struct",
+   "table": "others",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(st, id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use column st of type StructType(StructField(a,IntegerType,true)) in ZOrdering, the type is unsupported"
+   }
+  },
+  {
+   "name": "zorder.array",
+   "table": "others",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(arr, id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use column arr of type ArrayType(IntegerType,true) in ZOrdering, the type is unsupported"
+   }
+  },
+  {
+   "name": "zorder.nested",
+   "table": "others",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(st.a, id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "org.apache.spark.SparkIllegalArgumentException",
+    "message": "[FIELD_NOT_FOUND] No such struct field `st`.`a` in `id`, `dec`, `st`, `arr`. SQLSTATE: 42704"
+   }
+  },
+  {
+   "name": "zorder.named-z",
+   "table": "named-z",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot zorder because the table has a column named 'ICEZVALUE', which conflicts with Iceberg's internal Z-order column name"
+   }
+  },
+  {
+   "name": "zorder.named-h",
+   "table": "named-h",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      1,
+      2,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.named-h-exact",
+   "table": "named-h-exact",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      1,
+      2,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.where-bad",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(nope)', options => map('rewrite-all', 'true'), where => 'id >'",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot find column 'nope' in table schema (case sensitive = false): struct<1: id: optional int, 2: b: optional boolean, 3: l: optional long, 4: f: optional float, 5: d: optional double, 6: p: optional string>"
+   }
+  },
+  {
+   "name": "zorder.where",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true'), where => 'id >= 8'",
+   "result": {
+    "rewritten_data_files_count": 2,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      5,
+      1,
+      4,
+      6,
+      8,
+      9
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      null,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.options.unknown",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id)', options => map('rewrite-all', 'true', 'nope', '1')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [nope], they are not supported by the action or the rewriter Z-ORDER"
+   }
+  },
+  {
+   "name": "zorder.options.shuffle-zero",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id)', options => map('rewrite-all', 'true', 'shuffle-partitions-per-file', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "'shuffle-partitions-per-file' is set to 0 but must be > 0"
+   }
+  },
+  {
+   "name": "zorder.options.compression",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true', 'compression-factor', '1.5')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      3,
+      5,
+      1,
+      4,
+      6,
+      8,
+      7,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.options.var-length.1",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', '1')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      1,
+      2,
+      3,
+      4,
+      9,
+      10,
+      5,
+      6,
+      7,
+      8
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.options.var-length.3",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', '3')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      4,
+      9,
+      10,
+      5,
+      6,
+      7,
+      8,
+      1,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.options.var-length.20",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', '20')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      4,
+      10,
+      5,
+      7,
+      8,
+      6,
+      1,
+      2,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.options.var-length.0",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use less than 1 byte for variable length types with ZOrder, 'var-length-contribution' was set to 0"
+   }
+  },
+  {
+   "name": "zorder.options.var-length.x",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', 'x')",
+   "error": {
+    "type": "java.lang.NumberFormatException",
+    "message": "For input string: \"x\""
+   }
+  },
+  {
+   "name": "zorder.options.max-size.8",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true', 'max-output-size', '8')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      3,
+      5,
+      1,
+      7,
+      8,
+      4,
+      6,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.options.max-size.9",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true', 'max-output-size', '9')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      3,
+      5,
+      7,
+      1,
+      8,
+      4,
+      6,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.options.max-size.10",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true', 'max-output-size', '10')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      3,
+      5,
+      8,
+      4,
+      6,
+      1,
+      7,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.options.max-size.0",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true', 'max-output-size', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot have the interleaved ZOrder value use less than 1 byte, 'max-output-size' was set to 0"
+   }
+  },
+  {
+   "name": "zorder.options.max-size.x",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, l)', options => map('rewrite-all', 'true', 'max-output-size', 'x')",
+   "error": {
+    "type": "java.lang.NumberFormatException",
+    "message": "For input string: \"x\""
+   }
+  },
+  {
+   "name": "zorder.options.all-bad",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id)', options => map('rewrite-all', 'true', 'max-output-size', '0', 'var-length-contribution', '0', 'shuffle-partitions-per-file', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "'shuffle-partitions-per-file' is set to 0 but must be > 0"
+   }
+  },
+  {
+   "name": "hilbert.numbers.id",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.numbers.id-l",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      1,
+      4,
+      8,
+      6,
+      7,
+      9,
+      5,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.numbers.b-id",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(b, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      6,
+      8,
+      9,
+      7,
+      5,
+      4,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.numbers.f-id",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(f, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      9,
+      4,
+      6,
+      3,
+      5,
+      7,
+      8,
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.numbers.d-id",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(d, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      7,
+      3,
+      4,
+      5,
+      1,
+      8,
+      6,
+      9,
+      -2,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.numbers.id-b-l-f-d",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, b, l, f, d)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      5,
+      3,
+      7,
+      4,
+      9,
+      6,
+      8,
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.times.dt-id",
+   "table": "times",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(dt, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      6,
+      5,
+      4,
+      3,
+      7,
+      2,
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.times.ts-id",
+   "table": "times",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(ts, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      6,
+      5,
+      4,
+      3,
+      7,
+      1,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.times.tn-id",
+   "table": "times",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(tn, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      6,
+      5,
+      4,
+      3,
+      7,
+      2,
+      1
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.times.id-ts-dt-tn",
+   "table": "times",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, ts, dt, tn)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      7,
+      2,
+      1,
+      3,
+      4,
+      5,
+      6
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.texts.s-id",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(s, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      4,
+      10,
+      6,
+      5,
+      8,
+      7,
+      2,
+      1,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.texts.bin-id",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(bin, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      4,
+      6,
+      10,
+      1,
+      8,
+      7,
+      2,
+      9,
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.texts.id-s-bin",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, s, bin)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      1,
+      2,
+      9,
+      5,
+      4,
+      3,
+      10,
+      7,
+      8,
+      6
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.two-terms",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id), hilbert(l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      1,
+      4,
+      8,
+      6,
+      7,
+      9,
+      5,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.direction-ignored",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l) DESC NULLS FIRST', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      1,
+      4,
+      8,
+      6,
+      7,
+      9,
+      5,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.upper-case",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'HILBERT(ID, L)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot convert transform with more than one column reference: HILBERT(ID, L)"
+   }
+  },
+  {
+   "name": "hilbert.mixed-case",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(ID, L)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "org.apache.spark.SparkIllegalArgumentException",
+    "message": "[FIELD_NOT_FOUND] No such struct field `ID` in `id`, `b`, `l`, `f`, `d`, `p`. SQLSTATE: 42704"
+   }
+  },
+  {
+   "name": "hilbert.upper-case.sensitive",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": [
+    "spark.sql.caseSensitive",
+    "true"
+   ],
+   "args": "strategy => 'sort', sort_order => 'hilbert(ID, L)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot find column 'ID' in table schema (case sensitive = true): struct<1: id: optional int, 2: b: optional boolean, 3: l: optional long, 4: f: optional float, 5: d: optional double, 6: p: optional string>"
+   }
+  },
+  {
+   "name": "hilbert.same-column-twice",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.no-column",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert()', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Unable to parse sortOrder: hilbert()"
+   }
+  },
+  {
+   "name": "hilbert.number-argument",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(4, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.nested-transform",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(bucket(4, id))', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Unable to parse sortOrder: hilbert(bucket(4, id))"
+   }
+  },
+  {
+   "name": "hilbert.unknown-column",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, nope)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot find column 'nope' in table schema (case sensitive = false): struct<1: id: optional int, 2: b: optional boolean, 3: l: optional long, 4: f: optional float, 5: d: optional double, 6: p: optional string>"
+   }
+  },
+  {
+   "name": "hilbert.mixed-after",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'id, hilbert(id, l)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix identity sort columns and a Zorder or Hilbert sort expression: id, hilbert(id, l)"
+   }
+  },
+  {
+   "name": "hilbert.mixed-before",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l), id', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix identity sort columns and a Zorder or Hilbert sort expression: hilbert(id, l), id"
+   }
+  },
+  {
+   "name": "hilbert.binpack",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'binpack', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot set rewrite mode, it has already been set to BIN-PACK"
+   }
+  },
+  {
+   "name": "hilbert.binpack.mixed",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'binpack', sort_order => 'id, hilbert(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix identity sort columns and a Zorder or Hilbert sort expression: id, hilbert(id)"
+   }
+  },
+  {
+   "name": "hilbert.unknown-strategy",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'nope', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "unsupported strategy: nope. Only binpack or sort is supported"
+   }
+  },
+  {
+   "name": "hilbert.unknown-strategy.mixed",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'nope', sort_order => 'id, hilbert(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix identity sort columns and a Zorder or Hilbert sort expression: id, hilbert(id)"
+   }
+  },
+  {
+   "name": "hilbert.no-strategy",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "sort_order => 'hilbert(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.partitioned",
+   "table": "numbers",
+   "by": "p",
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      1,
+      4
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      8,
+      6,
+      7,
+      9,
+      5,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.partitioned.with-column",
+   "table": "numbers",
+   "by": "p",
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(p, id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      4
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.partitioned.only-column",
+   "table": "numbers",
+   "by": "p",
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(p)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot HILBERT, all columns provided were identity partition columns and cannot be used"
+   }
+  },
+  {
+   "name": "hilbert.partitioned.bucket",
+   "table": "numbers",
+   "by": "bucket(2, id)",
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 3,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      8,
+      6,
+      7,
+      9,
+      5,
+      3
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      1,
+      4
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.new-spec",
+   "table": "numbers",
+   "by": null,
+   "alter": "ADD PARTITION FIELD p",
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      1,
+      4
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      8,
+      6,
+      7,
+      9,
+      5,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.table-order",
+   "table": "numbers",
+   "by": null,
+   "alter": "WRITE ORDERED BY id",
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      null,
+      -2,
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.decimal",
+   "table": "others",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(dec, id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use column dec of type DecimalType(5,2) in ZOrdering, the type is unsupported"
+   }
+  },
+  {
+   "name": "hilbert.struct",
+   "table": "others",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(st, id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use column st of type StructType(StructField(a,IntegerType,true)) in ZOrdering, the type is unsupported"
+   }
+  },
+  {
+   "name": "hilbert.array",
+   "table": "others",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(arr, id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use column arr of type ArrayType(IntegerType,true) in ZOrdering, the type is unsupported"
+   }
+  },
+  {
+   "name": "hilbert.nested",
+   "table": "others",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(st.a, id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "org.apache.spark.SparkIllegalArgumentException",
+    "message": "[FIELD_NOT_FOUND] No such struct field `st`.`a` in `id`, `dec`, `st`, `arr`. SQLSTATE: 42704"
+   }
+  },
+  {
+   "name": "hilbert.named-z",
+   "table": "named-z",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      1,
+      2,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.named-h",
+   "table": "named-h",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot HILBERT because the table has a column named 'ICEHVALUE', which conflicts with Iceberg's internal Hilbert column name"
+   }
+  },
+  {
+   "name": "hilbert.named-h-exact",
+   "table": "named-h-exact",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot HILBERT because the table has a column named 'ICEHVALUE', which conflicts with Iceberg's internal Hilbert column name"
+   }
+  },
+  {
+   "name": "hilbert.where-bad",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(nope)', options => map('rewrite-all', 'true'), where => 'id >'",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot find column 'nope' in table schema (case sensitive = false): struct<1: id: optional int, 2: b: optional boolean, 3: l: optional long, 4: f: optional float, 5: d: optional double, 6: p: optional string>"
+   }
+  },
+  {
+   "name": "hilbert.where",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true'), where => 'id >= 8'",
+   "result": {
+    "rewritten_data_files_count": 2,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      1,
+      4,
+      8,
+      6,
+      9,
+      5
+     ]
+    },
+    {
+     "sort_order_id": 0,
+     "ids": [
+      3,
+      null,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.options.unknown",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true', 'nope', '1')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [nope], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.shuffle-zero",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true', 'shuffle-partitions-per-file', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "'shuffle-partitions-per-file' is set to 0 but must be > 0"
+   }
+  },
+  {
+   "name": "hilbert.options.compression",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true', 'compression-factor', '1.5')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "sort_order_id": 0,
+     "ids": [
+      -2,
+      null,
+      1,
+      4,
+      8,
+      6,
+      7,
+      9,
+      5,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hilbert.options.var-length.1",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', '1')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [var-length-contribution], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.var-length.3",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', '3')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [var-length-contribution], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.var-length.20",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', '20')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [var-length-contribution], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.var-length.0",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [var-length-contribution], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.var-length.x",
+   "table": "texts",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(s, id)', options => map('rewrite-all', 'true', 'var-length-contribution', 'x')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [var-length-contribution], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.max-size.8",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true', 'max-output-size', '8')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [max-output-size], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.max-size.9",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true', 'max-output-size', '9')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [max-output-size], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.max-size.10",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true', 'max-output-size', '10')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [max-output-size], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.max-size.0",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true', 'max-output-size', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [max-output-size], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.max-size.x",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id, l)', options => map('rewrite-all', 'true', 'max-output-size', 'x')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [max-output-size], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "hilbert.options.all-bad",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'hilbert(id)', options => map('rewrite-all', 'true', 'max-output-size', '0', 'var-length-contribution', '0', 'shuffle-partitions-per-file', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [max-output-size, var-length-contribution], they are not supported by the action or the rewriter HILBERT"
+   }
+  },
+  {
+   "name": "both-curves",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id), hilbert(l)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix Zorder and Hilbert sort expressions: zorder(id), hilbert(l)"
+   }
+  },
+  {
+   "name": "both-curves-and-column",
+   "table": "numbers",
+   "by": null,
+   "alter": null,
+   "conf": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id), hilbert(l), id', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix Zorder and Hilbert sort expressions: zorder(id), hilbert(l), id"
+   }
+  },
+  {
+   "name": "sort.max_output_size",
+   "table": "numbers",
+   "by": null,
+   "alter": "WRITE ORDERED BY id",
+   "conf": null,
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true', 'max-output-size', '8')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [max-output-size], they are not supported by the action or the rewriter SORT"
+   }
+  },
+  {
+   "name": "sort.var_length_contribution",
+   "table": "numbers",
+   "by": null,
+   "alter": "WRITE ORDERED BY id",
+   "conf": null,
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true', 'var-length-contribution', '8')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [var-length-contribution], they are not supported by the action or the rewriter SORT"
+   }
+  },
+  {
+   "name": "binpack.max_output_size",
+   "table": "numbers",
+   "by": null,
+   "alter": "WRITE ORDERED BY id",
+   "conf": null,
+   "args": "strategy => 'binpack', options => map('rewrite-all', 'true', 'max-output-size', '8')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [max-output-size], they are not supported by the action or the rewriter BIN-PACK"
+   }
+  },
+  {
+   "name": "binpack.var_length_contribution",
+   "table": "numbers",
+   "by": null,
+   "alter": "WRITE ORDERED BY id",
+   "conf": null,
+   "args": "strategy => 'binpack', options => map('rewrite-all', 'true', 'var-length-contribution', '8')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [var-length-contribution], they are not supported by the action or the rewriter BIN-PACK"
+   }
+  }
+ ]
+}

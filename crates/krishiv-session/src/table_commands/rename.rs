@@ -129,7 +129,13 @@ impl Session {
         to: &DdlName,
         env: &QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
-        let target = self.table_name(to, env)?;
+        // A bare new name stays in the global temporary database, whatever catalog is current.
+        let parts = crate::access::ddl_parts(to, env)?;
+        let target = if parts.len() == 1 {
+            TableName::resolve(&parts, crate::catalog::GLOBAL_NAMESPACE, env)?
+        } else {
+            self.table_name(to, env)?
+        };
         if !target.bare
             && !target
                 .namespace
