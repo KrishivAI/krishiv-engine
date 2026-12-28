@@ -59,8 +59,8 @@ use krishiv_plan::analyzer::{
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerWrite, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared,
-    ScanInputs,
+    CallerCatalog, CallerViews, CallerWrite, CatalogCaller, DeclaredTable, IdentityKey,
+    LoadedDeclared, ScanInputs,
 };
 
 use krishiv_store::CredentialScope;
@@ -142,14 +142,14 @@ type SharedCache = Arc<Mutex<HashMap<Key, (Instant, Arc<Loaded>)>>>;
 /// A declared Iceberg REST catalog (module docs).
 #[derive(Debug, Clone)]
 pub(crate) struct RestCatalog {
-    name: String,
-    client: Arc<RestClient>,
+    pub(super) name: String,
+    pub(super) client: Arc<RestClient>,
     storage: CatalogStorage,
     delegated: bool,
     /// `option.write = true`: tables loaded at their current version accept writes.
     writes: bool,
     ttl: Duration,
-    epoch: Arc<AtomicU64>,
+    pub(super) epoch: Arc<AtomicU64>,
     cache: SharedCache,
     /// The vended answers (one cache per process, §4.3), keyed with `instance`.
     vended: Arc<VendedCache>,
@@ -231,7 +231,7 @@ impl RestCatalog {
 
     /// Runs the blocking client call `call` off the compute workers (on the blocking pool inside
     /// a tokio runtime, else on the caller's thread, which is blocking already).
-    async fn blocking<T: Send + 'static>(
+    pub(super) async fn blocking<T: Send + 'static>(
         &self,
         call: impl FnOnce(&RestClient) -> Result<T, KrishivError> + Send + 'static,
     ) -> Result<T, KrishivError> {
@@ -400,7 +400,7 @@ impl RestCatalog {
         Some(Arc::new(signer))
     }
 
-    fn relation(&self, namespace: &[String], name: &str) -> String {
+    pub(super) fn relation(&self, namespace: &[String], name: &str) -> String {
         std::iter::once(self.name.as_str())
             .chain(namespace.iter().map(String::as_str))
             .chain(std::iter::once(name))
@@ -411,7 +411,7 @@ impl RestCatalog {
 
     /// A catalog fault for `what`: `detail` is Krishiv's own fixed text, in the log and in the error's reason
     /// (never a server's text).
-    fn fault(&self, what: &str, detail: &'static str) -> KrishivError {
+    pub(super) fn fault(&self, what: &str, detail: &'static str) -> KrishivError {
         tracing::warn!(target: "krishiv::catalog", catalog = self.name.as_str(), table = what, detail, "an Iceberg REST catalog returned a table Krishiv cannot read");
         krishiv_common::error::KrishivCatalogFailure {
             catalog: quoted(&self.name),
@@ -454,6 +454,12 @@ impl CallerCatalog for RestCatalog {
 
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        self.client
+            .keeps_metric_views()
+            .then_some(self as &dyn CallerViews)
     }
 
     fn load_table<'a>(
