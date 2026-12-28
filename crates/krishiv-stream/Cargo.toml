@@ -1,12 +1,16 @@
 [package]
 name = "krishiv-stream"
 description = "Streaming runtime"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+keywords.workspace = true
+categories.workspace = true
+# Published with the engine: `krishiv-connectors-iceberg` (published) depends on it.
+publish = true
 
 [lints]
 workspace = true
@@ -18,18 +22,18 @@ arrow-cast.workspace = true
 arrow-schema.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc", "std"] }
-krishiv-common = { path = "../krishiv-common" }
-krishiv-exec = { path = "../krishiv-exec" }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 # Spark's `_spark_metadata` sink log, which the file source reads through.
-krishiv-io = { path = "../krishiv-io" }
+krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
 # The key-group hash versions a checkpoint names (design gap 5).
-krishiv-kernels = { path = "../krishiv-kernels" }
-krishiv-memory = { path = "../krishiv-memory" }
+krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 # The plan features a manifest records and a restore checks (ADR 0040, E22).
-krishiv-plan-codec = { path = "../krishiv-plan-codec" }
+krishiv-plan-codec = { path = "../krishiv-plan-codec", version = "=0.3.0" }
 # No SlateDB backend yet (krishiv-state `slatedb` feature): the stream runtime opens `Memory` state only.
-krishiv-state = { path = "../krishiv-state", default-features = false }
-krishiv-types = { path = "../krishiv-types" }
+krishiv-state = { path = "../krishiv-state", version = "=0.3.0", default-features = false }
+krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 # The checkpoint root's create-if-absent (S0 §5.1, design D6).
 object_store.workspace = true
 # The checkpoint files' JSON form (S0 §5.2).
