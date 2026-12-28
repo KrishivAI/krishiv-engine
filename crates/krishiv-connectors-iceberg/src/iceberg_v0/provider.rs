@@ -1338,7 +1338,7 @@ impl IcebergScan {
     /// deleted are left out by the selection, and the equality deletes' mask is inverted.
     fn build_equality_deleted(&self) -> krishiv_exec::Result<Arc<dyn Source>> {
         if self.parts.ordinal.is_none() {
-            return Err(internal("the snapshot has no equality deletes".to_owned()).into());
+            return Err(internal("the snapshot has no equality deletes".to_owned()));
         }
         let planned = self.planned(&[])?;
         let state = Arc::new(DeleteState::new(

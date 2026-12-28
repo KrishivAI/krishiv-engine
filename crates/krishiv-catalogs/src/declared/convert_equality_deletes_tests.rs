@@ -49,7 +49,13 @@ fn a_table_without_equality_deletes_answers_zeros_and_commits_nothing() {
     upgrade(&table);
     let before = table.snapshots().len();
     let batches = sql(&table.s, CALL).unwrap();
-    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+    assert_eq!(
+        batches
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        1
+    );
     let batch = batches.iter().find(|b| b.num_rows() == 1).unwrap();
     let schema = batch.schema();
     let columns: Vec<_> = schema
