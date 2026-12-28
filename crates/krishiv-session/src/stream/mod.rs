@@ -252,7 +252,8 @@ impl Inner {
             .unwrap_or(100);
         let mut ring = lock(&self.progress);
         ring.push_back(progress);
-        while ring.len() > keep {
+        // Spark drops the oldest while the count is at the limit, so it keeps one fewer.
+        while !ring.is_empty() && ring.len() >= keep {
             ring.pop_front();
         }
     }
@@ -426,14 +427,15 @@ impl StreamingQuery {
         lock(&self.0.status).clone()
     }
 
-    /// The last progress reports, oldest first: at most
+    /// The last progress reports, oldest first: as in Spark, one fewer than
     /// `spark.sql.streaming.numRecentProgressUpdates`.
     #[must_use]
     pub fn recent_progress(&self) -> Vec<StreamingQueryProgress> {
         lock(&self.0.progress).iter().cloned().collect()
     }
 
-    /// The newest progress report.
+    /// The newest progress report. `None` before the first one, and always when
+    /// `spark.sql.streaming.numRecentProgressUpdates` is 1.
     #[must_use]
     pub fn last_progress(&self) -> Option<StreamingQueryProgress> {
         lock(&self.0.progress).back().cloned()

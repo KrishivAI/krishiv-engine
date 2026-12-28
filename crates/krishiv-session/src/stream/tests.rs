@@ -473,9 +473,28 @@ fn any_termination_is_remembered_until_it_is_reset() {
     assert!(block_on(bad.await_termination()).is_err());
 }
 
+/// Goldens `recent-progress-limit-one` and `recent-progress-limit-two` (Spark 3.5.9, 4.2.0, 4.3.0).
+#[test]
+fn a_query_keeps_one_progress_fewer_than_the_limit() {
+    for (limit, kept) in [("1", &[][..]), ("2", &[2][..])] {
+        let s = session(&[("spark.sql.streaming.numRecentProgressUpdates", limit)]);
+        let q = block_on(launch(&s.state, query(&unique(), None), |l: Launch| {
+            for batch in 0..3 {
+                l.progress(batch, 1_000, Some(7));
+            }
+            until_stopped(l)
+        }))
+        .unwrap();
+        let batches: Vec<u64> = q.recent_progress().iter().map(|p| p.batch_id).collect();
+        assert_eq!(batches, kept, "limit {limit}");
+        assert_eq!(q.last_progress().map(|p| p.batch_id), kept.last().copied());
+        block_on(q.stop()).unwrap();
+    }
+}
+
 #[test]
 fn the_newest_progress_reports_are_kept() {
-    let s = session(&[("spark.sql.streaming.numRecentProgressUpdates", "2")]);
+    let s = session(&[("spark.sql.streaming.numRecentProgressUpdates", "3")]);
     let q = block_on(launch(
         &s.state,
         query(&unique(), Some("reports")),
