@@ -63,7 +63,7 @@ use krishiv_session::catalog_registry::{
     ScanInputs,
 };
 
-use krishiv_io::CredentialScope;
+use krishiv_store::CredentialScope;
 use krishiv_store::RemoteSigner;
 
 use super::vended::{
