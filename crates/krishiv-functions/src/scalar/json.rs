@@ -347,6 +347,15 @@ fn to(args: &[BindArg], opts: &BindOptions) -> Result<Binding, KrishivError> {
         [value, options] => (value, Some(options)),
         _ => return Err(bad_types("to_json", args)),
     };
+    if value.data_type() == ArrowDataType::Null {
+        // `to_json(NULL)` is NULL; the analyzer has checked the options.
+        return Ok(Binding::new(ArrowDataType::Utf8View, |x: &Inputs<'_>| {
+            Ok(arrow_array::new_null_array(
+                &ArrowDataType::Utf8View,
+                x.rows(),
+            ))
+        }));
+    }
     if krishiv_types::arrow::is_variant_struct(&value.data_type()) {
         // A variant prints itself; the options do not apply.
         let zone = Arc::clone(&opts.time_zone);
@@ -394,7 +403,9 @@ fn read_schema(arg: &BindArg) -> Result<DataType, KrishivError> {
         return Err(internal("a null JSON schema".to_owned()));
     }
     // The analyzer checked the schema under the session's grammar; a nanosecond type here was enabled.
-    crate::registry::parse_json_schema_in(schema.value(0), krishiv_types::TypeGrammar::V4_3Nanos)
+    let grammar = krishiv_types::TypeGrammar::V4_3Nanos;
+    crate::registry::parse_json_schema_in(schema.value(0), grammar)
+        .or_else(|e| crate::registry::json_schema(schema.value(0), grammar).ok_or(e))
         .map_err(|e| internal(format!("a JSON schema the analyzer accepted: {e}")))
 }
 

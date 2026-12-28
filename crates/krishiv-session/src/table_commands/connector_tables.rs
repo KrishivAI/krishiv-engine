@@ -190,6 +190,7 @@ impl Session {
             comment: t.comment.clone(),
             created_ms: now_ms(),
             root: self.warehouse_dir()?,
+            created_with_path: None,
             view: None,
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),

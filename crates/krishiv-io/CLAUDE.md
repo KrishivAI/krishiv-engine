@@ -28,6 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `runtime_filter/`: `RuntimeFilter`, `ScanFilter`, `KeyFilter` and `KeyFilterBuilder`, `KeyFilterOptions::side`, `merge.rs` `KeyFilter::merge`
 - `write.rs` FileWriter
 - `commit.rs` `SaveMode` + `DirectoryWrite`
+- `spark_sink_log.rs` readers of Spark's `_spark_metadata` sink log
 - `io/` IoScheduler, IoContext, coalescing, metadata cache, the cloud stores, multipart `Upload`, `block_cache.rs` `CachingStore`
 - `decode.rs` the sans-IO decoder
 - `write.rs` the encoder: `ArrowWriter` over a drained buffer, Spark codec names and file suffixes
@@ -53,7 +54,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/scan.rs` `ScanStream`; `src/write.rs` `FileWriter`
 - `src/io/mod.rs` `IoContext` and `IoScheduler`, the only path to object stores
 - `src/io/limited_get.rs` `IoContext::get_object_up_to`: a whole object in one GET, refused by its stated size
+- `src/io/retry.rs` the retry policy of one store request
+- `src/io/location.rs` `LocationBytes`, a query's bytes per store with its cloud and region
 - `src/io/inferred.rs` `InferredSchemas`: the schemas formats inferred, per format, parsed options and file keys, next to the metadata cache
+- `src/io/confined.rs` reads and writes confined to `krishiv.io.local.allowedRoots`: what is opened is what was checked
+- `src/io/refusal.rs` what a path outside the allowed roots becomes: the query fails with the denial an access policy gives (42501)
 - `src/schema_map.rs` `SchemaMapper`; `src/options.rs` typed format options
 - `src/partition/user_value.rs` a partition value read as a user schema's type, as Spark 4.2.0's `PartitioningUtils` converts it
 - `src/runtime_filter/mod.rs` runtime filters and their key normalization

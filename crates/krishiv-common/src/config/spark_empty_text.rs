@@ -141,4 +141,26 @@ mod tests {
              invalid. It should be a/an 'int' value. SQLSTATE: 22022"
         );
     }
+
+    #[test]
+    fn each_refusal_is_its_own_spark_error() {
+        for (refusal, class) in [
+            (
+                EmptyRefusal::OutOfRangeOfOptions("a, b"),
+                "INVALID_CONF_VALUE.OUT_OF_RANGE_OF_OPTIONS",
+            ),
+            (
+                EmptyRefusal::Requirement("must be positive"),
+                "INVALID_CONF_VALUE.REQUIREMENT",
+            ),
+            (EmptyRefusal::TimeZone, "INVALID_CONF_VALUE.TIME_ZONE"),
+            (
+                EmptyRefusal::Unclassed("For input string"),
+                "INTERNAL_ERROR",
+            ),
+        ] {
+            let text = refusal.error("spark.sql.x").to_string();
+            assert!(text.starts_with(&format!("[{class}]")), "{text}");
+        }
+    }
 }
