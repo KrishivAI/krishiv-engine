@@ -54,6 +54,7 @@ mod frozen_reads;
 use frozen_reads::frozen_target;
 pub(crate) use frozen_reads::{freeze_reads, frozen_reads, thaw};
 mod global_views;
+mod identities;
 use self::global_views::is_shared_name;
 pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
 mod key_facts;
@@ -63,8 +64,9 @@ pub(crate) use self::pinning::pin_temp_tables;
 mod scans;
 mod script_results;
 mod session_catalog;
-mod source_reads;
+mod sources;
 pub(crate) use session_catalog::key_of;
+pub(crate) use sources::{file_metadata, table_source};
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
@@ -80,7 +82,6 @@ pub(crate) use self::scans::scans_more_than_once;
 #[cfg(feature = "delta")]
 pub(crate) use self::scans::{reads_delta_root, reads_files_at};
 pub(crate) use self::session_catalog::TempRename;
-pub(crate) use self::source_reads::{file_metadata, table_source};
 
 /// The session catalog's name, as Spark names it.
 pub(crate) const CATALOG: &str = "spark_catalog";
@@ -113,7 +114,7 @@ pub(crate) fn taken_global_name(name: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         quote(name)
     } else {
-        quote(&name.to_lowercase())
+        quote(&krishiv_types::fold_name(name))
     }
 }
 
@@ -355,7 +356,12 @@ impl FileScans {
 }
 
 /// A snapshot pinned by hidden name, and how many actions pinned it.
-type Pinned = (Arc<dyn TableProvider>, usize);
+struct Pinned {
+    table: Arc<dyn TableProvider>,
+    /// What the snapshot was filled from.
+    reads: Arc<[crate::events::ReadIdentity]>,
+    actions: usize,
+}
 
 /// The session catalog as one query sees it: the catalog resolver and the
 /// table providers of its scans.
@@ -496,13 +502,22 @@ impl QueryCatalog {
     }
 
     /// Keeps the snapshot `table` for this query's scans of the hidden `name`.
-    pub(crate) fn pin_cached(&self, name: String, table: Arc<dyn TableProvider>) {
+    pub(crate) fn pin_cached(
+        &self,
+        name: String,
+        table: Arc<dyn TableProvider>,
+        reads: Arc<[crate::events::ReadIdentity]>,
+    ) {
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
-        let slot = pinned
-            .entry(name)
-            .or_insert_with(|| (Arc::clone(&table), 0));
-        slot.0 = table;
-        slot.1 += 1;
+        let actions = pinned.get(&name).map_or(0, |p| p.actions) + 1;
+        pinned.insert(
+            name,
+            Pinned {
+                table,
+                reads,
+                actions,
+            },
+        );
     }
 
     /// Lets go of one pin of the hidden `name` ([`Self::pin_cached`]); the
@@ -510,8 +525,8 @@ impl QueryCatalog {
     pub(crate) fn unpin_cached(&self, name: &str) {
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = pinned.get_mut(name) {
-            slot.1 = slot.1.saturating_sub(1);
-            if slot.1 == 0 {
+            slot.actions = slot.actions.saturating_sub(1);
+            if slot.actions == 0 {
                 pinned.remove(name);
             }
         }
@@ -574,8 +589,8 @@ impl QueryCatalog {
         let written = qualified.iter().cloned().chain([last.clone()]);
         let folded = qualified
             .iter()
-            .map(|k| k.to_lowercase())
-            .chain([last.to_lowercase()]);
+            .map(|k| krishiv_types::fold_name(k))
+            .chain([krishiv_types::fold_name(&last)]);
         written
             .chain(folded)
             .find_map(|key| self.loaded(&key).map(|t| (key, t)))
@@ -827,12 +842,12 @@ impl QueryCatalog {
                             ..
                         } => {
                             let key = if options.is_empty() {
-                                FilesKey::View(last.to_lowercase())
+                                FilesKey::View(krishiv_types::fold_name(last))
                             } else {
                                 // The key `open_files` and the provider build: the entry's own.
                                 reference_key(
                                     self.entry_of(name)
-                                        .map_or_else(|| last.to_lowercase(), |(k, _)| k),
+                                        .map_or_else(|| krishiv_types::fold_name(last), |(k, _)| k),
                                     *known,
                                     *permanent,
                                     source,
@@ -1166,7 +1181,10 @@ impl QueryCatalog {
         let (namespace, name) = if form.case_sensitive {
             (namespace.clone(), id.name.clone())
         } else {
-            (namespace.to_lowercase(), id.name.to_lowercase())
+            (
+                krishiv_types::fold_name(namespace),
+                krishiv_types::fold_name(&id.name),
+            )
         };
         let table = self.session.store.table(&namespace, &name)?;
         if table.view.is_some() {
@@ -1261,7 +1279,7 @@ impl Catalog for QueryCatalog {
                 && let Some(source) = &self.system.information
                 && let Some((columns, table)) = source.provider(&id.name).await?
             {
-                let name = id.name.to_lowercase();
+                let name = krishiv_types::fold_name(&id.name);
                 self.loaded
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1352,7 +1370,7 @@ impl Catalog for QueryCatalog {
                 } => file_metadata(format),
                 _ => FileMetadata::None,
             };
-            let name = id.name.to_lowercase();
+            let name = krishiv_types::fold_name(&id.name);
             self.loaded
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1487,7 +1505,7 @@ impl TableProviderResolver for QueryCatalog {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .get(last)
-                        .map(|(table, _)| Arc::clone(table));
+                        .map(|p| Arc::clone(&p.table));
                     if let Some(cached) = pinned.or_else(|| self.cache.table(last)) {
                         return Ok(cached);
                     }
@@ -1512,7 +1530,7 @@ impl TableProviderResolver for QueryCatalog {
                     } => {
                         let key = self
                             .entry_of(name)
-                            .map_or_else(|| last.to_lowercase(), |(k, _)| k);
+                            .map_or_else(|| krishiv_types::fold_name(last), |(k, _)| k);
                         // The source `file_scans` opened: a permanent table's
                         // reference options are merged in, and for a cloud
                         // path they are part of the store's key.

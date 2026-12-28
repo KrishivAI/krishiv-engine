@@ -18,7 +18,6 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
 use krishiv_plan::SourceId;
-use krishiv_plan::analyzer::access_control::{AccessCommand, GrantPrivileges};
 use krishiv_plan::analyzer::{
     AccessPolicy, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
     authorize_quietly, insufficient_permissions, namespace_parts, table_ident,
@@ -30,6 +29,7 @@ use krishiv_sql::{
 };
 
 mod analysis_stage;
+mod audit_records;
 mod guarded_write;
 mod intersection;
 mod no_paths;
@@ -40,6 +40,8 @@ mod read_only;
 mod statement_context;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
+use audit_records::READ_ONLY_PROVIDER;
+pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_change, log_denial};
 pub(crate) use guarded_write::refuse_guarded_write;
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
@@ -50,9 +52,9 @@ pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
 
 use crate::dataframe::DataFrame;
-use crate::session::{QueryEnv, Session, SessionMode, SessionState, sql_context};
+use crate::session::{QueryEnv, Session, SessionMode, sql_context};
 pub(crate) use no_paths::mode_not_allowed;
-use no_paths::{no_paths_refusal, no_paths_statement, refusal_provider};
+use no_paths::{no_paths_refusal, no_paths_statement};
 
 /// The namespace global temporary views live in (Spark's default
 /// `spark.sql.globalTempDatabase`).
@@ -322,212 +324,6 @@ fn object_parts(name: &krishiv_sql::ast::ObjectName) -> Vec<String> {
     name.parts.iter().map(|p| p.value.clone()).collect()
 }
 
-/// Logs `result`'s denial, if it is one, as a structured audit record
-/// (target `krishiv::audit`): the principal, the class of what was denied,
-/// and the denial (privilege and securable; never the policy's reason).
-pub(crate) fn audit<T>(
-    session: &Session,
-    class: StatementClass,
-    result: Result<T, KrishivError>,
-) -> Result<T, KrishivError> {
-    result.map_err(|e| {
-        if e.error_class() == ErrorClass::KrishivInsufficientPermissions {
-            log_denial(&session.state, class, &e);
-        }
-        session.read_only_refusal(class, e)
-    })
-}
-
-/// [`audit`] of a query's read check, unless `env` is a trial analysis
-/// ([`QueryEnv::quiet_denials`]), whose denials are not logged.
-pub(crate) fn audit_read<T>(
-    session: &Session,
-    env: &QueryEnv,
-    result: Result<T, KrishivError>,
-) -> Result<T, KrishivError> {
-    if env.quiet_denials() {
-        return result;
-    }
-    audit(session, StatementClass::Read, result)
-}
-
-/// The audit record of the denial `e` (see [`audit`]): also written when
-/// an access check fails closed because it cannot name what a statement
-/// touches (`KRISHIV_UNSUPPORTED_FEATURE`).
-///
-/// It is the one record of a refusal (review M4): a provider only counts it. `provider` is the
-/// `krishiv_access_denied_total` label of who decided: with the grants provider `grants` or
-/// `roles` (the role matrix decides `System(..)` and the `system` catalog), without it `roles`;
-/// `policy_epoch` is the policy's version (the grants epoch mixed in); the query id is the
-/// enclosing span's.
-pub(crate) fn log_denial(session: &SessionState, class: StatementClass, e: &KrishivError) {
-    log_denial_by(session, class, e, None);
-}
-
-/// The `provider` label of a refusal the read-only rule of a read-only session made itself, before
-/// any policy was asked (ON-E1): a statement class, a setting, a temporary view.
-const READ_ONLY_PROVIDER: &str = "read_only";
-
-/// ON-E1: writes the one `krishiv::audit` record of `e`, a `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` the
-/// read-only rule of `session` made itself (no policy was asked, so [`audit`] never sees it), with
-/// `provider` `read_only`, and returns `e`. It is not counted: the session's denial counts are by
-/// privilege, and no privilege was asked.
-pub(crate) fn audit_read_only(
-    session: &SessionState,
-    class: StatementClass,
-    e: KrishivError,
-) -> KrishivError {
-    log_denial_by(session, class, &e, Some(refusal_provider(session.mode)));
-    e
-}
-
-/// [`log_denial`] with the `provider` label given (`None`: the policy that decided).
-fn log_denial_by(
-    session: &SessionState,
-    class: StatementClass,
-    e: &KrishivError,
-    provider: Option<&'static str>,
-) {
-    if e.error_class() == ErrorClass::KrishivInsufficientPermissions
-        && let Some((counts, surface)) = session.denials.get()
-        && let Some((_, privilege)) = e
-            .message_parameters()
-            .iter()
-            .find(|(name, _)| *name == "privilege")
-    {
-        counts.record_named(*surface, privilege);
-    }
-    // ADR 0046 §5: the client's own `user_id` is recorded, marked unverified, never used.
-    let client_user_id = session.activity.client_user_id();
-    let provider = if let Some(provider) = provider {
-        provider
-    } else if session.grants.is_some() {
-        crate::grants::denial_provider(e).as_str()
-    } else {
-        // Another provider in a list (`external`, ADR 0049 §3) names itself; the role matrix otherwise.
-        session
-            .policy
-            .refusal_label()
-            .unwrap_or(crate::grants::DecidedBy::Roles.as_str())
-    };
-    // A refusal of a principal acting for this one (the definer of a `SQL SECURITY DEFINER` view
-    // the session read, P3-T062 §2.4) names it: the record shows both.
-    let own = krishiv_common::names::quote_parts(std::slice::from_ref(&session.principal.name));
-    let acting_as = e
-        .message_parameters()
-        .iter()
-        .find(|(name, _)| *name == "principal")
-        .map(|(_, p)| p.clone())
-        .filter(|p| *p != own);
-    tracing::warn!(
-        target: "krishiv::audit",
-        principal = %session.principal.name,
-        acting_as = acting_as.as_deref(),
-        delegated_by = session.principal.delegated_by.as_deref(),
-        actor = session.principal.actor.as_deref(),
-        definer_for = session.principal.definer_for.as_deref(),
-        client_user_id_unverified = client_user_id.as_deref(),
-        statement_class = class.name(),
-        error_class = e.error_class().name(),
-        denial = %e,
-        decision = "deny",
-        provider,
-        policy_epoch = session.policy.version().0,
-        "access denied"
-    );
-}
-
-/// Writes the one `krishiv::audit` record of an access-control statement that changed something
-/// (a grant, a role or a role's members): who ran it, on what `object`, and what it asked for. A
-/// statement that changed nothing leaves none. `policy_epoch` is the version after the change.
-///
-/// At `WARN`, as the refusals: a server that logs only warnings keeps both.
-pub(crate) fn log_access_change(
-    session: &SessionState,
-    class: StatementClass,
-    command: &AccessCommand,
-    object: &str,
-) {
-    let mut privileges = None;
-    let mut grant_option = None;
-    let mut to = &[][..];
-    match command {
-        AccessCommand::Grant {
-            privileges: p,
-            grantees,
-            with_grant_option,
-            ..
-        } => {
-            privileges = Some(p);
-            grant_option = Some(*with_grant_option);
-            to = grantees;
-        }
-        AccessCommand::Revoke {
-            privileges: p,
-            grantees,
-            grant_option_only,
-            ..
-        } => {
-            privileges = Some(p);
-            grant_option = Some(*grant_option_only);
-            to = grantees;
-        }
-        AccessCommand::GrantRole { grantees, .. } | AccessCommand::RevokeRole { grantees, .. } => {
-            to = grantees;
-        }
-        _ => {}
-    }
-    let privileges = privileges.map(privileges_text);
-    let grantees = to
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let client_user_id = session.activity.client_user_id();
-    tracing::warn!(
-        target: "krishiv::audit",
-        principal = %session.principal.name,
-        delegated_by = session.principal.delegated_by.as_deref(),
-        definer_for = session.principal.definer_for.as_deref(),
-        client_user_id_unverified = client_user_id.as_deref(),
-        statement_class = class.name(),
-        statement = command.name(),
-        object,
-        privileges = privileges.as_deref(),
-        grant_option,
-        grantees = (!grantees.is_empty()).then_some(grantees.as_str()),
-        decision = "allow",
-        policy_epoch = session.policy.version().0,
-        "access changed"
-    );
-}
-
-/// The privileges of a `GRANT` / `REVOKE` as written: `SELECT (a, b), MODIFY`.
-fn privileges_text(privileges: &GrantPrivileges) -> String {
-    match privileges {
-        GrantPrivileges::List(list) => list
-            .iter()
-            .map(|p| {
-                if p.columns.is_empty() {
-                    p.privilege.to_string()
-                } else {
-                    format!(
-                        "{} ({})",
-                        p.privilege,
-                        p.columns
-                            .iter()
-                            .map(|c| krishiv_common::names::quote_parts(std::slice::from_ref(c)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        _ => "ALL PRIVILEGES".to_owned(),
-    }
-}
-
 impl Session {
     /// Counts every `KRISHIV_INSUFFICIENT_PERMISSIONS` denial of this session into `counts`
     /// under `surface` from now on (a server's sessions: `krishiv_auth_denied_total`, ADR 0046
@@ -745,9 +541,16 @@ impl Session {
         let mut checked: Vec<(Securable, Privilege)> = Vec::new();
         for target in targets {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
-            for securable in securables {
+            // The last one is the folded name when folding changes it: one write, not one per spelling.
+            let last = securables.len().saturating_sub(1);
+            // A session's own view is no catalog object: only the others are writes.
+            let own_view = self.targets_own_view(statement, target.object, env);
+            for (i, securable) in securables.into_iter().enumerate() {
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
                     reject_system_write(&securable, target.privilege).map_err(denied)?;
+                    if class.is_some() && i == last && !own_view {
+                        env.used.note_write(&securable, target.privilege);
+                    }
                 }
                 if checked
                     .iter()
@@ -1341,6 +1144,35 @@ impl Session {
             && self.is_temp_name(&t.name, env)
     }
 
+    /// Whether `statement` (`INSERT`, `DROP TABLE`, `DROP VIEW`) takes `object` as a temporary view of the
+    /// session: by its bare name, or as `session.view` or `system.session.view` (4.2 on).
+    fn targets_own_view(
+        &self,
+        statement: &Statement,
+        object: TargetObject<'_>,
+        env: &QueryEnv,
+    ) -> bool {
+        let takes_the_name = matches!(
+            statement,
+            Statement::Insert(_) | Statement::DropTable(_) | Statement::DropPermanentView(_)
+        );
+        let (TargetObject::Table(name) | TargetObject::View(name)) = object else {
+            return false;
+        };
+        let Ok(parts) = ddl_parts(name, env) else {
+            return false;
+        };
+        let view = match parts.as_slice() {
+            [bare] => Some(bare.as_str()),
+            parts if self.session_qualifier() => crate::catalog::session_view_name(parts),
+            _ => None,
+        };
+        takes_the_name
+            && view.is_some_and(|v| {
+                !crate::catalog::is_unwritable_view_name(v) && self.is_temp_name(v, env)
+            })
+    }
+
     /// The securables `object` stands for: as written, then folded.
     pub(crate) fn securables_of(
         &self,
@@ -1388,7 +1220,13 @@ impl Session {
                 let folded: Vec<String> = parts
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| if i == 0 { p.clone() } else { p.to_lowercase() })
+                    .map(|(i, p)| {
+                        if i == 0 {
+                            p.clone()
+                        } else {
+                            krishiv_types::fold_name(p)
+                        }
+                    })
                     .collect();
                 if folded != parts {
                     out.push(Securable::Namespace(folded));
@@ -1438,7 +1276,13 @@ impl Session {
                     let folded: Vec<String> = full
                         .iter()
                         .enumerate()
-                        .map(|(i, p)| if i == 0 { p.clone() } else { p.to_lowercase() })
+                        .map(|(i, p)| {
+                            if i == 0 {
+                                p.clone()
+                            } else {
+                                krishiv_types::fold_name(p)
+                            }
+                        })
                         .collect();
                     if folded != full {
                         out.push(Securable::Function(folded));
@@ -1550,8 +1394,12 @@ fn unplaceable(what: &str) -> KrishivError {
 fn folded(ident: &TableIdent) -> TableIdent {
     TableIdent {
         catalog: ident.catalog.clone(),
-        namespace: ident.namespace.iter().map(|s| s.to_lowercase()).collect(),
-        name: ident.name.to_lowercase(),
+        namespace: ident
+            .namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect(),
+        name: krishiv_types::fold_name(&ident.name),
     }
 }
 
@@ -1986,6 +1834,10 @@ fn calls_secret(t: &str) -> bool {
 
 #[cfg(test)]
 mod canonical_path_tests;
+#[cfg(test)]
+mod denial_event_tests;
 
 #[cfg(test)]
 mod read_only_refusal_tests;
+#[cfg(test)]
+mod write_uses_tests;

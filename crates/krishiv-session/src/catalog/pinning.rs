@@ -108,7 +108,7 @@ impl Pinner<'_> {
                 return Ok(self.repin(plan, scan, last));
             }
             if is_hidden_name(last) || is_cache_name(last) {
-                self.owned.insert(last.to_lowercase());
+                self.owned.insert(krishiv_types::fold_name(last));
                 return Ok(Arc::clone(plan));
             }
             // A `system` table is the engine's, whatever the session names
@@ -170,7 +170,7 @@ impl Pinner<'_> {
     /// map, a session view's in the session's (the shared map's collector counts only its own
     /// views' pins). An entry no longer held keeps its name, read as missing as before.
     fn repin(&mut self, plan: &Arc<LogicalPlan>, scan: &Scan, last: &str) -> Arc<LogicalPlan> {
-        let key = last.to_lowercase();
+        let key = krishiv_types::fold_name(last);
         if !self.pins.contains_key(&key) {
             let pin = match self.catalog.get(last, false) {
                 Some(table) => {

@@ -1680,6 +1680,12 @@ Each line names what does not work and what to use instead.
   written (not the files under them) and needs `Select` on them.
 - **Streaming** (`spark.readStream`, `spark.streams`, `df.writeStream`, `withWatermark`,
   `dropDuplicatesWithinWatermark`) raises `NOT_IMPLEMENTED`. Run batch queries over the data that has arrived.
+  One rule of the coming runtime differs from Spark: a query restarted from a checkpoint is refused with
+  `KRISHIV_STREAM_SOURCE_CHANGED` when a source no longer holds the data the checkpoint read, for example a Kafka
+  topic that was deleted and created again under its name. Spark compares offsets only, so it reads on in the new
+  topic once that has grown past the stored offset. With the source option `failOnDataLoss` set to `false` Krishiv
+  warns and continues. When the broker gives no topic ids, Krishiv compares offsets only too, and does not notice a
+  recreated topic that has already grown past the stored offset.
 - **Python time functions** (`make_time`, `to_time`, `try_to_time`, `current_time` and the `time_*` functions) are
   not available. Use timestamp columns, or format a time of day with `date_format`.
 - **Python spatial functions** (`st_asbinary`, `st_geomfromwkb`, `st_srid` and the other `st_*` functions) are not
