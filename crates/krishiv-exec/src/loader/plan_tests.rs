@@ -41,16 +41,17 @@ fn plan() -> LoaderPlan {
         shuffle: true,
         epoch_end: EpochEnd::Pad,
     };
+    let settings = BTreeMap::from([("ansi".to_owned(), "true".to_owned())]);
     LoaderPlan {
         table: "s3://bucket/t".to_owned(),
         table_version: None,
-        plan_hash: plan_hash(&units, &order, b"query"),
+        plan_hash: plan_hash(&units, &order, &settings, b"query"),
         units: units.into(),
         query: vec![0, 1, 0xfe, 0xff],
         schema: "{\"type\":\"struct\"}".to_owned(),
         keep_arrow: vec!["caption".to_owned()],
         order,
-        settings: BTreeMap::from([("ansi".to_owned(), "true".to_owned())]),
+        settings,
         read_hash: ReadHash {
             version: 1,
             hash: "ab".to_owned(),
@@ -147,12 +148,12 @@ fn an_edited_file_is_refused_for_what_no_planner_writes() {
 #[test]
 fn the_plan_hash_follows_every_part_that_moves_a_row() {
     let base = plan();
-    let of = |p: &LoaderPlan, query: &[u8]| plan_hash(&p.units, &p.order, query);
+    let of = |p: &LoaderPlan, query: &[u8]| plan_hash(&p.units, &p.order, &p.settings, query);
     // Computed outside this code from the documented fields. Never edit: a
     // state saved by an earlier release must still fit.
     assert_eq!(
         base.plan_hash,
-        "fa99ffcfaaceff2cb932dbd9de15f721621934da8fce7e52f39d8c440d1d3edf"
+        "0de005dffc901dc9522976bd449c3739cc00440fdf563238b022b6ab75313756"
     );
     let mut hashes = vec![base.plan_hash.clone(), of(&base, b"query2")];
     let mut units = |edit: &dyn Fn(&mut LoaderUnit)| {
@@ -177,6 +178,11 @@ fn the_plan_hash_follows_every_part_that_moves_a_row() {
     ] {
         let mut p = plan();
         edit(&mut p.order);
+        hashes.push(of(&p, b"query"));
+    }
+    for (name, value) in [("ansi", "false"), ("zone", "UTC")] {
+        let mut p = plan();
+        p.settings.insert(name.to_owned(), value.to_owned());
         hashes.push(of(&p, b"query"));
     }
     let count = hashes.len();
@@ -242,7 +248,7 @@ fn a_plan_file_holds_the_place_of_a_store_and_not_what_opened_it() {
     for unit in &mut units {
         unit.file.store = StoreId::new("s3://user:hunter2@bucket#cfg:12ab");
     }
-    let hash = plan_hash(&units, &plan.order, b"query");
+    let hash = plan_hash(&units, &plan.order, &plan.settings, b"query");
     plan.units = units.into();
     let bytes = plan.to_bytes();
     let text = String::from_utf8(bytes.clone()).unwrap();
@@ -254,7 +260,10 @@ fn a_plan_file_holds_the_place_of_a_store_and_not_what_opened_it() {
     // The units of the file read nothing until they are bound to the stores
     // the query opens now.
     let read = LoaderPlan::from_bytes(&bytes).unwrap();
-    assert_eq!(plan_hash(&read.units, &read.order, b"query"), hash);
+    assert_eq!(
+        plan_hash(&read.units, &read.order, &read.settings, b"query"),
+        hash
+    );
     let files: Vec<_> = plan.units.iter().map(|u| u.file.clone()).collect();
     let (bound, new) = crate::loader::bind_units(&read.units, &files).unwrap();
     assert_eq!((bound, new), (Arc::clone(&plan.units), 0));

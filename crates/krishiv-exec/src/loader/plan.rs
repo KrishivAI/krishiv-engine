@@ -77,12 +77,17 @@ pub struct LoaderPlan {
 }
 
 /// The hash that ties a [`super::LoaderState`] to a plan: over the units with
-/// their row counts, the order settings and the canonical encoding of the
-/// unresolved query.
+/// their row counts, the order settings, the engine settings the query was
+/// analysed with and the canonical encoding of the unresolved query.
 ///
 /// Byte estimates are left out: they do not move a row.
 #[must_use]
-pub fn plan_hash(units: &[LoaderUnit], order: &OrderSettings, query_encoding: &[u8]) -> String {
+pub fn plan_hash(
+    units: &[LoaderUnit],
+    order: &OrderSettings,
+    settings: &BTreeMap<String, String>,
+    query_encoding: &[u8],
+) -> String {
     let mut hash = Fields(Sha256::new());
     hash.text("krishiv loader plan 1");
     hash.number(units.len() as u64);
@@ -115,6 +120,11 @@ pub fn plan_hash(units: &[LoaderUnit], order: &OrderSettings, query_encoding: &[
     hash.number(order.seed);
     hash.number(u64::from(order.shuffle));
     hash.text(epoch_end_name(order.epoch_end));
+    hash.number(settings.len() as u64);
+    for (name, value) in settings {
+        hash.text(name);
+        hash.text(value);
+    }
     hash.bytes(query_encoding);
     hex(&hash.0.finalize())
 }

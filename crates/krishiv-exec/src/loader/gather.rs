@@ -215,7 +215,7 @@ impl RankLoader {
             batches: Vec::new(),
             starts: Vec::new(),
             order: None,
-            _reservations: Vec::with_capacity(read.len()),
+            _reservations: Vec::with_capacity(read.len() + 1),
         };
         let mut start = 0_usize;
         for (batches, reservation) in read {
@@ -224,6 +224,12 @@ impl RankLoader {
                 start += batch.num_rows();
                 rows.batches.push(batch);
             }
+            rows._reservations.push(reservation);
+        }
+        if order.shuffled() {
+            // Taken before the permutation is built, and kept with the window.
+            let mut reservation = self.memory.reservation();
+            reservation.try_grow(start.saturating_mul(size_of::<u32>()))?;
             rows._reservations.push(reservation);
         }
         rows.order = run_blocking(self.executor.as_ref(), move || {
@@ -306,7 +312,7 @@ struct WindowRows {
     starts: Vec<usize>,
     /// The row at each place; `None` when places are rows.
     order: Option<Vec<u32>>,
-    /// The batches' memory, given back with them.
+    /// The memory of the batches and `order`, given back with them.
     _reservations: Vec<Reservation>,
 }
 

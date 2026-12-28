@@ -8,6 +8,9 @@
 //!                                       being handed out
 //! ```
 //!
+//! A window is its rows' bytes and, when shuffled, 4 bytes a row for their
+//! order.
+//!
 //! The largest window any epoch can build is the larger of its `window_units`
 //! largest units together and `G/C` rows with one more unit, plus `G/C` rows
 //! for a short last window that joined it.
@@ -185,6 +188,11 @@ struct Sizes {
     /// `decoded[w]`: the same before the filter.
     decoded: Vec<u64>,
     largest_decoded: u64,
+    /// `rows[w]`: rows of the `w` longest units.
+    rows: Vec<u64>,
+    /// `G/C`.
+    lane_rows: u64,
+    shuffle: bool,
     /// Bytes of `G/C` rows, at the widest rows of any unit.
     share_bytes: u64,
     global_batch: u64,
@@ -215,6 +223,9 @@ impl Sizes {
             kept: sums(&|u| u.bytes),
             largest_decoded: top(&decoded, 1),
             decoded,
+            rows: sums(&|u| u.rows),
+            lane_rows: settings.lane_rows(),
+            shuffle: settings.shuffle,
             share_bytes: settings.lane_rows().saturating_mul(row_bytes),
             global_batch: settings.global_batch,
             row_bytes,
@@ -222,15 +233,25 @@ impl Sizes {
     }
 
     fn bound(&self, window_units: u32, lanes: u64, rank: &RankShape) -> MemoryBound {
-        let window = |sums: &[u64]| {
+        let largest_window = |sums: &[u64], share: u64| {
             top(sums, window_units as usize)
-                .max(self.share_bytes.saturating_add(top(sums, 1)))
-                .saturating_add(self.share_bytes)
+                .max(share.saturating_add(top(sums, 1)))
+                .saturating_add(share)
+        };
+        let window = |sums: &[u64]| largest_window(sums, self.share_bytes);
+        // The permutation of a shuffled window: a u32 a row.
+        let order = if self.shuffle {
+            largest_window(&self.rows, self.lane_rows).saturating_mul(4)
+        } else {
+            0
         };
         let batch =
             (self.global_batch / u64::from(rank.ranks.max(1))).saturating_mul(self.row_bytes);
         MemoryBound {
-            windows: window(&self.kept).saturating_mul(2).saturating_mul(lanes),
+            windows: window(&self.kept)
+                .saturating_add(order)
+                .saturating_mul(2)
+                .saturating_mul(lanes),
             decode: self
                 .largest_decoded
                 .saturating_mul(u64::from(rank.decode_threads)),

@@ -273,7 +273,7 @@ async fn create(
     let mut plan = LoaderPlan {
         table,
         table_version: None,
-        plan_hash: plan_hash(&units, &order, &encoding),
+        plan_hash: plan_hash(&units, &order, frame.settings(), &encoding),
         units: units.into(),
         query: stored.bytes,
         schema,

@@ -280,7 +280,8 @@ proptest! {
         let order = EpochOrder::new(&rows, &s, epoch).unwrap();
         for lane in 0..2 {
             for w in order.windows(lane) {
-                prop_assert!(u64::from(w.rows) * 8 * 4 <= bound.windows);
+                // 8 bytes of a row and 4 of its place in the order, 2 lanes twice.
+                prop_assert!(u64::from(w.rows) * (8 + 4) * 4 <= bound.windows);
             }
         }
     }
@@ -380,13 +381,18 @@ fn memory_bound_counts_its_parts() {
         decode_threads: 3,
         prefetch_batches: 2,
     };
-    // Share: 80 rows / 8 lanes = 10 rows = 100 bytes; window: 2 units + share.
+    // Share: 80 rows / 8 lanes = 10 rows = 100 bytes; window: 2 units + share
+    // = 2,100 bytes and 210 rows, so 840 bytes of row order.
     let bound = MemoryBound::new(&even_units(40), &settings(80, 8, 2), &rank).unwrap();
-    assert_eq!(bound.windows, 4 * 2 * 2_100);
+    assert_eq!(bound.windows, 4 * 2 * (2_100 + 840));
     assert_eq!(bound.decode, 12_000);
     assert_eq!(bound.prefetch, 3 * 40 * 10);
     assert_eq!(bound.first_batch, 4 * 8_100);
-    assert_eq!(bound.total(), 16_800 + 12_000 + 1_200);
+    assert_eq!(bound.total(), 23_520 + 12_000 + 1_200);
+    let mut in_order = settings(80, 8, 2);
+    in_order.shuffle = false;
+    let bound = MemoryBound::new(&even_units(40), &in_order, &rank).unwrap();
+    assert_eq!(bound.windows, 4 * 2 * 2_100);
 }
 
 #[test]
@@ -399,10 +405,10 @@ fn a_limit_takes_threads_first_and_never_the_window() {
         prefetch_batches: 2,
     };
     let fit = |limit| MemoryBound::fit(&units, &s, &rank, limit).map(|(t, b)| (t, b.total()));
-    assert_eq!(fit(30_000).unwrap(), (3, 30_000));
-    assert_eq!(fit(29_999).unwrap(), (2, 26_000));
-    assert_eq!(fit(22_000).unwrap(), (1, 22_000));
-    let error = fit(21_999).unwrap_err();
+    assert_eq!(fit(36_720).unwrap(), (3, 36_720));
+    assert_eq!(fit(36_719).unwrap(), (2, 32_720));
+    assert_eq!(fit(28_720).unwrap(), (1, 28_720));
+    let error = fit(28_719).unwrap_err();
     assert_eq!(class(&error), ErrorClass::KrishivMlLoaderMemory);
     assert!(error.to_string().contains("window_units=1"), "{error}");
     let error = fit(100).unwrap_err();
@@ -412,7 +418,7 @@ fn a_limit_takes_threads_first_and_never_the_window() {
     );
 
     // A quarter of the limit holds two windows of 3 units in each of 4 lanes.
-    let cap = MemoryBound::window_cap(&units, &s, &rank, 4 * 4 * 2 * 3_100).unwrap();
+    let cap = MemoryBound::window_cap(&units, &s, &rank, 4 * 4 * 2 * 4_340).unwrap();
     assert_eq!(cap, (3, WindowCap::Memory));
 }
 

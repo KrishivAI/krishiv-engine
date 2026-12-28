@@ -101,6 +101,11 @@ impl EpochOrder {
         self.steps
     }
 
+    /// Whether each window has a row order of its own, 4 bytes a row.
+    pub(super) fn shuffled(&self) -> bool {
+        self.settings.shuffle
+    }
+
     /// Rows of the table no step holds (`EpochEnd::Drop`).
     #[must_use]
     pub fn dropped_rows(&self) -> u64 {
