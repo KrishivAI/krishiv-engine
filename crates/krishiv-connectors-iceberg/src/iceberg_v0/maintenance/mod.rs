@@ -6,6 +6,7 @@
 //! (`rewrite_deletes.rs`) run here, `rewrite_data_files` and
 //! `compute_table_stats` (`table_stats.rs`) in the session;
 //! the procedures that move `main` or a branch, and `ancestors_of`, change refs only (`refs.rs`);
+//! `register_table` makes a table from an existing metadata file (`register.rs`);
 //! a name outside this build is refused.
 
 use std::fmt;
@@ -22,7 +23,8 @@ use krishiv_plan::procedure::{
 };
 
 use super::sink::{WriteTarget, io_clock};
-use super::table::IcebergTable;
+use super::storage::StorageRegistration;
+use super::table::{IcebergMetadata, IcebergTable};
 use super::validate::DEFAULT_MAX_INTERVENING;
 use super::write::DEFAULT_MAX_OPEN_FILES;
 
@@ -32,6 +34,7 @@ pub(crate) mod expire;
 pub(crate) mod orphans;
 pub(crate) mod paths;
 pub(crate) mod refs;
+pub(crate) mod register;
 pub(crate) mod rewrite_deletes;
 pub(crate) mod rewrite_deletes_plan;
 pub(crate) mod rewrite_manifests;
@@ -64,6 +67,31 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
     ) -> BoxFuture<'a, Result<Option<SiblingLocations>, KrishivError>> {
         let _ = name;
         Box::pin(async { Ok(None) })
+    }
+
+    /// The storage `register_table` reads `name`'s metadata file through before the catalog is
+    /// asked, and the most bytes one metadata file may have (`krishiv.catalog.maxMetadataBytes`).
+    ///
+    /// # Errors
+    /// A name that cannot be a table of the catalog, or a catalog that registers no table.
+    fn register_storage(&self, name: &str) -> Result<(StorageRegistration, u64), KrishivError> {
+        let _ = name;
+        Err(unsupported("register_table"))
+    }
+
+    /// Makes the table `name` from the existing metadata file `metadata_file`, and returns the new
+    /// table's metadata as the catalog answered it. The table is not opened, so no write access is
+    /// needed. The request is never sent again after an answer that does not say whether it applied.
+    ///
+    /// # Errors
+    /// A table that exists, a namespace that does not, or the catalog's failure.
+    fn register<'a>(
+        &'a self,
+        name: &'a str,
+        metadata_file: &'a str,
+    ) -> BoxFuture<'a, Result<IcebergMetadata, KrishivError>> {
+        let _ = (name, metadata_file);
+        Box::pin(async { Err(unsupported("register_table")) })
     }
 }
 
@@ -160,6 +188,8 @@ const ROLLBACK_TO_SNAPSHOT: &[ProcedureParameter] =
 const ROLLBACK_TO_TIMESTAMP: &[ProcedureParameter] =
     &[req("table", T::String), req("timestamp", T::Timestamp)];
 const ANCESTORS_OF: &[ProcedureParameter] = &[req("table", T::String), opt("snapshot_id", T::Long)];
+const REGISTER_TABLE: &[ProcedureParameter] =
+    &[req("table", T::String), req("metadata_file", T::String)];
 
 /// Spark's candidate order of each procedure's parameter names (`Seq(..).toSet.toSeq` in Scala
 /// 2.13, printed by a Spark 4.1.0 + Iceberg 1.12.0 run, 2026-11-23, and checked through the
@@ -205,7 +235,7 @@ const ALTER_TABLE_PARAMETERS: &[ProcedureParameter] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 14] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
@@ -217,6 +247,7 @@ const NAMES: [&str; 13] = [
     "rollback_to_snapshot",
     "rollback_to_timestamp",
     "ancestors_of",
+    "register_table",
     ALTER_REFS,
     ALTER_TABLE,
 ];
@@ -295,6 +326,7 @@ impl Procedure for Maintenance {
             "rollback_to_snapshot" => ROLLBACK_TO_SNAPSHOT,
             "rollback_to_timestamp" => ROLLBACK_TO_TIMESTAMP,
             "ancestors_of" => ANCESTORS_OF,
+            "register_table" => REGISTER_TABLE,
             ALTER_REFS => ALTER_REFS_PARAMETERS,
             ALTER_TABLE => ALTER_TABLE_PARAMETERS,
             _ => REMOVE_ORPHAN_FILES,
@@ -311,11 +343,25 @@ impl Procedure for Maintenance {
     }
 
     fn modifies_table(&self) -> bool {
-        !matches!(self.name, "remove_orphan_files" | "ancestors_of")
+        !matches!(
+            self.name,
+            "remove_orphan_files" | "ancestors_of" | "register_table"
+        )
+    }
+
+    fn creates_table(&self) -> bool {
+        self.name == "register_table"
     }
 
     fn reads_table(&self) -> bool {
         self.name == "ancestors_of"
+    }
+
+    fn read_path(&self, args: &[ProcedureValue]) -> Option<String> {
+        if self.name != "register_table" {
+            return None;
+        }
+        register::metadata_file(args).ok().map(str::to_owned)
     }
 
     fn table(&self, args: &[ProcedureValue]) -> Option<String> {
@@ -331,18 +377,7 @@ impl Procedure for Maintenance {
         args: Vec<ProcedureValue>,
     ) -> BoxFuture<'a, Result<RecordBatch, KrishivError>> {
         Box::pin(async move {
-            let Some(ProcedureValue::String(table)) = args.first() else {
-                return Err(KrishivIcebergProcedureArgument {
-                    message: "Cannot handle an empty identifier for parameter 'table'".to_owned(),
-                }
-                .into());
-            };
-            if table.is_empty() {
-                return Err(KrishivIcebergProcedureArgument {
-                    message: "Cannot handle an empty identifier for parameter 'table'".to_owned(),
-                }
-                .into());
-            }
+            let table = table_argument(self.name, &args)?;
             match self.name {
                 "expire_snapshots" => self.expire(table, &args, ctx.memory.as_ref()).await,
                 "rewrite_data_files" | "compute_table_stats" => self.open_for_rewrite(table).await,
@@ -353,6 +388,7 @@ impl Procedure for Maintenance {
                 "rewrite_position_delete_files" => self.rewrite_deletes(table, &args, ctx).await,
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
+                "register_table" => self.register(table, &args, ctx).await,
                 ALTER_REFS => self.alter_refs(table, &args).await,
                 ALTER_TABLE => self.alter_table(table, &args).await,
                 "fast_forward"
@@ -363,6 +399,29 @@ impl Procedure for Maintenance {
             }
         })
     }
+}
+
+/// The name in a call's `table` argument. `register_table` reads its arguments with another of
+/// Java's helpers than the older procedures, so its texts differ.
+///
+/// # Errors
+/// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a `NULL` or empty name.
+pub(in crate::iceberg_v0) fn table_argument<'a>(
+    procedure: &str,
+    args: &'a [ProcedureValue],
+) -> Result<&'a str, KrishivError> {
+    let message = match args.first() {
+        Some(ProcedureValue::String(table)) if !table.is_empty() => return Ok(table),
+        Some(ProcedureValue::String(_)) if procedure == "register_table" => {
+            "Cannot handle an empty identifier for argument table"
+        }
+        _ if procedure == "register_table" => "Parameter 'table' is not set",
+        _ => "Cannot handle an empty identifier for parameter 'table'",
+    };
+    Err(KrishivIcebergProcedureArgument {
+        message: message.to_owned(),
+    }
+    .into())
 }
 
 impl Maintenance {
@@ -894,6 +953,7 @@ mod order_tests {
             ROLLBACK_TO_TIMESTAMP,
             ANCESTORS_OF,
             COMPUTE_TABLE_STATS,
+            REGISTER_TABLE,
         ] {
             assert!(signature.len() <= 4);
         }

@@ -437,6 +437,8 @@ mod metric_views_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+mod register_tests;
+#[cfg(test)]
 mod rewrite_curve_tests;
 #[cfg(test)]
 mod rewrite_partial_tests;

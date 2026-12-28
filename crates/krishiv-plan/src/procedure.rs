@@ -96,6 +96,9 @@ pub struct ProcedureContext {
     /// The call's `where` text, resolved against the table by the session. A procedure given a
     /// `where` argument without it refuses the call: it cannot read the text itself.
     pub filter: Option<krishiv_io::PushdownExpr>,
+    /// Whether the session confines the paths its statements read (server mode): a procedure that
+    /// takes a file's path from its arguments checks what that file names before it acts on it.
+    pub confined: bool,
 }
 
 impl ProcedureContext {
@@ -109,7 +112,15 @@ impl ProcedureContext {
             catalog,
             memory,
             filter: None,
+            confined: false,
         }
+    }
+
+    /// The same context, in a session that confines paths when `confined`.
+    #[must_use]
+    pub fn with_confined(mut self, confined: bool) -> Self {
+        self.confined = confined;
+        self
     }
 }
 
@@ -138,6 +149,21 @@ pub trait Procedure: fmt::Debug + Send + Sync {
     /// [modify](Self::modifies_table) it.
     fn reads_table(&self) -> bool {
         false
+    }
+
+    /// Whether it creates the table it names (`register_table`), so the session asks for the create
+    /// privilege on the table's namespace, not for one on a table that does not exist yet, and
+    /// drops what it cached of the name.
+    fn creates_table(&self) -> bool {
+        false
+    }
+
+    /// The file the arguments name for the procedure to read (`register_table`'s `metadata_file`),
+    /// so the session asks for the read privilege on its path before the procedure runs, as it
+    /// does for a read by path. `None` when they name none, and for an argument the procedure
+    /// itself refuses (`NULL`, empty).
+    fn read_path(&self, _args: &[ProcedureValue]) -> Option<String> {
+        None
     }
 
     /// The table the arguments name (`table`), for the session's cache refresh and access check.

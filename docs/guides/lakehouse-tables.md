@@ -192,6 +192,7 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
 | `compute_table_stats` | `snapshot_id`, `columns` | none |
+| `register_table` | `metadata_file` (required) | none |
 
 `compute_table_stats` reads one snapshot (the current one, unless `snapshot_id` names another) and stores the number of
 distinct values of each column in a statistics file, which the optimizer then uses to order joins. Without `columns` it
@@ -226,7 +227,14 @@ On a format version 3 table the call differs from Iceberg's Java library in two 
 - If another writer adds a deletion vector to one of those data files while the call runs, the commit is refused with
   `KRISHIV_ICEBERG_COMMIT_CONFLICT`. Run the call again.
 
-Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
+`register_table` adds a table to the catalog from an existing Iceberg `metadata.json`, and returns its current snapshot and
+row and data file counts. No file is copied: the new table uses the files the metadata names, so do not register the same
+metadata as two tables that are both written to. The table must not exist yet. Where the server confines paths to allowed
+prefixes, every path the metadata reaches must be inside them. With an access policy, the caller needs `MANAGE` on the
+cluster, `CREATE` on the namespace and `SELECT` on the path of the metadata file. Grants, row filters and column masks
+belong to a table's name: the new name has none of those set on another table over the same files.
+
+Spark's other procedures (`rollback_to_snapshot`, `add_files` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
 `KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).
