@@ -197,6 +197,7 @@ impl<'a> Eval<'a> {
                 Ok(Val::Num(-self.to_num(&v)))
             }
             Expr::Bin(op, a, b) => self.binary(*op, a, b, cx),
+            Expr::Group(a) => self.eval(a, cx),
             Expr::Union(a, b) => {
                 let (x, y) = (self.eval(a, cx)?, self.eval(b, cx)?);
                 match (x, y) {

@@ -88,6 +88,8 @@ pub(super) enum Expr {
     },
     /// A primary expression with predicates (`(a|b)[1]`).
     Filter(Box<Expr>, Vec<Expr>),
+    /// An expression in parentheses: Xalan treats a predicate with one in it as maybe positional.
+    Group(Box<Expr>),
 }
 
 /// The functions Xalan's XPath 1.0 has, plus `current`.
@@ -424,7 +426,7 @@ fn fold_descendants(e: &mut Expr) {
             fold_descendants(a);
             fold_descendants(b);
         }
-        Expr::Neg(a) => fold_descendants(a),
+        Expr::Neg(a) | Expr::Group(a) => fold_descendants(a),
         Expr::Call(_, args) => args.iter_mut().for_each(fold_descendants),
         Expr::Filter(a, preds) => {
             fold_descendants(a);
@@ -503,10 +505,11 @@ fn compare_whole_name(absolute: bool, steps: &mut [Step]) {
 }
 
 /// Whether Xalan may treat a predicate as selecting by position (`WalkerFactory.mightBeProximate`): anything
-/// but a location path, or a function or a `=`, `<`, `<=`, `>`, `>=` over operands that are not proximate.
+/// but a location path (a filtered or continued one too), or a function or a `=`, `<`, `<=`, `>`, `>=` over operands that are not proximate.
 fn is_positional(e: &Expr) -> bool {
     match e {
         Expr::Path { .. }
+        | Expr::Filter(..)
         | Expr::Call(..)
         | Expr::Bin(Op::Eq | Op::Lt | Op::Le | Op::Gt | Op::Ge, _, _) => proximate_operand(e),
         _ => true,
@@ -517,8 +520,7 @@ fn is_positional(e: &Expr) -> bool {
 /// selects nothing by position.
 fn proximate_operand(e: &Expr) -> bool {
     match e {
-        Expr::Num(_) | Expr::Str(_) => false,
-        Expr::Path { base, .. } => base.as_deref().is_some_and(proximate_operand),
+        Expr::Num(_) | Expr::Str(_) | Expr::Path { .. } | Expr::Filter(..) => false,
         Expr::Call(f, args) => {
             matches!(f, Func::Position | Func::Last) || args.iter().any(proximate_operand)
         }
@@ -533,7 +535,7 @@ fn uses_namespaces(e: &Expr) -> bool {
     match e {
         Expr::Num(_) | Expr::Str(_) => false,
         Expr::Bin(_, a, b) | Expr::Union(a, b) => uses_namespaces(a) || uses_namespaces(b),
-        Expr::Neg(a) => uses_namespaces(a),
+        Expr::Neg(a) | Expr::Group(a) => uses_namespaces(a),
         Expr::Call(_, args) => args.iter().any(uses_namespaces),
         Expr::Path { base, steps, .. } => {
             base.as_deref().is_some_and(uses_namespaces)
@@ -850,7 +852,7 @@ impl Parser {
             Some(Tok::LParen) => {
                 let e = self.or()?;
                 self.expect(&Tok::RParen, "')'")?;
-                Ok(e)
+                Ok(Expr::Group(Box::new(e)))
             }
             Some(Tok::Name(name)) => {
                 self.expect(&Tok::LParen, "'('")?;

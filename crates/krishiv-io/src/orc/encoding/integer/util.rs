@@ -553,10 +553,9 @@ fn write_varint<N: VarintSerde>(writer: &mut BytesMut, value: N) {
 
     // Encoding 7 bits at a time into bytes
     let mask = N::from_u8(0x7F);
-    for (i, b) in bytes.iter_mut().enumerate() {
-        let shift = i * 7;
+    for (shift, b) in (0u32..).step_by(7).zip(&mut bytes) {
         // Logical shift: a zigzagged value may have its top bit set.
-        *b |= low_byte(value.unsigned_shr(shift as u32) & mask);
+        *b |= low_byte(value.unsigned_shr(shift) & mask);
     }
 
     writer.put_slice(&bytes);

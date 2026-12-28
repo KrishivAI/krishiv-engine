@@ -294,6 +294,7 @@ pub(super) struct ExcelEncoder {
     first_empty: bool,
     last_empty: bool,
     first_column_filled: bool,
+    last_column_filled: bool,
 }
 
 impl ExcelEncoder {
@@ -318,6 +319,7 @@ impl ExcelEncoder {
             first_empty: false,
             last_empty: false,
             first_column_filled: false,
+            last_column_filled: false,
         };
         encoder.start_sheet()?;
         Ok(encoder)
@@ -328,11 +330,14 @@ impl ExcelEncoder {
     fn keeps_bounds(&self) -> FormatResult<()> {
         let lost = self.data_rows > 0
             && (self.last_empty
-                || (!self.target.header && (self.first_empty || !self.first_column_filled)));
+                || (!self.target.header
+                    && (self.first_empty
+                        || !self.first_column_filled
+                        || !self.last_column_filled)));
         if lost {
             return Err(FormatError::Other(unsupported(
                 "writing an Excel sheet whose last row is all NULL or, without a header row, \
-                 whose first row or first column is all NULL",
+                 whose first row, first column or last column is all NULL",
             )));
         }
         Ok(())
@@ -350,6 +355,7 @@ impl ExcelEncoder {
         self.row = 0;
         self.data_rows = 0;
         self.first_column_filled = false;
+        self.last_column_filled = false;
         if self.target.header {
             for (column, name) in (0u16..).zip(&self.names) {
                 sheet
@@ -403,6 +409,7 @@ impl Encoder for ExcelEncoder {
                 .map_err(|e| failed(&e))?;
                 empty = false;
                 self.first_column_filled |= column == 0;
+                self.last_column_filled |= usize::from(column) + 1 == batch.num_columns();
                 self.held += HELD_PER_CELL + text_len;
                 self.filed += FILED_PER_CELL + text_len as u64 / 4;
             }

@@ -664,3 +664,27 @@ fn a_predicate_xalan_may_treat_as_positional_keeps_the_local_name_match() {
     let doc = "<r><p:x xmlns:p=\"u\"><y/></p:x></r>";
     assert_eq!(text_of(doc, "count(//x[y or false()])").unwrap(), "1");
 }
+
+/// Spark 4.2.1 runs: parentheses make a predicate maybe positional, a filtered or continued path does not.
+#[test]
+fn parentheses_keep_the_local_name_match_and_a_path_with_a_base_does_not() {
+    let doc = "<r><p:x xmlns:p=\"u\"><y><w>q</w></y></p:x></r>";
+    for (predicate, count) in [
+        ("(y)", "1"),
+        ("(y|z)", "1"),
+        ("y|z", "1"),
+        ("(y) = \"q\"", "1"),
+        ("y = (\"q\")", "1"),
+        ("boolean((y))", "1"),
+        ("count((y)) > 0", "1"),
+        ("y = \"q\"", "0"),
+        ("(y)[1]", "0"),
+        ("(y)/w", "0"),
+        ("(y|z)/w = \"q\"", "0"),
+        ("string((y)[1]//w) = \"q\"", "0"),
+        ("(//w)[1]", "0"),
+    ] {
+        let expr = format!("count(//x[{predicate}])");
+        assert_eq!(text_of(doc, &expr).unwrap(), count, "{expr}");
+    }
+}

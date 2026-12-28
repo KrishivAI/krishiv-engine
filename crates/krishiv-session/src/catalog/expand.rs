@@ -313,13 +313,12 @@ impl Expander<'_> {
         // lowered by the analyzer, after this walk: its text's views would never be inlined. Lower it
         // here and expand that; text that does not parse, or reads no view, stays as the analyzer's
         // own to report and lower.
-        if let PlanNode::Sql {
-            query,
-            args: krishiv_plan::SqlArgs::None,
-        } = &plan.node
+        if let PlanNode::Sql { query, args } = &plan.node
             && let Some(stored) = self.stored
+            // With arguments, the text they are bound into (one that does not bind stays).
+            && let Ok(text) = crate::execute_immediate::bind_arguments(query, args, stored.parser)
             && let Ok(krishiv_sql::ast::Statement::Query(parsed)) =
-                krishiv_sql::parse_statement(query, &stored.parser)
+                krishiv_sql::parse_statement(&text, &stored.parser)
             && let Ok(lowered) = krishiv_sql::lower_with(
                 &parsed,
                 (stored.next_source)(),
@@ -340,12 +339,13 @@ impl Expander<'_> {
             trial.declared_source.clone_from(&self.declared_source);
             trial.go(Arc::clone(&root), &mut scope.clone())?;
             // (The names in a declared view's source are replaced even when none is a view.)
-            if !Arc::ptr_eq(&root, lowered.root())
-                || trial.inlined_temp > 0
-                || trial.inlined_declared > 0
-                || trial.declared_source.is_some()
-                || !trial.reached.is_empty()
-            {
+            // A text with arguments is replaced only for a `read_files` call: the analyzer binds it.
+            let reads_views = matches!(args, krishiv_plan::SqlArgs::None)
+                && (trial.inlined_temp > 0
+                    || trial.inlined_declared > 0
+                    || trial.declared_source.is_some()
+                    || !trial.reached.is_empty());
+            if !Arc::ptr_eq(&root, lowered.root()) || reads_views {
                 let expanded = self.go(root, scope)?;
                 // The `SQL` relation is gone: its `plan_id` goes to the plan that replaces it.
                 return Ok(match plan.origin.plan_id {
