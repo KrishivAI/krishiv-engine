@@ -537,6 +537,34 @@ fn new_deletes_for_replaced_files_conflict() {
     assert!(!v.runs());
 }
 
+/// A copy-on-write write copies rows outside its condition too: a delete
+/// whose metrics exclude the condition still conflicts when it applies to a
+/// replaced file.
+#[test]
+fn new_deletes_outside_the_filter_conflict() {
+    let mut v = validation(NEW_DELETES);
+    v.filter = Some(PushdownExpr::cmp(
+        ColumnPath::new("name"),
+        CmpOp::Eq,
+        ScalarValue::Utf8("EU".to_owned()),
+    ));
+    v.replaced = vec![entry(
+        EntryStatus::Added,
+        1,
+        1,
+        content(ContentKind::Data, "a.parquet", 1),
+    )];
+    let h = history(vec![(
+        2,
+        Operation::Delete,
+        vec![name_bounds_us(eq_delete(2, "eq.parquet", 1, vec![3]))],
+    )]);
+    assert_eq!(
+        check(&h, &v, &judge()).map(|f| f.check),
+        Some(CHECK_NEW_DELETES)
+    );
+}
+
 /// `d` as an `EXISTING` entry carried over from snapshot `by`.
 fn existing(d: LiveEntry, by: i64) -> LiveEntry {
     let LiveEntry::Delete(mut d) = d else {
