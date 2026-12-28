@@ -323,7 +323,7 @@ fn a_string_stored_as_binary_is_written_as_a_string() {
 }
 
 #[test]
-fn a_string_bound_that_is_not_utf8_is_left_out_of_the_statistics() {
+fn a_string_bound_that_is_not_utf8_still_gives_a_readable_footer() {
     let field = krishiv_types::DataType::String
         .to_arrow_field_with_storage("s", DataType::BinaryView, true)
         .unwrap();

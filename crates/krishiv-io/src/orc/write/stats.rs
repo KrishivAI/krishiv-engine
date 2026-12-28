@@ -305,24 +305,24 @@ impl TypedStats {
             }
             Self::String { range, sum } => {
                 let (min, max) = range.as_ref()?;
-                // The statistics are protobuf strings: a bound that is not UTF-8 is left out.
+                // The statistics are protobuf strings, and Java readers take a missing bound
+                // as a value, not as unknown: without both there is no message.
                 let text = |s: &[u8]| std::str::from_utf8(s).is_ok();
-                if min.len() <= MAX_STRING && text(min) {
-                    m.bytes(1, min);
+                if !text(min) || !text(max) {
+                    return None;
                 }
-                if max.len() <= MAX_STRING && text(max) {
-                    m.bytes(2, max);
-                }
-                m.sint(3, *sum);
-                if min.len() > MAX_STRING && text(min) {
-                    m.bytes(4, prefix(min).as_bytes());
-                }
-                if max.len() > MAX_STRING
-                    && text(max)
-                    && let Some(bound) = upper_bound(max)
-                {
-                    m.bytes(5, bound.as_bytes());
-                }
+                // The tag and bytes of each bound; a long one is shortened.
+                let (low_tag, low) = if min.len() <= MAX_STRING {
+                    (1, min.clone())
+                } else {
+                    (4, prefix(min).as_bytes().to_vec())
+                };
+                let (high_tag, high) = if max.len() <= MAX_STRING {
+                    (2, max.clone())
+                } else {
+                    (5, upper_bound(max)?.into_bytes())
+                };
+                m.bytes(low_tag, &low).bytes(high_tag, &high).sint(3, *sum);
                 4
             }
             Self::Binary { sum } => {
@@ -489,6 +489,23 @@ mod tests {
         let upper = s.upper_bound.unwrap();
         assert!(upper.as_str() > long.as_str() && upper.len() <= MAX_STRING);
         assert_eq!(upper_bound(char::MAX.to_string().as_bytes()), None);
+    }
+
+    #[test]
+    fn a_string_column_without_both_bounds_has_no_string_statistics() {
+        // No maximum, no minimum, and a long maximum with no string above its prefix.
+        let top = char::MAX.to_string().repeat(300);
+        for values in [
+            [b"a".as_slice(), b"\xff"],
+            [b"\xff", b"\xff"],
+            [b"a", top.as_bytes()],
+        ] {
+            let mut t = TypedStats::string();
+            values.into_iter().for_each(|v| t.add_bytes(v));
+            let c = proto::ColumnStatistics::decode(stats(2, t).message().as_bytes()).unwrap();
+            assert!(c.string_statistics.is_none(), "{values:?}");
+            assert_eq!(c.number_of_values, Some(2));
+        }
     }
 
     #[test]
