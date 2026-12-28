@@ -34,7 +34,8 @@ returns (`storage = vended`).
 
 **Concurrent changes.** Under `serializable` isolation (Iceberg's default) a `DELETE` or `UPDATE` fails with a commit
 conflict when another writer added rows during the statement that its condition may select; files whose statistics rule
-the condition out do not conflict. If the table's schema changed during the statement, every added file conflicts. A
+the condition out do not conflict. Under `serializable` and `snapshot` isolation, a copy-on-write statement also fails
+when another writer deleted rows from a file it rewrites, including rows its condition does not select. If the table's schema changed during the statement, every added file conflicts. A
 merge-on-read statement also fails when the table was upgraded from format version 2 to 3 meanwhile; an upgrade in
 the moment between that check and the commit is not seen. Run a failed statement again.
 

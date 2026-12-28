@@ -7,7 +7,10 @@
 //! `arrow-row` bytes, which sort as Spark orders them.
 //!
 //! Krishiv samples a bin once and takes both kinds of bounds from the same rows, where Spark
-//! samples for each; a bin that fits the sample is cut exactly as Spark cuts it.
+//! samples for each; a bin that fits the sample and is read in one order is cut exactly as Spark
+//! cuts it. That needs a row to draw the same noise in both passes, as Spark's seeded `rand` does:
+//! the noise is a function of the row's position in the bin. Passes that see the batches in
+//! different orders (parallel readers) spread equal rows over files only approximately.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -64,10 +67,13 @@ pub(crate) type RowKeys = Box<[Option<Box<[u8]>>]>;
 /// A uniform sample of a bin's rows (Algorithm R).
 #[derive(Debug)]
 pub(crate) struct Sample {
-    rows: Vec<RowKeys>,
+    /// The sampled rows, each with its position in the bin.
+    rows: Vec<(u64, RowKeys)>,
     capacity: usize,
     seen: u64,
     random: u64,
+    /// Where the noise of the bin's first row starts.
+    noise_seed: u64,
 }
 
 impl Sample {
@@ -79,6 +85,7 @@ impl Sample {
             capacity: aim.min(MAX_SAMPLE) * OVERSAMPLE,
             seen: 0,
             random: seed,
+            noise_seed: mix(!seed),
         }
     }
 
@@ -100,8 +107,9 @@ impl Sample {
 
     /// Puts a row in the slot [`Self::slot`] gave and returns the row it replaces.
     pub(crate) fn put(&mut self, slot: usize, row: RowKeys) -> Option<RowKeys> {
+        let row = (self.seen.saturating_sub(1), row);
         match self.rows.get_mut(slot) {
-            Some(held) => Some(std::mem::replace(held, row)),
+            Some(held) => Some(std::mem::replace(held, row).1),
             None => {
                 self.rows.push(row);
                 None
@@ -111,10 +119,10 @@ impl Sample {
 
     /// The router that cuts the bin into `files` files, with `ranges` ranges per column.
     pub(crate) fn router(self, curve: Curve, ranges: usize, files: usize, noise: bool) -> Router {
-        let columns = self.rows.first().map_or(0, |row| row.len());
+        let columns = self.rows.first().map_or(0, |(_, row)| row.len());
         let columns = (0..columns)
             .map(|c| {
-                let keys = self.rows.iter().filter_map(|row| row.get(c)?.clone());
+                let keys = self.rows.iter().filter_map(|(_, row)| row.get(c)?.clone());
                 Bounds::of_sample(keys.collect(), ranges)
             })
             .collect();
@@ -122,18 +130,18 @@ impl Sample {
             columns,
             curve,
             files: Bounds::default(),
-            noise: noise.then(|| AtomicU64::new(self.random)),
+            noise: noise.then(|| AtomicU64::new(self.noise_seed)),
         };
-        let mut noise = router.noise(self.rows.len());
         let mut ids = Vec::new();
         let keys = self
             .rows
             .iter()
-            .map(|row| {
+            .map(|(at, row)| {
                 let mut key = Vec::new();
+                let start = self.noise_seed.wrapping_add(GOLDEN_GAMMA.wrapping_mul(*at));
                 router.key(
                     row.iter().map(Option::as_deref),
-                    &mut noise,
+                    &mut Noise(noise.then_some(start)),
                     &mut ids,
                     &mut key,
                 );
@@ -312,6 +320,32 @@ mod tests {
     }
 
     #[test]
+    fn noise_is_the_same_in_both_passes() {
+        // As the golden `zorder_single_column`: 64 rows of 8 values, cut between two of them.
+        let rows: Vec<_> = (0..64).map(|i| row(&[Some(i % 8)])).collect();
+        for seed in 0..100 {
+            let mut sample = Sample::new(1000, 2, seed);
+            for row in &rows {
+                if let Some(slot) = sample.slot() {
+                    sample.put(slot, row.clone());
+                }
+            }
+            let router = sample.router(Curve::ZOrder, 1000, 2, true);
+            // Two batches, as a write sees them.
+            let (mut ids, mut buf) = (Vec::new(), Vec::new());
+            let mut first = 0;
+            for batch in rows.chunks(40) {
+                let mut noise = router.noise(batch.len());
+                for row in batch {
+                    let values = row.iter().map(Option::as_deref);
+                    first += usize::from(router.file(values, &mut noise, &mut ids, &mut buf) == 0);
+                }
+            }
+            assert_eq!(first, 32, "seed {seed}");
+        }
+    }
+
+    #[test]
     fn nulls_share_the_first_range() {
         let rows: Vec<_> = (0..100)
             .map(|i| row(&[(i % 2 == 0).then_some(i)]))
@@ -349,7 +383,7 @@ mod tests {
         let low = sample
             .rows
             .iter()
-            .filter(|r| r[0].as_deref() < Some(&*key(30_000)))
+            .filter(|(_, r)| r[0].as_deref() < Some(&*key(30_000)))
             .count();
         assert!((240..=360).contains(&low), "{low}");
     }

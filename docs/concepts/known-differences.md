@@ -1678,6 +1678,13 @@ Under `serializable` isolation Krishiv refuses two cases that Spark commits:
 - **A statement that changes nothing** (`WHERE false`). Spark's optimizer removes the scan and commits without the
   check; Krishiv still checks, so the statement can fail against a concurrent append.
 
+Under both `serializable` and `snapshot` isolation Krishiv also refuses a third:
+
+- **A concurrent delete of rows outside the condition.** A copy-on-write `UPDATE` or `DELETE` fails with a commit
+  conflict when another writer meanwhile added an equality or position delete that applies to a file the statement
+  rewrites, even for rows its condition does not select. The rewrite copies those rows, so committing could bring them
+  back. Spark narrows this check by the condition.
+
 Run the statement again. The rows-changed count of a merge-on-read statement is reported as 0.
 
 ## Named arguments of functions that take none

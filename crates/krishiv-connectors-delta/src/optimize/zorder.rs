@@ -182,11 +182,11 @@ impl ZSampler {
                 continue;
             };
             let kept: RowKeys = keys.iter().map(|k| k.value(row).map(Box::from)).collect();
-            self.held += size_of_val(&*kept) + size_of::<RowKeys>();
+            self.held += size_of_val(&*kept) + size_of::<(u64, RowKeys)>();
             self.held += kept.iter().flatten().map(|k| k.len()).sum::<usize>();
             self.held -= self.sample.put(slot, kept).map_or(0, |old| {
                 size_of_val(&*old)
-                    + size_of::<RowKeys>()
+                    + size_of::<(u64, RowKeys)>()
                     + old.iter().flatten().map(|k| k.len()).sum::<usize>()
             });
         }
