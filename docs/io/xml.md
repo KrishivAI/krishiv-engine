@@ -61,6 +61,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `krishiv.io.text.javaCharsets` | boolean | unset (the session conf only when set) | `krishiv.io.text.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
 | `krishiv.io.text.secondOffsets` | boolean | `true` | `krishiv.io.text.secondOffsets` | The session's `krishiv.io.text.secondOffsets` (from its Spark profile): the default `timestampFormat` of a write keeps the seconds of a zone offset. |
 | `krishiv.io.text.timeNanos` | boolean | `true` | `krishiv.io.text.timeNanos` | The session's `krishiv.io.text.timeNanos` (from its Spark profile): true answers as Spark 4.3, false as 4.2 (a TIME keeps six fraction digits). |
+| `krishiv.io.xml.caseSensitive` | boolean | `false` | `spark.sql.caseSensitive` | The session's `spark.sql.caseSensitive`: a read and schema inference keep names that differ only in case apart. |
 | `locale` | string | unset | — | The locale of numbers; only en-US is implemented. |
 | `mode` | string | unset | — | PERMISSIVE (default), DROPMALFORMED or FAILFAST. |
 | `multiLine` | string | unset | — | Accepted and without effect: a file is always read whole, record by record. |
@@ -86,7 +87,6 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `useLegacyXMLParser` | string | unset | — | Accepted and without effect. |
 | `validateName` | string | unset | — | Refuse element names that are not XML names when writing (default true). |
 | `valueTag` | string | unset | — | The field that holds an element's text next to attributes or children (default `_VALUE`). |
-| `krishiv.io.xml.caseSensitive` | boolean | `false` | `spark.sql.caseSensitive` | The session's `spark.sql.caseSensitive`: a read and schema inference keep names that differ only in case apart. |
 | `wildcardColName` | string | unset | — | The field, a STRING (the last match) or ARRAY<STRING> (all), that receives the child elements no field read names (default `xs_any`, matched exactly). |
 
 <!-- docs-io:options:end -->

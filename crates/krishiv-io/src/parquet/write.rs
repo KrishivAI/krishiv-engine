@@ -67,13 +67,8 @@ mod int96;
 pub(crate) mod shred;
 use crate::error::{FormatError, FormatResult};
 use crate::format::FileMetadata;
-use crate::format::{Encoder, WrittenFile};
+use crate::format::{Encoder, SPARK_FILE_VERSION, WrittenFile};
 use crate::options::FormatOptions;
-
-/// The Spark version whose file conventions the writer follows: Spark's
-/// readers take the values of a file marked with it (or any version from
-/// 3.0) as proleptic Gregorian.
-pub const SPARK_FILE_VERSION: &str = "4.2.0";
 
 /// Most rows handed to arrow-rs at a time (see [`ParquetEncoder`]'s
 /// `write`).

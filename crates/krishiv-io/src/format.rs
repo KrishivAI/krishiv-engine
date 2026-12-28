@@ -45,6 +45,11 @@ use crate::options::{FormatOptions, OptionSchema};
 use crate::request::ScanRequest;
 use crate::stats::FileStatistics;
 
+/// The Spark version whose file conventions the writers follow: Spark's
+/// readers take the values of a file marked with it (or any version from
+/// 3.0) as proleptic Gregorian.
+pub const SPARK_FILE_VERSION: &str = "4.2.0";
+
 /// One file format (Parquet, CSV, Vortex, ...), implemented once.
 ///
 /// Every method that can fail returns a [`FormatError`]; the framework adds
