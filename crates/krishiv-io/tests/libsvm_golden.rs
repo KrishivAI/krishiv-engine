@@ -192,6 +192,33 @@ fn assert_rows(batches: &[RecordBatch], rows: &Value, name: &str) {
     assert!(expected.next().is_none(), "{name}: missing rows");
 }
 
+/// The names, types (`VectorUDT` included) and column metadata are Spark's.
+fn assert_schema(actual: &Schema, expected: &Value, name: &str) {
+    let DataType::Struct(want) = DataType::from_json(&expected.to_string()).unwrap() else {
+        panic!("{name}: the schema is not a struct");
+    };
+    assert_eq!(actual.fields().len(), want.fields().len(), "{name}");
+    for ((field, want), json) in actual
+        .fields()
+        .iter()
+        .zip(want.fields().iter())
+        .zip(expected["fields"].as_array().unwrap())
+    {
+        assert_eq!(field.name(), want.name(), "{name}");
+        assert_eq!(field.is_nullable(), want.nullable(), "{name}");
+        assert_eq!(
+            DataType::from_arrow_field(field).unwrap(),
+            want.data_type().clone(),
+            "{name}"
+        );
+        let metadata: Value = field.metadata().get(SPARK_METADATA_KEY).map_or_else(
+            || serde_json::json!({}),
+            |m| serde_json::from_str(m).unwrap(),
+        );
+        assert_eq!(metadata, json["metadata"], "{name}");
+    }
+}
+
 #[tokio::test]
 async fn reads_match_spark() {
     for case in golden()["reads"].as_array().unwrap() {
@@ -213,10 +240,10 @@ async fn reads_match_spark() {
             continue;
         }
         let (schema, batches) = result.unwrap_or_else(|e| panic!("{name}: {e}"));
-        let features = &case["schema"]["fields"][1]["metadata"];
-        let metadata: Value =
-            serde_json::from_str(&schema.field(1).metadata()[SPARK_METADATA_KEY]).unwrap();
-        assert_eq!(metadata["numFeatures"], features["numFeatures"], "{name}");
+        assert_schema(&schema, &case["schema"], name);
+        for batch in &batches {
+            assert_schema(&batch.schema(), &case["schema"], name);
+        }
         assert_rows(&batches, &case["rows"], name);
     }
 }
