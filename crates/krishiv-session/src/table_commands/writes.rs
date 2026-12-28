@@ -3,6 +3,7 @@
 
 use super::view_insert::Target;
 use super::*;
+use crate::session::writes::{arrow_type_has_map, datasource_class, sortable_type};
 use krishiv_common::error::LegacyErrorTemp1012;
 #[cfg(feature = "delta")]
 use krishiv_common::error::{
@@ -1894,56 +1895,6 @@ enum Access {
     Read,
     /// Writes or changes it.
     Write,
-}
-
-/// Whether an Arrow type is or contains a map (which the bucket hash cannot take).
-fn arrow_type_has_map(t: &arrow_schema::DataType) -> bool {
-    use arrow_schema::DataType as T;
-    match t {
-        T::Map(..) => true,
-        T::List(f) | T::LargeList(f) | T::FixedSizeList(f, _) => arrow_type_has_map(f.data_type()),
-        T::Struct(fs) => fs.iter().any(|f| arrow_type_has_map(f.data_type())),
-        _ => false,
-    }
-}
-
-/// Whether the write's sort can order a column of this type (the rule of the sort operator,
-/// `orderable` in `operators/sort/keys.rs`: a struct or array of sortable parts can, a map cannot).
-fn sortable_type(t: &arrow_schema::DataType) -> bool {
-    use arrow_schema::DataType as T;
-    match t {
-        T::Dictionary(_, values) => {
-            !matches!(**values, T::Float32 | T::Float64) && sortable_type(values)
-        }
-        T::Struct(fields) => fields.iter().all(|f| sortable_type(f.data_type())),
-        T::List(f) | T::LargeList(f) => sortable_type(f.data_type()),
-        T::Float16
-        | T::Interval(
-            arrow_schema::IntervalUnit::DayTime | arrow_schema::IntervalUnit::MonthDayNano,
-        )
-        | T::ListView(_)
-        | T::LargeListView(_)
-        | T::FixedSizeList(..)
-        | T::Map(..)
-        | T::Union(..)
-        | T::RunEndEncoded(..) => false,
-        _ => true,
-    }
-}
-
-/// The class name Spark's `_LEGACY_ERROR_TEMP_1159` prints for a provider (observed on Spark 4.3.0:
-/// `ParquetDataSourceV2`, `JsonDataSourceV2`); a provider without a known class prints as written.
-fn datasource_class(provider: &str) -> String {
-    match provider.to_ascii_lowercase().as_str() {
-        "parquet" => "ParquetDataSourceV2".to_owned(),
-        "json" => "JsonDataSourceV2".to_owned(),
-        "csv" => "CSVDataSourceV2".to_owned(),
-        "orc" => "OrcDataSourceV2".to_owned(),
-        "text" => "TextDataSourceV2".to_owned(),
-        "avro" => "AvroFileFormat".to_owned(),
-        "delta" => "DeltaDataSource".to_owned(),
-        _ => provider.to_owned(),
-    }
 }
 
 /// The table's name as Spark prints it in `_LEGACY_ERROR_TEMP` parameters (`unquotedString`).

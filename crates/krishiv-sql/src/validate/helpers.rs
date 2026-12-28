@@ -61,3 +61,8 @@ pub(super) fn ddl_label(name: &DdlName, sql: &str) -> String {
         DdlName::Dynamic(name) => name.span.text(sql).to_owned(),
     }
 }
+
+/// A name part in backticks, as Spark's error parameters print it.
+pub(super) fn quote(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}

@@ -613,6 +613,7 @@ impl EngineRuntime {
     }
 
     /// Whether [`Self::cancel_all`] ran with [`CancelReason::Drain`] in the current drain.
+    #[cfg(feature = "unstable-ir")]
     pub(crate) fn is_drain_cancelled(&self) -> bool {
         self.drain_cancelled.load(Ordering::Acquire)
     }
