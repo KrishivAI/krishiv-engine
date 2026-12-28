@@ -109,10 +109,12 @@ pub struct UdfCallSpec {
     pub return_arrow: ArrowType,
 }
 
-/// Refuses a VARIANT, at any depth, as the input of a Python function: the
-/// function would get its raw bytes, not a `VariantVal`, and give a wrong
-/// result with no error. Every [`UdfRuntime`] calls it for each column it
-/// hands to Python.
+/// Refuses a VARIANT, at any depth, as the input of a Python function that
+/// does not convert it to a `VariantVal`: the function would get its raw
+/// bytes and give a wrong result with no error. Scalar UDFs convert it and do
+/// not call this, the iterator kinds included; a [`UdfRuntime`] calls it for
+/// each column of a map, grouped, cogrouped or table function and of an
+/// `analyze`.
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a type that is or holds a variant.

@@ -565,9 +565,10 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
 
 ## `VARIANT` inputs to Python functions
 
-Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv refuses it, also inside arrays, structs and
-maps, with `KRISHIV_UNSUPPORTED_FEATURE`: this covers Python UDFs, UDTFs, the pandas and Arrow functions and Python
-data source writes. Pass `to_json(v)` to the function and parse the text there.
+Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv does this for scalar Python UDFs, also the
+pandas and Arrow ones. It refuses a `VARIANT`, also inside arrays, structs and maps, with
+`KRISHIV_UNSUPPORTED_FEATURE` as the input of a UDTF, of a map, grouped, cogrouped, aggregate or window function and
+of a Python data source write. Pass `to_json(v)` to these and parse the text there.
 
 ## Parquet `VARIANT` annotation settings
 
