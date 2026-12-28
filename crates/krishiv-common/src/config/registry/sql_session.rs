@@ -162,6 +162,7 @@ pub static IO_JSON_SORT_KEYS: ConfigEntry = ConfigEntry {
           Spark profile: `false` under profiles before 4.2.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };

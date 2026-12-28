@@ -207,6 +207,7 @@ pub static STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT: ConfigEntry = per_query(
 /// What a start does when an operator's definition changed since the checkpoint was written.
 pub static STREAM_RESTORE_ON_DEFINITION_CHANGE: ConfigEntry = per_query(
     "krishiv.stream.restore.onDefinitionChange",
+    ConfigGroup::General,
     ValueType::Enum(&["spark", "error"]),
     Some(ConfigValue::String(Cow::Borrowed("spark"))),
     "What a query started through the Spark API does at start when a stateful operator's kind and \
@@ -273,6 +274,8 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
 /// The writer token of a start: orders the starts of one query across processes.
 pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
     "krishiv.stream.writerToken",
+    // A fence between deployments, not a setting of a query: a pipeline must not store one.
+    ConfigGroup::Security,
     ValueType::PositiveInt,
     None,
     "A number that whoever starts a streaming query raises with every new deployment of it. The \
@@ -286,6 +289,7 @@ pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
 /// Whether a start may raise the format of the files in its checkpoint location.
 pub static STREAM_STATE_FORMAT_UPGRADE: ConfigEntry = per_query(
     "krishiv.stream.stateFormatUpgrade",
+    ConfigGroup::General,
     ValueType::Enum(&["allow", "refuse"]),
     None,
     "Whether a streaming query may start on a checkpoint location whose files are in an older \
