@@ -26,8 +26,9 @@ use krishiv_common::error::{
     IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError, TableOrViewNotFound,
 };
 use krishiv_common::secret::OptionValue;
+use krishiv_exec::mv_table::MvTarget;
 use krishiv_exec::physical::TableWriteRequest;
-use krishiv_exec::planner::{WriteMode, WriteRequest};
+use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
 use krishiv_plan::analyzer::{NameForm, TableColumn, TableIdent, TableMeta};
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 use krishiv_sql::ast::DdlName;
@@ -309,6 +310,36 @@ fn bound(columns: &[TableColumn]) -> Vec<BoundColumn> {
         .collect()
 }
 
+/// The refusal of a write to a declared catalog that takes none.
+fn no_writes(target: &DeclaredTarget) -> KrishivError {
+    unsupported(&format!(
+        "writing the tables of the declared catalog `{}`",
+        target.meta.ident.catalog.replace('`', "``")
+    ))
+}
+
+/// Checks that `provider` takes a write of `mode`; a refusal logs the setting that allows it.
+fn check_mode(
+    target: &DeclaredTarget,
+    provider: &dyn TableProvider,
+    mode: &WriteMode,
+) -> Result<(), KrishivError> {
+    let quoted = target.quoted();
+    provider
+        .capabilities()
+        .check(mode, &quoted)
+        .inspect_err(|_| {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                catalog = %target.meta.ident.catalog,
+                "the declared catalog's table {quoted} cannot be written: set \
+                 krishiv.catalog.{}.option.write = true to write its tables (error class \
+                 UNSUPPORTED_FEATURE.TABLE_OPERATION)",
+                target.meta.ident.catalog
+            );
+        })
+}
+
 impl Session {
     /// The parts (canonical catalog, namespace, name) of the declared catalog's table `name`
     /// names, or `None` when it names a session catalog table or a temporary view.
@@ -440,6 +471,31 @@ impl Session {
         self.load_declared_target(parts, &self.query_env()).await
     }
 
+    /// The refresh sink of the declared table `parts`, whose commits replace the whole table and
+    /// carry the refresh's mark.
+    ///
+    /// # Errors
+    /// As [`Self::write_declared`]; `KRISHIV_UNSUPPORTED_FEATURE` for a table whose provider has
+    /// no refresh sink.
+    pub(crate) async fn declared_mv_sink(
+        &self,
+        parts: &[String],
+    ) -> Result<MvTarget, KrishivError> {
+        let env = self.query_env();
+        let loaded = self.load_declared_target(parts, &env).await?;
+        let name = loaded.meta.ident.parts();
+        let version = loaded.meta.version;
+        env.catalog.open_write_target(&name, version).await?;
+        let provider = env
+            .catalog
+            .declared_provider(&name, version)
+            .ok_or_else(|| no_writes(&loaded))?;
+        check_mode(&loaded, provider.as_ref(), &WriteMode::Truncate)?;
+        provider
+            .mv_sink("main", Arc::clone(&self.state.memory))?
+            .ok_or_else(|| no_writes(&loaded))
+    }
+
     /// Opens `target` as a write target before the statement reads anything, so a caller the
     /// catalog refuses a write credential changes and reads no file (design
     /// `0.4-commit-protocol` §12.4).
@@ -518,23 +574,10 @@ impl Session {
         let version = loaded.meta.version;
         let catalog = &analysis.env.catalog;
         catalog.open_write_target(&name, version).await?;
-        let provider = catalog.declared_provider(&name, version).ok_or_else(|| {
-            unsupported(&format!(
-                "writing the tables of the declared catalog `{}`",
-                target.meta.ident.catalog.replace('`', "``")
-            ))
-        })?;
-        if let Err(e) = provider.capabilities().check(&mode, &quoted) {
-            tracing::warn!(
-                target: "krishiv::catalog",
-                catalog = %target.meta.ident.catalog,
-                "the declared catalog's table {quoted} cannot be written: set \
-                 krishiv.catalog.{}.option.write = true to write its tables (error class \
-                 UNSUPPORTED_FEATURE.TABLE_OPERATION)",
-                target.meta.ident.catalog
-            );
-            return Err(e);
-        }
+        let provider = catalog
+            .declared_provider(&name, version)
+            .ok_or_else(|| no_writes(target))?;
+        check_mode(target, provider.as_ref(), &mode)?;
         let scan = Scan {
             source: ReadSource::Table {
                 time_travel: None,
