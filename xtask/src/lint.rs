@@ -35,11 +35,17 @@ fn comment_trigger_allowed(name: &str, trigger: &str, text: &str) -> bool {
 /// The condition `claude-review.yml` must carry.
 const TRUSTED_AUTHORS_ONLY: &str = r#"contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)"#;
 
-/// Whether `label` names a GitHub-hosted runner image.
+/// Vendor-run runner labels allowed besides GitHub's images: CodSpeed's Macro Runners (bare-metal
+/// machines CodSpeed operates for the wall-time benchmark job, billed against its free-plan credits;
+/// owner 2026-11-24). Not self-hosted: no machine of ours runs the job. Exact labels only.
+const VENDOR_RUNNERS: &[&str] = &["codspeed-macro"];
+
+/// Whether `label` names a GitHub-hosted runner image or an allowed vendor-run runner.
 fn is_github_hosted(label: &str) -> bool {
-    ["ubuntu-", "macos-", "windows-"]
-        .iter()
-        .any(|p| label.starts_with(p))
+    VENDOR_RUNNERS.contains(&label)
+        || ["ubuntu-", "macos-", "windows-"]
+            .iter()
+            .any(|p| label.starts_with(p))
 }
 
 /// The one workflow that may send jobs to Celesto CI runners.

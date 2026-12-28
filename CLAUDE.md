@@ -64,7 +64,7 @@ Pre-push hook refuses pushes to `main` and force pushes unless `KRISHIV_ALLOW_MA
 scoped checks when there is no comparison base (no merge base with `origin/main` or a release branch, for example not fetched or an orphan branch, and the branch is new on the remote) or the pushed commit is not checked out, and
 runs no tests when the selected scope is empty or `cargo-nextest` is missing. Run the tests yourself in those cases.
 CI has three tiers (CONTRIBUTING.md "CI tiers"): a PR tests its changed crates and their dependents, the merge queue the workspace and the two main wheels, `main` pushes and nightly the rest (coverage, images, binaries, npm). PR gates use default features; `--all-features`, coverage, mutation and fuzz run nightly on GitHub-hosted
-runners (`.github/workflows/nightly.yml`; coverage of main: `coverage-main.yml`); self-hosted runners are banned by `workflow-lint`. Never `pull_request_target`.
+runners (`.github/workflows/nightly.yml`; coverage of main: `coverage-main.yml`); self-hosted runners are banned by `workflow-lint` (one vendor-run label is allowed: `codspeed-macro`, the CodSpeed wall-time job). Never `pull_request_target`.
 macOS jobs run on a pull request only with the `ci:macos` label (add it before the run starts, or push after adding
 it); nightly, release and manual runs always build them.
 Pre-commit hook (fmt and clippy for the touched crates only, and `cargo fmt --all` when a staged `.rs` file belongs to
