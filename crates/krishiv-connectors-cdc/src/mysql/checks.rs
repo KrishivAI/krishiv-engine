@@ -45,7 +45,8 @@ pub enum ServerError {
     /// A setting under which changes are not logged in full.
     #[error(
         "the MySQL setting `{name}` is '{value}', and change capture needs '{wanted}'; an administrator can run \
-         SET PERSIST {name} = '{wanted}', which counts for connections opened after it"
+         SET PERSIST {name} = '{wanted}', which counts for connections opened after it (a managed server has the setting in its \
+         parameter group)"
     )]
     Setting {
         /// The setting.
@@ -124,7 +125,8 @@ impl fmt::Display for ServerWarning {
         match self {
             Self::NoChecksum => f.write_str(
                 "the MySQL server writes its binary log without checksums, so damage to it may go unseen; an \
-                 administrator can run SET PERSIST binlog_checksum = 'CRC32'",
+                 administrator can run SET PERSIST binlog_checksum = 'CRC32', or set it in the parameter group of a managed \
+                 server",
             ),
             Self::NoRetention => f.write_str(
                 "the managed MySQL server has no retention set for its binary log and may remove files that were not \

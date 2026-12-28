@@ -17,6 +17,7 @@ use std::time::Duration;
 use krishiv_connectors_cdc::mysql::client::{Greeted, SignIn};
 use krishiv_connectors_cdc::mysql::feed::{Feed, FeedLimits, Progress, Start, Watched};
 use krishiv_connectors_cdc::mysql::position::{FileNames, Place};
+use krishiv_connectors_cdc::spool::Lsn;
 use krishiv_connectors_cdc::spool::segment::Spool;
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use libfuzzer_sys::fuzz_target;
@@ -229,7 +230,8 @@ async fn read(stream: DuplexStream) -> Option<()> {
     let id = pool.register("mysql-cdc", None);
     let (_progress, seen) = watch::channel(Progress {
         freed: 0,
-        wanted: place.position(),
+        // No segment is ever given back, so the reader must not wait for room.
+        wanted: Lsn(u64::MAX),
     });
     let mut feed = Feed::new(
         stream,

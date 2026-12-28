@@ -309,6 +309,17 @@ async fn a_stopped_table_leaves_the_other_running() {
     assert_eq!(ids(&run.two, start(), second).await, [2, 3]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_table_that_was_taken_out_is_not_read() {
+    let mut disk = Disk::new();
+    let mut run = disk.run(start(), LIMITS).await;
+    let first = run.both(&[1], &[2]).await;
+    latest(&run.one, start(), &ReadLimit::All).await.unwrap();
+    run.reader.stop(1, Lsn(start())).await.unwrap();
+    assert!(latest(&run.one, start(), &ReadLimit::All).await.is_err());
+    assert!(units(&run.one, start(), first).await.is_err());
+}
+
 /// Table 1 gets another set of columns after its first row.
 async fn altered(run: &mut Run, columns: [&str; 3]) -> (u64, u64) {
     let first = run.both(&[1], &[2]).await;

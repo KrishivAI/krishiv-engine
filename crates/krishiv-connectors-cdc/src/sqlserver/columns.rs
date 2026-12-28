@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use arrow_array::ArrayRef;
 use arrow_array::builder::{
-    BinaryViewBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Float32Builder,
-    Float64Builder, Int16Builder, Int32Builder, Int64Builder, StringViewBuilder,
+    BinaryViewBuilder, BooleanBuilder, Date32Builder, Decimal64Builder, Decimal128Builder,
+    Float32Builder, Float64Builder, Int16Builder, Int32Builder, Int64Builder, StringViewBuilder,
     TimestampMicrosecondBuilder,
 };
-use arrow_schema::FieldRef;
+use arrow_schema::{DataType as ArrowType, FieldRef};
 use krishiv_types::arrow::TIMESTAMP_ARROW_TIME_ZONE;
 use krishiv_types::{DataType, DecimalType};
 use serde::{Deserialize, Serialize};
@@ -286,6 +286,7 @@ builders! {
     Float(Float32Builder),
     Double(Float64Builder),
     Decimal(Decimal128Builder),
+    NarrowDecimal(Decimal64Builder),
     Date(Date32Builder),
     Micros(TimestampMicrosecondBuilder),
     Text(StringViewBuilder),
@@ -303,9 +304,13 @@ impl ColumnBuilder {
             Kind::Bool => Self::Bool(BooleanBuilder::new()),
             Kind::Float => Self::Float(Float32Builder::new()),
             Kind::Double => Self::Double(Float64Builder::new()),
-            Kind::Decimal { .. } => {
-                Self::Decimal(Decimal128Builder::new().with_data_type(data_type.to_arrow()))
-            }
+            Kind::Decimal { .. } => match data_type.to_arrow() {
+                // Krishiv's decimals of at most 18 digits are Arrow's Decimal64.
+                narrow @ ArrowType::Decimal64(..) => {
+                    Self::NarrowDecimal(Decimal64Builder::new().with_data_type(narrow))
+                }
+                wide => Self::Decimal(Decimal128Builder::new().with_data_type(wide)),
+            },
             Kind::Date => Self::Date(Date32Builder::new()),
             Kind::DateTime(_) => Self::Micros(TimestampMicrosecondBuilder::new()),
             Kind::Instant => Self::Micros(
@@ -327,6 +332,9 @@ impl ColumnBuilder {
             (Self::Float(b), Cell::Float(v)) => b.append_value(*v),
             (Self::Double(b), Cell::Double(v)) => b.append_value(*v),
             (Self::Decimal(b), Cell::Decimal(v)) => b.append_value(*v),
+            (Self::NarrowDecimal(b), Cell::Decimal(v)) => {
+                return i64::try_from(*v).map(|v| b.append_value(v)).is_ok();
+            }
             (Self::Date(b), Cell::Date(v)) => b.append_value(*v),
             (Self::Micros(b), Cell::Micros(v)) => b.append_value(*v),
             (Self::Text(b), Cell::Text(v)) => return b.try_append_value(v).is_ok(),
@@ -456,5 +464,18 @@ mod tests {
         }
         let mut builder = ColumnBuilder::new(Kind::Int).unwrap();
         assert!(!builder.append(&Cell::Text("1".into())));
+    }
+
+    #[test]
+    fn a_decimal_of_at_most_18_digits_has_the_narrow_arrow_type() {
+        // smallmoney is decimal(10,4).
+        for (name, precision, scale) in [("smallmoney", 10, 4), ("decimal", 9, 2)] {
+            let kind = Kind::of(name, precision, scale).unwrap();
+            let mut builder = ColumnBuilder::new(kind).unwrap();
+            assert!(builder.append(&Cell::Decimal(1234)));
+            let array = builder.finish();
+            assert_eq!(*array.data_type(), kind.data_type().unwrap().to_arrow());
+            assert_eq!(array.len(), 1);
+        }
     }
 }

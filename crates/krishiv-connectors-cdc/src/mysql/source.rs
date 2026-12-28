@@ -306,8 +306,15 @@ impl Shared {
     /// committed; nothing is committed for those segments, so without this they would fill the spool for good.
     async fn resume(&self, table: u32, position: Lsn) -> Result<(), SourceError> {
         let mut owned = self.owned.lock().await;
-        if self.log.is_new(table) {
+        // One that was stopped is refused by its record; one that was attached after the start is in no segment.
+        let reads = self.log.reads(table);
+        if !reads || self.log.is_new(table) {
             self.check(&owned, table, position)?;
+            if !reads {
+                return Err(SourceError::Invalid(
+                    "the running reader does not have the table; the next one does",
+                ));
+            }
             self.log.passed(table, position);
         }
         self.let_go(&mut owned).await;

@@ -169,6 +169,16 @@ fn a_damaged_transaction_in_one_event_is_an_error() {
     );
     let cut = written::payload(&events[..events.len() - 1], 255);
     assert_eq!(unpack(&cut, 1 << 20), Err(EventError::Damaged(PAYLOAD)));
+    // Events after the size the header declares.
+    let longer = [&events[..], &[0]].concat();
+    let longer = written::packed(&longer, events.len(), 255);
+    assert_eq!(unpack(&longer, 1 << 20), Err(EventError::Damaged(PAYLOAD)));
+    // An event that says it is longer than what is left.
+    let mut long = events.clone();
+    let claimed = u32::try_from(size).unwrap() + 1;
+    long.splice(9..13, claimed.to_le_bytes());
+    let long = written::payload(&long, 255);
+    assert_eq!(unpack(&long, 1 << 20), Err(EventError::Damaged(PAYLOAD)));
     // Not zstd.
     let other = written::payload(&events, 0);
     assert_eq!(unpack(&other, 1 << 20), Err(EventError::Damaged(PAYLOAD)));

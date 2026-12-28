@@ -159,6 +159,9 @@ impl From<Harm> for StopReason {
             Harm::Cascade => {
                 "the table got a foreign key with ON DELETE or ON UPDATE CASCADE or SET NULL"
             }
+            Harm::Generated => {
+                "a column of the table was redefined with a generated value, which changes rows without logging them"
+            }
             Harm::Altered => "the table was altered in a way this reader does not know",
         })
     }
@@ -304,6 +307,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Feed<S> {
                 stream,
                 progress,
                 silence: limits.silence,
+                dead: None,
             },
             limits,
             decoder: Decoder::default(),
@@ -568,6 +572,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Feed<S> {
                     if !self.change(table, &schema, &change, time).await? {
                         return Ok(());
                     }
+                    // One event can have many rows, which take more memory than its bytes.
+                    if self.writer.held() >= self.memory.size() + ACCOUNT_EVERY {
+                        self.account()?;
+                    }
                 }
                 Err(e) => return self.stop(table, StopReason::Columns(e)).await,
             }
@@ -691,6 +699,8 @@ struct Link<S> {
     stream: BinlogStream<S>,
     progress: watch::Receiver<Progress>,
     silence: Duration,
+    /// When a server that has sent nothing is lost, while its events are read.
+    dead: Option<Instant>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
@@ -700,14 +710,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
 
     /// Waits for what comes first. Events are read only when `read` is set.
     async fn heard(&mut self, read: bool, due: Option<Instant>) -> Result<Heard, FeedError> {
-        let dead = read.then(|| Instant::now() + self.silence);
+        // The time runs from the first wait without an event, however often the tables move on meanwhile. It does
+        // not run while the reader itself holds the server back.
+        self.dead = read.then(|| self.dead.unwrap_or_else(|| Instant::now() + self.silence));
+        let dead = self.dead;
         select! {
             biased;
             changed = self.progress.changed() => {
                 changed.map(|()| Heard::Progress).map_err(|_| FeedError::Abandoned)
             }
             () = at(due) => Ok(Heard::Due),
-            event = self.stream.next(), if read => Ok(Heard::Event(event?)),
+            event = self.stream.next(), if read => {
+                self.dead = None;
+                Ok(Heard::Event(event?))
+            }
             () = at(dead) => Err(FeedError::Silent(self.silence)),
         }
     }

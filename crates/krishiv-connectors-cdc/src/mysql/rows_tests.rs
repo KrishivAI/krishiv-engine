@@ -3,7 +3,7 @@
 
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Decimal128Type, Int32Type, Int64Type};
+use arrow_array::types::{Decimal64Type, Decimal128Type, Int32Type, Int64Type};
 
 use super::*;
 use crate::mysql::event::Event;
@@ -209,4 +209,29 @@ fn a_column_with_the_name_of_an_added_one_is_refused() {
         TableSchema::new(&map),
         Err(RowError::ReservedName { table, column }) if table == "shop.t" && column == SEQUENCE
     ));
+}
+
+#[test]
+fn a_decimal_of_at_most_18_digits_has_the_narrow_arrow_type() {
+    let optional = [field(1, &[0]), names(&["id", "price"])].concat();
+    let body = written::table(7, "shop", "t", &[3, 246], &[10, 2], &optional);
+    let map = match crate::mysql::event::inner(&event(19, 0, 0, &body, false).into()) {
+        Ok((_, Event::Table(map))) => map,
+        other => panic!("{other:?}"),
+    };
+    let schema = Arc::new(TableSchema::new(&map).expect("schema"));
+    // 12.34 as decimal(10,2): the sign bit, the whole part in four bytes, the fraction in one.
+    let mut image = vec![0];
+    image.extend(1_i32.to_le_bytes());
+    image.extend([0x80, 0, 0, 12, 34]);
+    let (kind, body) = written::rows(7, Action::Insert, 2, &image);
+    let rows = match crate::mysql::event::inner(&event(kind, 0, 0, &body, false).into()) {
+        Ok((_, Event::Rows(rows))) => rows,
+        other => panic!("{other:?}"),
+    };
+    let batch = collect(&schema, &[rows]);
+    assert_eq!(
+        batch.column(1).as_primitive::<Decimal64Type>().value(0),
+        1234
+    );
 }

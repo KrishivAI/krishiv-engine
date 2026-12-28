@@ -221,8 +221,21 @@ fn tables_that_are_emptied_dropped_or_renamed() {
 }
 
 #[test]
+fn a_column_redefined_as_generated_changes_rows() {
+    for text in [
+        "ALTER TABLE a MODIFY COLUMN g INT GENERATED ALWAYS AS (id + 2) STORED",
+        "ALTER TABLE a MODIFY g INT AS (id + 2)",
+        "ALTER TABLE a ADD x INT, CHANGE g h INT AS (id) VIRTUAL",
+    ] {
+        assert_eq!(read(text), harms(&["shop.a"], Harm::Generated), "{text}");
+    }
+}
+
+#[test]
 fn changes_of_a_table_that_keep_its_rows() {
     for text in [
+        "ALTER TABLE a ADD g INT AS (id + 2) STORED",
+        "ALTER TABLE a MODIFY b VARCHAR(9) DEFAULT (CAST(1 AS CHAR)) COMMENT 'as'",
         "ALTER TABLE a ADD COLUMN b INT DEFAULT 3, DROP COLUMN c",
         "ALTER TABLE a RENAME COLUMN b TO c",
         "ALTER TABLE a RENAME INDEX b TO c",

@@ -194,7 +194,11 @@ impl Writer {
 
 fn base64(data: &[u8], out: &mut String) {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for three in data.chunks(3) {
+    for (group, three) in data.chunks(3).enumerate() {
+        // As the server writes it: lines of 76 characters, escaped here for JSON.
+        if group > 0 && group % 19 == 0 {
+            out.push_str("\\n");
+        }
         let mut bits = 0_u32;
         for i in 0..3 {
             bits = (bits << 8) | u32::from(three.get(i).copied().unwrap_or(0));
@@ -301,6 +305,15 @@ mod tests {
             text(&[15, 252, 4, 0, 1, 2, 3]).unwrap(),
             "\"base64:type252:AAECAw==\""
         );
+        // The server breaks its base64 after every 76 characters, but not at the end.
+        let opaque = |len: u8| {
+            let mut value = vec![15, 252, len];
+            value.resize(value.len() + usize::from(len), 0);
+            text(&value).unwrap()
+        };
+        let line = "A".repeat(76);
+        assert_eq!(opaque(57), format!("\"base64:type252:{line}\""));
+        assert_eq!(opaque(58), format!("\"base64:type252:{line}\\nAA==\""));
     }
 
     #[test]

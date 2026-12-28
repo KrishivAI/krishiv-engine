@@ -31,6 +31,8 @@ pub(super) enum Harm {
     Tablespace,
     /// It got a foreign key whose changes the server makes without logging them.
     Cascade,
+    /// A column was given or kept a generated value, which the server computes for every row without logging it.
+    Generated,
     /// An `ALTER TABLE` of a form this reader does not know.
     Altered,
 }
@@ -481,7 +483,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Added, dropped and changed columns are not looked for here: the table's next map tells them.
+    /// Added, dropped and changed columns are not looked for here: the table's next map tells them. A column that is
+    /// redefined as generated is, because its stored values change and its map may not.
     fn alter_table(&mut self, table: Name) -> Result<Statement, Unreadable> {
         let mut tables = vec![table];
         let mut harm = None;
@@ -490,6 +493,8 @@ impl<'a> Parser<'a> {
             if self.peek()?.is_none() {
                 break;
             }
+            let redefines = matches!(self.peek()?, Some(Token::Word(word))
+                if word.eq_ignore_ascii_case("MODIFY") || word.eq_ignore_ascii_case("CHANGE"));
             if self.word("RENAME")? {
                 if !(self.word("COLUMN")? || self.word("INDEX")? || self.word("KEY")?) {
                     let _optional = self.word("TO")? || self.word("AS")? || self.symbol('=')?;
@@ -513,9 +518,7 @@ impl<'a> Parser<'a> {
                 harm = Some(Harm::Altered);
             }
             first = false;
-            if self.clause()? {
-                harm = harm.or(Some(Harm::Cascade));
-            }
+            harm = harm.or(self.clause(redefines)?);
         }
         Ok(match harm {
             Some(harm) => Statement::Harms(tables, harm),
@@ -580,18 +583,28 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Goes past the next comma outside of brackets. True if the clause has a foreign key that changes rows by itself.
-    fn clause(&mut self) -> Result<bool, Unreadable> {
-        let (mut depth, mut key, mut changes) = (0_usize, false, false);
+    /// Goes past the next comma outside of brackets, and tells what the clause does to rows by itself: a foreign key
+    /// that changes them, or, when the clause `redefines` a column, a generated value.
+    fn clause(&mut self, redefines: bool) -> Result<Option<Harm>, Unreadable> {
+        let (mut depth, mut key, mut changes) = (0_usize, false, None);
         while let Some(token) = self.token()? {
             match token {
                 Token::Symbol(',') if depth == 0 => break,
                 Token::Symbol('(') => depth += 1,
                 Token::Symbol(')') => depth = depth.checked_sub(1).ok_or(Unreadable)?,
                 Token::Word(word) if word.eq_ignore_ascii_case("REFERENCES") => key = true,
-                Token::Word(word) if key && word.eq_ignore_ascii_case("CASCADE") => changes = true,
-                Token::Word(word) if key && word.eq_ignore_ascii_case("SET") => {
-                    changes |= self.word("NULL")? || self.word("DEFAULT")?;
+                Token::Word(word) if redefines && depth == 0 && word.eq_ignore_ascii_case("AS") => {
+                    changes = Some(Harm::Generated);
+                }
+                Token::Word(word) if key && word.eq_ignore_ascii_case("CASCADE") => {
+                    changes = Some(Harm::Cascade);
+                }
+                Token::Word(word)
+                    if key
+                        && word.eq_ignore_ascii_case("SET")
+                        && (self.word("NULL")? || self.word("DEFAULT")?) =>
+                {
+                    changes = Some(Harm::Cascade);
                 }
                 _ => {}
             }

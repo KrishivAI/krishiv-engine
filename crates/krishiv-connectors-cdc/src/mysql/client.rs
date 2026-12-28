@@ -360,6 +360,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             LOCAL_FILE => return Err(ClientError::Protocol("a request for a local file")),
             _ => length(&mut head)?,
         };
+        // Without columns a row is an empty packet, and rows without end would take no room in the limit.
+        if columns == 0 {
+            return Err(ClientError::Protocol("an answer without columns"));
+        }
         for _ in 0..columns {
             self.wire.receive().await?;
         }

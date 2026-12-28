@@ -351,3 +351,16 @@ fn a_message_cut_anywhere_is_an_error() {
         assert!(value(&mut Bytes::copy_from_slice(bytes)).is_err());
     }
 }
+
+#[tokio::test]
+async fn a_column_count_of_zero_is_refused() {
+    let (mut client, mut server) = signed_in().await;
+    // Zero as a two-byte number. Every empty packet after it would be a row that takes no room.
+    for (number, message) in (1..).zip([&b"\xFC\x00\x00"[..], END_MESSAGE, b"", END_MESSAGE]) {
+        server.send(number, message).await;
+    }
+    assert!(matches!(
+        client.query("SELECT 1").await,
+        Err(ClientError::Protocol(_))
+    ));
+}

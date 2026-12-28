@@ -16,12 +16,12 @@
 use std::sync::Arc;
 
 use arrow_array::builder::{
-    BinaryViewBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Float32Builder,
-    Float64Builder, Int8Builder, Int16Builder, Int32Builder, Int64Builder, ListBuilder,
-    StringViewBuilder, TimestampMicrosecondBuilder,
+    BinaryViewBuilder, BooleanBuilder, Date32Builder, Decimal64Builder, Decimal128Builder,
+    Float32Builder, Float64Builder, Int8Builder, Int16Builder, Int32Builder, Int64Builder,
+    ListBuilder, StringViewBuilder, TimestampMicrosecondBuilder,
 };
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, TimestampMicrosecondArray};
-use arrow_schema::{FieldRef, SchemaRef};
+use arrow_schema::{DataType as ArrowType, FieldRef, SchemaRef};
 use krishiv_types::DataType;
 use krishiv_types::arrow::TIMESTAMP_ARROW_TIME_ZONE;
 
@@ -401,6 +401,7 @@ builders! {
     Float(Float32Builder),
     Double(Float64Builder),
     Decimal(Decimal128Builder),
+            NarrowDecimal(Decimal64Builder),
     Date(Date32Builder),
     Timestamp(TimestampMicrosecondBuilder),
     Text(StringViewBuilder),
@@ -416,9 +417,13 @@ impl ColumnBuilder {
                 DataType::Integer => Self::Integer(Int32Builder::new()),
                 _ => Self::Long(Int64Builder::new()),
             },
-            Kind::UnsignedLong(_) | Kind::Decimal { .. } => {
-                Self::Decimal(Decimal128Builder::new().with_data_type(kind.data_type().to_arrow()))
-            }
+            Kind::UnsignedLong(_) | Kind::Decimal { .. } => match kind.data_type().to_arrow() {
+                // Krishiv's decimals of at most 18 digits are Arrow's Decimal64.
+                narrow @ ArrowType::Decimal64(..) => {
+                    Self::NarrowDecimal(Decimal64Builder::new().with_data_type(narrow))
+                }
+                wide => Self::Decimal(Decimal128Builder::new().with_data_type(wide)),
+            },
             Kind::Float => Self::Float(Float32Builder::new()),
             Kind::Double => Self::Double(Float64Builder::new()),
             Kind::Boolean => Self::Boolean(BooleanBuilder::new()),
@@ -458,6 +463,9 @@ impl ColumnBuilder {
                 return (*v).try_into().map(|v| b.append_value(v)).is_ok();
             }
             (Self::Decimal(b), Value::Number(v)) => b.append_value(*v),
+            (Self::NarrowDecimal(b), Value::Number(v)) => {
+                return (*v).try_into().map(|v| b.append_value(v)).is_ok();
+            }
             (Self::Float(b), Value::Float(v)) => b.append_value(*v),
             (Self::Double(b), Value::Double(v)) => b.append_value(*v),
             (Self::Text(b), Value::Text(v)) => return b.try_append_value(v).is_ok(),

@@ -178,6 +178,12 @@ impl<S: SpoolSchema, R, E: From<Dropped>> Log<S, R, E> {
         (state.segments.len(), files.map(|p| p.file.size).sum())
     }
 
+    /// Whether `table` is one of those that this log is read for.
+    #[cfg(feature = "mysql-cdc")]
+    pub(crate) fn reads(&self, table: u32) -> bool {
+        self.state.borrow().needs.contains_key(&table)
+    }
+
     /// Whether `table` has not said yet from where it reads.
     pub(crate) fn is_new(&self, table: u32) -> bool {
         matches!(self.state.borrow().needs.get(&table), Some(None))

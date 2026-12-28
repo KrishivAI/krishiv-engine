@@ -777,7 +777,7 @@ The table of the materialized view <mvName> does not hold the rows its increment
 SQLSTATE `58000`.
 
 ~~~text
-Reading changes from MySQL failed: <reason>. The query can be started again: it goes on from its last commit.
+Reading changes from MySQL failed: <reason>. A query that starts again goes on from its last commit.
 ~~~
 
 ## KRISHIV_MYSQL_CDC_GAP
@@ -793,7 +793,7 @@ The table <table> was read up to <position>, but the changes from MySQL start at
 SQLSTATE `55000`.
 
 ~~~text
-The columns of the MySQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table.
+The columns of the MySQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option "columnMapping" which column has its values now, or null. A column whose type changed needs a new copy of the table.
 ~~~
 
 ## KRISHIV_MYSQL_CDC_TABLE_STOPPED

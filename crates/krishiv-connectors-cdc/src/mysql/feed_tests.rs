@@ -449,6 +449,23 @@ async fn a_silent_server_is_a_lost_one() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn progress_of_readers_does_not_hide_a_silent_server() {
+    let mut s = setup();
+    s.server.start().await;
+    s.feed.next().await.unwrap().unwrap();
+    let ticks = async {
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_secs(40)).await;
+            s.progress.send_modify(|_| {});
+        }
+    };
+    tokio::select! {
+        result = s.feed.next() => assert!(matches!(result, Err(FeedError::Silent(_)))),
+        () = ticks => panic!("the server was silent for 200 s and not found so"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_end_of_the_stream_ends_the_reader() {
     let mut s = setup();
     s.server.start().await;
