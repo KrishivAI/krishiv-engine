@@ -216,7 +216,8 @@ impl Sharding {
         loop {
             if let Some(range) = index.chunk(&at) {
                 let stored = slice(range).ok_or_else(bad)?;
-                let part = self.inner.decode(stored, inner_shape, left)?;
+                // `left` is for the payload only: a shape needs room of its own.
+                let part = self.inner.decode(stored, inner_shape, limit)?;
                 if let Elements::Variable { bytes, .. } = &part {
                     left = left.checked_sub(bytes.len()).ok_or_else(too_large)?;
                 }
@@ -278,6 +279,34 @@ mod tests {
             sharding.codecs().decode(&[1, 2], &[2], 2).unwrap(),
             Elements::Fixed(vec![1, 2])
         );
+    }
+
+    #[test]
+    fn earlier_values_do_not_shrink_the_shape_allowance() {
+        let codecs = json!([{"name": "sharding_indexed", "configuration": {
+            "chunk_shape": [2],
+            "codecs": ["vlen-utf8"],
+            "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+        }}]);
+        let c = CodecChain::from_v3(&codecs, &ElementType::String, &[], &[4]).unwrap();
+        let vlen = |values: [&str; 2]| {
+            let mut out = 2_u32.to_le_bytes().to_vec();
+            for v in values {
+                out.extend(u32::try_from(v.len()).unwrap().to_le_bytes());
+                out.extend(v.as_bytes());
+            }
+            out
+        };
+        let (first, second) = (vlen(["abcdef", "ghijkl"]), vlen(["", ""]));
+        let mut shard = [&first[..], &second].concat();
+        for n in [0, first.len(), first.len(), second.len()] {
+            shard.extend(u64::try_from(n).unwrap().to_le_bytes());
+        }
+        let want = Elements::Variable {
+            offsets: vec![0, 6, 12, 12, 12],
+            bytes: b"abcdefghijkl".to_vec(),
+        };
+        assert_eq!(c.decode(&shard, &[4], 16).unwrap(), want);
     }
 
     #[test]

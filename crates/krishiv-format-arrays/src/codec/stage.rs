@@ -97,6 +97,8 @@ impl Stage {
             Self::Zstd => bounded::zstd(src, cap),
             Self::Lz4 => bounded::lz4(src, cap),
             Self::Blosc => blosc::decode(src, cap),
+            // Before the copy: a stored chunk can have any length.
+            Self::Crc32c if src.len().saturating_sub(4) > cap => Err(too_large("crc32c", cap)),
             Self::Crc32c => Ok(checked(src)?.to_vec()),
             Self::Shuffle(_) | Self::Delta { .. } if src.len() > cap => {
                 Err(too_large("filter", cap))
@@ -229,6 +231,7 @@ mod tests {
         let mut chunk = b"123456789".to_vec();
         chunk.extend(0xe306_9283_u32.to_le_bytes());
         assert_eq!(Stage::Crc32c.decode(&chunk, 100).unwrap(), b"123456789");
+        assert!(Stage::Crc32c.decode(&chunk, 8).is_err());
         chunk[0] ^= 1;
         assert!(Stage::Crc32c.decode(&chunk, 100).is_err());
         assert!(Stage::Crc32c.decode(&[1], 100).is_err());

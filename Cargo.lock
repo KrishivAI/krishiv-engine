@@ -2653,7 +2653,7 @@ dependencies = [
  "lru 0.19.2",
  "memmap2",
  "ndarray",
- "parking_lot",
+ "parking_lot 0.12.5",
  "smallvec",
  "thiserror 2.0.21",
 ]
