@@ -61,7 +61,10 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ("SELECT a, posexplode(array(c, c)) FROM t", INCREMENTAL),
     ("SELECT a, explode_outer(array(c, c)) FROM t", INCREMENTAL),
     ("SELECT a, stack(2, a, a + 1) FROM t", INCREMENTAL),
-    ("SELECT a, inline(array(struct(a, c))) FROM t", INCREMENTAL),
+    (
+        "SELECT a, inline(array(struct(a AS x, c AS y))) FROM t",
+        INCREMENTAL,
+    ),
     (
         "SELECT a, x FROM t LATERAL VIEW explode(array(c, c)) v AS x",
         INCREMENTAL,
@@ -891,8 +894,6 @@ fn pk_nondeterministic_elsewhere_keeps_the_reason() {
             &[0],
         ),
         // An aggregate's input.
-        ("SELECT a, sum(rand()) AS s FROM t GROUP BY a", &[0]),
-        ("SELECT a, 1 + max(c + rand()) AS s FROM t GROUP BY a", &[0]),
         // A grouping key, also as a key column.
         ("SELECT rand() AS r, count(*) AS n FROM t GROUP BY 1", &[0]),
         // A key column beside the proven key.

@@ -192,7 +192,7 @@ fn mirrored(op: Builtin) -> Builtin {
 
 /// `e` as the clock plus a constant, when that never decreases as time passes.
 fn clock(e: &Arc<Expr>, zone_offset_us: Option<i64>) -> Option<Clock> {
-    let e = expr::strip_alias(e);
+    let e = unwrapped(e);
     if let Some((Builtin::TimestampAddInterval, [base, interval], _)) = expr::builtin(e) {
         let base = clock(base, zone_offset_us)?;
         let shift = base.shift.checked_add(day_time_micros(interval)?)?;
@@ -232,13 +232,24 @@ fn clock(e: &Arc<Expr>, zone_offset_us: Option<i64>) -> Option<Clock> {
     }
 }
 
+/// `e` without aliases and casts to its own type, which coercion puts around `current_timestamp()`.
+fn unwrapped(e: &Arc<Expr>) -> &Arc<Expr> {
+    let e = expr::strip_alias(e);
+    match &e.node {
+        ExprNode::Cast { expr, to, .. } if expr::data_type(expr).as_ref() == Some(to) => {
+            unwrapped(expr)
+        }
+        _ => e,
+    }
+}
+
 fn registry_name(f: &ResolvedFunction) -> Option<String> {
     matches!(f.id, FunctionId::Registry { .. }).then(|| f.id.name().to_ascii_lowercase())
 }
 
 /// The microseconds of a constant day-time interval.
 fn day_time_micros(e: &Arc<Expr>) -> Option<i64> {
-    let e = expr::strip_alias(e);
+    let e = unwrapped(e);
     match &e.node {
         ExprNode::Literal(Literal::DayTimeInterval { micros, .. }) => Some(*micros),
         _ => match expr::builtin(e)? {
@@ -250,7 +261,7 @@ fn day_time_micros(e: &Arc<Expr>) -> Option<i64> {
 
 /// A constant number of days: an integer, or the days of a day-time interval.
 fn whole_days(e: &Arc<Expr>) -> Option<i64> {
-    let e = expr::strip_alias(e);
+    let e = unwrapped(e);
     match &e.node {
         ExprNode::Literal(Literal::Byte(v)) => Some(i64::from(*v)),
         ExprNode::Literal(Literal::Short(v)) => Some(i64::from(*v)),
