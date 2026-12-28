@@ -86,6 +86,7 @@ impl Session {
                     history: None,
                     advisor: None,
                     withhold_operators: false,
+                    _running: self.state.runtime.work.run(query.class()),
                 }),
                 None,
             ),

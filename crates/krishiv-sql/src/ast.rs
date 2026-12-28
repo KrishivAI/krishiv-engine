@@ -217,6 +217,10 @@ pub enum Statement {
     /// delta-spark's `VACUUM`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL`, read while
     /// [`ParserOptions::delta_grammar`](crate::ParserOptions) is on.
     DeltaCommand(DeltaCommand),
+    /// `OPTIMIZE table ...` (Delta Lake).
+    Optimize(Box<Optimize>),
+    /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
+    Reorg(Box<Reorg>),
 }
 
 impl Statement {
@@ -273,6 +277,8 @@ impl Statement {
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
             Self::DeltaCommand(c) => c.span(),
+            Self::Optimize(o) => o.span,
+            Self::Reorg(r) => r.span,
         }
     }
 }
@@ -281,7 +287,7 @@ impl Statement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessControl {
     /// The command, names as written.
-    pub command: krishiv_plan::analyzer::access_control::AccessCommand,
+    pub command: krishiv_common::access_control::AccessCommand,
     /// Source text.
     pub span: Span,
 }

@@ -113,6 +113,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_COMMITTED_FILE_MISSING
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again.
+~~~
+
 ## KRISHIV_COMMIT_LOG_CORRUPT
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -209,6 +217,14 @@ SQLSTATE `40003`.
 The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the "commitInfo" of version <version> in "_delta_log". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear.
 ~~~
 
+## KRISHIV_DELTA_VACUUM_PATH_UNREADABLE
+
+SQLSTATE `22000`.
+
+~~~text
+VACUUM cannot read the path <path> in the Delta log: <reason>. No file was deleted.
+~~~
+
 ## KRISHIV_EXPERIMENTAL_FEATURE_DISABLED
 
 SQLSTATE `0A000`.
@@ -223,6 +239,14 @@ SQLSTATE `KD001`. Only operators see its details: a server sends a client the me
 
 ~~~text
 The file <path> changed while it was being read: it no longer matches the version <version> seen when the scan was planned. Run REFRESH TABLE, or re-run the query to read the new version.
+~~~
+
+## KRISHIV_FILE_NOT_DECODED
+
+SQLSTATE `58030`.
+
+~~~text
+The file could not be decoded: <reason>. It may be cut short or damaged: write or copy it again, or set "spark.sql.files.ignoreCorruptFiles" to true to skip such files.
 ~~~
 
 ## KRISHIV_FLIGHT_SQL_FETCH_IDLE
@@ -372,6 +396,14 @@ SQLSTATE `KD001`. Only operators see its details: a server sends a client the me
 <message>
 ~~~
 
+## KRISHIV_ICEBERG_METADATA_UNREADABLE
+
+SQLSTATE `22000`.
+
+~~~text
+The Iceberg metadata file <path> cannot be used: it <reason>. The catalog names this file as the table's current metadata. If the file is damaged, restore it or point the catalog at an earlier metadata file of the table.
+~~~
+
 ## KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED
 
 SQLSTATE `55000`.
@@ -497,7 +529,7 @@ The value <value> of the option <option> of the <format> data source is invalid:
 SQLSTATE `22023`.
 
 ~~~text
-The format string or its arguments are invalid: <reason>. Spark raises a Java `java.util.IllegalFormatException` here without an error class.
+The format string or its arguments are invalid: <reason>. Spark raises the Java `<exception>` here without an error class.
 ~~~
 
 ## KRISHIV_INVALID_OPERATION_TAG
@@ -580,6 +612,14 @@ SQLSTATE `22003`.
 An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query.
 ~~~
 
+## KRISHIV_JDBC_MESSAGE_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The Postgres server sent a message of <length> bytes, over the limit of <limit> bytes. One row is one message, so a row this large cannot be read.
+~~~
+
 ## KRISHIV_JOIN_PARTITION_TOO_LARGE
 
 SQLSTATE `53200`.
@@ -602,6 +642,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
+~~~
+
+## KRISHIV_LISTENER_IO_ERROR
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it.
 ~~~
 
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
@@ -666,6 +714,22 @@ SQLSTATE `42501`.
 
 ~~~text
 A read-only session runs read statements only; this statement is of class <statementClass>.
+~~~
+
+## KRISHIV_METRIC_VIEW_ALTER_AS
+
+SQLSTATE `0A000`.
+
+~~~text
+<viewName> is a metric view, and ALTER VIEW ... AS cannot change its definition. Use CREATE OR REPLACE VIEW ... WITH METRICS.
+~~~
+
+## KRISHIV_METRIC_VIEW_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
 ~~~
 
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
@@ -746,6 +810,14 @@ SQLSTATE `53400`.
 
 ~~~text
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
+~~~
+
+## KRISHIV_PREPARED_COMMIT_CORRUPT
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
 ~~~
 
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
@@ -948,6 +1020,14 @@ SQLSTATE `22023`.
 requirement failed: Sampling fraction (<fraction>) must be on interval [0, 1] without replacement
 ~~~
 
+## KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD
+
+SQLSTATE `0A000`.
+
+~~~text
+The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV.
+~~~
+
 ## KRISHIV_SERVER_DRAINING
 
 SQLSTATE `08004`.
@@ -970,6 +1050,14 @@ SQLSTATE `42501`.
 
 ~~~text
 This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows.
+~~~
+
+## KRISHIV_SINK_WRITER_CONFLICT
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
 ~~~
 
 ## KRISHIV_SPILL_CAP_EXCEEDED
@@ -1116,6 +1204,46 @@ SQLSTATE `54000`.
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
 ~~~
 
+## KRISHIV_STATE_TTL_CHANGELOG_INPUT
+
+SQLSTATE `0A000`.
+
+~~~text
+A state time-to-live (krishiv.stream.stateTtl) cannot be used in this query: <source> delivers updates and deletes, and one that arrives after its key expired could not be applied. Say what such a change should do by setting krishiv.ivm.lateRetraction, or unset krishiv.stream.stateTtl.
+~~~
+
+## KRISHIV_STATE_TTL_CLOCK_CHANGED
+
+SQLSTATE `22023`.
+
+~~~text
+The checkpoint's state expires on the <previous> clock, but krishiv.stream.stateTtl.clock is now <current>. Set krishiv.stream.stateTtl.clock back to <previous>, or start the query with a new checkpoint location.
+~~~
+
+## KRISHIV_STATE_TTL_COMPLETE_MODE
+
+SQLSTATE `0A000`.
+
+~~~text
+A state time-to-live (krishiv.stream.stateTtl) cannot be used in the complete output mode, which writes every group in each epoch: an expired group would disappear from the result. Use the update output mode, or unset krishiv.stream.stateTtl.
+~~~
+
+## KRISHIV_STATE_TTL_NEEDS_WATERMARK
+
+SQLSTATE `22023`.
+
+~~~text
+A state time-to-live (krishiv.stream.stateTtl) on the event clock needs an event-time watermark, and this query has none, so its state would never expire. Define one with withWatermark, or set krishiv.stream.stateTtl.clock=processing.
+~~~
+
+## KRISHIV_STATE_TTL_PROCESSING_NONDETERMINISTIC
+
+SQLSTATE `22023`.
+
+~~~text
+A state time-to-live on the processing clock expires keys by the time an epoch runs, so its results are not repeatable, which krishiv.deterministicOrder=true requires. Set krishiv.stream.stateTtl.clock=event, or krishiv.deterministicOrder=false.
+~~~
+
 ## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE
 
 SQLSTATE `22023`.
@@ -1154,6 +1282,22 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_KEY_HASH_MISMATCH
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location.
+~~~
+
+## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: the batch duration should not be negative
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
@@ -1226,6 +1370,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: the <side> side has no watermark. Declare one with WATERMARK or withWatermark.
+~~~
+
+## KRISHIV_THREAD_START_FAILED
+
+SQLSTATE `53000`.
+
+~~~text
+The operating system refused a new thread for <purpose>. Run fewer queries at once, or raise the thread and memory limits of the process.
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND

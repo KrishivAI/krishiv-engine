@@ -446,6 +446,61 @@ fn scan_err(env: &Env, file: &FileRef, req: &ScanRequest, o: &FormatOptions) -> 
     env.scan(file, req, o).unwrap_err()
 }
 
+#[test]
+fn a_recursive_file_schema_is_refused_with_avro_schema_too() {
+    use apache_avro::types::Value;
+    let env = Env::new();
+    let file_schema = r#"{"type":"record","name":"R","namespace":"n","fields":[
+        {"name":"v","type":"int"},{"name":"next","type":["null","R"]}]}"#;
+    let row = Value::Record(vec![
+        ("v".to_owned(), Value::Int(1)),
+        ("next".to_owned(), Value::Union(0, Box::new(Value::Null))),
+    ]);
+    let file = env.put("r.avro", apache_write(file_schema, &[row]));
+    let o = env.options(&[(
+        "avroSchema",
+        r#"{"type":"record","name":"R","namespace":"n","fields":[{"name":"v","type":"int"}]}"#,
+    )]);
+    let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
+    let e = scan_err(
+        &env,
+        &file,
+        &ScanRequest::new(schema, vec![crate::ColumnPath::new("v")]),
+        &o,
+    );
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert_eq!(e.sql_state(), Some("0A000"), "{e}");
+    assert!(
+        e.to_string().contains("the recursive Avro schema n.R "),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_named_type_used_twice_is_not_recursion() {
+    let json = r#"{"type":"record","name":"R","namespace":"n","fields":[
+        {"name":"a","type":{"type":"record","name":"P","fields":[{"name":"x","type":"int"}]}},
+        {"name":"b","type":"P"},{"name":"c","type":{"type":"array","items":"P"}}]}"#;
+    super::schema::refuse_recursive(&AvroSchema::parse_str(json).unwrap()).unwrap();
+    let nested = r#"{"type":"record","name":"R","fields":[{"name":"m","type":{"type":"map",
+        "values":{"type":"record","name":"Q","fields":[{"name":"up","type":["null","R"]}]}}}]}"#;
+    let e = super::schema::refuse_recursive(&AvroSchema::parse_str(nested).unwrap()).unwrap_err();
+    assert!(
+        e.to_string().contains("the recursive Avro schema R "),
+        "{e}"
+    );
+    // `.P` names the `P` of no namespace, not the `n.P` around it.
+    let other_namespace = r#"{"type":"record","name":"R","fields":[
+        {"name":"a","type":{"type":"record","name":"P","fields":[{"name":"x","type":"int"}]}},
+        {"name":"b","type":{"type":"record","name":"P","namespace":"n","fields":[
+            {"name":"y","type":".P"}]}}]}"#;
+    super::schema::refuse_recursive(&AvroSchema::parse_str(other_namespace).unwrap()).unwrap();
+}
+
 mod part1;
 mod part2;
 mod part3;

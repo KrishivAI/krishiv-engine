@@ -121,7 +121,8 @@ fn age(dir: &Path, dead: &str) {
     let stamp = (SystemTime::now() - HOUR)
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_millis() as u64;
+        .as_millis();
+    let stamp = u64::try_from(stamp).unwrap();
     let mut tombstones = 0;
     let text: String = std::fs::read_to_string(&commit)
         .unwrap()

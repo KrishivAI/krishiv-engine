@@ -298,6 +298,83 @@ fn tpch_sf0_01_on_stages_equals_one_worker() {
     assert_eq!(root.reserved(), 0, "memory still held after the queries");
 }
 
+/// Nested keys cross a hash exchange by key-group hash version 2: map tasks
+/// over dealt scans and 4 reduce tasks give one worker's groups. A key with
+/// a collation inside it routes by its comparison key, so spellings that
+/// differ only in case, which every map task sees, meet in one task.
+#[test]
+fn nested_keys_group_and_join_alike_on_stages_and_one_worker() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let plain = QueryRunner::new(Arc::clone(&executor) as _);
+    let stages = StageRunner::new(Arc::clone(&executor) as _, 4)
+        .unwrap()
+        .with_splits(Arc::new(dealer(&tpch.files)));
+    let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let cased = "CASE WHEN l_orderkey % 2 = 0 THEN l_shipmode ELSE lower(l_shipmode) END \
+                 COLLATE UTF8_LCASE";
+    // The query and its rows: 7 ship modes, 4 pairs of return flag and line
+    // status, 25 nations.
+    let cases = [
+        (
+            "SELECT count(*), sum(l_quantity) FROM lineitem GROUP BY array(l_shipmode, NULL)"
+                .to_owned(),
+            7,
+        ),
+        (
+            "SELECT count(*), sum(l_quantity) FROM lineitem \
+             GROUP BY named_struct('f', l_returnflag, 's', array(l_linestatus))"
+                .to_owned(),
+            4,
+        ),
+        (
+            format!("SELECT count(*), sum(l_quantity) FROM lineitem GROUP BY array({cased})"),
+            7,
+        ),
+        (
+            format!(
+                "SELECT count(*), sum(l_quantity) FROM lineitem \
+                 GROUP BY named_struct('m', array({cased}))"
+            ),
+            7,
+        ),
+        (
+            "SELECT /*+ SHUFFLE_HASH(c) */ n_name, count(*) FROM nation n JOIN customer c \
+             ON named_struct('k', array(n.n_nationkey)) = named_struct('k', array(c.c_nationkey)) \
+             GROUP BY n_name"
+                .to_owned(),
+            25,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (sql, rows) in cases {
+        let plan = tpch
+            .plan_sql(&sql, Arc::clone(&tpch.config))
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
+        let schemas = krishiv_exec::physical::exchange_schemas(&plan, &worker).unwrap();
+        assert!(fragment(&plan, &schemas).unwrap().len() > 1, "{sql}");
+        let mut want = run(&plain, &plan, &worker, &root, 1).unwrap();
+        want.sort();
+        assert_eq!(want.len(), rows, "{sql}");
+        match run(&stages, &plan, &worker, &root, 2) {
+            Ok(mut got) => {
+                got.sort();
+                if got != want {
+                    failed.push(format!("{sql}: {} rows vs {rows}", got.len()));
+                }
+            }
+            Err(e) => failed.push(format!("{sql}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert_eq!(root.reserved(), 0, "memory still held after the queries");
+}
+
 /// Scopes from one spill manager, counted.
 #[derive(Debug)]
 struct Counted {
@@ -927,52 +1004,6 @@ fn a_fallback_build_spills_under_a_small_query_pool() {
     assert_eq!(small.reserved(), 0, "memory still held after a fallback");
 }
 
-/// The schemas the planner writes into the plan (T176 unit 1 review m4)
-/// are the ones instantiation builds: the fragmenter takes them instead
-/// of instantiating the plan, and an exchange read refuses other columns.
-#[test]
-fn the_planners_exchange_schemas_are_the_instantiated_ones() {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let tpch = tpch(&rt);
-    let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
-    let mut partitioned = Config::clone(&tpch.config);
-    partitioned
-        .set("spark.sql.autoBroadcastJoinThreshold", "-1")
-        .unwrap();
-    let partitioned = Arc::new(partitioned);
-    for q in 1..=22 {
-        for plan in [
-            tpch.plan(q).unwrap(),
-            tpch.plan_sql(
-                &std::fs::read_to_string(repo().join(format!("bench/queries/tpch/q{q:02}.sql")))
-                    .unwrap(),
-                Arc::clone(&partitioned),
-            )
-            .unwrap(),
-        ] {
-            let planned = krishiv_exec::physical::planned_exchange_schemas(&plan)
-                .unwrap_or_else(|| panic!("q{q:02}: an exchange without a schema"));
-            let built = krishiv_exec::physical::exchange_schemas(&plan, &worker).unwrap();
-            assert_eq!(
-                planned.keys().collect::<Vec<_>>(),
-                built.keys().collect::<Vec<_>>(),
-                "q{q:02}"
-            );
-            for (id, schema) in &planned {
-                assert_eq!(
-                    schema.fields(),
-                    built[id].fields(),
-                    "q{q:02} exchange {}",
-                    id.0
-                );
-            }
-        }
-    }
-}
-
 /// A broadcast hash join under a partial aggregate, four drivers, query
 /// pools from "the build spills" to "everything fits": each pool size works.
 /// The table stays in memory from about 5 MiB, and the four aggregates each
@@ -1228,5 +1259,101 @@ fn a_staged_query_charges_its_map_tasks_reads_to_the_scan_limit() {
         charged > limit,
         "{charged} bytes against a limit of {limit}"
     );
+    assert_eq!(root.reserved(), 0);
+}
+
+/// The schemas the planner writes into the plan (T176 unit 1 review m4)
+/// are the ones instantiation builds: the fragmenter takes them instead
+/// of instantiating the plan, and an exchange read refuses other columns.
+#[test]
+fn the_planners_exchange_schemas_are_the_instantiated_ones() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
+    let mut partitioned = Config::clone(&tpch.config);
+    partitioned
+        .set("spark.sql.autoBroadcastJoinThreshold", "-1")
+        .unwrap();
+    let partitioned = Arc::new(partitioned);
+    for q in 1..=22 {
+        for plan in [
+            tpch.plan(q).unwrap(),
+            tpch.plan_sql(
+                &std::fs::read_to_string(repo().join(format!("bench/queries/tpch/q{q:02}.sql")))
+                    .unwrap(),
+                Arc::clone(&partitioned),
+            )
+            .unwrap(),
+        ] {
+            let planned = krishiv_scheduler::plan_data_schemas(&plan)
+                .unwrap_or_else(|| panic!("q{q:02}: an exchange without a schema"));
+            let built = krishiv_exec::physical::plan_schemas(&plan, &worker).unwrap();
+            assert_eq!(
+                planned.exchanges.keys().collect::<Vec<_>>(),
+                built.exchanges.keys().collect::<Vec<_>>(),
+                "q{q:02}"
+            );
+            for (id, schema) in &planned.exchanges {
+                assert_eq!(
+                    schema.fields(),
+                    built.exchanges[id].fields(),
+                    "q{q:02} exchange {}",
+                    id.0
+                );
+            }
+            for (id, schema) in &planned.nested_loop_probes {
+                assert_eq!(
+                    schema.fields(),
+                    built.nested_loop_probes[id].fields(),
+                    "q{q:02} nested loop over {}",
+                    id.0
+                );
+            }
+        }
+    }
+}
+
+/// A full outer join on an inequality plans a nested loop over a broadcast
+/// build, with the probe columns in the plan: the stages split it from
+/// the plan's own schemas (no instantiation) and return one worker's rows.
+#[test]
+fn a_planned_full_outer_nested_loop_splits_from_the_plans_schemas() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let plain = QueryRunner::new(Arc::clone(&executor) as _);
+    let stages = StageRunner::new(Arc::clone(&executor) as _, 4)
+        .unwrap()
+        .with_splits(Arc::new(dealer(&tpch.files)));
+    let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
+    let sql = "SELECT o_orderkey, r_name FROM orders FULL OUTER JOIN region \
+               ON o_orderkey < r_regionkey";
+    let plan = tpch.plan_sql(sql, Arc::clone(&tpch.config)).unwrap();
+    let mut planned = krishiv_scheduler::plan_data_schemas(&plan).unwrap();
+    let built = krishiv_exec::physical::plan_schemas(&plan, &worker).unwrap();
+    assert_eq!(
+        planned.nested_loop_probes.keys().collect::<Vec<_>>(),
+        built.nested_loop_probes.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(planned.nested_loop_probes.len(), 1, "{plan}");
+    for (id, schema) in &planned.nested_loop_probes {
+        assert_eq!(schema.fields(), built.nested_loop_probes[id].fields());
+    }
+    let split = krishiv_scheduler::split_nested_loops(&plan, &mut planned).unwrap();
+    assert_ne!(split, plan, "the join was not split");
+    let mut want = run(&plain, &plan, &worker, &root, 1).unwrap();
+    let mut got = run(&stages, &plan, &worker, &root, 2).unwrap();
+    want.sort();
+    got.sort();
+    // Orders 1-3 match regions above them; regions 0 and 1 match none.
+    assert!(want.len() > 1000);
+    assert_eq!(got, want);
     assert_eq!(root.reserved(), 0);
 }
