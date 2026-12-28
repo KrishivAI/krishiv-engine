@@ -77,6 +77,9 @@ Write-path oracle (PR-37a part 2; `gen_delta_fixtures.py /out writes`, run as th
   a `NOT NULL` partition column (`not_null_partition`); the `maxRecordsPerFile` option (a number, `0`, `-1`, and a
   value that is not one; `max_records_table`: through `insertInto` append and overwrite and `saveAsTable` append on
   a catalog table). Each step's error or commits and rows.
+- `MAX-RECORDS-CONF.json` (`gen_delta_fixtures.py /out max-records-conf`): the records in each file one statement
+  adds (CTAS, `INSERT`, `INSERT OVERWRITE`, `UPDATE`, `DELETE`, `MERGE`) with `spark.sql.files.maxRecordsPerFile` set
+  in the session (3, `0`, `-1`), the ids left, and an append whose own `maxRecordsPerFile` overrides the setting.
 - `INSERT-PATH.json` (`gen_delta_fixtures.py /out insert-path`, PR-53b): `INSERT INTO delta.`<path>`` on a table
   partitioned by `p` (`VALUES`, `TABLE`, a column list and a partial one, `BY NAME`, a static partition, a trailing
   slash, a `file:` URI, an insert reading itself, an overwrite), the arity refusals by position and with a column

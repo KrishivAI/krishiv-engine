@@ -75,6 +75,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory](../concepts/known-differences.md#truncate-table--partition-of-a-partition-outside-the-tables-directory) |
 | [A value of a Spark config key that Spark accepts and Krishiv refuses](../concepts/known-differences.md#a-value-of-a-spark-config-key-that-spark-accepts-and-krishiv-refuses) |
 | [Encryption keys in column names](../concepts/known-differences.md#encryption-keys-in-column-names) |
+| [Table constraints](../concepts/known-differences.md#table-constraints) |
 | [Errors without Spark's position or class](../concepts/known-differences.md#errors-without-sparks-position-or-class) |
 | [Spark internal errors, reproduced by class](../concepts/known-differences.md#spark-internal-errors-reproduced-by-class) |
 | [JARs, archives and ORC](../concepts/known-differences.md#jars-archives-and-orc) |
@@ -145,6 +146,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
 | [Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write](../concepts/known-differences.md#conflicts-of-an-iceberg-delete-or-update-with-a-concurrent-write) |
+| [Named arguments of functions that take none](../concepts/known-differences.md#named-arguments-of-functions-that-take-none) |
+| [Spark settings that are refused, or accepted without effect](../concepts/known-differences.md#spark-settings-that-are-refused-or-accepted-without-effect) |
 | [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
 | [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
 
