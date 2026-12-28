@@ -12,7 +12,7 @@ use tokio::sync::Semaphore;
 
 use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
 use crate::Session;
-use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, view};
+use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
     PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger,
@@ -70,7 +70,10 @@ impl Refresher for Recorder {
         Box::pin(async move {
             let name = job.member.ident.last().unwrap().clone();
             let user = job.session.state.principal.name.clone();
-            let run_as = crate::pipelines::deploy::owner_principal(&job.run.run_as);
+            let run_as = crate::pipelines::deploy::owner_principal(
+                &job.run.run_as,
+                &job.session.state.principal,
+            );
             assert_eq!(user, run_as.name, "a refresh runs as the run's user");
             self.jobs
                 .lock()
@@ -428,7 +431,7 @@ async fn a_stop_while_events_wait_starts_no_member() {
             _ = receive.recv() => {}
         }
     };
-    assert_eq!(ran.unwrap().status, RunStatus::Cancelled);
+    assert_eq!(ran.unwrap().run.status, RunStatus::Cancelled);
     assert_eq!(recorder.take(), [], "no member starts after the stop");
 }
 
@@ -781,6 +784,29 @@ async fn persisted_function_body_change_is_definition_change() {
     let refused = fails_with(next, "KRISHIV_PIPELINE_DEFINITION_CHANGED");
     assert!(refused.contains("base"), "{refused}");
     assert!(refreshed.is_empty());
+}
+
+#[tokio::test]
+async fn a_full_refresh_of_an_unchanged_streaming_table_needs_force() {
+    let f = Fixture::new().await;
+    let members = vec![table("base", "SELECT k, v FROM STREAM src")];
+    let (key, mut request) = deployed_strict(&f, members).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    request
+        .decisions
+        .insert(dataset("base"), Decision::FullRefresh);
+    let refused = f.session.pipelines().deploy(request.clone()).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(
+        refused.error_class().name(),
+        "KRISHIV_PIPELINE_DEFINITION_CHANGED",
+        "{refused}"
+    );
+    request.force = true;
+    deploy(&f.session, request).await;
 }
 
 #[tokio::test]

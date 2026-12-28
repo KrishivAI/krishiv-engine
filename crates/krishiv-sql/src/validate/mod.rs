@@ -41,12 +41,14 @@
 
 mod analyze;
 mod auto_cdc;
+mod constraints;
 mod helpers;
 pub(crate) mod interval;
 mod keys;
 use helpers::{ddl_label, foldable, non_optional};
 pub(crate) mod literal;
 mod metric_view;
+mod named_args;
 mod pipe;
 mod pipeline;
 mod relation;
@@ -63,10 +65,10 @@ use self::analyze::analyze_option;
 use self::keys::{duplicate_key, key_text, misvalued_keys, reserved_namespace_properties};
 use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
-    AlterTableColumnDescriptorDuplicate, CreateTableColumnDescriptorDuplicate,
-    DescribeJsonNotExtended, DuplicateClauses, DuplicatedCteNames, FeatureNotEnabled,
-    IdentityColumnsDuplicatedSequenceGeneratorOption, IdentityColumnsIllegalStep,
-    IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
+    AlterTableColumnDescriptorDuplicate, ColumnAliasesNotAllowed,
+    CreateTableColumnDescriptorDuplicate, DescribeJsonNotExtended, DuplicateClauses,
+    DuplicatedCteNames, FeatureNotEnabled, IdentityColumnsDuplicatedSequenceGeneratorOption,
+    IdentityColumnsIllegalStep, IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
     InsertReplaceWhereTableAliasNotAllowed, InvalidBucketCount,
     InvalidInlineTableNumColumnsMismatch, InvalidParameterValueDatetimeUnit, InvalidSetSyntax,
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
@@ -378,13 +380,10 @@ impl Checker<'_> {
         for element in &t.elements {
             match element {
                 TableElement::Column(c) => self.column_def(c, t.span)?,
-                TableElement::Constraint(c) => {
-                    if let TableConstraintKind::Check(e) = &c.kind {
-                        self.expr(e)?;
-                    }
-                }
+                TableElement::Constraint(c) => self.table_constraint(c)?,
             }
         }
+        Self::one_primary_key(t)?;
         if let Some(clause) = t.duplicate_clause {
             return Err(at(
                 DuplicateClauses {
@@ -450,9 +449,7 @@ impl Checker<'_> {
             ))
         };
         if !t.elements.is_empty() {
-            return ctas(
-                "Schema may not be specified in a Create Table As Select (CTAS) statement",
-            );
+            return ctas(constraints::ctas_elements(&t.elements));
         }
         if t.partitioned_by
             .iter()
@@ -831,7 +828,9 @@ impl Checker<'_> {
             | AlterTableAction::SetComment(_)
             | AlterTableAction::RecoverPartitions
             | AlterTableAction::CreateRef(_)
-            | AlterTableAction::DropRef { .. } => Ok(()),
+            | AlterTableAction::DropRef { .. }
+            | AlterTableAction::DropConstraint { .. } => Ok(()),
+            AlterTableAction::AddConstraint(c) => self.table_constraint(c),
         }
     }
 
@@ -921,6 +920,16 @@ impl Checker<'_> {
             return Err(at(
                 InsertReplaceOnColumnListNotAllowed {},
                 c.columns_span.unwrap_or(c.head_span),
+            ));
+        }
+        let has_columns =
+            |a: &Option<TableAlias>| a.as_ref().is_some_and(|a| !a.columns.is_empty());
+        if c.replace_on.is_some() && (has_columns(&c.target_alias) || has_columns(&c.query_alias)) {
+            return Err(at(
+                ColumnAliasesNotAllowed {
+                    op: "INSERT REPLACE ON".into(),
+                },
+                c.span,
             ));
         }
         // Spark rejects a `REPLACE WHERE` alias before it reads the options.
@@ -1256,10 +1265,9 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        c.constraints.iter().try_for_each(|k| match &k.kind {
-            ColumnConstraintKind::Check(e) => self.expr(e),
-            _ => Ok(()),
-        })
+        c.constraints
+            .iter()
+            .try_for_each(|k| self.column_constraint(k))
     }
 
     /// The expression of an `IDENTIFIER(...)` name.
@@ -1567,7 +1575,7 @@ impl Checker<'_> {
                 if let Some(d) = dynamic_name {
                     self.expr(&d.expr)?;
                 }
-                args.iter().try_for_each(|a| self.expr(&a.expr))
+                self.arguments(name, dynamic_name.as_ref(), args)
             }
             TableFactorKind::JsonTable(t) => {
                 self.expr(&t.input)?;
@@ -1720,7 +1728,7 @@ impl Checker<'_> {
             self.expr(&d.expr)?;
         }
         self.datetime_unit(f)?;
-        f.args.iter().try_for_each(|a| self.expr(&a.expr))?;
+        self.arguments(&f.name, f.dynamic_name.as_ref(), &f.args)?;
         self.sort_items(&f.within_group)?;
         if let Some(e) = &f.filter {
             self.expr(e)?;

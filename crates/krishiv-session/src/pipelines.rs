@@ -599,6 +599,16 @@ impl Pipelines<'_> {
         run::start(self.session, request).await
     }
 
+    /// [`run`](Self::run), returning a run that failed with what failed it instead of the error
+    /// alone.
+    pub(crate) async fn run_to_end(
+        &self,
+        request: RunRequest,
+        events: &mut (dyn FnMut(RunEvent) + Send),
+    ) -> Result<run::Ran, KrishivError> {
+        run::start_to_end(self.session, request, events).await
+    }
+
     /// Stops a pipeline: no run starts, and one at work ends before its next member.
     ///
     /// # Errors

@@ -477,3 +477,59 @@ fn a_session_counts_its_denials() {
         .collect();
     assert_eq!(nonzero, [(Surface::Connect, Privilege::Select, 1)]);
 }
+
+/// A store option that is stored with a table is asked for on every path that creates one: the
+/// table writers and `CREATE TABLE ... LIKE` as `CREATE TABLE`.
+#[test]
+fn an_endpoint_option_needs_manage_on_every_create_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_str().unwrap();
+    let admin = Session::builder()
+        .access_policy(Arc::new(AllowAll))
+        .config("spark.sql.warehouse.dir", dir)
+        .build()
+        .unwrap();
+    let writer = Session::builder()
+        .runtime(Arc::clone(admin.runtime()))
+        .principal(Principal::new("w", PrincipalKind::User))
+        .access_policy(Arc::new(WriterWithoutManage))
+        .config("spark.sql.warehouse.dir", dir)
+        .build()
+        .unwrap();
+    let df = block_on(writer.sql("SELECT 1 AS a")).unwrap();
+    let denied = Err(DENIED.to_owned());
+    let v2 = |name: &str, endpoint: bool| {
+        let w = df.write_to_table(name).using("parquet");
+        let w = if endpoint {
+            w.option("fs.s3a.endpoint", ENDPOINT)
+        } else {
+            w
+        };
+        outcome(block_on(w.create()).map(|()| 0))
+    };
+    assert_eq!(v2("v2", true), denied);
+    let w = df.write().option("fs.s3a.endpoint", ENDPOINT);
+    assert_eq!(
+        outcome(block_on(w.save_as_table("saved")).map(|()| 0)),
+        denied
+    );
+    rows(
+        &admin,
+        &format!(
+            "CREATE TABLE src (a INT) USING parquet OPTIONS ('fs.s3a.endpoint' = '{ENDPOINT}')"
+        ),
+    )
+    .unwrap();
+    rows(&admin, "CREATE TABLE plain (a INT) USING parquet").unwrap();
+    assert_eq!(rows(&writer, "CREATE TABLE copied LIKE src"), denied);
+    for name in ["v2", "saved", "copied"] {
+        assert_eq!(
+            rows(&admin, &format!("SHOW TABLES LIKE '{name}'")),
+            Ok(0),
+            "{name} is not stored"
+        );
+    }
+    assert_eq!(v2("v2", false), Ok(0));
+    assert_eq!(rows(&writer, "CREATE TABLE copied LIKE plain"), Ok(0));
+    assert_eq!(rows(&admin, "CREATE TABLE copied2 LIKE src"), Ok(0));
+}

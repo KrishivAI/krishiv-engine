@@ -17,6 +17,7 @@ mod bare_alias;
 mod commands;
 mod function;
 mod golden_syntax;
+mod insert_query_alias;
 mod json_table;
 mod metric_view;
 mod probe;

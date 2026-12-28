@@ -74,11 +74,24 @@ impl PipelineStart {
             .cloned()
             .collect();
         // Asking to recompute a table is also the answer to a changed definition of it.
-        deploy.decisions = graph
-            .tables
-            .iter()
-            .map(|table| dataset(&table.name))
-            .filter(|name| run.full_refresh_all || run.full_refresh_selection.contains(name))
+        // Kept in the caller's spelling: the deploy folds it as the session reads names, and so
+        // refuses one whose case does not match in a case-sensitive session.
+        let same = |a: &pipelines::DatasetName, b: &pipelines::DatasetName| {
+            let lower = |part: &String| part.to_lowercase();
+            a.iter().map(lower).eq(b.iter().map(lower))
+        };
+        let tables: Vec<_> = graph.tables.iter().map(|t| dataset(&t.name)).collect();
+        let decided = if run.full_refresh_all {
+            tables
+        } else {
+            let asked = run.full_refresh_selection.iter();
+            asked
+                .filter(|wanted| tables.iter().any(|table| same(table, wanted)))
+                .cloned()
+                .collect()
+        };
+        deploy.decisions = decided
+            .into_iter()
             .map(|name| (name, Decision::FullRefresh))
             .collect();
         Ok(Self {
@@ -123,13 +136,29 @@ impl PipelineStart {
         session: &Session,
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<(DeployPlan, Option<PipelineRun>), KrishivError> {
+        let (plan, run, failed) = self.start(session, events).await?;
+        if let Some(error) = failed {
+            events(RunEvent {
+                member: None,
+                message: format!("Run FAILED: {error}"),
+            });
+        }
+        Ok((plan, run))
+    }
+
+    /// The plan, the run and what failed it.
+    async fn start(
+        self,
+        session: &Session,
+        events: &mut (dyn FnMut(RunEvent) + Send),
+    ) -> Result<(DeployPlan, Option<PipelineRun>, Option<KrishivError>), KrishivError> {
         let pipelines = session.pipelines();
         let plan = pipelines.deploy(self.deploy).await?;
-        let run = match self.run {
-            Some(run) => Some(pipelines.run(run, events).await?),
-            None => None,
+        let Some(run) = self.run else {
+            return Ok((plan, None, None));
         };
-        Ok((plan, run))
+        let ran = pipelines.run_to_end(run, events).await?;
+        Ok((plan, Some(ran.run), ran.failed))
     }
 
     /// [`run`](Self::run) as Spark reports it: a dry run says that it completed, and a run that ended
@@ -143,7 +172,10 @@ impl PipelineStart {
         session: &Session,
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<(), KrishivError> {
-        let (_, run) = self.run(session, events).await?;
+        let (_, run, failed) = self.start(session, events).await?;
+        if let Some(error) = failed {
+            return Err(error);
+        }
         let Some(run) = run else {
             events(RunEvent {
                 member: None,
@@ -474,6 +506,13 @@ mod tests {
             full_refresh: BTreeSet::from([graph(text).tables[0].name.clone()]),
         };
         assert_eq!(refreshed(one), 1);
+        // A client may spell a selected name in another case than the graph does.
+        let shouted = graph("CREATE MATERIALIZED VIEW A AS SELECT 1 AS x;");
+        let other_case = RunSelection::Datasets {
+            refresh: BTreeSet::new(),
+            full_refresh: BTreeSet::from([shouted.tables[0].name.clone()]),
+        };
+        assert_eq!(refreshed(other_case), 1);
     }
 
     #[test]

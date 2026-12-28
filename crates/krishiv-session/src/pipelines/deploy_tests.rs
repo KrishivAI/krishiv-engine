@@ -8,7 +8,7 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, AllowAll, DenyAll, PolicyVersion, Principal, PrincipalKind,
-    Privilege, Securable,
+    Privilege, RowColumnPolicy, Securable,
 };
 
 use crate::Session;
@@ -153,6 +153,35 @@ impl AccessPolicy for ReadThroughGroup {
     }
 }
 
+/// Puts a row filter on reads of securables whose text contains the word: for members of the
+/// group, or for everyone when there is none.
+struct Filtered(&'static str, Option<&'static str>);
+
+impl AccessPolicy for Filtered {
+    fn version(&self) -> PolicyVersion {
+        AllowAll.version()
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> futures::future::BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let Self(word, group) = *self;
+        let filtered = privilege == Privilege::Select
+            && format!("{securable:?}").contains(word)
+            && group.is_none_or(|group| principal.groups.iter().any(|g| g == group));
+        if filtered {
+            Box::pin(std::future::ready(Ok(AccessDecision::AllowWith(
+                RowColumnPolicy::default(),
+            ))))
+        } else {
+            AllowAll.check(principal, securable, privilege)
+        }
+    }
+}
+
 fn in_groups(name: &str, groups: &[&str]) -> Principal {
     let mut principal = Principal::new(name, PrincipalKind::User);
     principal.groups = groups.iter().map(|g| (*g).to_owned()).collect();
@@ -175,7 +204,7 @@ pub(in crate::pipelines) fn view(name: &str, sql: &str) -> MemberSpec {
     member
 }
 
-fn table(name: &str, sql: &str) -> MemberSpec {
+pub(in crate::pipelines) fn table(name: &str, sql: &str) -> MemberSpec {
     let mut member = MemberSpec::new(dataset(name), MemberKind::StreamingTable);
     member.flows = vec![FlowSpec::new(
         dataset(name),
@@ -554,6 +583,29 @@ async fn deploy_owner_analysis_matches_run_view() {
     let error = refused(&session, request, "KRISHIV_PIPELINE_GRAPH_INVALID").await;
     assert!(error.contains("only through a group"), "{error}");
     deploy(&session, f.request("p", vec![mv("m", "SELECT k FROM src")])).await;
+}
+
+#[tokio::test]
+async fn deploy_refuses_owner_filters_that_runs_would_not_apply() {
+    let f = Fixture::new().await;
+    f.sql("CREATE TABLE shared_rows (k INT) USING parquet")
+        .await;
+    let ann = |group| {
+        f.session.new_session_as(
+            in_groups("ann", &["readers"]),
+            Arc::new(Filtered("shared_rows", group)),
+        )
+    };
+    let request = || f.request("p", vec![mv("m", "SELECT k FROM shared_rows")]);
+    let error = refused(
+        &ann(Some("readers")),
+        request(),
+        "KRISHIV_UNSUPPORTED_FEATURE",
+    )
+    .await;
+    assert!(error.contains("would not apply"), "{error}");
+    // A filter the runs get too is no reason to refuse.
+    deploy(&ann(None), request()).await;
 }
 
 #[tokio::test]
