@@ -72,7 +72,7 @@ impl<'a> CatalogViewSource<'a> {
         let Some(catalog) = self.catalogs.catalog(&ident.catalog) else {
             return Ok(None);
         };
-        let Some(views) = catalog.as_views() else {
+        let Some(views) = catalog.as_view_catalog() else {
             return Ok(None);
         };
         let form = NameForm {
@@ -116,7 +116,7 @@ impl<'a> CatalogViewSource<'a> {
         let stores_views = || {
             self.catalogs
                 .catalog(&ident.catalog)
-                .is_some_and(|catalog| catalog.as_views().is_some())
+                .is_some_and(|catalog| catalog.as_view_catalog().is_some())
         };
         (!elsewhere && stores_views()).then_some(ident)
     }
@@ -239,6 +239,8 @@ impl Expander<'_> {
         self.record_read(ReadCandidate {
             written: name.to_vec(),
             view: view.map(|_| ident.parts()),
+            declared: None,
+            withheld: false,
         });
         // The read options that ask for time travel or a change feed range are refused as the clause is: the
         // view's text would drop them and answer with its current rows.

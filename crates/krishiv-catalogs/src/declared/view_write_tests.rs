@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! View writes of declared `iceberg-rest` and `sql` catalogs through `CallerViews` (P4 ice-views): create, replace,
+//! View writes of declared `iceberg-rest` and `sql` catalogs through `CallerViewCatalog` (P4 ice-views): create, replace,
 //! properties and rename, with conflicts, lost answers and refused locations.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -10,7 +10,9 @@ use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::IcebergViewMetadata;
 use krishiv_connectors_iceberg::testing::LocalIo;
 use krishiv_plan::analyzer::{StoredView, ViewDraft, ViewText};
-use krishiv_session::catalog_registry::{CallerViews, CatalogCaller, ScanInputs, ScopedStores};
+use krishiv_session::catalog_registry::{
+    CallerViewCatalog, CatalogCaller, ScanInputs, ScopedStores,
+};
 use serde_json::{Value, json};
 
 use super::tests::{FORM, ident, path};
@@ -51,7 +53,7 @@ fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-async fn load(views: &dyn CallerViews, name: &str, io: &LocalIo) -> Option<StoredView> {
+async fn load(views: &dyn CallerViewCatalog, name: &str, io: &LocalIo) -> Option<StoredView> {
     let who = CatalogCaller::server("lake");
     let id = ident(&["db"], name);
     views
@@ -262,7 +264,7 @@ fn a_rest_catalog_creates_replaces_alters_and_renames_views() {
     let dir = tempfile::tempdir().unwrap();
     let io = LocalIo::new(dir.path()).unwrap();
     let catalog = rest(&server);
-    let views = catalog.as_views().unwrap();
+    let views = catalog.as_view_catalog().unwrap();
     let who = CatalogCaller::server("lake");
     runtime().block_on(async {
         let (v, w) = (ident(&["db"], "v"), ident(&["db"], "w"));
@@ -320,7 +322,7 @@ fn a_rest_catalog_without_the_namespace_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let io = LocalIo::new(dir.path()).unwrap();
     let catalog = rest(&server);
-    let views = catalog.as_views().unwrap();
+    let views = catalog.as_view_catalog().unwrap();
     let who = CatalogCaller::server("lake");
     runtime().block_on(async {
         let (v, away) = (ident(&["db"], "v"), ident(&["nope"], "v"));
@@ -353,7 +355,7 @@ fn a_rest_write_whose_answer_is_lost_lands_once() {
     let dir = tempfile::tempdir().unwrap();
     let io = LocalIo::new(dir.path()).unwrap();
     let catalog = rest(&server);
-    let views = catalog.as_views().unwrap();
+    let views = catalog.as_view_catalog().unwrap();
     let who = CatalogCaller::server("lake");
     runtime().block_on(async {
         for fault in [Fault::LostBefore, Fault::LostAfter] {
@@ -388,7 +390,7 @@ fn a_rest_replace_is_applied_again_after_a_conflict_and_gives_up_in_the_end() {
     let dir = tempfile::tempdir().unwrap();
     let io = LocalIo::new(dir.path()).unwrap();
     let catalog = rest(&server);
-    let views = catalog.as_views().unwrap();
+    let views = catalog.as_view_catalog().unwrap();
     let who = CatalogCaller::server("lake");
     runtime().block_on(async {
         let v = ident(&["db"], "v");
@@ -419,7 +421,7 @@ fn a_rest_write_that_fails_after_a_lost_answer_says_the_outcome_is_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let io = LocalIo::new(dir.path()).unwrap();
     let catalog = rest(&server);
-    let views = catalog.as_views().unwrap();
+    let views = catalog.as_view_catalog().unwrap();
     let who = CatalogCaller::server("lake");
     runtime().block_on(async {
         let v = ident(&["db"], "v");
@@ -463,7 +465,7 @@ mod sql {
         catalog_in(dir.path());
         let io = LocalIo::new(dir.path()).unwrap();
         let catalog = embedded(dir.path());
-        let views = catalog.as_views().unwrap();
+        let views = catalog.as_view_catalog().unwrap();
         let who = CatalogCaller::server("lake");
         let folder = dir.path().join("v");
         io.handle().block_on(async {
@@ -519,7 +521,7 @@ mod sql {
         catalog_in(dir.path());
         let io = LocalIo::new(dir.path()).unwrap();
         let catalog = embedded(dir.path());
-        let views = catalog.as_views().unwrap();
+        let views = catalog.as_view_catalog().unwrap();
         let who = CatalogCaller::server("lake");
         let away = format!("file://{}/v", outside.path().display());
         io.handle().block_on(async {

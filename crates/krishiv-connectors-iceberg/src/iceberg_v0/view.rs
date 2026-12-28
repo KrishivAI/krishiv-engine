@@ -74,7 +74,7 @@ pub(super) async fn load_json(
     let bytes = read_capped(&storage.file_io(), "metadata file", location, None, max)
         .await
         .map_err(|e| refused(format!("cannot be read: {e}")))?;
-    let json = gunzipped(&bytes, max).map_err(refused)?;
+    let json = gunzipped(&bytes, max).map_err(|e| refused(e.to_string()))?;
     serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
         .map_err(|e| refused(format!("does not parse: {e}")))
 }

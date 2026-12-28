@@ -1745,3 +1745,7 @@ mod by_position_tests {
         assert!(e.to_string().contains("FAILED_READ_FILE"), "{e}");
     }
 }
+
+#[cfg(test)]
+#[path = "schema_map_convert_tests.rs"]
+mod convert_tests;

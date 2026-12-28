@@ -44,7 +44,7 @@ impl SqlCatalog {
         draft: &ViewDraft,
         inputs: Option<ScanInputs>,
     ) -> Result<(), KrishivError> {
-        let change = self.change(id, inputs)?;
+        let change = self.view_change(id, inputs)?;
         self.create_once(&change, draft).await
     }
 
@@ -54,7 +54,7 @@ impl SqlCatalog {
         draft: &ViewDraft,
         inputs: Option<ScanInputs>,
     ) -> Result<(), KrishivError> {
-        let change = self.change(id, inputs)?;
+        let change = self.view_change(id, inputs)?;
         for _ in 0..ATTEMPTS {
             let Some(at) = self.pointer(&change).await? else {
                 match self.create_once(&change, draft).await {
@@ -88,7 +88,7 @@ impl SqlCatalog {
         if !storable(&id.namespace) {
             return Ok(false);
         }
-        let change = self.change(id, inputs)?;
+        let change = self.view_change(id, inputs)?;
         for _ in 0..ATTEMPTS {
             let Some(at) = self.pointer(&change).await? else {
                 return Ok(false);
@@ -101,7 +101,11 @@ impl SqlCatalog {
         Err(change.overtaken())
     }
 
-    fn change(&self, id: &TableIdent, inputs: Option<ScanInputs>) -> Result<Change, KrishivError> {
+    fn view_change(
+        &self,
+        id: &TableIdent,
+        inputs: Option<ScanInputs>,
+    ) -> Result<Change, KrishivError> {
         let relation = self.inner.relation(&id.namespace, &id.name);
         let Some(inputs) = inputs else {
             return Err(unsupported(format!(

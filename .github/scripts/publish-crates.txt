@@ -1,4 +1,5 @@
 krishiv-common
+krishiv-jose
 krishiv-arrow-bridge
 krishiv-types
 krishiv-kernels
@@ -12,9 +13,11 @@ krishiv-functions
 krishiv-plan
 krishiv-optimizer
 krishiv-exec
+krishiv-plan-codec
+krishiv-state
+krishiv-stream
 krishiv-connectors-iceberg
 krishiv-connectors-delta
-krishiv-plan-codec
 krishiv-udf-pool
 krishiv-sql
 krishiv-session

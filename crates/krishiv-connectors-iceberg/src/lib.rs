@@ -18,7 +18,13 @@ pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
 pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::new_table::{CreateOutcome, NewTable, create_table};
 pub use iceberg_v0::provider::IcebergTableProvider;
+pub use iceberg_v0::replace::Replacement;
+pub use iceberg_v0::rest_commit::replace_table;
+pub use iceberg_v0::staged_commit::{StagedBase, StagedTable};
 pub use iceberg_v0::storage::StorageRegistration;
+pub use iceberg_v0::stream_source::{
+    IcebergOffset, IcebergStreamOptions, IcebergStreamSource, ScanRunner, TableLoader,
+};
 pub use iceberg_v0::table::{IcebergMetadata, IcebergTable};
 pub use iceberg_v0::view::IcebergViewMetadata;
 pub use iceberg_v0::view_write::{ViewDocument, view_now_ms};

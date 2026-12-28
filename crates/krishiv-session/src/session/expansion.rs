@@ -37,6 +37,12 @@ impl Session {
         source: &CatalogViewSource<'_>,
     ) -> Result<Expansion, KrishivError> {
         let next_source = || self.next_source_id();
+        let file_format = |name: &str| {
+            env.analysis
+                .files
+                .as_ref()
+                .is_some_and(|f| f.source_kind(name) == krishiv_plan::analyzer::SourceKind::File)
+        };
         expand_views(
             &self.state.catalog,
             plan,
@@ -70,6 +76,8 @@ impl Session {
                 }),
                 stored_body: false,
                 catalog_views: Some(source),
+                declared: Some(env.catalog.declared_views()),
+                file_format: Some(&file_format),
             }),
         )
     }

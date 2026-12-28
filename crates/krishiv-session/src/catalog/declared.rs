@@ -32,6 +32,11 @@ impl QueryCatalog {
         (name.to_vec(), version)
     }
 
+    /// What this query loaded from declared catalogs.
+    pub(crate) fn declared_loads(&self) -> &Arc<crate::catalog_registry::DeclaredLoads> {
+        self.system.catalogs.loads()
+    }
+
     /// Whether a scan of `name` at `version` reads a declared catalog's table.
     pub(super) fn is_declared_scan(&self, name: &[String], version: Option<TableVersion>) -> bool {
         self.system
@@ -48,6 +53,19 @@ impl QueryCatalog {
         name: &str,
     ) -> Option<Arc<dyn krishiv_plan::analyzer::Catalog>> {
         self.system.catalogs.catalog(name)
+    }
+
+    /// Stages the declared table of a `CREATE TABLE ... AS SELECT` into this query's loads
+    /// (`DeclaredView::stage_create`).
+    ///
+    /// # Errors
+    /// The catalog's refusal or failure.
+    pub(crate) async fn stage_declared(
+        &self,
+        info: krishiv_plan::analyzer::TableInfo,
+        mode: krishiv_plan::analyzer::CreateMode,
+    ) -> Result<Option<krishiv_plan::analyzer::TableMeta>, KrishivError> {
+        self.system.catalogs.stage_create(info, mode).await
     }
 
     /// The provider opened for a scan of `name` at `version`.

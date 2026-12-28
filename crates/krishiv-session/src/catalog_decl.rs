@@ -5,10 +5,11 @@
 //! connects: a catalog that is down does not stop the server.
 //!
 //! ```text
-//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | hadoop | memory
 //! krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
 //!                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 //! krishiv.catalog.<name>.warehouse       = analytics
+//!                                          (hadoop: required, /path, file:///path or an object-store URL; no uri)
 //! krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 //! krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
 //! krishiv.catalog.<name>.clientId        = krishiv                              (client-credentials)
@@ -19,14 +20,17 @@
 //! krishiv.catalog.<name>.actorToken      = client-credentials | none             (exchange; default client-credentials)
 //! krishiv.catalog.<name>.storage         = vended | allowed-prefixes
 //! krishiv.catalog.<name>.tenants         = acme, globex                         (absent: every tenant)
-//! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
+//! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint, s3.path-style-access, client.region (iceberg-rest, vended)
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, hadoop, sql; default false: read-only)
 //! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
 //!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+//! krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
+//!                                                                                  platform's metric view routes, `http` only on this machine; called with the
+//!                                                                                  catalog's own credential)
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 //! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
 //! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
@@ -121,6 +125,9 @@ pub enum CatalogType {
     /// Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
     /// (`type = sql`, or `sqlite`).
     Sqlite,
+    /// Iceberg's file-system ("Hadoop") catalog: tables under a `warehouse` path, found through
+    /// `metadata/version-hint.text` (`type = hadoop`, Spark's `type = hadoop`).
+    Hadoop,
     /// An in-memory catalog.
     Memory,
 }
@@ -135,6 +142,7 @@ impl CatalogType {
             Self::Unity => "unity",
             Self::Glue => "glue",
             Self::Sqlite => "sqlite",
+            Self::Hadoop => "hadoop",
             Self::Memory => "memory",
         }
     }
@@ -146,6 +154,7 @@ impl CatalogType {
             "unity" => Self::Unity,
             "glue" => Self::Glue,
             "sql" | "sqlite" => Self::Sqlite,
+            "hadoop" => Self::Hadoop,
             "memory" => Self::Memory,
             _ => return None,
         })
@@ -154,7 +163,7 @@ impl CatalogType {
     /// The `option.<key>` names this type takes (§2.1: anything else fails startup).
     fn options(self) -> &'static [&'static str] {
         match self {
-            Self::IcebergRest => &["prefix", "write", "actAsUser"],
+            Self::IcebergRest => &["prefix", "write", "actAsUser", "metricViewsUrl"],
             Self::Hive => &[
                 "requestTimeout",
                 "write",
@@ -176,8 +185,8 @@ impl CatalogType {
                 "write",
                 "glue.skip-archive",
             ],
-            Self::Unity => &["write"],
-            Self::Sqlite => &["catalogName"],
+            Self::Unity | Self::Hadoop => &["write"],
+            Self::Sqlite => &["catalogName", "write"],
             Self::Memory => &[],
         }
     }
@@ -372,7 +381,8 @@ pub struct CatalogDecl {
     pub storage: CatalogStorage,
     /// `tenants`: `None` means every tenant (and principals without one).
     pub tenants: Option<BTreeSet<String>>,
-    /// `allowConfigKeys`.
+    /// `allowConfigKeys`: the store options the catalog may set for its tables (`s3.endpoint`, `s3.path-style-access`,
+    /// `client.region`), checked by the catalog's factory. Empty unless the catalog is `iceberg-rest` with vended storage.
     pub allow_config_keys: BTreeSet<String>,
     /// `allowInsecure`.
     pub allow_insecure: bool,
@@ -444,7 +454,7 @@ impl CatalogDecl {
     }
 
     /// The hosts this catalog's own clients may reach at private addresses by name: its
-    /// `uri` and token endpoint, and nothing a catalog response names.
+    /// `uri`, its token endpoint and the endpoints its options declare, and nothing a catalog response names.
     #[must_use]
     pub fn declared_hosts(&self) -> Vec<String> {
         // A SQL catalog's uri names a local file, no host.
@@ -465,6 +475,12 @@ impl CatalogDecl {
             && let Some(kdcs) = self.options.get("kerberos.kdc")
         {
             hosts.extend(kdcs.split(',').filter_map(krishiv_io::egress::host_of));
+        }
+        if self.kind == CatalogType::IcebergRest
+            && let Some(url) = self.options.get("metricViewsUrl")
+            && let Some(host) = krishiv_io::egress::host_of(url)
+        {
+            hosts.push(host);
         }
         hosts
     }
@@ -744,7 +760,14 @@ fn map_spark(
                     "hive" => "hive",
                     "glue" => "glue",
                     "jdbc" => "sql",
-                    _ => return Err(invalid(key, value, "expected rest, hive, glue or jdbc")),
+                    "hadoop" => "hadoop",
+                    _ => {
+                        return Err(invalid(
+                            key,
+                            value,
+                            "expected rest, hive, glue, jdbc or hadoop",
+                        ));
+                    }
                 };
                 put("type", key, kind);
             }
@@ -916,7 +939,7 @@ fn map_unity_auth(
 }
 
 /// Whether `uri` is `http(s)://` to `localhost` or a loopback address, with no credentials.
-fn is_loopback_uri(uri: &str) -> bool {
+pub(crate) fn is_loopback_uri(uri: &str) -> bool {
     let uri = uri.trim();
     let Some(rest) = strip_prefix_ci(uri, "http://").or_else(|| strip_prefix_ci(uri, "https://"))
     else {
@@ -977,7 +1000,7 @@ fn decl(
         invalid(
             type_key,
             type_text,
-            "expected iceberg-rest, hive, unity, glue, sql, sqlite or memory",
+            "expected iceberg-rest, hive, unity, glue, sql, sqlite, hadoop or memory",
         )
     })?;
     if !compiled.contains(&kind) {
@@ -1039,6 +1062,13 @@ fn decl(
     if let Some(u) = &uri {
         let (k, _) = get("uri").unwrap_or_default();
         let lower = u.to_ascii_lowercase();
+        if kind == CatalogType::Hadoop {
+            return Err(invalid(
+                k,
+                &shown_uri(u),
+                "a hadoop catalog takes no uri: its tables live under its warehouse",
+            ));
+        }
         let scheme_ok = match kind {
             CatalogType::Hive => lower.starts_with("thrift://"),
             CatalogType::Sqlite => {
@@ -1091,6 +1121,13 @@ fn decl(
         }
     }
     let warehouse = get("warehouse").map(|(_, v)| v.to_owned());
+    if kind == CatalogType::Hadoop && warehouse.as_deref().is_none_or(str::is_empty) {
+        return Err(invalid(
+            &key_of("warehouse"),
+            "",
+            "a hadoop catalog needs a warehouse",
+        ));
+    }
     if kind == CatalogType::IcebergRest
         && warehouse
             .as_deref()
@@ -1223,6 +1260,28 @@ fn decl(
             Some(set)
         }
     };
+    let allow_config_keys = match get("allowConfigKeys") {
+        None => BTreeSet::new(),
+        Some((k, v)) => {
+            let set = list(v);
+            if set.is_empty() {
+                return Err(invalid(
+                    k,
+                    v,
+                    "an empty key list; remove the key to allow none",
+                ));
+            }
+            // With other storage the server's own credentials would sign requests to an endpoint the catalog chose.
+            if kind != CatalogType::IcebergRest || storage != CatalogStorage::Vended {
+                return Err(invalid(
+                    k,
+                    v,
+                    "only an iceberg-rest catalog with storage = vended takes store options from the catalog",
+                ));
+            }
+            set
+        }
+    };
     Ok(CatalogDecl {
         name: name.to_owned(),
         kind,
@@ -1231,9 +1290,7 @@ fn decl(
         auth,
         storage,
         tenants,
-        allow_config_keys: get("allowConfigKeys")
-            .map(|(_, v)| list(v))
-            .unwrap_or_default(),
+        allow_config_keys,
         allow_insecure,
         options,
     })

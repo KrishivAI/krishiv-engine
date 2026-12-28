@@ -40,7 +40,7 @@ layer has one), and the fixtures `cast-timestamp-differential`, `dst-transitions
 `tests/fixtures/analysis/registry-matrix/`, one file per function name (`KRISHIV_UPDATE_MANIFEST=1` rewrites
 only the changed files).
 The generic `FileFormat` conformance suite (`file_format`, P2-T117: 13 checks over a `FormatFixture`,
-`file_format_conformance!(name, fixture)`) and its `MockFormat`; every format crate instantiates it, directly and
+`file_format_conformance!(name, fixture)`; formats with no writer use `(read_only name, fixture)` over sample files) and its `MockFormat`; every format crate instantiates it, directly and
 through the executor (`file_format::drive::ThroughExecutor`, P2-T117b). `file_format::parquet::ParquetFixture`
 (P2-T080a) reads through the real Parquet reader and writes through a test-only `ArrowWriter` encoder;
 `hive_text::HiveTextFixture` reads through the read-only `HiveTextFormat` and has a test-only writer of its own.
@@ -95,4 +95,4 @@ gone one is only reported. `KRISHIV_FN_REPLAY_OUT=<dir>` writes the lists a run 
 
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
-- `file_format/behaviour.rs` (the memory, cancellation, I/O, options, writer, take and pruning checks, re-exported from `file_format`); `kernel_eval/tests.rs`.
+- `file_format/behaviour.rs` (the memory, cancellation, I/O, options, writer, take and pruning checks, re-exported from `file_format`; the `file_format_conformance!` macro), `file_format/read_only.rs` (`ReadOnlyFixture` and the `read_*` checks); `kernel_eval/tests.rs`.

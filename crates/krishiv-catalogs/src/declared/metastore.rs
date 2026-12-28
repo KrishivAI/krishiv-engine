@@ -39,15 +39,17 @@ use krishiv_plan::analyzer::{
     BoxFuture, NameForm, StoredView, TableColumn, TableIdent, TableMeta, ViewDraft,
 };
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerViews, CallerWrite, CatalogCaller, DeclaredTable, LoadedDeclared,
+    CallerCatalog, CallerViewCatalog, CallerWrite, CatalogCaller, DeclaredTable, LoadedDeclared,
     ScanInputs,
 };
 
 use krishiv_types::DataType;
 
-use super::file_scan::{FilesAs, open_delta, open_files, open_partitions, refused, unsupported};
+use super::file_scan::{FilesAs, open_delta, open_files, open_partitions, unsupported};
+use super::iceberg_ddl::refused;
 use super::metastore_ddl::MetastoreDdl;
 use super::quoted;
+use super::table::on_io;
 use super::text_table::{TextTable, is_csv};
 use crate::partition::CatalogPartition;
 use crate::view::MetastoreObject;
@@ -377,7 +379,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
 
 /// Views are read, never written. A query asks for a name as a view first: the answer for a table is kept, so that
 /// the table's own load makes no second call.
-impl<M: Metastore> CallerViews for MetastoreDeclared<M> {
+impl<M: Metastore> CallerViewCatalog for MetastoreDeclared<M> {
     fn load_view<'a>(
         &'a self,
         _caller: &'a CatalogCaller,
@@ -504,11 +506,16 @@ impl<M: Metastore> MetastoreDeclared<M> {
 /// session's case rule: both spellings are dropped, folded as `load_declared` folds them (Unicode
 /// lower case, not ASCII only).
 pub(super) fn drop_answers(cache: &Mutex<Answers>, epoch: &AtomicU64, database: &str, name: &str) {
-    let (database, name) = (database.to_lowercase(), name.to_lowercase());
+    let (database, name) = (
+        krishiv_types::fold_name(database),
+        krishiv_types::fold_name(name),
+    );
     // The epoch moves under the cache lock: a load that started before this call cannot insert
     // its old answer between the eviction and the increment.
     let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.retain(|(d, t), _| !(d.to_lowercase() == database && t.to_lowercase() == name));
+    guard.retain(|(d, t), _| {
+        !(krishiv_types::fold_name(d) == database && krishiv_types::fold_name(t) == name)
+    });
     epoch.fetch_add(1, Ordering::AcqRel);
     drop(guard);
 }
@@ -519,12 +526,12 @@ fn folded(part: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         part.to_owned()
     } else {
-        part.to_lowercase()
+        krishiv_types::fold_name(part)
     }
 }
 
 impl<M: MetastoreDdl> CallerCatalog for MetastoreDeclared<M> {
-    fn as_views(&self) -> Option<&dyn CallerViews> {
+    fn as_view_catalog(&self) -> Option<&dyn CallerViewCatalog> {
         Some(self)
     }
 
@@ -689,7 +696,7 @@ impl<M: MetastoreDdl> CallerCatalog for MetastoreDeclared<M> {
             // Folded whatever the session's case rule (a listing is not told it): both metastores
             // store database names folded, so a case-sensitive `load_declared` of a name with
             // upper case finds nothing either way.
-            let asked = database.to_lowercase();
+            let asked = krishiv_types::fold_name(database);
             let databases = self.blocking(relation.clone(), |m| m.databases()).await?;
             if !databases.iter().any(|d| d.eq_ignore_ascii_case(&asked)) {
                 return Ok(None);
@@ -734,45 +741,6 @@ impl<M> std::fmt::Debug for MetastoreScan<M> {
     }
 }
 
-/// Runs `work` on a blocking thread of the query's I/O runtime (the connectors' futures are not
-/// provably `Send`, so they are driven there with `block_on` on the handle `work` is given), else
-/// on the current runtime's, else here.
-pub(super) async fn on_io<T: Send + 'static>(
-    inputs: &ScanInputs,
-    work: impl FnOnce(Option<tokio::runtime::Handle>) -> Result<T, KrishivError> + Send + 'static,
-) -> Result<T, KrishivError> {
-    let handle = inputs
-        .io
-        .scheduler()
-        .runtime()
-        .cloned()
-        .or_else(|| tokio::runtime::Handle::try_current().ok());
-    match handle {
-        Some(h) => {
-            let inner = h.clone();
-            h.spawn_blocking(move || work(Some(inner)))
-                .await
-                .map_err(|_| unsupported("the call to the metastore (it did not finish)"))?
-        }
-        None => work(None),
-    }
-}
-
-/// `open` driven to its end on `handle`, or on a runtime of its own.
-pub(super) fn block_on<T>(
-    handle: Option<tokio::runtime::Handle>,
-    open: impl std::future::Future<Output = Result<T, KrishivError>>,
-) -> Result<T, KrishivError> {
-    match handle {
-        Some(h) => h.block_on(open),
-        None => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| unsupported(&format!("starting the request ({e})")))?
-            .block_on(open),
-    }
-}
-
 /// The Iceberg table whose metadata file is `location`, read through `inputs`; it commits
 /// through `committer` when there is one.
 async fn load_iceberg(
@@ -784,11 +752,10 @@ async fn load_iceberg(
 ) -> Result<(Arc<IcebergTable>, StorageRegistration), KrishivError> {
     let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
     let config = Arc::clone(&inputs.config);
-    on_io(inputs, move |h| {
-        let table = block_on(
-            h,
-            IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config),
-        )?;
+    on_io(inputs, "the Iceberg table", async move {
+        let table =
+            IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config)
+                .await?;
         let table = match committer {
             Some(c) => table.with_pointer_store(c),
             None => table,
@@ -871,8 +838,8 @@ impl<M: Metastore> MetastoreDeclared<M> {
             }
             MetastoreFormat::Delta => {
                 let (relation, location) = (relation.to_owned(), table.location.clone());
-                let (provider, log) = on_io(&inputs.clone(), move |h| {
-                    block_on(h, open_delta(&relation, &location, None, M::SOURCE, inputs))
+                let (provider, log) = on_io(&inputs.clone(), "the Delta table", async move {
+                    open_delta(&relation, &location, None, M::SOURCE, inputs).await
                 })
                 .await?;
                 meta.columns = delta_columns(&log)?;
@@ -928,11 +895,8 @@ impl<M: Metastore> MetastoreScan<M> {
         };
         let config = Arc::clone(&inputs.config);
         let slots = inputs.worker_slots;
-        let provider = on_io(&inputs, move |h| {
-            block_on(
-                h,
-                IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots),
-            )
+        let provider = on_io(&inputs, "the Iceberg table", async move {
+            IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots).await
         })
         .await?;
         Ok(Arc::new(provider))
@@ -964,12 +928,18 @@ impl<M: Metastore> MetastoreScan<M> {
                 ),
             ));
         }
-        let (store, of) = (self.store.clone(), Arc::clone(t));
+        let of = Arc::clone(t);
         let max = max_partitions(&inputs.config);
-        let partitions = on_io(&inputs, move |_| {
-            let ident = &of.meta.ident;
-            let database = ident.namespace.last().map_or("", String::as_str);
-            store.partitions(database, &ident.name, &of, max)
+        let store = self.store.clone();
+        let partitions = on_io(&inputs, "the table's partitions", async move {
+            let listing = tokio::task::spawn_blocking(move || {
+                let ident = &of.meta.ident;
+                let database = ident.namespace.last().map_or("", String::as_str);
+                store.partitions(database, &ident.name, &of, max)
+            });
+            listing
+                .await
+                .map_err(|_| unsupported("the call to the metastore (it did not finish)"))?
         })
         .await?;
         let texts = t.partition_texts(relation, &partitions)?;

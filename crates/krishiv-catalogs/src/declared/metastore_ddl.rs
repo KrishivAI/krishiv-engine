@@ -9,21 +9,17 @@
 //!
 //! `DROP SCHEMA ... CASCADE` drops no tables, as in Iceberg's catalogs: a schema that holds tables is not dropped.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::{
     KrishivError, SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
 };
-use krishiv_connectors_iceberg::{CreateOutcome, NewTable, TableCreator, create_table};
+use krishiv_connectors_iceberg::TableCreator;
 use krishiv_plan::analyzer::{BoxFuture, CreateMode, NamespaceInfo, TableIdent, TableInfo};
-use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, ScanInputs};
-use krishiv_types::{StructField, StructType};
+use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, LoadedDeclared, ScanInputs};
 
-use super::file_scan::refused;
-use super::metastore::{
-    Metastore, MetastoreDeclared, MetastoreFormat, block_on, drop_answers, on_io,
-};
+use super::iceberg_ddl::{NameState, TableStatement, refused, table_properties, written};
+use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, drop_answers};
 use super::quoted;
 
 /// What a request to drop a schema did.
@@ -119,45 +115,6 @@ fn default_location<M: MetastoreDdl>(
     }
 }
 
-/// The table properties Iceberg keeps: Spark's reserved keys go, a file format in USING becomes the default
-/// write format (`Spark3Util.rebuildCreateProperties`).
-fn table_properties(
-    relation: &str,
-    comment: Option<String>,
-    given: BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, KrishivError> {
-    const RESERVED: [&str; 6] = [
-        "provider",
-        "location",
-        "owner",
-        "external",
-        "is_managed_location",
-        "comment",
-    ];
-    let provider = given.get("provider").map(|p| p.to_lowercase());
-    let given_comment = given.get("comment").cloned();
-    let mut kept: BTreeMap<String, String> = given
-        .into_iter()
-        .filter(|(k, _)| !RESERVED.contains(&k.as_str()))
-        .collect();
-    match provider.as_deref() {
-        None | Some("iceberg") => {}
-        Some(format @ ("parquet" | "avro" | "orc")) => {
-            kept.insert("write.format.default".to_owned(), format.to_owned());
-        }
-        Some(other) => {
-            return Err(refused(
-                relation,
-                &format!("CREATE TABLE USING {other} (the catalog creates Iceberg tables)"),
-            ));
-        }
-    }
-    if let Some(c) = comment.or(given_comment) {
-        kept.insert("comment".to_owned(), c);
-    }
-    Ok(kept)
-}
-
 /// The new name of a rename, `(database, table)`: a leading catalog name is dropped, as Iceberg's catalogs do.
 fn new_name(catalog: &str, to: &TableIdent) -> Option<(String, String)> {
     let database = match to.namespace.as_slice() {
@@ -165,7 +122,10 @@ fn new_name(catalog: &str, to: &TableIdent) -> Option<(String, String)> {
         [c, database] if c == catalog => database,
         _ => return None,
     };
-    Some((database.to_lowercase(), to.name.to_lowercase()))
+    Some((
+        krishiv_types::fold_name(database),
+        krishiv_types::fold_name(&to.name),
+    ))
 }
 
 impl<M: MetastoreDdl> MetastoreDeclared<M> {
@@ -185,9 +145,73 @@ impl<M: MetastoreDdl> MetastoreDeclared<M> {
         let [database] = id.namespace.as_slice() else {
             return None;
         };
-        let (database, table) = (database.to_lowercase(), id.name.to_lowercase());
+        let (database, table) = (
+            krishiv_types::fold_name(database),
+            krishiv_types::fold_name(&id.name),
+        );
         let relation = self.relation(&database, &table);
         Some((database, table, relation))
+    }
+
+    /// Asks the catalog about the table of `info`, and the lower-case `(database, table)` it is kept as.
+    async fn statement(
+        &self,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> Result<(TableStatement, (String, String)), KrishivError> {
+        let written = written(&info.ident);
+        let Some((database, table, relation)) = self.names(&info.ident) else {
+            return Err(refused(
+                &krishiv_common::names::quote_parts(&info.ident.namespace),
+                "CREATE TABLE in a schema of more than one level",
+            ));
+        };
+        let properties = table_properties(&relation, info.comment, info.properties)?;
+        let given = info.location.clone();
+        let names = (database.clone(), table.clone(), relation.clone());
+        let state = self
+            .blocking(relation.clone(), move |store| {
+                let (database, table, relation) = names;
+                // A missing schema is reported before anything about the table.
+                match store.database_location(&database) {
+                    Err(e) if mode == CreateMode::Replace && is_no_schema(&e) => {
+                        return Ok(NameState::NoSchema);
+                    }
+                    known => known?,
+                };
+                if let Some(found) = store.load(&database, &table)? {
+                    if mode.replaces() && !matches!(found.format, MetastoreFormat::Iceberg) {
+                        return Err(refused(
+                            &relation,
+                            "REPLACE TABLE of a table that is not Iceberg",
+                        ));
+                    }
+                    return Ok(NameState::Taken);
+                }
+                let location = match given {
+                    Some(l) => l,
+                    // Nothing is created, so a missing warehouse does not matter.
+                    None if mode == CreateMode::Replace => String::new(),
+                    None => default_location(&store, &database, &table, &relation)?,
+                };
+                Ok(NameState::Free { location })
+            })
+            .await?;
+        let forget = || self.forget(&database, &table);
+        let statement = TableStatement {
+            creator: self.store.creator(&database, &table, &relation, forget()),
+            pointer: self
+                .store
+                .pointer_store(&database, &table, &relation, forget()),
+            relation,
+            written,
+            state,
+            location: info.location,
+            columns: info.columns,
+            partition_columns: info.partition_columns,
+            properties,
+        };
+        Ok((statement, (database, table)))
     }
 
     async fn create(
@@ -196,63 +220,21 @@ impl<M: MetastoreDdl> MetastoreDeclared<M> {
         mode: CreateMode,
         inputs: Option<ScanInputs>,
     ) -> Result<bool, KrishivError> {
-        let Some((database, table, relation)) = self.names(&info.ident) else {
+        let Some(inputs) = inputs else {
+            let mut name = info.ident.namespace;
+            name.push(info.ident.name);
             return Err(refused(
-                &krishiv_common::names::quote_parts(&info.ident.namespace),
-                "CREATE TABLE in a schema of more than one level",
+                &krishiv_common::names::quote_parts(&name),
+                "CREATE TABLE outside a session",
             ));
         };
-        let exists = |relation: String| match mode {
-            CreateMode::IgnoreIfExists => Ok(false),
-            _ => Err(TableOrViewAlreadyExists {
-                relation_name: relation,
-            }
-            .into()),
-        };
-        let Some(inputs) = inputs else {
-            return Err(refused(&relation, "CREATE TABLE outside a session"));
-        };
-        let properties = table_properties(&relation, info.comment, info.properties)?;
-        let given = info.location;
-        let names = (database.clone(), table.clone(), relation.clone());
-        let location = self
-            .blocking(relation.clone(), move |store| {
-                let (database, table, relation) = names;
-                // A missing schema is reported before anything about the table.
-                store.database_location(&database)?;
-                let location = match given {
-                    Some(l) => l,
-                    None => default_location(&store, &database, &table, &relation)?,
-                };
-                Ok(store.load(&database, &table)?.is_none().then_some(location))
-            })
-            .await?;
-        let Some(location) = location else {
-            return exists(relation);
-        };
-        let forget = self.forget(&database, &table);
-        let Some(creator) = self.store.creator(&database, &table, &relation, forget) else {
-            return Err(refused(&relation, "CREATE TABLE in a read-only catalog"));
-        };
-        let columns = StructType::new(
-            info.columns
-                .into_iter()
-                .map(|c| StructField::new(c.name, c.data_type, c.nullable)),
-        );
-        let partitions = info.partition_columns;
-        let (io, paths) = (inputs.io.clone(), Arc::clone(&inputs.paths));
-        let outcome = on_io(&inputs, move |handle| {
-            let new = NewTable::new(&location, &columns)
-                .partitioned_by(&partitions)
-                .with_properties(properties);
-            block_on(handle, create_table(creator.as_ref(), io, paths, new))
-        })
-        .await?;
-        match outcome {
-            CreateOutcome::Created => Ok(true),
-            _ => exists(relation),
-        }
+        let (statement, _) = self.statement(info, mode).await?;
+        statement.run(mode, &inputs).await
     }
+}
+
+fn is_no_schema(e: &KrishivError) -> bool {
+    e.error_class().name() == "SCHEMA_NOT_FOUND"
 }
 
 impl<M: MetastoreDdl> CallerWrite for MetastoreDeclared<M> {
@@ -273,7 +255,7 @@ impl<M: MetastoreDdl> CallerWrite for MetastoreDeclared<M> {
                     "CREATE SCHEMA of more than one level",
                 ));
             };
-            let database = database.to_lowercase();
+            let database = krishiv_types::fold_name(database);
             let schema = self.schema(&database);
             let created = self
                 .blocking(schema.clone(), move |s| s.create_database(&database, &info))
@@ -302,7 +284,7 @@ impl<M: MetastoreDdl> CallerWrite for MetastoreDeclared<M> {
                 }
                 .into());
             };
-            let database = database.to_lowercase();
+            let database = krishiv_types::fold_name(database);
             let schema_name = self.schema(&database);
             match self
                 .blocking(schema_name.clone(), move |s| s.drop_database(&database))
@@ -332,6 +314,30 @@ impl<M: MetastoreDdl> CallerWrite for MetastoreDeclared<M> {
         inputs: Option<ScanInputs>,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
         Box::pin(self.create(info, mode, inputs))
+    }
+
+    fn replaces_tables(&self) -> bool {
+        true
+    }
+
+    fn stage_create_table<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+        inputs: ScanInputs,
+    ) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> {
+        Some(Box::pin(async move {
+            let catalog = info.ident.catalog.clone();
+            let (statement, (database, name)) = self.statement(info, mode).await?;
+            let id = TableIdent {
+                catalog,
+                namespace: vec![database],
+                name,
+            };
+            let loaded = (self.name.as_str(), &id, M::SOURCE);
+            statement.stage(mode, &inputs, loaded).await
+        }))
     }
 
     fn drop_table<'a>(

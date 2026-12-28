@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Views of declared `iceberg-rest` and `sql` catalogs through `CallerViews` (P4 ice-views): a view document Spark 4.1
+//! Views of declared `iceberg-rest` and `sql` catalogs through `CallerViewCatalog` (P4 ice-views): a view document Spark 4.1
 //! wrote is loaded, listed and dropped, and a drop moves the catalog's epoch.
 
 use std::sync::Arc;
@@ -109,7 +109,7 @@ fn a_rest_catalog_loads_lists_and_drops_views() {
     });
     let catalog = rest(&server);
     let who = CatalogCaller::server("lake");
-    let views = catalog.as_views().unwrap();
+    let views = catalog.as_view_catalog().unwrap();
     runtime().block_on(async {
         let v = ident(&["db"], "v");
         let loaded = views.load_view(&who, &v, FORM, None).await.unwrap();
@@ -173,7 +173,7 @@ mod sql {
         let io = LocalIo::new(dir.path()).unwrap();
         let catalog = embedded(dir.path());
         let who = CatalogCaller::server("lake");
-        let views = catalog.as_views().unwrap();
+        let views = catalog.as_view_catalog().unwrap();
         io.handle().block_on(async {
             let v = ident(&["db"], "v");
             let loaded = views

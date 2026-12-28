@@ -1,394 +1,409 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `CREATE VIEW` and `ALTER VIEW` of a view a declared catalog stores itself (an Iceberg view).
-//!
-//! Every function answers `None` for a name that is not a declared catalog's: the session's own
-//! statement runs. Reserved properties and refusals follow Iceberg 1.12's Spark extensions.
-
-use std::collections::BTreeMap;
+//! The metric views of a declared catalog: `CREATE [OR REPLACE] VIEW ... WITH METRICS`, `DROP VIEW`
+//! and the refusals of `DROP TABLE` and `ALTER VIEW` on one (design note
+//! `0.4-MV-E1-metric-view-ddl.md`). Spark's v2 commands are the reference, whose errors differ from
+//! the session catalog's v1 ones: they name three parts and `OR REPLACE` replaces.
 
 use krishiv_common::error::{
-    CreateViewWithIfNotExistsAndReplace, KrishivError, KrishivIcebergViewUnsupported,
-    RecursiveView, TableOrViewNotFound, UnsupportedFeatureCatalogOperation,
-    UnsupportedFeatureSetTableProperty, ViewAlreadyExists,
+    CreateViewWithIfNotExistsAndReplace, ExpectViewNotTableNoAlternative, InternalError,
+    KrishivError, KrishivMetricViewAlterAs, TableOrViewAlreadyExists, ViewNotFound,
+    WrongCommandForObjectType,
 };
 use krishiv_common::names::quote_parts;
-use krishiv_plan::analyzer::views::ViewExpansion;
-use krishiv_plan::analyzer::{NameForm, TableColumn, TableIdent, ViewCatalog, ViewDraft, ViewText};
-use krishiv_sql::ast::{AlterView, AlterViewAction, CreatePermanentView, Query, Span, SqlSecurity};
+use krishiv_plan::analyzer::{
+    Catalog, CatalogViews, CreateMetricViewOutcome, CreateMetricViewRequest, ExistingKind,
+    MetricField, MetricFieldKind, MetricViewContent, NameForm, ResolvedIn, Securable, TableIdent,
+};
+use krishiv_sql::ast::{AlterView, AlterViewAction, CreateMetricView};
 
-use super::declared_ddl::{ident, refused};
-use super::view_query::ViewQuery;
-use super::{options_of, unsupported};
+use super::declared_ddl::ident;
+use super::metric_view::{MetricViewParts, PreparedMetricView, whole_statement};
+use super::unsupported;
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session};
-
-/// The property Iceberg keeps a view's query column names in.
-const QUERY_COLUMNS: &str = "spark.query-column-names";
-
-/// The view's name as Spark's errors about an existing or a missing view write it: no catalog.
-fn short_name(id: &TableIdent) -> String {
-    let mut parts = id.namespace.clone();
-    parts.push(id.name.clone());
-    quote_parts(&parts)
-}
-
-/// The view's name with its catalog.
-fn full_name(id: &TableIdent) -> String {
-    quote_parts(&full_parts(id))
-}
-
-fn full_parts(id: &TableIdent) -> Vec<String> {
-    let mut parts = vec![id.catalog.clone()];
-    parts.extend(id.namespace.iter().cloned());
-    parts.push(id.name.clone());
-    parts
-}
-
-/// A change of the view this catalog's format or Iceberg's rules refuse.
-fn refusal(id: &TableIdent, message: impl Into<String>) -> KrishivError {
-    KrishivIcebergViewUnsupported {
-        view: full_name(id),
-        message: message.into(),
-    }
-    .into()
-}
-
-/// `error`, with an existing view or table named as Spark names it.
-fn taken(error: KrishivError, id: &TableIdent) -> KrishivError {
-    if already_exists(&error) {
-        ViewAlreadyExists {
-            relation_name: short_name(id),
-        }
-        .into()
-    } else {
-        error
-    }
-}
-
-fn already_exists(error: &KrishivError) -> bool {
-    error.error_class().name() == "VIEW_ALREADY_EXISTS"
-}
-
-/// The refusal of `SET` / `UNSET TBLPROPERTIES` of a key a clause sets, if `key` is one.
-fn clause_property(key: &str) -> Option<KrishivError> {
-    let clause = match key {
-        "provider" => "USING",
-        "location" => "LOCATION",
-        _ => return None,
-    };
-    Some(
-        UnsupportedFeatureSetTableProperty {
-            property: key.to_owned(),
-            msg: format!("please use the {clause} clause to specify it"),
-        }
-        .into(),
-    )
-}
-
-/// Refuses a replacement whose query reads the view it replaces.
-fn check_cycle(id: &TableIdent, views: &[ViewExpansion]) -> Result<(), KrishivError> {
-    let target = full_parts(id);
-    let Some(at) = views.iter().position(|view| view.name == target) else {
-        return Ok(());
-    };
-    // Expansions keep no parent, so a longer cycle shows its first view only.
-    let name = full_name(id);
-    let mut path = vec![name.clone()];
-    if at > 0 {
-        path.extend(views.first().map(|view| quote_parts(&view.name)));
-    }
-    path.push(name.clone());
-    Err(RecursiveView {
-        view_ident: name,
-        new_path: path.join(" -> "),
-    }
-    .into())
-}
-
-/// The view a `CREATE VIEW` over `query` writes.
-fn draft_of(
-    id: &TableIdent,
-    v: &CreatePermanentView,
-    query: ViewQuery,
-    text: String,
-    original: &str,
-    env: &QueryEnv,
-) -> Result<ViewDraft, KrishivError> {
-    let mut comments = BTreeMap::new();
-    let columns = query
-        .columns
-        .into_iter()
-        .map(|column| {
-            if let Some(comment) = column.comment {
-                comments.insert(column.name.clone(), comment);
-            }
-            let mut out = TableColumn::new(column.name, column.data_type, column.nullable);
-            out.char_varchar = column.char_varchar;
-            out
-        })
-        .collect();
-    let mut draft = ViewDraft::new(
-        columns,
-        ViewText {
-            sql: text,
-            dialect: "spark".to_owned(),
-        },
-    );
-    draft.column_comments = comments;
-    let current = env.analysis.catalogs.current_catalog();
-    draft.default_catalog = (current != id.catalog).then(|| current.to_owned());
-    draft.default_namespace = env.analysis.catalogs.current_namespace().to_vec();
-
-    let mut properties = options_of(&v.tblproperties, original);
-    if let Some(format) = properties.get("provider") {
-        return Err(refusal(
-            id,
-            format!("Unsupported format in USING: {format}"),
-        ));
-    }
-    draft.location = properties.remove("location");
-    if let Some(comment) = &v.comment {
-        properties.insert("comment".to_owned(), comment.clone());
-    }
-    properties.insert(QUERY_COLUMNS.to_owned(), query.query_columns.join(","));
-    let version = env!("CARGO_PKG_VERSION");
-    let engine = format!("Krishiv {version}");
-    properties.insert("engine_version".to_owned(), engine.clone());
-    draft.properties = properties;
-    draft.create_properties = BTreeMap::from([("create_engine_version".to_owned(), engine)]);
-    draft.summary = BTreeMap::from([
-        ("engine-name".to_owned(), "krishiv".to_owned()),
-        ("engine-version".to_owned(), version.to_owned()),
-    ]);
-    Ok(draft)
-}
+use crate::store::MetricColumnKind;
 
 impl Session {
-    /// `CREATE [OR REPLACE] VIEW` in a declared catalog; `None` when the name is not one's.
-    pub(super) async fn declared_create_view(
+    /// Creates the metric view `name` (canonical catalog first) in its declared catalog. The view is
+    /// analyzed first: a failure there leaves the catalog untouched, an existing view included.
+    pub(super) async fn create_declared_metric_view(
         &self,
-        v: &CreatePermanentView,
-        query: &Query,
+        v: &CreateMetricView,
         original: &str,
-        (ids, written): (&[Span], &[String]),
+        name: &[String],
+        parts: MetricViewParts,
         env: &QueryEnv,
-    ) -> Result<Option<DataFrame>, KrishivError> {
-        let Some(id) = self
-            .declared_write_parts(&v.name, env)?
-            .and_then(|parts| ident(&parts))
-        else {
-            return Ok(None);
-        };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
-            return Ok(None);
-        };
-        let Some(views) = catalog.as_views() else {
-            return Err(unsupported(&format!(
-                "CREATE VIEW in the catalog `{}` (it stores no views)",
-                id.catalog
-            )));
-        };
-        if !views.writes_views() {
-            return Err(refused(&id.catalog, "CREATE VIEW"));
-        }
+    ) -> Result<DataFrame, KrishivError> {
         if v.or_replace && v.if_not_exists {
-            return Err(CreateViewWithIfNotExistsAndReplace {
-                view_name: short_name(&id),
-            }
-            .into());
+            let statement = original.get(v.span.start..v.span.end).unwrap_or(original);
+            return Err(whole_statement(
+                CreateViewWithIfNotExistsAndReplace {
+                    view_name: name.join("."),
+                }
+                .into(),
+                statement,
+            ));
         }
-        // The format has no place for either, so a reader would not honour them.
-        if v.security == Some(SqlSecurity::Definer) {
-            return Err(refusal(&id, "SQL SECURITY DEFINER cannot be stored"));
-        }
-        if v.collation.is_some() {
-            return Err(refusal(&id, "DEFAULT COLLATION cannot be stored"));
-        }
-        let analyzed = self
-            .view_query(&full_name(&id), &v.columns, query, original, ids, env)
+        let (id, catalog) = self.declared_view_catalog(name)?;
+        let views = views_of(&*catalog, &id)?;
+        let shown = quote_parts(name);
+        let PreparedMetricView {
+            columns,
+            properties,
+            analysis,
+        } = self
+            .prepare_metric_view(v, original, &shown, &parts, env)
             .await?;
-        if v.or_replace {
-            check_cycle(&id, &analyzed.views)?;
+        let mut fields = Vec::with_capacity(columns.len());
+        for c in columns {
+            let Some(metric) = c.metric else {
+                return Err(InternalError {
+                    message: format!("the metric view column `{}` has no kind", c.name),
+                }
+                .into());
+            };
+            fields.push(MetricField {
+                name: c.name,
+                kind: match metric.kind {
+                    MetricColumnKind::Dimension => MetricFieldKind::Dimension,
+                    MetricColumnKind::Measure => MetricFieldKind::Measure,
+                },
+                expr: metric.expr,
+                data_type: c.data_type,
+                nullable: c.nullable,
+                char_varchar: c.char_varchar,
+                comment: c.comment,
+            });
         }
-        let text = crate::identifier_clause::written_within(original, ids, written, query.span);
-        let draft = draft_of(&id, v, analyzed, text, original, env)?;
-        let done = if v.or_replace {
-            views.replace_view(&id, &draft).await
-        } else {
-            views.create_view(&id, &draft).await
+        // The catalog objects the view reads, once each. A name that was only checked (a miss on the
+        // SQL path, a file path) is none; a view inlined before the analysis always is one.
+        let analyzed = &analysis.analyzed;
+        let mut sources: Vec<TableIdent> = Vec::new();
+        for used in &analyzed.securables {
+            let read = match &used.securable {
+                Securable::Table(t) if analyzed.found.contains(t) => t,
+                Securable::View(t) => t,
+                _ => continue,
+            };
+            if !sources.contains(read) {
+                sources.push(read.clone());
+            }
+        }
+        let resolver = &env.analysis.catalogs;
+        let request = CreateMetricViewRequest {
+            ident: id,
+            content: MetricViewContent {
+                yaml: v.body.clone(),
+                options: metric_view_options(env),
+                fields,
+                sources,
+                resolved_in: ResolvedIn {
+                    catalog: resolver.current_catalog().to_owned(),
+                    namespace: resolver.current_namespace().to_vec(),
+                    path: resolver.sql_path(),
+                },
+                properties: properties.into_iter().collect(),
+                comment: v.comment.clone(),
+            },
+            or_replace: v.or_replace,
+            if_not_exists: v.if_not_exists,
+            if_version: None,
+            statement_id: crate::session::job_uuid(),
         };
-        match done {
-            Err(error) if v.if_not_exists && already_exists(&error) => {}
-            Err(error) if !v.or_replace => return Err(taken(error, &id)),
-            other => other?,
+        match views.create_metric_view(&request).await? {
+            CreateMetricViewOutcome::Done => {}
+            CreateMetricViewOutcome::Exists(_) if v.if_not_exists => {}
+            CreateMetricViewOutcome::Exists(Some(ExistingKind::Table)) if v.or_replace => {
+                return Err(ExpectViewNotTableNoAlternative {
+                    table_name: shown,
+                    operation: "CREATE OR REPLACE VIEW".to_owned(),
+                }
+                .into());
+            }
+            _ => {
+                return Err(TableOrViewAlreadyExists {
+                    relation_name: shown,
+                }
+                .into());
+            }
         }
-        Ok(Some(self.empty_frame().await?))
+        self.empty_frame().await
     }
 
-    /// `ALTER VIEW` in a declared catalog; `None` when the name is not one's.
-    pub(super) async fn declared_alter_view(
+    /// `DROP VIEW [IF EXISTS]` of `name` (canonical catalog first) in a declared catalog.
+    pub(crate) async fn drop_declared_view(
         &self,
-        a: &AlterView,
-        original: &str,
-        env: &QueryEnv,
-    ) -> Result<Option<DataFrame>, KrishivError> {
-        let Some(id) = self
-            .declared_write_parts(&a.name, env)?
-            .and_then(|parts| ident(&parts))
-        else {
-            return Ok(None);
-        };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
-            return Ok(None);
-        };
-        let no_views = || {
-            KrishivError::from(UnsupportedFeatureCatalogOperation {
-                catalog_name: quote_parts(std::slice::from_ref(&id.catalog)),
-                operation: "views".to_owned(),
-            })
-        };
-        let views = catalog.as_views().ok_or_else(no_views)?;
-        if !views.writes_views() {
-            return Err(refused(&id.catalog, "ALTER VIEW"));
-        }
-        match &a.action {
-            AlterViewAction::SetQuery { .. } => {
-                return Err(refusal(
-                    &id,
-                    format!(
-                        "ALTER VIEW {} AS is not supported. Use CREATE OR REPLACE VIEW instead",
-                        full_name(&id)
-                    ),
-                ));
-            }
-            AlterViewAction::SetSchemaBinding(_) => {
-                return Err(refusal(&id, "ALTER VIEW WITH SCHEMA is not supported"));
-            }
-            AlterViewAction::SetTblProperties(options) => {
-                let set = options_of(options, original);
-                for key in set.keys() {
-                    if let Some(error) = clause_property(key) {
-                        return Err(error);
-                    }
-                    if key == "format-version" || key == QUERY_COLUMNS {
-                        return Err(refusal(
-                            &id,
-                            format!("Cannot set reserved property: '{key}'"),
-                        ));
-                    }
-                }
-                if !views.alter_view_properties(&id, &set, &[]).await? {
-                    // Iceberg's rule leaves a missing view to Spark, which says this.
-                    return Err(no_views());
-                }
-            }
-            AlterViewAction::UnsetTblProperties {
-                if_exists, keys, ..
-            } => {
-                let keys: Vec<String> = options_of(keys, original).into_keys().collect();
-                self.check_unset(views, &id, &keys, *if_exists, env)
-                    .await?
-                    .ok_or_else(no_views)?;
-                if !views
-                    .alter_view_properties(&id, &BTreeMap::new(), &keys)
-                    .await?
-                {
-                    return Err(no_views());
-                }
-            }
-            AlterViewAction::RenameTo { name, .. } => {
-                let to = self
-                    .declared_write_parts(name, env)?
-                    .and_then(|parts| ident(&parts));
-                let to = match to {
-                    Some(to) if to.catalog == id.catalog => to,
-                    other => {
-                        let target =
-                            other.map_or_else(|| "spark_catalog".to_owned(), |to| to.catalog);
-                        return Err(refusal(
-                            &id,
-                            format!(
-                                "Cannot move view between catalogs: from={} and to={target}",
-                                id.catalog
-                            ),
-                        ));
-                    }
-                };
-                let renamed = views
-                    .rename_view(&id, &to)
-                    .await
-                    .map_err(|error| taken(error, &to))?;
-                if !renamed {
-                    return Err(TableOrViewNotFound {
-                        relation_name: full_name(&id),
-                        search_path: self.search_path(),
-                    }
-                    .into());
-                }
-            }
-            _ => return Err(unsupported("this ALTER VIEW")),
-        }
-        Ok(Some(self.empty_frame().await?))
-    }
-
-    /// Checks the keys of an `UNSET TBLPROPERTIES`; `None` when there is no such view.
-    async fn check_unset(
-        &self,
-        views: &dyn ViewCatalog,
-        id: &TableIdent,
-        keys: &[String],
+        name: &[String],
         if_exists: bool,
         env: &QueryEnv,
-    ) -> Result<Option<()>, KrishivError> {
-        for key in keys {
-            if let Some(error) = clause_property(key) {
-                return Err(error);
-            }
-            if key == "format-version" {
-                return Err(refusal(
-                    id,
-                    "Cannot unset reserved property: 'format-version'",
-                ));
-            }
+    ) -> Result<(), KrishivError> {
+        let (id, catalog) = self.declared_view_catalog(name)?;
+        let dropped = views_of(&*catalog, &id)?
+            .drop_metric_view(&id, &crate::session::job_uuid())
+            .await?;
+        if dropped {
+            return Ok(());
         }
+        // `DropViewExec`: a table of that name is told before a missing view, `IF EXISTS` or not.
         let form = NameForm {
             case_sensitive: env.analysis.conf.case_sensitive,
             qualified: true,
             temporary_only: false,
         };
-        let Some(stored) = views.load_view(id, form).await? else {
-            return Ok(None);
-        };
-        // The query column names are the writer's: a reader sees no such property to remove.
-        let missing = keys.iter().find(|key| {
-            key.as_str() == QUERY_COLUMNS
-                || (!if_exists && !stored.properties.contains_key(key.as_str()))
-        });
-        match missing {
-            Some(key) => Err(refusal(
-                id,
-                format!("Cannot remove property that is not set: '{key}'"),
-            )),
-            None => Ok(Some(())),
+        if catalog.load_table(&id, None, form).await?.is_some() {
+            return Err(WrongCommandForObjectType {
+                operation: "DROP VIEW".to_owned(),
+                required_type: "VIEW".to_owned(),
+                object_name: name.join("."),
+                found_type: "TABLE".to_owned(),
+                alternative: "DROP TABLE".to_owned(),
+            }
+            .into());
         }
+        if if_exists {
+            return Ok(());
+        }
+        Err(ViewNotFound {
+            relation_name: name.get(1..).unwrap_or(name).join("."),
+        }
+        .into())
     }
+
+    /// Refuses `ALTER VIEW` of a view in a declared catalog. `AS query` on a metric view
+    /// has its own error (Spark raises an internal one, "Unexpected ViewSchemaMode"); anything else is not
+    /// supported yet.
+    pub(super) async fn refuse_declared_alter_view(
+        &self,
+        a: &AlterView,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
+        // A global temporary view belongs to the session, whatever catalog is current.
+        let parts = crate::access::ddl_parts(&a.name, env)?;
+        if let [first, _] = parts.as_slice()
+            && first.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
+        {
+            return Ok(());
+        }
+        let Some(name) = self.declared_parts(parts, env) else {
+            return Ok(());
+        };
+        let (id, catalog) = self.declared_view_catalog(&name)?;
+        if matches!(a.action, AlterViewAction::SetQuery { .. })
+            && views_of(&*catalog, &id)?
+                .load_metric_view(&id)
+                .await?
+                .is_some()
+        {
+            return Err(KrishivMetricViewAlterAs {
+                view_name: quote_parts(&id.parts()),
+            }
+            .into());
+        }
+        Err(unsupported(&format!(
+            "ALTER VIEW on a view of the catalog `{}`",
+            id.catalog
+        )))
+    }
+
+    fn declared_view_catalog(
+        &self,
+        name: &[String],
+    ) -> Result<(TableIdent, std::sync::Arc<dyn Catalog>), KrishivError> {
+        let id = ident(name)
+            .ok_or_else(|| unsupported("a view of a declared catalog without a namespace"))?;
+        let catalog = self
+            .declared_catalogs()
+            .catalog(&id.catalog)
+            .ok_or_else(|| unsupported(&format!("views in the catalog `{}`", id.catalog)))?;
+        Ok((id, catalog))
+    }
+}
+
+/// `DROP TABLE` of a name that holds no table fails when it is a metric view, `IF EXISTS` or not.
+pub(super) async fn refuse_drop_table_of_view(
+    catalog: &dyn Catalog,
+    id: &TableIdent,
+    name: &[String],
+) -> Result<(), KrishivError> {
+    let Some(views) = catalog.as_views() else {
+        return Ok(());
+    };
+    if views.load_metric_view(id).await?.is_none() {
+        return Ok(());
+    }
+    Err(WrongCommandForObjectType {
+        operation: "DROP TABLE".to_owned(),
+        required_type: "TABLE".to_owned(),
+        object_name: name.join("."),
+        found_type: "VIEW".to_owned(),
+        alternative: "DROP VIEW".to_owned(),
+    }
+    .into())
+}
+
+/// Whether `catalog` keeps a metric view named `id`.
+pub(super) async fn is_metric_view(
+    catalog: &dyn Catalog,
+    id: &TableIdent,
+) -> Result<bool, KrishivError> {
+    Ok(match catalog.as_views() {
+        Some(views) => views.load_metric_view(id).await?.is_some(),
+        None => false,
+    })
+}
+
+/// The metric views of `catalog`.
+fn views_of<'a>(
+    catalog: &'a dyn Catalog,
+    id: &TableIdent,
+) -> Result<&'a dyn CatalogViews, KrishivError> {
+    catalog.as_views().ok_or_else(|| {
+        krishiv_common::error::MissingCatalogAbilityViews {
+            plugin: id.catalog.clone(),
+        }
+        .into()
+    })
+}
+
+/// The settings the view's text is read under, as the keys `ParserOptions::from_conf` reads. What
+/// follows from the Spark version of the session is not a setting and is left out.
+fn metric_view_options(env: &QueryEnv) -> Vec<(String, String)> {
+    let p = &env.parser;
+    let flags = [
+        ("spark.sql.ansi.enabled", env.analysis.conf.ansi),
+        (
+            "spark.sql.ansi.relationPrecedence",
+            p.ansi_relation_precedence,
+        ),
+        (
+            "spark.sql.ansi.enforceReservedKeywords",
+            p.enforce_reserved_keywords,
+        ),
+        (
+            "spark.sql.ansi.doubleQuotedIdentifiers",
+            p.double_quoted_identifiers,
+        ),
+        (
+            "spark.sql.legacy.setopsPrecedence.enabled",
+            p.legacy_setops_precedence,
+        ),
+        (
+            "spark.sql.parser.escapedStringLiterals",
+            p.escaped_string_literals,
+        ),
+        ("spark.sql.legacy.bangEqualsNot", p.legacy_bang_equals_not),
+        (
+            "spark.sql.legacy.identifierClause",
+            p.legacy_identifier_clause,
+        ),
+        ("spark.sql.legacy.interval.enabled", p.legacy_interval),
+        (
+            "spark.sql.legacy.consecutiveStringLiterals.enabled",
+            p.consecutive_string_literals,
+        ),
+        (
+            "spark.sql.parser.singleCharacterPipeOperator.enabled",
+            p.single_character_pipe_operator,
+        ),
+        ("spark.sql.caseSensitive", p.case_sensitive),
+        (
+            "spark.sql.legacy.viewSchemaBindingMode",
+            p.view_schema_binding,
+        ),
+        (
+            "spark.sql.parser.quotedRegexColumnNames",
+            p.quoted_regex_column_names,
+        ),
+        (
+            "spark.sql.legacy.parser.havingWithoutGroupByAsWhere",
+            p.having_without_group_by_as_where,
+        ),
+        (
+            "spark.sql.collation.schemaLevel.enabled",
+            p.schema_level_collations,
+        ),
+        (
+            "spark.sql.timestampNanosTypes.enabled",
+            p.timestamp_nanos_types,
+        ),
+        ("spark.sql.join.asofJoin.enabled", p.asof_join),
+        (
+            "spark.sql.timeTravel.atSyntax.enabled",
+            p.time_travel_at_syntax,
+        ),
+        (
+            "krishiv.experimental.streaming.temporalJoin.enabled",
+            p.temporal_join,
+        ),
+        (
+            "krishiv.experimental.streaming.lookupJoin.enabled",
+            p.lookup_join,
+        ),
+        ("spark.sql.crossJoin.enabled", p.cross_join),
+    ];
+    let mut options: Vec<(String, String)> = flags
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.to_string()))
+        .collect();
+    let timestamp = if p.timestamp_ntz {
+        "TIMESTAMP_NTZ"
+    } else {
+        "TIMESTAMP_LTZ"
+    };
+    options.push(("spark.sql.timestampType".to_owned(), timestamp.to_owned()));
+    options.push((
+        "spark.sql.sources.bucketing.maxBuckets".to_owned(),
+        p.max_buckets.to_string(),
+    ));
+    options.sort();
+    options
 }
 
 #[cfg(test)]
 mod tests {
-    use super::clause_property;
+    use super::metric_view_options;
+
+    /// Exports the options of a session with `settings` and reads them back in another session.
+    fn round_trip(settings: &[(&str, &str)]) {
+        let session = crate::session::Session::builder().build().unwrap();
+        for (key, value) in settings {
+            session.conf().set(key, value).unwrap();
+        }
+        let env = session.query_env();
+        let options = metric_view_options(&env);
+        let other = crate::session::Session::builder().build().unwrap();
+        for (key, value) in &options {
+            other.conf().set(key, value).unwrap();
+        }
+        let read = other.query_env();
+        assert_eq!(read.parser, env.parser);
+        assert_eq!(read.analysis.conf.ansi, env.analysis.conf.ansi);
+        assert_eq!(metric_view_options(&read), options);
+    }
 
     #[test]
-    fn a_property_a_clause_sets_names_that_clause() {
-        for (key, clause) in [("provider", "USING"), ("location", "LOCATION")] {
-            let e = clause_property(key).unwrap();
-            assert_eq!(
-                e.error_class().name(),
-                "UNSUPPORTED_FEATURE.SET_TABLE_PROPERTY"
-            );
-            let text = format!("please use the {clause} clause to specify it");
-            assert!(e.to_string().contains(&text), "{e}");
+    fn the_exported_options_read_back_as_the_same_parser_options() {
+        round_trip(&[
+            ("spark.sql.ansi.enabled", "false"),
+            ("spark.sql.caseSensitive", "true"),
+            ("spark.sql.timestampType", "TIMESTAMP_NTZ"),
+            ("spark.sql.parser.escapedStringLiterals", "true"),
+            ("spark.sql.sources.bucketing.maxBuckets", "7"),
+        ]);
+    }
+
+    /// `a, b FULL OUTER JOIN c` joins in another order under this option.
+    #[test]
+    fn the_relation_precedence_option_reads_back() {
+        let settings = [
+            ("spark.sql.ansi.enabled", "true"),
+            ("spark.sql.ansi.relationPrecedence", "true"),
+        ];
+        let session = crate::session::Session::builder().build().unwrap();
+        for (key, value) in settings {
+            session.conf().set(key, value).unwrap();
         }
-        assert!(clause_property("comment").is_none());
+        assert!(session.query_env().parser.ansi_relation_precedence);
+        round_trip(&settings);
     }
 }

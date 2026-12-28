@@ -13,12 +13,14 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_server::admin_v1::{AdminConfig, SessionAdmin, router};
-use krishiv_server::guard::{Access, Caller, Guard, GuardRequest, Refusal};
-use krishiv_session::auth::{Authenticated, Method, Role};
+use krishiv_server::guard::{Access, Caller, Guard, GuardRequest, PeerAddr, Refusal};
+use krishiv_server::session_guard::SessionGuard;
+use krishiv_session::auth::{AuthFailure, Authenticated, Authenticator, Credentials, Method, Role};
 use krishiv_session::{
     AdmissionController, EngineRuntime, Permit, Principal, PrincipalKind, QueryOptions,
     QueryRequest, Session,
@@ -97,6 +99,22 @@ impl Roles {
     }
 }
 
+/// The same tokens, as the authenticator behind a real [`SessionGuard`].
+impl Authenticator for Roles {
+    fn authenticate<'a>(
+        &'a self,
+        c: &'a Credentials<'a>,
+    ) -> BoxFuture<'a, Result<Authenticated, AuthFailure>> {
+        let (name, role) = c.bearer.unwrap().split_once(':').unwrap();
+        let role = Role::parse(role).unwrap();
+        Box::pin(std::future::ready(Ok(Authenticated::new(
+            Principal::new(name, PrincipalKind::User),
+            Some(role),
+            Method::Token,
+        ))))
+    }
+}
+
 struct Fixture {
     app: Router,
     gate: Arc<Never>,
@@ -104,11 +122,22 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let rt = EngineRuntime::builder().build().unwrap();
+    fixture_with(Arc::new(Roles))
+}
+
+fn fixture_on(rt: Arc<EngineRuntime>) -> Fixture {
+    fixture_full(rt, Arc::new(Roles))
+}
+
+fn fixture_with(guard: Arc<dyn Guard>) -> Fixture {
+    fixture_full(EngineRuntime::builder().build().unwrap(), guard)
+}
+
+fn fixture_full(rt: Arc<EngineRuntime>, guard: Arc<dyn Guard>) -> Fixture {
     let gate = Arc::new(Never::default());
     let app = router(
         Arc::new(SessionAdmin::new(Arc::clone(&rt))),
-        Arc::new(Roles),
+        guard,
         AdminConfig {
             loopback: true,
             allowed_hosts: Vec::new(),
@@ -184,6 +213,7 @@ impl Fixture {
             .header(header::HOST, "localhost:7700")
             .header(header::AUTHORIZATION, format!("Bearer {who}"))
             .header(header::CONTENT_TYPE, "application/json")
+            .extension(ConnectInfo(PeerAddr::new(([127, 0, 0, 1], 9).into())))
             .body(Body::from(body.unwrap_or_default().to_owned()))
             .unwrap();
         let response = self.app.clone().oneshot(req).await.unwrap();
@@ -239,6 +269,41 @@ async fn a_viewer_lists_only_its_own_queries_and_an_operator_lists_all() {
     assert_eq!(ids(&body, "sessions", "principal"), ["alice"]);
     let (_, body) = f.call("carol:admin", "GET", "/sessions", None).await;
     assert_eq!(ids(&body, "sessions", "principal"), ["alice", "bob"]);
+}
+
+/// On a compute the platform runs, an operator or admin of the install who may not run on this
+/// compute sees and ends its own work only.
+#[tokio::test]
+async fn an_operator_without_the_compute_sees_and_ends_only_its_own_queries() {
+    let guard = SessionGuard::new(Arc::new(Roles)).with_compute_check(Arc::new(|caller| {
+        let member = caller.principal.name == "carol";
+        Box::pin(std::future::ready(if member {
+            Ok(())
+        } else {
+            Err(Refusal::Denied)
+        }))
+    }));
+    let f = fixture_with(Arc::new(guard));
+    let (a, b) = (f.session("alice"), f.session("bob"));
+    let _ta = f.start(&a, 1, &[]);
+    let tb = f.start(&b, 2, &[]);
+    f.gate.queued(2).await;
+
+    for who in ["alice:operator", "alice:admin"] {
+        let (status, body) = f.call(who, "GET", "/queries", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(ids(&body, "queries", "queryId"), [qid(1)], "{who}");
+        let (_, body) = f.call(who, "GET", "/sessions", None).await;
+        assert_eq!(ids(&body, "sessions", "principal"), ["alice"], "{who}");
+        let cancel = format!("/queries/{}:cancel", qid(2));
+        let (status, _) = f.call(who, "POST", &cancel, Some("{}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{who}");
+    }
+    assert!(!tb.is_finished(), "bob's query is still queued");
+
+    // The same role with the compute sees every query.
+    let (_, body) = f.call("carol:operator", "GET", "/queries", None).await;
+    assert_eq!(ids(&body, "queries", "queryId"), [qid(1), qid(2)]);
 }
 
 #[tokio::test]
@@ -710,4 +775,70 @@ async fn grpc_applies_the_same_ownership_rules_as_rest() {
     cancel(2, "olga:operator").await.unwrap();
     assert!(tb.await.unwrap().is_err());
     server.abort();
+}
+
+/// Keeps the audit events of the runtime's bus.
+#[derive(Default)]
+struct AuditSink(Mutex<Vec<krishiv_session::events::AuditEventKind>>);
+
+impl krishiv_session::events::EventSink for AuditSink {
+    fn name(&self) -> &str {
+        "audit"
+    }
+
+    fn deliver(&self, batch: &[Arc<krishiv_session::events::EngineEvent>]) {
+        for e in batch {
+            if let krishiv_session::events::EngineEvent::Audit(a) = &**e {
+                self.0.lock().unwrap().push(a.kind.clone());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_mutating_call_is_an_admin_operation_audit_event() {
+    use krishiv_session::events::{AuditEventKind, EventSink};
+    let sink = Arc::new(AuditSink::default());
+    let rt = EngineRuntime::builder()
+        .event_sink(Arc::clone(&sink) as Arc<dyn EventSink>)
+        .build()
+        .unwrap();
+    let f = fixture_on(rt);
+    let b = f.session("bob");
+    let tb = f.start(&b, 3, &[]);
+    f.gate.queued(1).await;
+    let bob_session =
+        f.rt.session_infos()
+            .into_iter()
+            .find(|s| s.principal == "bob")
+            .unwrap()
+            .session_id;
+    let path = format!("/sessions/{bob_session}:kill");
+    let (status, _) = f.call("alice:viewer", "POST", &path, Some("{}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = f.call("carol:operator", "POST", &path, Some("{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(tb.await.unwrap().is_err());
+    let ops = || -> Vec<(String, String, String)> {
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|k| match k {
+                AuditEventKind::AdminOperation {
+                    principal,
+                    operation,
+                    outcome,
+                    ..
+                } => Some((principal.clone(), operation.clone(), outcome.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while ops().len() < 2 && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let to = |p: &str, o: &str| (p.to_owned(), "KillSession".to_owned(), o.to_owned());
+    assert_eq!(ops(), [to("alice", "denied"), to("carol", "allowed")]);
 }

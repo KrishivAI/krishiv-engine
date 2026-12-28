@@ -38,3 +38,21 @@ columns only, and its vectorized reader refuses the shredded files it writes. Re
 `view-spark-<version>.json` (P4 ice-views): what Spark 3.5.9, 4.0.0 and 4.1.0 answer for the statements that create,
 read, show, change, rename and drop Iceberg views, and the view metadata after each change (JDBC catalog on SQLite,
 schema version 1). Regenerate with `tests/scripts/gen_iceberg_view_goldens.py` (command in its docstring).
+
+`w2a_goldens.json` (W2a, design `0.4-W2-iceberg-v3.md` §9 G7, G8, G11, G12): `rewrite_data_files` with
+`partial-progress.*`, `max-concurrent-file-group-rewrites` and `remove-dangling-deletes`, `rewrite_position_delete_files`
+on v2 and on a v3 table upgraded from v2, and a rewrite commit with and without `use-starting-sequence-number` against a
+concurrent equality delete, position delete or deletion vector. Spark 4.1.4 + Iceberg 1.12.0 in a local Hadoop catalog
+(no container); per statement the output row or the error, the snapshots it added (summary counts: sizes, ids and app
+fields dropped) and the live files. Krishiv tests build the same tables and compare counts and texts, never bytes.
+Regenerate with `tests/scripts/gen_iceberg_w2a_goldens.py` (command in its docstring).
+
+`rewrite_curve.json` (W2d, design `0.4-W2-iceberg-v3.md` §9 G6, G13): `rewrite_data_files` with `zorder(..)` and
+`hilbert(..)` in `sort_order`: result rows, error texts, and the row order and sort order id of each file written.
+Generator: `tests/scripts/gen_iceberg_rewrite_curve_goldens.py`; replayed by krishiv-catalogs'
+`declared/rewrite_curve_tests.rs`. In `zorder.options.max-size.{8,9,10}` rows 1, 4, 6, 7 and 8 have equal
+truncated keys: their order among themselves is not fixed in Spark, and the test ignores it.
+
+`rest-ddl.json`: CREATE/DROP TABLE, namespace DDL and TRUNCATE against an Iceberg REST catalog, Spark 4.1.0 (the 4.1 runtime does not load on 4.2.0). Recorded by `tests/scripts/iceberg_rest_ddl_goldens.sh`; `<out>` replaces the run folder.
+
+`rest-replace.json`: `REPLACE TABLE`, `CREATE OR REPLACE TABLE` and both `AS SELECT` against an Iceberg REST catalog, Spark 4.1.0: per statement the schema, rows or error, and every request it posted with its body (uuids and the run folder are replaced). Snapshot ids and `created-at` differ from run to run. Recorded by `tests/scripts/iceberg_rest_ddl_goldens.sh <out> gen_iceberg_rest_replace_goldens.py`.

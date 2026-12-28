@@ -931,17 +931,21 @@ impl HmsPointerStore {
             .catalog
             .call(|c| c.get_table_value(&self.database, &self.table));
         match (found, unclear) {
-            (Ok(Some(t)), _) => {
+            (Ok(Some(t)), unclear) => {
                 let params = t.field(9).and_then(TValue::as_string_map).unwrap_or_default();
                 let parameter = |key: &str| params.get(key).map(String::as_str);
-                match created_entry(parameter, location, &metadata.uuid().to_string()) {
-                    CreatedEntry::Ours => Ok(()),
-                    CreatedEntry::Theirs => Err(Stop::Conflict),
-                    CreatedEntry::Unprovable => Err(Stop::Unknown(
+                match (created_entry(parameter, location, &metadata.uuid().to_string()), unclear) {
+                    (CreatedEntry::Ours, _) => Ok(()),
+                    // The request was refused for the name, so this table was not created.
+                    (CreatedEntry::Theirs, None) => Err(Stop::Conflict),
+                    // A request that is still on its way may yet create the table, so the file must stay.
+                    (CreatedEntry::Theirs, Some(why)) => Err(Stop::Unknown(why)),
+                    (CreatedEntry::Unprovable, _) => Err(Stop::Unknown(
                         "the table of this name has been committed to since, and does not say which create made it"
                             .to_owned(),
                     )),
                 }
+
             }
             (Ok(None), None) => Err(Stop::Failed(
                 "a table of this name existed and was dropped meanwhile".to_owned(),

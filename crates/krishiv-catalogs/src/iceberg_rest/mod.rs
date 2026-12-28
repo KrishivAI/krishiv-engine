@@ -28,6 +28,11 @@ mod tests;
 mod view_tests;
 pub(crate) use crate::http::transport;
 pub mod types;
+
+#[cfg(feature = "session")]
+pub(crate) mod metric_views;
+#[cfg(all(test, feature = "session"))]
+mod metric_views_tests;
 // The vended-credential parsers serve only the declared tables' reads (`declared::vended`), so they build with them.
 #[cfg(feature = "session")]
 pub(crate) mod vended;
@@ -37,6 +42,8 @@ pub(crate) mod vended;
 pub mod fuzz_entry;
 
 pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots, ViewWrite};
+#[cfg(feature = "session")]
+pub(crate) use client::{Ddl, Staged};
 pub use config::{ONELAKE_URI, RestAuth, RestConfig, RestLimits, TokenSource};
 pub use delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use error::{RestError, RestLimit};

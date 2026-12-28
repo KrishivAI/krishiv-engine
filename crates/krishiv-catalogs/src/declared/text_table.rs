@@ -11,7 +11,7 @@ use krishiv_io::{FileFormat, HiveTextFormat};
 use krishiv_plan::analyzer::{TableColumn, TableMeta};
 use krishiv_types::DataType;
 
-use super::file_scan::refused;
+use super::iceberg_ddl::refused;
 use crate::partition::{CatalogPartition, serde_of};
 
 /// The field metadata that names a `CHAR(n)` or `VARCHAR(n)` column to the reader.

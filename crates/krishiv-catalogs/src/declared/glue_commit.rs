@@ -440,11 +440,17 @@ impl GluePointerStore {
                 &metadata.uuid().to_string(),
             ) {
                 CreatedEntry::Ours => Ok(()),
-                CreatedEntry::Theirs => Err(Stop::Conflict),
+                // The request was refused for the name, so this table was not created.
+                CreatedEntry::Theirs if !unclear => Err(Stop::Conflict),
+                // A request that is still on its way may yet create the table, so the file must stay.
+                CreatedEntry::Theirs => Err(Stop::Unknown(
+                    "Glue's answer to the new table says nothing".to_owned(),
+                )),
                 CreatedEntry::Unprovable => Err(Stop::Unknown(
                     "the table of this name has been committed to since, and does not say which create made it".to_owned(),
                 )),
             },
+
             // The entry that was in the way is gone again: this request created nothing.
             Ok(None) if !unclear => Err(Stop::Failed(
                 "a table of this name existed and was dropped meanwhile".to_owned(),
@@ -454,7 +460,8 @@ impl GluePointerStore {
                 "Glue says that a table of this name exists, and the table could not be read"
                     .to_owned(),
             )),
-            // A request that is still on its way may yet create the table.
+            // A request that is still on its way may yet create the table. Another entry may be this table after two or
+            // more commits, which no longer names its first file, so the file must stay.
             Ok(None) | Err(_) => Err(Stop::Unknown(
                 "Glue's answer to the new table says nothing".to_owned(),
             )),

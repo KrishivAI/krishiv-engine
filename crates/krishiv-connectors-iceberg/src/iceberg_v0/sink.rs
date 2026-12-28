@@ -21,7 +21,7 @@
 //!   waits for every task to finish its files and then tells each to keep
 //!   them or, if any failed, to delete them; a task whose `finalize` never
 //!   comes deletes them too.
-//! - **`finalize`** then writes the manifests ([`write_new_manifests`]) and
+//! - **`finalize`** then writes the manifests ([`write_manifests_at`]) and
 //!   commits ([`commit_append`]) against the table as the provider pinned it
 //!   when it was opened (design note §7.1, S0), with the request's `write_id`
 //!   as `krishiv.write-id` (a fresh UUID when the request has none) and the
@@ -92,20 +92,21 @@ use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
-use krishiv_exec::planner::{RowLevelWrite, WriteRequest};
-use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_exec::planner::{RowLevelWrite, WriteOutcomeCell, WriteRequest};
+use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
 
-use super::append::{WriteIds, write_new_manifests};
+use super::append::{WriteIds, write_manifests_at};
 use super::commit::{CommitClock, CommitContext, CommitTable, commit_append, commit_validated};
 use super::data_file::{WrittenDataFile, data_file};
 use super::filter::{Removals, partition_key};
 use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_tasks};
-use super::storage::Registered;
+use super::storage::{Registered, delete_or_warn};
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
+use super::write_outcome;
 
 /// The branch an append commits to.
 const BRANCH: &str = "main";
@@ -175,6 +176,11 @@ pub(crate) struct IcebergWriteSink {
     target_file_bytes: Option<u64>,
     /// The table sort order the rows come sorted by, recorded on every file.
     sort_order_id: Option<i32>,
+    /// What the commit did, reported as `write.outcome`.
+    outcome: WriteOutcomeCell,
+    /// Where `commit` leaves the files instead of committing them: a file
+    /// group of a rewrite, committed by its batch (`rewrite_batch.rs`).
+    stage: Option<StageSlot>,
 }
 
 impl std::fmt::Debug for IcebergWriteSink {
@@ -331,6 +337,13 @@ impl IcebergWriteSink {
         self
     }
 
+    /// Keeps the written files in `slot` for a later commit instead of committing them.
+    #[must_use]
+    pub(crate) fn with_stage(mut self, slot: StageSlot) -> Self {
+        self.stage = Some(slot);
+        self
+    }
+
     /// This sink's files recorded as sorted by the table's sort order `id`.
     #[must_use]
     pub(crate) fn with_sort_order_id(mut self, id: i32) -> Self {
@@ -411,6 +424,8 @@ impl IcebergWriteSink {
             overwrite,
             target_file_bytes: None,
             sort_order_id: None,
+            outcome: WriteOutcomeCell::default(),
+            stage: None,
         })
     }
 
@@ -479,6 +494,14 @@ impl IcebergWriteSink {
                 return Err(e);
             }
         };
+        if let Some(slot) = &self.stage {
+            *lock(slot) = Some(StagedFiles {
+                written,
+                entries,
+                query_id: ctx.query().id().0.to_string(),
+            });
+            return Ok(());
+        }
         let mut overwrite = self.overwrite.clone();
         // Spark's `deleteWhere` skips an always-false delete (`SparkTable.java:266-269`): the
         // converted filter, whose `and`/`or`/`not` fold constants, is `alwaysFalse()`.
@@ -487,12 +510,14 @@ impl IcebergWriteSink {
                 && o.removals.row_filter.as_ref().and_then(folded_constant) == Some(false)
         }) {
             written.delete().await;
+            self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
             return Ok(());
         }
         if let Some(o) = overwrite.as_mut().filter(|o| o.removals.replace_partitions) {
             // Spark skips an empty dynamic overwrite (`SparkWrite.java:341-344`).
             if entries.is_empty() {
                 written.delete().await;
+                self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
                 return Ok(());
             }
             if let Err(e) = replaced_partitions(o, &t.base, &entries) {
@@ -502,18 +527,19 @@ impl IcebergWriteSink {
         }
         // E34: the statement committed before (a retry opens the table anew, so its base has the
         // earlier snapshot): this attempt's files are orphans and nothing is committed.
-        if let Some(key) = &self.idempotency_key
-            && super::append::records_idempotency_key(&t.base, key)
-        {
+        let key = self.idempotency_key.as_deref();
+        if let Some(found) = write_outcome::deduplicated(&t.base, BRANCH, key) {
             written.delete().await;
+            self.outcome.set(found);
             return Ok(());
         }
         let snapshot_id = snapshot_id(&t.base);
         let commit_uuid = random_uuid();
-        let mut new = match write_new_manifests(
+        let mut new = match write_manifests_at(
             &t.file_io,
             &t.base,
             entries,
+            overwrite.as_ref().map(|o| &o.removals),
             snapshot_id,
             &commit_uuid,
             // Each manifest's path is in the list before its file exists, so
@@ -544,13 +570,11 @@ impl IcebergWriteSink {
             branch: BRANCH,
             write_id: &self.write_id,
             query_id: Some(&query_id),
-            idempotency_key: self.idempotency_key.as_deref(),
+            idempotency_key: key,
             extra: &[],
         };
-        match &overwrite {
-            None => commit_append(t.committer.as_ref(), cx, &t.base, &mut new, ids)
-                .await
-                .map(drop),
+        let table = match &overwrite {
+            None => commit_append(t.committer.as_ref(), cx, &t.base, &mut new, ids).await?,
             Some(o) => {
                 new.removals = Some(o.removals.clone());
                 commit_validated(
@@ -561,10 +585,13 @@ impl IcebergWriteSink {
                     ids,
                     &o.validation,
                 )
-                .await
-                .map(drop)
+                .await?
             }
+        };
+        if let Some(o) = write_outcome::landed(&table, BRANCH, snapshot_id, key) {
+            self.outcome.set(o);
         }
+        Ok(())
     }
 }
 
@@ -665,7 +692,7 @@ impl Written {
     /// done, so a dropped delete leaves the rest to `Drop`.
     pub(crate) async fn delete(&mut self) {
         while let Some(p) = self.manifests.last().or(self.data.last()).cloned() {
-            let _ = self.file_io.delete(&p).await;
+            delete_or_warn(&self.file_io, &p).await;
             if self.manifests.pop().is_none() {
                 self.data.pop();
             }
@@ -698,7 +725,7 @@ impl Drop for Written {
 /// Deletes `paths`, best effort: a file left behind is in no manifest list.
 async fn delete_paths(io: &FileIO, paths: Vec<String>) {
     for p in paths {
-        let _ = io.delete(&p).await;
+        delete_or_warn(io, &p).await;
     }
 }
 
@@ -841,6 +868,10 @@ impl Sink for IcebergWriteSink {
                 .ok_or_else(|| internal("wrong global state for IcebergWrite".to_owned()))?;
             self.commit(global, ctx).await
         })
+    }
+
+    fn extra_metrics(&self) -> ExtraMetrics {
+        self.outcome.extra_metrics()
     }
 }
 
@@ -1140,6 +1171,65 @@ fn folded_constant(e: &krishiv_io::PushdownExpr) -> Option<bool> {
         }
         _ => None,
     }
+}
+
+/// The files of a finished group query, waiting for its batch's commit (`rewrite_batch.rs`).
+pub(crate) struct StagedFiles {
+    pub(crate) written: Written,
+    pub(crate) entries: Vec<(i32, iceberg::spec::DataFile)>,
+    pub(crate) query_id: String,
+}
+
+/// Where a group's sink leaves its files; empty until the group's query has finished.
+pub(crate) type StageSlot = Arc<Mutex<Option<StagedFiles>>>;
+
+/// Commits staged files as one snapshot. The manifests are written against `t.base`, the metadata
+/// the files were planned with; the commit starts from `base`, which may be newer.
+/// Returns what landed.
+pub(crate) async fn commit_overwrite(
+    t: &WriteTarget,
+    clock: &dyn CommitClock,
+    base: &TableMetadata,
+    entries: Vec<(i32, iceberg::spec::DataFile)>,
+    mut written: Written,
+    o: &Overwrite,
+    ids: WriteIds<'_>,
+) -> Result<Option<krishiv_exec::planner::TableWriteOutcome>, KrishivError> {
+    let snapshot_id = snapshot_id(base);
+    let branch = ids.branch;
+    let commit_uuid = random_uuid();
+    // `t.base` and not `base`, on purpose: the files were written with the planned schema and
+    // partition spec. The metadata directory and the manifest properties (target size, partition
+    // summary limit) come from it too, so a later partial commit of a rewrite does not see a
+    // change to them made since the plan. Read a value that must be current from `base`.
+    let manifests = write_manifests_at(
+        &t.file_io,
+        &t.base,
+        entries,
+        Some(&o.removals),
+        snapshot_id,
+        &commit_uuid,
+        &mut written.manifests,
+    )
+    .await;
+    let mut new = match manifests {
+        Ok(new) => new,
+        Err(e) => {
+            written.delete().await;
+            return Err(e);
+        }
+    };
+    // From here the commit loop deletes the files of a known failure and keeps an unknown one's.
+    written.armed = false;
+    new.removals = Some(o.removals.clone());
+    let cx = CommitContext {
+        io: &t.file_io,
+        clock,
+        max_metadata_bytes: t.max_metadata_bytes,
+    };
+    let table =
+        commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &o.validation).await?;
+    Ok(write_outcome::landed(&table, branch, snapshot_id, None))
 }
 
 #[cfg(test)]

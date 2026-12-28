@@ -38,8 +38,13 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.egress.proxy", &IO_EGRESS_PROXY),
     ("krishiv.metrics.enabled", &METRICS_ENABLED),
     ("krishiv.network.timeout", &NETWORK_TIMEOUT),
+    ("krishiv.openlineage.url", &OPENLINEAGE_URL),
     ("krishiv.resultCache.ttl", &RESULT_CACHE_TTL),
+    ("krishiv.server.memberId", &SERVER_MEMBER_ID),
     ("krishiv.sql.defaultPath", &SQL_DEFAULT_PATH),
+    ("krishiv.stream.delivery", &STREAM_DELIVERY),
+    ("krishiv.stream.lateRows", &STREAM_LATE_ROWS),
+    ("krishiv.stream.stateTtl", &STREAM_STATE_TTL),
     ("krishiv.ui.allowedHosts", &UI_ALLOWED_HOSTS),
     ("spark.sql.timestampType", &SQL_TIMESTAMP_TYPE),
     ("krishiv.advisor.maxHints", &ADVISOR_MAX_HINTS),
@@ -50,6 +55,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.history.maxBytes", &HISTORY_MAX_BYTES),
     ("krishiv.io.cache.enabled", &IO_CACHE_ENABLED),
     ("krishiv.io.coalesceBytes", &IO_COALESCE_BYTES),
+    ("krishiv.io.json.sortKeys", &IO_JSON_SORT_KEYS),
     ("krishiv.io.prefetchBytes", &IO_PREFETCH_BYTES),
     ("krishiv.io.strictOptions", &IO_STRICT_OPTIONS),
     ("krishiv.mcp.http.enabled", &MCP_HTTP_ENABLED),
@@ -58,6 +64,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.path.enabled", &SQL_PATH_ENABLED),
     ("krishiv.ui.embed.linkTtl", &UI_EMBED_LINK_TTL),
     ("spark.sql.exchange.reuse", &EXCHANGE_REUSE),
+    ("krishiv.events.http.kinds", &EVENTS_HTTP_KINDS),
     ("krishiv.flightSql.enabled", &FLIGHT_SQL_ENABLED),
     ("krishiv.io.requestTimeout", &IO_REQUEST_TIMEOUT),
     ("krishiv.io.text.inferTime", &IO_TEXT_INFER_TIME),
@@ -69,6 +76,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.catalog.maxColumns", &CATALOG_MAX_COLUMNS),
     ("krishiv.checkpointInterval", &STREAM_CHECKPOINT_INTERVAL),
     ("krishiv.deterministicOrder", &DETERMINISTIC_ORDER),
+    ("krishiv.events.http.caFile", &EVENTS_HTTP_CA_FILE),
     ("krishiv.exec.agg.rowLayout", &EXEC_AGG_ROW_LAYOUT),
     ("krishiv.exec.agg.topNBound", &EXEC_AGG_TOP_N_BOUND),
     ("krishiv.exec.coalesceInput", &EXEC_COALESCE_INPUT),
@@ -88,6 +96,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.python.udf.threads", &PYTHON_UDF_THREADS),
     ("krishiv.query.maxScanBytes", &QUERY_MAX_SCAN_BYTES),
     ("krishiv.sql.exchange.reuse", &EXCHANGE_REUSE),
+    ("krishiv.stream.writerToken", &STREAM_WRITER_TOKEN),
     ("spark.sql.session.timeZone", &SESSION_TIME_ZONE),
     ("spark.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.advisor.skew.factor", &ADVISOR_SKEW_FACTOR),
@@ -100,6 +109,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.exec.join.rowLayout", &EXEC_JOIN_ROW_LAYOUT),
     ("krishiv.flightSql.handleTtl", &FLIGHT_SQL_HANDLE_TTL),
     ("krishiv.io.cache.blockBytes", &IO_CACHE_BLOCK_BYTES),
+    ("krishiv.mcp.http.writeTools", &MCP_HTTP_WRITE_TOOLS),
     ("krishiv.mcp.limits.maxBytes", &MCP_LIMITS_MAX_BYTES),
     ("krishiv.mcp.limits.perToken", &MCP_LIMITS_PER_TOKEN),
     ("krishiv.mcp.revocation.file", &MCP_REVOCATION_FILE),
@@ -118,6 +128,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.connect.sparkProfile", &CONNECT_SPARK_PROFILE),
     ("krishiv.events.file.maxBytes", &EVENTS_FILE_MAX_BYTES),
     ("krishiv.events.file.maxFiles", &EVENTS_FILE_MAX_FILES),
+    ("krishiv.events.http.endpoint", &EVENTS_HTTP_ENDPOINT),
     ("krishiv.events.queueCapacity", &EVENTS_QUEUE_CAPACITY),
     ("krishiv.io.cache.memoryBytes", &IO_CACHE_MEMORY_BYTES),
     ("krishiv.io.json.exactStrings", &IO_JSON_EXACT_STRINGS),
@@ -137,6 +148,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("spark.sql.shuffle.partitions", &SHUFFLE_PARTITIONS_HINT),
     ("krishiv.access.external.token", &ACCESS_EXTERNAL_TOKEN),
     ("krishiv.catalog.maxPartitions", &CATALOG_MAX_PARTITIONS),
+    ("krishiv.events.http.tokenFile", &EVENTS_HTTP_TOKEN_FILE),
     ("krishiv.exec.agg.outputFilter", &EXEC_AGG_OUTPUT_FILTER),
     ("krishiv.exec.join.directIndex", &EXEC_JOIN_DIRECT_INDEX),
     ("krishiv.exec.sort.hashBuckets", &EXEC_SORT_HASH_BUCKETS),
@@ -146,6 +158,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.multipartPartBytes", &IO_MULTIPART_PART_BYTES),
     ("krishiv.io.text.secondOffsets", &IO_TEXT_SECOND_OFFSETS),
     ("krishiv.mcp.limits.concurrent", &MCP_LIMITS_CONCURRENT),
+    ("krishiv.openlineage.file.path", &OPENLINEAGE_FILE_PATH),
+    ("krishiv.openlineage.namespace", &OPENLINEAGE_NAMESPACE),
     ("krishiv.optimizer.joinDpLimit", &JOIN_DP_LIMIT),
     ("krishiv.runtimeFilter.enabled", &RUNTIME_FILTER_ENABLED),
     ("krishiv.server.allowCoreDumps", &SERVER_ALLOW_CORE_DUMPS),
@@ -154,6 +168,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.binaryOutputStyle", &BINARY_OUTPUT_STYLE),
     ("krishiv.sql.mapKeyDedupPolicy", &MAP_KEY_DEDUP_POLICY),
     ("krishiv.state.blockCacheBytes", &STATE_BLOCK_CACHE_BYTES),
+    ("krishiv.stream.stateTtl.clock", &STREAM_STATE_TTL_CLOCK),
     ("spark.sql.legacy.javaCharsets", &LEGACY_JAVA_CHARSETS),
     ("krishiv.advisor.spill.minBytes", &ADVISOR_SPILL_MIN_BYTES),
     ("krishiv.catalog.requestTimeout", &CATALOG_REQUEST_TIMEOUT),
@@ -174,12 +189,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.delta.maxCommitAttempts",
         &DELTA_MAX_COMMIT_ATTEMPTS,
     ),
+    ("krishiv.events.progressInterval", &EVENTS_PROGRESS_INTERVAL),
     ("krishiv.exec.dataflowScheduling", &EXEC_DATAFLOW_SCHEDULING),
     ("krishiv.io.binaryFile.maxLength", &BINARY_FILE_MAX_LENGTH),
     (
         "krishiv.io.coalesceWasteDivisor",
         &IO_COALESCE_WASTE_DIVISOR,
     ),
+    ("krishiv.lineage.columns.enabled", &LINEAGE_COLUMNS_ENABLED),
     (
         "krishiv.memory.spillWaitTimeout",
         &MEMORY_SPILL_WAIT_TIMEOUT,
@@ -235,6 +252,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.exec.join.idleSpillAfter",
         &EXEC_JOIN_IDLE_SPILL_AFTER,
+    ),
+    (
+        "krishiv.experimental.events.http",
+        &EXPERIMENTAL_EVENTS_HTTP,
     ),
     (
         "krishiv.flightSql.provisionalTtl",
@@ -376,6 +397,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STORE_ASSIGNMENT_POLICY,
     ),
     (
+        "krishiv.stream.stateFormatUpgrade",
+        &STREAM_STATE_FORMAT_UPGRADE,
+    ),
+    (
         "krishiv.system.queryText.literals",
         &SYSTEM_QUERY_TEXT_LITERALS,
     ),
@@ -444,6 +469,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.memory.spillScratchReserve",
         &MEMORY_SPILL_SCRATCH_RESERVE,
     ),
+    (
+        "krishiv.openlineage.authHeaderFile",
+        &OPENLINEAGE_AUTH_HEADER_FILE,
+    ),
     ("krishiv.optimizer.derivedKeysAbove", &DERIVED_KEYS_ABOVE),
     ("krishiv.optimizer.eagerAggregation", &EAGER_AGGREGATION),
     ("krishiv.optimizer.ndvSampling.rows", &NDV_SAMPLING_ROWS),
@@ -481,6 +510,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.legacy.codingErrorAction",
         &LEGACY_CODING_ERROR_ACTION,
+    ),
+    (
+        "krishiv.connect.inflightDecodeBytes",
+        &CONNECT_INFLIGHT_DECODE_BYTES,
     ),
     (
         "krishiv.connect.session.idleTimeout",
@@ -936,6 +969,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LEGACY_VIEW_SCHEMA_COMPENSATION,
     ),
     (
+        "krishiv.stream.restore.onDefinitionChange",
+        &STREAM_RESTORE_ON_DEFINITION_CHANGE,
+    ),
+    (
         "spark.sql.files.supportSecondOffsetFormat",
         &IO_TEXT_SECOND_OFFSETS,
     ),
@@ -1146,6 +1183,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.catalog.delegation.maxExchangesPerMinute",
         &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
+    ),
+    (
+        "krishiv.connect.maxConcurrentAnalysesPerPrincipal",
+        &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
     ),
     (
         "krishiv.connect.session.planCompression.threshold",

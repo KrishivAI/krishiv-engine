@@ -78,7 +78,7 @@ impl Session {
         let Some(found) = self.declared_catalogs().catalog(catalog) else {
             return Ok(None);
         };
-        let Some(views) = found.as_views() else {
+        let Some(views) = found.as_view_catalog() else {
             return Ok(None);
         };
         let id = TableIdent {
@@ -249,7 +249,7 @@ impl Session {
         let Some(found) = self.declared_catalogs().catalog(&catalog) else {
             return Ok(None);
         };
-        let Some(views) = found.as_views() else {
+        let Some(views) = found.as_view_catalog() else {
             return Ok(None);
         };
         let full: Vec<String> = std::iter::once(catalog.clone())

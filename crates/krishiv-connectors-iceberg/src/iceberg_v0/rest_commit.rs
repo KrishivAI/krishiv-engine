@@ -28,11 +28,15 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use iceberg::spec::TableMetadata;
 use iceberg::{TableIdent, TableRequirement, TableUpdate};
-use krishiv_common::error::{InternalError, KrishivError, KrishivIcebergCommitFailed};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
+    KrishivIcebergCommitStateUnknown,
+};
 use serde_json::Value;
 
 use super::append::WRITE_ID_PROP;
-use super::commit::{CommitOutcome, CommitTable, REMOVED};
+use super::commit::{CHANGED_MEANWHILE, CHECK_ONCE, CommitOutcome, CommitTable, REMOVED};
+use super::replace::Replacement;
 use crate::rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 
 /// The common prefix of Java's "Snapshot already exists for id: N" and iceberg-rust's
@@ -225,6 +229,10 @@ impl CommitTable for RestCommitTable {
         self.transport.name()
     }
 
+    fn commits_once(&self) -> bool {
+        self.transport.commits_once()
+    }
+
     async fn commit(
         &self,
         requirements: Vec<TableRequirement>,
@@ -256,5 +264,50 @@ impl CommitTable for RestCommitTable {
             }
             .into()
         })
+    }
+}
+
+/// Replaces the table `name` of `namespace` as `replacement` says, in one request that is never
+/// sent again: Java's replace transaction does not move to a newer base either.
+///
+/// # Errors
+/// `KRISHIV_ICEBERG_COMMIT_CONFLICT` when another writer changed or dropped the table meanwhile;
+/// `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN` when the answer does not say whether it landed;
+/// `KRISHIV_ICEBERG_COMMIT_FAILED` for a refusal.
+pub async fn replace_table(
+    transport: &dyn RestCommitTransport,
+    namespace: &[String],
+    name: &str,
+    replacement: &Replacement,
+) -> Result<(), KrishivError> {
+    let body = serde_json::to_vec(&serde_json::json!({
+        "identifier": {"namespace": namespace, "name": name},
+        "requirements": replacement.requirements()?,
+        "updates": replacement.updates()?,
+    }))
+    .map_err(|e| InternalError {
+        message: format!("the replace request did not serialise: {e}"),
+    })?;
+    let table = transport.name();
+    let answer = transport.post_commit(body).await;
+    match outcome(&table, &replacement.updates, answer) {
+        CommitOutcome::Committed(_) => Ok(()),
+        CommitOutcome::Conflict { .. } => Err(KrishivIcebergCommitConflict {
+            table,
+            snapshot_id: "none (REPLACE TABLE)".to_owned(),
+            conflicting_snapshot_id: "none".to_owned(),
+            check: CHECK_ONCE.to_owned(),
+            message: CHANGED_MEANWHILE.to_owned(),
+            files: "Nothing was written.".to_owned(),
+        }
+        .into()),
+        CommitOutcome::Unknown(reason) => Err(KrishivIcebergCommitStateUnknown {
+            table,
+            snapshot_id: "none (REPLACE TABLE)".to_owned(),
+            write_id: "none".to_owned(),
+            reason,
+        }
+        .into()),
+        CommitOutcome::Failed(error) => Err(error),
     }
 }

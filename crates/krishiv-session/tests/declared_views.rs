@@ -20,7 +20,7 @@ use krishiv_plan::analyzer::{
 use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerViews, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
+    CallerCatalog, CallerViewCatalog, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
     ServerIdentity,
 };
 use krishiv_session::{
@@ -92,7 +92,7 @@ impl Catalog for Lake {
         })
     }
 
-    fn as_views(&self) -> Option<&dyn ViewCatalog> {
+    fn as_view_catalog(&self) -> Option<&dyn ViewCatalog> {
         (!self.0.no_views).then_some(self)
     }
 
@@ -403,8 +403,8 @@ fn a_catalog_that_cannot_drop_views_refuses_the_statement() {
         ..State::default()
     });
     let e = failure(&admin(&no_views), "DROP VIEW IF EXISTS lake.db.v");
-    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-    assert!(e.to_string().contains("stores no views"), "{e}");
+    assert_eq!(e.error_class().name(), "MISSING_CATALOG_ABILITY.VIEWS");
+    assert!(e.to_string().contains("lake"), "{e}");
 }
 
 #[test]
@@ -615,7 +615,7 @@ fn the_schema_binding_mode_decides_whether_a_wider_column_is_read() {
     assert_eq!(class(&s, sql), "CANNOT_UP_CAST_DATATYPE");
 }
 
-/// A session asks `as_views` first; a caller that does not gets Spark's refusal, never an empty answer.
+/// A session asks `as_view_catalog` first; a caller that does not gets Spark's refusal, never an empty answer.
 #[test]
 fn listing_or_dropping_views_where_none_are_stored_names_the_missing_ability() {
     let lake = ServerIdentity(Arc::new(Lake(Arc::new(State {
@@ -628,8 +628,9 @@ fn listing_or_dropping_views_where_none_are_stored_names_the_missing_ability() {
         namespace: vec!["db".to_owned()],
         name: "v".to_owned(),
     };
-    let listed = block_on(CallerViews::list_views(&lake, &caller, &id.namespace)).unwrap_err();
-    let dropped = block_on(CallerViews::drop_view(&lake, &caller, &id)).unwrap_err();
+    let listed =
+        block_on(CallerViewCatalog::list_views(&lake, &caller, &id.namespace)).unwrap_err();
+    let dropped = block_on(CallerViewCatalog::drop_view(&lake, &caller, &id)).unwrap_err();
     for e in [listed, dropped] {
         assert_eq!(e.error_class().name(), "MISSING_CATALOG_ABILITY.VIEWS");
         assert!(e.to_string().contains("lake"), "{e}");

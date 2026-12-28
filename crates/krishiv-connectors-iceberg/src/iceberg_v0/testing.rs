@@ -643,6 +643,7 @@ pub fn live_files(metadata: &serde_json::Value) -> Result<Vec<LiveFile>, Krishiv
 /// # Errors
 /// An internal error when the bytes do not decompress or are not JSON.
 pub fn metadata_json(bytes: &[u8]) -> Result<serde_json::Value, KrishivError> {
-    let json = super::maintenance::expire::gunzipped(bytes, 1 << 26).map_err(internal)?;
+    let json = super::maintenance::expire::gunzipped(bytes, 1 << 26)
+        .map_err(|e| internal(e.to_string()))?;
     serde_json::from_slice(json.as_deref().unwrap_or(bytes)).map_err(|e| internal(e.to_string()))
 }

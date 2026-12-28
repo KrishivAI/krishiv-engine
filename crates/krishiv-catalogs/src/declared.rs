@@ -42,6 +42,44 @@ fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
 }
 
+/// `option.metricViewsUrl` of `decl`: where the catalog keeps metric views. The catalog's token is sent
+/// there, so it is `https` except on this machine, and an error never shows the value.
+fn metric_views_url(decl: &CatalogDecl) -> Result<Option<Url>, KrishivError> {
+    let Some(value) = decl.options.get("metricViewsUrl") else {
+        return Ok(None);
+    };
+    let refuse = |reason: &str| -> KrishivError {
+        KrishivInvalidConfigValue {
+            value: "(not shown)".to_owned(),
+            key: format!("\"{}\"", key_of(decl, "option.metricViewsUrl")),
+            reason: reason.to_owned(),
+        }
+        .into()
+    };
+    let url = Url::parse(value).map_err(|_| refuse("it is not a URL"))?;
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => return Err(refuse("it has no host")),
+    };
+    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) {
+        return Err(refuse(
+            "it must be an https URL (http only to a loopback address)",
+        ));
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(refuse(
+            "it must not have a user, a password, a query or a fragment",
+        ));
+    }
+    Ok(Some(url))
+}
+
 /// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
 fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
     bool_option(decl, "write", false)
@@ -179,6 +217,7 @@ impl IcebergRestFactory {
     ) -> Result<RestConfig, KrishivError> {
         writes(decl)?;
         let act_as_user = acts_as_user(decl)?;
+        store_options::check_allowed(decl)?;
         if decl.options.contains_key("prefix") {
             // The client takes the prefix from the catalog's `/v1/config` only.
             return Err(unsupported(format!(
@@ -199,6 +238,7 @@ impl IcebergRestFactory {
         config.auth = rest_auth(decl, deps, resolve)?;
         config.vended_credentials = decl.storage == CatalogStorage::Vended;
         config.act_as_user = act_as_user;
+        config.metric_views = metric_views_url(decl)?;
         // The declarations allow `http://` only in embedded mode or with `allowInsecure`.
         config.allow_http = decl.allow_insecure || uri.to_ascii_lowercase().starts_with("http://");
         config.limits.request_timeout = deps.request_timeout;
@@ -374,6 +414,14 @@ mod glue_ddl;
 mod glue_ddl_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_write_tests;
+mod hadoop;
+mod hadoop_commit;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_commit_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_spark_tests;
 #[cfg(feature = "hive-session")]
 mod hive;
 #[cfg(feature = "hive-session")]
@@ -386,15 +434,24 @@ mod hive_ddl;
 mod hive_ddl_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+#[cfg(any(feature = "hive-session", feature = "glue-session", feature = "sqlite"))]
+mod iceberg_ddl;
+mod local_iceberg;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore_ddl;
+mod metric_views;
 mod rest_views;
 #[cfg(feature = "sqlite")]
 mod sql;
 #[cfg(feature = "sqlite")]
+mod sql_commit;
+#[cfg(feature = "sqlite")]
+mod sql_ddl;
+#[cfg(feature = "sqlite")]
 mod sql_views;
+mod store_options;
 mod table;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod text_table;
@@ -410,6 +467,7 @@ mod vended;
 
 #[cfg(feature = "glue-session")]
 pub use glue::GlueFactory;
+pub use hadoop::IcebergHadoopFactory;
 #[cfg(feature = "hive-session")]
 pub use hive::HiveFactory;
 #[cfg(feature = "sqlite")]
@@ -422,12 +480,23 @@ pub use unity::UnityFactory;
 mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(test)]
+mod commit_events_tests;
+#[cfg(test)]
+mod compute_table_stats_tests;
+#[cfg(test)]
+mod conflict_tests;
+#[cfg(test)]
+mod ctas_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
 mod dml_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_partition_tests;
 #[cfg(all(test, feature = "hive-session"))]
@@ -436,15 +505,41 @@ mod hive_tests;
 mod hive_text_partition_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_view_tests;
+#[cfg(test)]
+mod interop_tests;
+#[cfg(test)]
+#[cfg(all(unix, any(feature = "hive-session", feature = "glue-session")))]
+mod merge_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
+#[cfg(all(test, unix))]
+mod metric_views_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod replace_tests;
+#[cfg(test)]
+mod rewrite_curve_tests;
+#[cfg(test)]
+mod rewrite_partial_tests;
+#[cfg(test)]
+mod rewrite_position_deletes_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
+mod sql_ddl_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_merge_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_write_tests;
+#[cfg(test)]
+mod store_options_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "unity-session"))]

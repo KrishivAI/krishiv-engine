@@ -583,3 +583,22 @@ async fn plan_prunes_and_time_travels() {
             .is_err()
     );
 }
+
+/// The parse limit holds for the document a gzip metadata file decompresses to; plain JSON passes as it is.
+#[test]
+fn a_gzip_metadata_file_is_decompressed_under_the_limit() {
+    use std::io::Write as _;
+    let json = vec![b' '; 4096];
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&json).unwrap();
+    let gz = gz.finish().unwrap();
+    assert!(gz.len() < 100, "{}", gz.len());
+
+    let read = |bytes, max| super::scan::unzipped("m.gz.metadata.json", bytes, max);
+    assert_eq!(read(&gz, 4096).unwrap(), json.as_slice());
+    let e = read(&gz, 4095).unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_CATALOG_LIMIT_EXCEEDED");
+    let e = read(&gz[..gz.len() - 9], 4096).unwrap_err();
+    assert!(e.to_string().contains("does not decompress"), "{e}");
+    assert_eq!(read(b"{}", 1).unwrap(), b"{}".as_slice());
+}

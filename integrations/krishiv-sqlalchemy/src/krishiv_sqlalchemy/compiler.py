@@ -71,7 +71,10 @@ class KrishivDDLCompiler(compiler.DDLCompiler):
 
 class KrishivTypeCompiler(compiler.GenericTypeCompiler):
     def visit_string(self, type_: Any, **kw: Any) -> str:
-        return "STRING" if type_.length is None else f"VARCHAR({type_.length})"
+        if type_.length is not None:
+            return f"VARCHAR({type_.length})"
+        # A reflected collated string keeps its collation; only STRING takes one here.
+        return "STRING" if type_.collation is None else f"STRING COLLATE {type_.collation}"
 
     def visit_text(self, type_: Any, **kw: Any) -> str:
         return self.visit_string(type_, **kw)

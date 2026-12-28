@@ -1,21 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `CREATE|DROP SCHEMA`, `CREATE|DROP TABLE` and `ALTER TABLE ... RENAME TO` in a declared catalog (U2 / UC-8 step 3, design
+//! `CREATE|ALTER|DROP SCHEMA`, `CREATE|DROP TABLE` and `ALTER TABLE ... RENAME TO` in a declared catalog (U2 / UC-8 step 3, design
 //! `0.4-unity-uc8-ddl`): the statement's name has a declared catalog as its first part (or the
 //! catalog is current, for a table), and the catalog's write half ([`CatalogWrite`]) makes the
 //! change under the session's principal. A catalog without `option.write` refuses by name.
 //!
-//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER` other
+//! `REPLACE TABLE` and `CREATE OR REPLACE TABLE` need a catalog that replaces a table in one step
+//! ([`CatalogWrite::replaces_tables`]).
+//!
+//! Not here, refused by name: `CREATE TABLE LIKE`, `ALTER TABLE` other
 //! than `RENAME TO` (the catalog refuses it), `TEMPORARY`, and the clauses a catalog table cannot hold.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::{Catalog, CreateMode, NamespaceInfo, TableColumn, TableIdent};
-use krishiv_sql::ast::{
-    CreateNamespace, CreateTable, DdlName, DropBehavior, DropNamespace, DropTable, TableElement,
+use krishiv_exec::planner::WriteMode;
+use krishiv_plan::analyzer::{
+    Catalog, CreateMode, NamespaceChange, NamespaceInfo, TableColumn, TableIdent,
 };
+use krishiv_sql::ast::{
+    AlterNamespace, AlterNamespaceAction, CreateNamespace, CreateTable, DdlName, DropBehavior,
+    DropNamespace, DropTable, TableElement,
+};
+use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 
+use super::assign::names_match;
 use super::{options_of, unsupported};
 use crate::catalog::CATALOG;
 use crate::dataframe::DataFrame;
@@ -76,6 +85,43 @@ impl Session {
         Ok(Some(self.empty_frame().await?))
     }
 
+    /// `ALTER SCHEMA ... SET PROPERTIES | SET LOCATION` and `COMMENT ON SCHEMA` in a declared
+    /// catalog; `None` when the name is not one. As Spark's v2 commands, each is a property change.
+    pub(crate) async fn declared_alter_namespace(
+        &self,
+        a: &AlterNamespace,
+        original: &str,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let Some((catalog, canonical, namespace)) = self.declared_namespace_target(&a.name)? else {
+            return Ok(None);
+        };
+        let set = |key: &str, value: String| NamespaceChange::SetProperty {
+            key: key.to_owned(),
+            value,
+        };
+        let changes: Vec<NamespaceChange> = match &a.action {
+            AlterNamespaceAction::SetProperties(properties) => options_of(properties, original)
+                .into_iter()
+                .map(|(key, value)| NamespaceChange::SetProperty { key, value })
+                .collect(),
+            AlterNamespaceAction::SetLocation(l) => vec![set("location", l.clone())],
+            // `IS NULL` is an empty comment, as Spark's parser reads it.
+            AlterNamespaceAction::SetComment(c) => {
+                vec![set("comment", c.clone().unwrap_or_default())]
+            }
+            _ => {
+                return Err(unsupported(
+                    "this ALTER SCHEMA action on a declared catalog",
+                ));
+            }
+        };
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&canonical, "ALTER SCHEMA"));
+        };
+        write.alter_namespace(&namespace, &changes).await?;
+        Ok(Some(self.empty_frame().await?))
+    }
+
     /// `DROP SCHEMA` in a declared catalog; `None` when the name is not one.
     pub(crate) async fn declared_drop_namespace(
         &self,
@@ -96,12 +142,16 @@ impl Session {
         Ok(Some(self.empty_frame().await?))
     }
 
-    /// `CREATE TABLE` (columns, `USING`, `LOCATION`, `COMMENT`) in a declared catalog; `None`
-    /// when the name is no declared catalog's.
+    /// `CREATE TABLE` (columns or `AS SELECT`, `USING`, `LOCATION`, `COMMENT`) in a declared
+    /// catalog; `None` when the name is no declared catalog's.
+    ///
+    /// `AS SELECT` stages the table, writes the query's rows and commits once, so the catalog
+    /// never holds it without them.
     pub(crate) async fn declared_create_table(
         &self,
         t: &CreateTable,
         original: &str,
+        ids: &[krishiv_sql::ast::Span],
     ) -> Result<Option<DataFrame>, KrishivError> {
         let env = self.query_env();
         let Some(parts) = self.declared_write_parts(&t.name, &env)? else {
@@ -121,16 +171,11 @@ impl Session {
         let Some(write) = catalog.as_write() else {
             return Err(refused(&id.catalog, "CREATE TABLE"));
         };
-        if t.or_replace || t.replace_only {
+        if (t.or_replace || t.replace_only) && !write.replaces_tables() {
             return Err(unsupported("CREATE OR REPLACE TABLE in a declared catalog"));
         }
         if t.temporary {
             return Err(unsupported("CREATE TEMPORARY TABLE"));
-        }
-        if t.as_query.is_some() {
-            return Err(unsupported(
-                "CREATE TABLE ... AS SELECT in a declared catalog",
-            ));
         }
         if t.bucket.is_some() {
             return Err(unsupported(
@@ -180,14 +225,62 @@ impl Session {
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
         }
-        // An Iceberg table keeps NOT NULL, of nested fields too.
-        let iceberg = write.creates_iceberg() || is("iceberg");
-        let not_null = t.elements.iter().filter_map(|e| match e {
-            TableElement::Column(def) => Some(def.not_null),
-            _ => None,
-        });
+        // The query of `AS SELECT` is analyzed before the catalog is asked about the table, as
+        // Spark does; its columns are all nullable (`query.schema.asNullable`).
+        let (described, analysis) = match &t.as_query {
+            Some(query) => {
+                let plan = krishiv_sql::lower_identified(
+                    query,
+                    self.next_source_id(),
+                    self.parser_options().case_sensitive,
+                    ids,
+                )
+                .map_err(|e| e.error)?;
+                let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
+                let mut analysis = df.action_analysis().await?;
+                crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
+                let mut described =
+                    crate::char_write::output_columns(&analysis.analyzed, Some(true));
+                let names: Vec<String> = described.iter().map(|c| c.name.clone()).collect();
+                crate::partitions::check_duplicates(&names, env.analysis.conf.case_sensitive)?;
+                // Iceberg has no byte or short: the table takes `int`, and so must the rows written.
+                if (write.creates_iceberg() || is("iceberg"))
+                    && described
+                        .iter()
+                        .any(|c| c.data_type.any_type(&is_narrow_int))
+                {
+                    let columns: Vec<_> = described
+                        .iter()
+                        .map(|c| {
+                            let column = df.col(&format!("`{}`", c.name.replace('`', "``")));
+                            if c.data_type.any_type(&is_narrow_int) {
+                                column.cast(widen_narrow_ints(&c.data_type)).alias(&c.name)
+                            } else {
+                                column
+                            }
+                        })
+                        .collect();
+                    analysis = df.select(columns).action_analysis().await?;
+                    for c in &mut described {
+                        c.data_type = widen_narrow_ints(&c.data_type);
+                    }
+                }
+                (described, Some(analysis))
+            }
+            None => (self.columns_of(t, original)?, None),
+        };
+        // An Iceberg table keeps NOT NULL, of nested fields too. A CTAS declares no column and keeps none.
+        let iceberg = t.as_query.is_none() && (write.creates_iceberg() || is("iceberg"));
+        let not_null = t
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                TableElement::Column(def) => Some(def.not_null),
+                _ => None,
+            })
+            .chain(std::iter::repeat(false));
         let mut columns: Vec<TableColumn> = Vec::new();
-        for (c, not_null) in self.columns_of(t, original)?.into_iter().zip(not_null) {
+        for (c, not_null) in described.into_iter().zip(not_null) {
             if c.default.is_some() || c.comment.is_some() {
                 return Err(unsupported(
                     "column DEFAULT and COMMENT in a declared catalog",
@@ -213,13 +306,41 @@ impl Session {
         info.comment.clone_from(&t.comment);
         info.location.clone_from(&t.location);
         info.properties = properties;
-        info.partition_columns = partitions;
-        let mode = if t.if_not_exists {
+        // A partition column is named under the session's case rule; the catalog matches exactly.
+        let case_sensitive = env.analysis.conf.case_sensitive;
+        info.partition_columns = partitions
+            .into_iter()
+            .map(|p| {
+                info.columns
+                    .iter()
+                    .find(|c| names_match(&c.name, &p, case_sensitive))
+                    .map_or(p, |c| c.name.clone())
+            })
+            .collect();
+        let mode = if t.replace_only {
+            CreateMode::Replace
+        } else if t.or_replace {
+            CreateMode::CreateOrReplace
+        } else if t.if_not_exists {
             CreateMode::IgnoreIfExists
         } else {
             CreateMode::ErrorIfExists
         };
-        write.create_table(info, mode).await?;
+        let Some(analysis) = analysis else {
+            write.create_table(info, mode).await?;
+            return Ok(Some(self.empty_frame().await?));
+        };
+        // The staged table is loaded by the analysis that is planned, where the writer looks.
+        if let Some(meta) = analysis.env.catalog.stage_declared(info, mode).await? {
+            // Spark writes a replaced table's rows as an overwrite of everything.
+            let write = if mode.replaces() {
+                WriteMode::Truncate
+            } else {
+                WriteMode::Append
+            };
+            self.run_declared_write(&analysis, &meta, write, BTreeMap::new())
+                .await?;
+        }
         Ok(Some(self.empty_frame().await?))
     }
 
@@ -239,9 +360,13 @@ impl Session {
             return Ok(None);
         };
         let Some(write) = catalog.as_write() else {
+            super::declared_views::refuse_drop_table_of_view(&*catalog, &id, &parts).await?;
             return Err(refused(&id.catalog, "DROP TABLE"));
         };
         let dropped = write.drop_table(&id, d.purge).await?;
+        if !dropped {
+            super::declared_views::refuse_drop_table_of_view(&*catalog, &id, &parts).await?;
+        }
         if !dropped && !d.if_exists {
             return Err(krishiv_common::error::TableOrViewNotFound {
                 relation_name: krishiv_common::names::quote_parts(&parts),
@@ -269,11 +394,13 @@ impl Session {
         let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
             return Ok(None);
         };
-        let Some(views) = catalog.as_views() else {
-            return Err(unsupported(&format!(
-                "DROP VIEW in the catalog `{}` (it stores no views)",
-                id.catalog
-            )));
+        // A metric view, and any view of a catalog that stores none, is the metric view drop's to
+        // answer: a catalog with neither ability reads as `MISSING_CATALOG_ABILITY.VIEWS`.
+        if super::declared_views::is_metric_view(&*catalog, &id).await? {
+            return Ok(None);
+        }
+        let Some(views) = catalog.as_view_catalog() else {
+            return Ok(None);
         };
         if !views.writes_views() {
             return Err(refused(&id.catalog, "DROP VIEW"));
@@ -337,4 +464,30 @@ pub(super) fn refused(catalog: &str, operation: &str) -> KrishivError {
     unsupported(&format!(
         "{operation} in the catalog `{catalog}` (it has no `option.write`)"
     ))
+}
+
+fn is_narrow_int(t: &DataType) -> bool {
+    matches!(t, DataType::Byte | DataType::Short)
+}
+
+/// `t` with every `byte` and `short`, at any depth, typed `int`.
+fn widen_narrow_ints(t: &DataType) -> DataType {
+    match t {
+        DataType::Byte | DataType::Short => DataType::Integer,
+        DataType::Array(a) => {
+            ArrayType::new(widen_narrow_ints(a.element_type()), a.contains_null()).into()
+        }
+        DataType::Map(m) => MapType::new(
+            widen_narrow_ints(m.key_type()),
+            widen_narrow_ints(m.value_type()),
+            m.value_contains_null(),
+        )
+        .into(),
+        DataType::Struct(s) => StructType::new(s.fields().iter().map(|f| {
+            StructField::new(f.name(), widen_narrow_ints(f.data_type()), f.nullable())
+                .with_metadata(f.metadata().clone())
+        }))
+        .into(),
+        other => other.clone(),
+    }
 }

@@ -114,17 +114,26 @@ use super::append::{
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::statistics_file::skipped;
+use super::storage::delete_or_warn;
 use super::validate::{Validation, validate};
 
 /// The check named by a conflict whose overwrite found a file to remove no
 /// longer live (Java's `failMissingDeletePaths`).
 pub(crate) const CHECK_MISSING: &str = "files to delete";
+/// The check of a commit that creates or replaces the table ([`CommitTable::commits_once`]).
+pub(super) const CHECK_ONCE: &str = "table definition";
+/// What the conflict of a table that commits once says.
+pub(super) const CHANGED_MEANWHILE: &str = "the table was created, changed or dropped by another \
+                                            writer while the statement ran.";
 /// The check of a metadata-only DELETE whose row filter matches a file a
 /// concurrent commit added only in part.
 pub(crate) const CHECK_PARTIAL: &str = "files matched in part";
 /// The check of a write validated from a snapshot of its ref whose ref is gone from the table: a
 /// retry would create the ref again, from another lineage.
 pub(crate) const CHECK_REF_DROPPED: &str = "ref dropped";
+/// The check of a write that is only right for the snapshot it was derived from
+/// ([`Validation::pinned_head`]).
+pub(crate) const CHECK_HEAD_MOVED: &str = "current snapshot";
 
 /// Java's `TableProperties.COMMIT_NUM_RETRIES`.
 const COMMIT_NUM_RETRIES: &str = "commit.retry.num-retries";
@@ -177,6 +186,12 @@ pub(crate) enum CommitOutcome {
 pub(crate) trait CommitTable: Send + Sync {
     /// The table's name, for messages.
     fn name(&self) -> String;
+
+    /// Whether the commit creates or replaces the table: a conflict is then final, and a request
+    /// without an answer is looked for in the table but never sent again.
+    fn commits_once(&self) -> bool {
+        false
+    }
 
     /// Sends one request: `requirements` checked and `updates` applied
     /// atomically ([`CommitOutcome`] has the status mapping).
@@ -484,10 +499,24 @@ impl Loop<'_> {
             delete_all(self.cx.io, new, &[]).await;
             return Ok(current);
         }
+        self.check_writer(&current)?;
         // An explicit start validates the first attempt too (Java's
         // `validate` runs on every `apply`); S0 itself has nothing between.
         if self.validation.start.is_some() {
             self.validate(&current).await?;
+        }
+        // A merge-on-read statement ran for as long as its rows took: its base may be old, and an
+        // attempt built on it could carry delete files the table's present version refuses. The
+        // same steps as after a conflict, before any request.
+        if self.validation.load_first {
+            let m = self.refresh().await?;
+            if self.found(&m)?.is_some() {
+                delete_all(self.cx.io, new, &[]).await;
+                return Ok(m);
+            }
+            self.check_rebase(&m)?;
+            self.validate(&m).await?;
+            current = m;
         }
         'attempts: loop {
             self.before_request().await?;
@@ -578,6 +607,15 @@ impl Loop<'_> {
                         }
                         self.last_answer = reason;
                     }
+                    // The one request of a statement that creates or replaces the table: its base is
+                    // the statement's, so nothing can be rebased (Java's replace transaction).
+                    CommitOutcome::Conflict { .. } if self.table.commits_once() => {
+                        return Err(self.conflict(
+                            &current,
+                            CHECK_ONCE,
+                            CHANGED_MEANWHILE.to_owned(),
+                        ));
+                    }
                     CommitOutcome::Conflict { stale } => {
                         self.last_answer = if stale {
                             "a stale request (the table moved on another branch)".to_owned()
@@ -595,6 +633,7 @@ impl Loop<'_> {
                             return Ok(m);
                         }
                         self.resolve(&m);
+                        self.check_writer(&m)?;
                         self.check_rebase(&m)?;
                         self.validate(&m).await?;
                         current = m;
@@ -608,6 +647,10 @@ impl Loop<'_> {
                         self.validate(&m).await?;
                         current = m;
                         continue 'attempts;
+                    }
+                    // Sent again it could replace a commit made since the first request.
+                    Probe::StillUnknown if self.table.commits_once() => {
+                        return Err(End::Exhausted);
                     }
                     Probe::StillUnknown => {}
                 }
@@ -687,7 +730,9 @@ impl Loop<'_> {
                 return Ok(Probe::Found(m));
             }
             self.resolve(&m);
-            if matches!(self.head(&m), Some(head) if head != base) {
+            self.check_writer(&m)?;
+            // The staged table's branch says nothing about the real one's.
+            if !self.table.commits_once() && matches!(self.head(&m), Some(head) if head != base) {
                 return Ok(Probe::Moved(m));
             }
         }
@@ -701,7 +746,9 @@ impl Loop<'_> {
     /// replayed write, R:S1); an MV sink's replay by [`Validation::replay_in`]. Nothing in a replaced table (another UUID than
     /// S0's): a replacement carrying this write's key or id is not this
     /// table, and [`Self::check_rebase`] refuses it next. An MV sink's key
-    /// is its mark at its epoch or above ([`Validation::own_mark`]).
+    /// is its mark at its epoch or above ([`Validation::own_mark`]), and only while the sink's
+    /// newest commit is of its lineage: another run's commit is no replay
+    /// ([`Self::check_writer`] then refuses the write).
     ///
     /// # Errors
     /// `KRISHIV_ICEBERG_COMMIT_CONFLICT` when this write's snapshot id is
@@ -728,6 +775,9 @@ impl Loop<'_> {
         let by_id = m.snapshot_by_id(self.snapshot_id).map(AsRef::as_ref);
         if let Some(s) = by_id.filter(|s| ours(s)) {
             return Ok(Some(s));
+        }
+        if self.check_writer(m).is_err() {
+            return Ok(None);
         }
         // An MV sink's replay first (its epoch before a later one, design §3.2 step 5), else
         // the lowest id carrying this write's key.
@@ -802,9 +852,24 @@ impl Loop<'_> {
     /// Settles the unresolved attempts whose base the branch has left in
     /// `m`, where this write's snapshot is absent (§7.2.1 step 3).
     fn resolve(&mut self, m: &TableMetadata) {
+        if self.table.commits_once() {
+            return;
+        }
         if let Some(head) = self.head(m) {
             self.unresolved.retain(|base| *base == head);
         }
+    }
+
+    /// The sink's newest commit in `m` must be of this write's lineage
+    /// ([`Validation::admit_writer`]). Runs after [`Self::found`] and [`Self::resolve`]: this
+    /// write's own snapshot is absent, so an attempt whose base the branch left is settled.
+    fn check_writer(&self, m: &TableMetadata) -> Result<(), End> {
+        if m.uuid().to_string() != self.s0_uuid {
+            return Ok(());
+        }
+        self.validation
+            .admit_writer(m, self.ids.branch, &self.table.name())
+            .map_err(End::Error)
     }
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.
@@ -865,12 +930,23 @@ impl Loop<'_> {
                     m.last_column_id()
                 ),
             ))
-        } else if from != to && !(from == FormatVersion::V2 && to == FormatVersion::V3) {
+        } else if from != to
+            && (self.validation.load_first
+                || !(from == FormatVersion::V2 && to == FormatVersion::V3))
+        {
             Some((
                 "format version",
                 format!(
                     "the table's format version changed from {} to {} after the write started.",
                     from as u8, to as u8
+                ),
+            ))
+        } else if self.validation.pinned_head && self.head(m).flatten() != self.s0 {
+            Some((
+                CHECK_HEAD_MOVED,
+                format!(
+                    "the ref {} moved after the files to remove were chosen.",
+                    self.ids.branch
                 ),
             ))
         } else {
@@ -930,7 +1006,7 @@ impl Loop<'_> {
         let keep = found.manifest_list();
         let named: HashSet<&str> = m.snapshots().map(|s| s.manifest_list()).collect();
         for list in self.lists.iter().filter(|l| !named.contains(l.as_str())) {
-            let _ = self.cx.io.delete(list).await;
+            delete_or_warn(self.cx.io, list).await;
         }
         let stats: HashSet<&str> = m
             .statistics_iter()
@@ -941,7 +1017,7 @@ impl Loop<'_> {
             .iter()
             .filter(|p| !stats.contains(p.as_str()))
         {
-            let _ = self.cx.io.delete(path).await;
+            delete_or_warn(self.cx.io, path).await;
         }
         let Ok(listed) = read_manifest_files(
             self.cx.io,
@@ -959,7 +1035,7 @@ impl Loop<'_> {
         let manifests = new.manifests.iter().map(|m| &m.manifest_path);
         for path in manifests.chain(&new.merged) {
             if !listed.contains(path.as_str()) {
-                let _ = self.cx.io.delete(path).await;
+                delete_or_warn(self.cx.io, path).await;
             }
         }
     }
@@ -1060,7 +1136,7 @@ fn attempt_base(attempt: &Attempt) -> Option<i64> {
 }
 
 /// §7.4 failed with every outcome known: everything the write produced.
-/// Failures to delete leave orphans, never a wrong table.
+/// Failures to delete are logged and leave orphans, never a wrong table.
 async fn delete_all(io: &FileIO, new: &NewManifests, lists: &[String]) {
     let manifests = new.manifests.iter().map(|m| &m.manifest_path);
     for path in new
@@ -1072,6 +1148,6 @@ async fn delete_all(io: &FileIO, new: &NewManifests, lists: &[String]) {
         .chain(&new.statistics_files)
         .chain(lists)
     {
-        let _ = io.delete(path).await;
+        delete_or_warn(io, path).await;
     }
 }

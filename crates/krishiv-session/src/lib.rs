@@ -110,9 +110,11 @@ mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
+mod records;
 mod recursion;
 pub mod resource_groups;
 mod result_cache;
@@ -141,6 +143,7 @@ mod variables;
 mod view_schema;
 mod view_session_refs;
 mod window;
+mod work_clock;
 
 pub use access::{
     AnalysisStage, IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy,
@@ -153,7 +156,7 @@ pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use config_defaults::{ConfigListing, ConfigSource};
 pub use sessions::Transport;
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
-pub use system::{capabilities, register_build_features, register_surface};
+pub use system::{capabilities, register_build_features, register_format, register_surface};
 
 pub mod agent;
 
@@ -184,6 +187,9 @@ pub use krishiv_udf_sdk::{
     UdfProperties,
 };
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
+pub use metric_view::{
+    MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
+};
 pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
@@ -205,3 +211,4 @@ pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;
 pub use window::WindowSpec;
+pub use work_clock::WorkGuard;

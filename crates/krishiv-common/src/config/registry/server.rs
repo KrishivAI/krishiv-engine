@@ -57,6 +57,17 @@ pub static CONNECT_MAX_INBOUND_MESSAGE_SIZE: ConfigEntry = startup(
     Some("spark.connect.grpc.maxInboundMessageSize"),
 );
 
+/// Threat T-D1: many large plans at once.
+pub static CONNECT_INFLIGHT_DECODE_BYTES: ConfigEntry = startup(
+    "krishiv.connect.inflightDecodeBytes",
+    ValueType::Size,
+    ConfigValue::Size(1024 * MIB),
+    "Bytes of request messages over 64 KiB that are decoded or being handled at once, \
+     over all requests; a request past it is refused as unavailable, which clients retry. \
+     One message larger than the whole limit is still admitted alone.",
+    None,
+);
+
 /// Server keepalive pings.
 pub static CONNECT_KEEPALIVE_ENABLED: ConfigEntry = startup(
     "krishiv.connect.keepAlive.enabled",
@@ -296,6 +307,15 @@ pub static CONNECT_MAX_CONNECTIONS: ConfigEntry = startup(
     None,
 );
 
+/// Concurrent `AnalyzePlan` requests of one principal.
+pub static CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL: ConfigEntry = startup(
+    "krishiv.connect.maxConcurrentAnalysesPerPrincipal",
+    ValueType::PositiveInt,
+    ConfigValue::Int(8),
+    "Most Spark Connect AnalyzePlan requests of one principal that run at once; further ones wait.",
+    None,
+);
+
 /// Deadline for a new connection's handshake.
 pub static CONNECT_HANDSHAKE_TIMEOUT: ConfigEntry = startup(
     "krishiv.connect.handshakeTimeout",
@@ -411,6 +431,20 @@ pub static SERVER_READINESS_REQUIRED: ConfigEntry = startup(
      whole fleet at once.",
     None,
 );
+
+/// The id of this server among the members of a cluster.
+pub static SERVER_MEMBER_ID: ConfigEntry = ConfigEntry {
+    key: "krishiv.server.memberId",
+    value_type: ValueType::String,
+    default: Some(ConfigValue::String(std::borrow::Cow::Borrowed(""))),
+    doc: "The id of this server as the program that started it names it. The admin API answers it as `member_id` in \
+          `GetVersion`, so that program can tell that a server it finds is the one it started. The engine gives it \
+          no meaning.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
 
 /// Core dumps of the server process.
 pub static SERVER_ALLOW_CORE_DUMPS: ConfigEntry = startup(

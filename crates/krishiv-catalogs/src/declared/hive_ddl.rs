@@ -7,9 +7,9 @@ use krishiv_common::error::{KrishivError, SchemaNotFound};
 use krishiv_connectors_iceberg::TableCreator;
 use krishiv_plan::analyzer::NamespaceInfo;
 
-use super::file_scan::refused;
 use super::hive::HiveStore;
 use super::hive_commit::HmsPointerStore;
+use super::iceberg_ddl::refused;
 use super::metastore_ddl::{MetastoreDdl, Rename, SchemaDrop};
 use super::quoted;
 use crate::hive::client::HmsError;

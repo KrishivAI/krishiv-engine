@@ -16,6 +16,17 @@ check compares one engine's record (JSON files in `OUT`, never committed) with t
 3. `write_conformance_tests::krishiv_agrees_with_spark_readback` checks Krishiv's record against Spark's, that Spark's
    snapshot is a child of Krishiv's last, that Krishiv reads Spark's table, and time travel to Krishiv's snapshot.
 
+## `iceberg_hadoop_catalog.sh` (Spark first, Krishiv last)
+
+Runs in the nightly job `iceberg-write-conformance`. Both engines commit through their own Hadoop catalog.
+
+1. `gen_iceberg_hadoop_catalog.py create`: Spark makes `plain` and `part` (partitioned by `name`), one append each.
+2. `hadoop_spark_tests::krishiv_inserts_into_spark_tables` (krishiv-catalogs): Krishiv reads them and runs two
+   `INSERT`s through a declared `hadoop` catalog with `option.write = true`; each makes one `v<N>.metadata.json`.
+3. `gen_iceberg_hadoop_catalog.py readback`: Spark records the rows and snapshots, then appends one row.
+4. `hadoop_spark_tests::krishiv_inserts_on_top_of_spark`: Spark read both engines' rows over one line of parents;
+   Krishiv reads Spark's append and inserts on top of it.
+
 ## `iceberg_roundtrip.sh` (Spark first, Spark last)
 
 1. `gen_iceberg_roundtrip.py create`: Spark makes `mor2` (v2, merge-on-read, position deletes), `mor3` (v3, a

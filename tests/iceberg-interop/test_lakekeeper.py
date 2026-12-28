@@ -3,8 +3,8 @@
 
 Lakekeeper has no local-file warehouse (S3, ADLS, GCS only), so the suite runs PostgreSQL, MinIO and Lakekeeper in
 Docker. Lakekeeper runs on the host network so the endpoint it hands out (`http://127.0.0.1:<minio>`) is reachable by
-the test process as well as by Lakekeeper. Krishiv reads with `storage = vended` (the catalog's credentials) and the
-session's own `fs.s3a.endpoint`: a table's `s3.endpoint` is never used by design (`declared/table.rs`).
+the test process as well as by Lakekeeper. Krishiv reads with `storage = vended` (the catalog's credentials). The
+store's endpoint is the session's `fs.s3a.endpoint`, or the one Lakekeeper hands out when `allowConfigKeys` lists it.
 
 Environment:
   LAKEKEEPER_IMAGE  (default: Lakekeeper 0.15.3 pinned by digest below)
@@ -156,21 +156,28 @@ def pyiceberg_lk(lakekeeper):
     return load_catalog("lk", uri=uri, warehouse="kwh", **{"header.X-Iceberg-Access-Delegation": "vended-credentials"})
 
 
-def _session(lakekeeper, warehouse: str, *, write: bool = False):
+def _session(lakekeeper, warehouse: str, *, write: bool = False, vended_endpoint: bool = False):
+    """A session on `warehouse`; with `vended_endpoint` the store's endpoint comes from the catalog, not the session."""
     from krishiv.sql import SparkSession
 
     uri, endpoint = lakekeeper
     b = (
         SparkSession.builder
-        .config("fs.s3a.endpoint", endpoint)
-        .config("fs.s3a.path.style.access", "true")
-        .config("fs.s3a.region", "us-east-1")
         .config("krishiv.catalog.lake.type", "iceberg-rest")
         .config("krishiv.catalog.lake.uri", uri)
         .config("krishiv.catalog.lake.warehouse", warehouse)
         .config("krishiv.catalog.lake.allowInsecure", "true")
         .config("krishiv.catalog.lake.storage", "vended")
     )  # fmt: skip
+    if vended_endpoint:
+        b = b.config("krishiv.catalog.lake.allowConfigKeys", "s3.endpoint,s3.path-style-access,client.region")
+    else:
+        b = (
+            b
+            .config("fs.s3a.endpoint", endpoint)
+            .config("fs.s3a.path.style.access", "true")
+            .config("fs.s3a.region", "us-east-1")
+        )  # fmt: skip
     if write:
         b = b.config("krishiv.catalog.lake.option.write", "true")
     return b.create()
@@ -192,6 +199,18 @@ def test_krishiv_reads_a_table_pyiceberg_wrote_with_vended_credentials(pyiceberg
     table.append(pa.table({"id": [3], "n": [30]}, schema=schema))
     rows = _session(lakekeeper, "kwh").sql("SELECT id, n FROM lake.r.t ORDER BY id").collect()
     assert [(r["id"], r["n"]) for r in rows] == [(1, 10), (2, 20), (3, 30)]
+
+
+def test_krishiv_uses_the_endpoint_the_catalog_hands_out(pyiceberg_lk, lakekeeper):
+    """`allowConfigKeys`: no `fs.s3a.*` in the session, one append and one read at the endpoint Lakekeeper vends."""
+    import pyarrow as pa
+
+    table, schema = _table(pyiceberg_lk, "e", "t")
+    table.append(pa.table({"id": [1], "n": [10]}, schema=schema))
+    spark = _session(lakekeeper, "kwh", write=True, vended_endpoint=True)
+    spark.sql("INSERT INTO lake.e.t VALUES (2, 20)").collect()
+    rows = spark.sql("SELECT id, n FROM lake.e.t ORDER BY id").collect()
+    assert [(r["id"], r["n"]) for r in rows] == [(1, 10), (2, 20)]
 
 
 def test_pyiceberg_reads_a_krishiv_append(pyiceberg_lk, lakekeeper):

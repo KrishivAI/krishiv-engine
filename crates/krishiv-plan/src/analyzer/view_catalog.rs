@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The view half of a catalog that stores views itself (Spark's `ViewCatalog`; Iceberg's SQL and
-//! REST catalogs). A catalog without one answers `None` from [`Catalog::as_views`]. The session
+//! REST catalogs). A catalog without one answers `None` from [`Catalog::as_view_catalog`]. The session
 //! catalog's views are not read here: the session holds them.
 
 use std::collections::BTreeMap;

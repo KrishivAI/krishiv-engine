@@ -34,6 +34,7 @@ use krishiv_session::catalog_registry::{DeclaredTable, ScanInputs};
 use krishiv_types::DataType;
 use url::Url;
 
+use super::store_options::StoreOptions;
 use super::vended::VendedRead;
 use crate::unity::{UnityFormat, UnityTable};
 
@@ -166,7 +167,13 @@ impl UnityScan {
         // answer has no credential: the session's own (embedded) paths read it.
         if let Some(v) = vended
             && let Some(paths) = v
-                .paths(&inputs, None, &self.table.location, &self.relation)
+                .paths(
+                    &inputs,
+                    None,
+                    &self.table.location,
+                    StoreOptions::default(),
+                    &self.relation,
+                )
                 .await?
         {
             self.held
@@ -244,6 +251,10 @@ struct ReadOnly(Arc<dyn TableProvider>);
 impl TableProvider for ReadOnly {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.0.scan()
+    }
+
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.0.identity()
     }
 
     fn statistics(&self) -> Option<TableStats> {

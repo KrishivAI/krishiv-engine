@@ -180,7 +180,7 @@ impl Upload {
                 .store
                 .put_multipart_opts(&self.path, opts)
                 .await
-                .map_err(|e| write_failed(&self.display, &e.to_string()))?;
+                .map_err(|e| self.ctx.write_error(&self.path, &self.display, &e))?;
             self.ctx.count(|c| &c.uploads_started, 1);
             self.multipart = Some(mp);
         }
@@ -189,18 +189,20 @@ impl Upload {
             return Err(write_failed(&self.display, "multipart upload not started"));
         };
         self.ctx.count(|c| &c.requests, 1);
-        self.ctx.count(|c| &c.bytes_written, n);
         let part = mp.put_part(payload);
         let shown = self.display.clone();
         let lane = Arc::clone(&self.lane);
         let path = self.path.clone();
+        let ctx = self.ctx.clone();
         // The part is paced and counts against the store's in-flight cap
         // like a read.
         let part = async move {
             let _permit = lane.admit(Direction::Write, &path).await?;
             part.await
-                .map_err(|e| write_failed(&shown, &e.to_string()))
-                .map(|()| n)
+                .map_err(|e| write_failed(&shown, &e.to_string()))?;
+            // Bytes count once the store has taken the part.
+            ctx.count_written(&lane, n);
+            Ok(n)
         };
         let runtime = self
             .ctx
