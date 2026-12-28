@@ -93,7 +93,7 @@ fn decimals_dates_and_times_are_text() {
     );
     assert_eq!(
         encoded(&times, &ColumnType::TimestampNtz, 0),
-        Ok(text("1970-01-01 00:00:00+01"))
+        Ok(text("1970-01-01 00:00:00"))
     );
     assert_eq!(declared(Some(&ColumnType::Timestamp)), Type::UNKNOWN);
 }

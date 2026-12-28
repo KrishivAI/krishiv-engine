@@ -2,7 +2,8 @@
 //! The way back: the text pgjdbc sends for a date or time Spark writes (design 0.4 jdbc §2).
 //!
 //! Spark hands the driver a `java.sql.Date` or `java.sql.Timestamp`, read by Java's old calendar and
-//! zone offsets. A timestamp goes out with its offset after it; a date goes out as the day alone, with
+//! zone offsets. A timestamp goes out with its offset after it; a `TIMESTAMP_NTZ` goes out without
+//! one; a date goes out as the day alone, with
 //! its era (the server's statement log of a real Spark run, `postgres_golden_tests`). The server reads
 //! the text by the column's type. Inside an array the driver sends `toString()`, which has neither
 //! offset nor era.
@@ -40,7 +41,7 @@ impl Clock<'_> {
     /// A `TIMESTAMP_NTZ` (microseconds of wall time) as a parameter.
     #[must_use]
     pub fn timestamp_ntz_text(&self, wall: i64) -> String {
-        self.wall_label(wall).with_offset()
+        self.wall_label(wall).without_offset()
     }
 
     /// A DATE as an array's element.
@@ -84,11 +85,16 @@ impl Clock<'_> {
         if wall == shown && i64::from(offset) * SECOND == self.offset_at(instant) {
             return Label { wall, offset };
         }
-        // The old calendar's own moment of that wall time decides the offset it prints.
-        let moved = wall.saturating_sub(i64::from(offset) * SECOND);
+        self.label_at(wall.saturating_sub(i64::from(offset) * SECOND))
+    }
+
+    /// The old calendar's moment `moment` as the driver prints it: with the offset the zone's history
+    /// gives, which before 1900 is not the standard one that made the moment from a wall time.
+    fn label_at(&self, moment: i64) -> Label {
+        let shown = self.offset_at(moment);
         Label {
-            wall,
-            offset: self.legacy_offset(moved),
+            wall: moment.saturating_add(shown),
+            offset: self.zone.offset_at_utc(moment.div_euclid(SECOND)),
         }
     }
 
@@ -154,6 +160,16 @@ fn push_time(text: &mut String, of_day: i64) {
 }
 
 impl Label {
+    /// What a `TIMESTAMP_NTZ` is sent as: the wall time and its era.
+    fn without_offset(self) -> String {
+        let mut text = String::new();
+        self.push_wall(&mut text);
+        if self.wall.div_euclid(DAY) < YEAR_ONE {
+            text.push_str(" BC");
+        }
+        text
+    }
+
     fn with_offset(self) -> String {
         let mut text = String::new();
         self.push_wall(&mut text);
