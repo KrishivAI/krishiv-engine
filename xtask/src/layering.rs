@@ -20,6 +20,12 @@ pub struct LayerMap {
     /// purpose.
     #[serde(default)]
     pub forbidden: BTreeMap<String, BTreeSet<String>>,
+    /// External packages whose own dependencies the `forbidden` rules do not
+    /// follow: a client of another system's wire protocol, whose use of a
+    /// banned serialization library says nothing about ours. The package
+    /// itself, and every other path to a banned one, is still checked.
+    #[serde(default)]
+    pub opaque: BTreeSet<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,7 +124,7 @@ pub fn check(metadata_json: &str, map: &LayerMap) -> Result<Vec<String>, String>
                 "[forbidden] names `{name}`, which is not a crate in [layers]"
             ));
         } else if let Some(pkg) = members.get(name.as_str()) {
-            errors.extend(forbidden_paths(&md, &pkg.id, banned)?);
+            errors.extend(forbidden_paths(&md, &pkg.id, banned, &map.opaque)?);
         }
     }
     errors.sort();
@@ -131,6 +137,7 @@ fn forbidden_paths(
     md: &Metadata,
     root: &str,
     banned: &BTreeSet<String>,
+    opaque: &BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
     let resolve = md.resolve.as_ref().ok_or(
         "forbidden-dependency rules need the resolve graph; run cargo metadata without --no-deps",
@@ -173,7 +180,9 @@ fn forbidden_paths(
                     path.join(" -> ")
                 ));
             }
-            queue.push_back(&dep.pkg);
+            if !opaque.contains(&name(&dep.pkg)) {
+                queue.push_back(&dep.pkg);
+            }
         }
     }
     Ok(errors)

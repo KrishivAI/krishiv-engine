@@ -1684,6 +1684,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2135,6 +2144,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "des"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "916a94e407b54f9034d71dd748234cd1e516ced6284009906ae246f177eafe5a"
+dependencies = [
+ "cipher 0.5.2",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2172,6 +2190,18 @@ name = "dissimilar"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aeda16ab4059c5fd2a83f2b9c9e9c981327b18aa8e3b313f7e6563799d4f093e"
+
+[[package]]
+name = "dns-lookup"
+version = "4.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "263c0ccfc6b3b6a93e959edad4f985779e76c0b36dbb2e13e3d27c690974adf1"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "socket2",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "document-features"
@@ -2633,6 +2663,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "g2gen"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5a7e0eb46f83a20260b850117d204366674e85d3a908d90865c78df9a6b1dfc"
+dependencies = [
+ "g2poly",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "g2p"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "539e2644c030d3bf4cd208cb842d2ce2f80e82e6e8472390bcef83ceba0d80ad"
+dependencies = [
+ "g2gen",
+ "g2poly",
+]
+
+[[package]]
+name = "g2poly"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "312d2295c7302019c395cfb90dacd00a82a2eabd700429bba9c7a3f38dbbe11b"
+
+[[package]]
 name = "generator"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2764,6 +2822,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "hadoop-native"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57a3a6c7b9d629417768ead7a528b6ed5ff05530593a01ff37314942341547ba"
+dependencies = [
+ "base64 0.23.1",
+ "bumpalo",
+ "bytes",
+ "cbc",
+ "cipher 0.5.2",
+ "des",
+ "dns-lookup",
+ "hex",
+ "hmac",
+ "libloading",
+ "log",
+ "md-5 0.11.0",
+ "once_cell",
+ "prost",
+ "rand 0.10.3",
+ "regex",
+ "roxmltree",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+ "whoami",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2837,6 +2926,37 @@ dependencies = [
  "parking_lot 0.12.5",
  "smallvec",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "hdfs-native"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d8ea9b9b6096d0ea4517616b156aac736a01adcfa2a5c824389c627eef78d3e"
+dependencies = [
+ "aes 0.9.3",
+ "base64 0.23.1",
+ "bytes",
+ "cipher 0.5.2",
+ "crc",
+ "crc32c",
+ "ctr 0.10.1",
+ "dns-lookup",
+ "futures",
+ "g2p",
+ "hadoop-native",
+ "log",
+ "num-traits",
+ "prost",
+ "rand 0.10.3",
+ "regex",
+ "roxmltree",
+ "socket2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4649,14 +4769,20 @@ version = "0.3.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "chrono",
  "futures",
+ "hadoop-native",
+ "hdfs-native",
  "http",
  "humantime",
  "krishiv-common",
  "object_store",
  "reqwest 0.13.5",
+ "serde_json",
+ "sha2",
  "tokio",
  "url",
+ "whoami",
 ]
 
 [[package]]
@@ -6808,6 +6934,15 @@ dependencies = [
  "byteorder",
  "fearless_simd",
  "fearless_simd_macros",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

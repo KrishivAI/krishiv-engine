@@ -4,7 +4,7 @@ description: "Read and write Amazon S3, Google Cloud Storage, Azure Blob Storage
 
 # Object stores
 
-**Source: yes. Sink: yes** for S3, GCS and Azure; **source only** for `hf://` and `http(s)://`. Batch only. **Artifacts:** the Python wheel, the
+**Source: yes. Sink: yes** for S3, GCS, Azure and `hf://`; **source only** for `http(s)://`. Batch only. **Artifacts:** the Python wheel, the
 Docker image and the `krishiv` release binary (the `cloud` feature; without it these URLs fail with `KRISHIV_UNSUPPORTED_FEATURE`; the 0.2.0 wheels
 did not have it; 0.3 does).
 
@@ -13,8 +13,9 @@ did not have it; 0.3 does).
 | `s3://`, `s3a://` | Amazon S3 and S3-compatible stores (MinIO, LocalStack, Ceph) | yes | yes |
 | `gs://` | Google Cloud Storage | yes | yes |
 | `az://`, `abfs://`, `abfss://` | Azure Blob Storage | yes | yes |
-| `hf://` | Hugging Face datasets | yes, one named file | no |
+| `hf://` | Hugging Face datasets | yes: files, directories and globs | directory writes, with a token |
 | `http://`, `https://` | a web server (range requests) | limited, see below | no |
+| `hdfs://` | HDFS, in builds with the `hdfs` feature; not on a server, see below | yes | yes |
 | `file://` or a plain path | local disk | yes | yes |
 
 <!-- no-run: needs object-store credentials for s3://my-bucket -->
@@ -65,8 +66,15 @@ When an option is not set, Krishiv falls back to the standard environment variab
 
 ### Hugging Face datasets (`hf://`)
 
-A Krishiv extension, not in Spark: `hf://datasets/<org>/<name>[@revision]/<path>` reads one named file through the
-Hugging Face `resolve` endpoint (`main` unless you write `@revision`).
+A Krishiv extension, not in Spark: `hf://datasets/<org>/<name>[@revision]/<path>` reads files of a dataset: one
+file, a directory or a glob (`main` unless you write `@revision`). `@~parquet` is the Parquet branch Hugging Face
+generates for a dataset (`refs/convert/parquet`). Files are read through the `resolve` endpoint and listed through the
+Hub's tree API. A directory or glob read takes the commit the revision points to when it lists, and reads every
+file at that commit.
+
+A directory read includes every file that is not hidden, the dataset's `README.md` too: use a glob (`*.parquet`) or
+a data folder. Without a token the Hub answers the same for a dataset that does not exist and for a private one, so
+listing either reports an authentication error.
 
 ```python
 spark.read.parquet("hf://datasets/cornell-movie-review-data/rotten_tomatoes/train.parquet").show()
@@ -77,7 +85,29 @@ spark.read.parquet("hf://datasets/cornell-movie-review-data/rotten_tomatoes/trai
 | `fs.hf.token` (or the `HF_TOKEN` environment variable) | access token, sent as a bearer header; needed for private datasets. `HF_TOKEN` is used only for the default host: with `fs.hf.endpoint` set, only a per-read `fs.hf.token` is sent |
 | `fs.hf.endpoint` | host to use instead of `https://huggingface.co` |
 
-Name the file: a directory, a glob and Hugging Face's generated Parquet branch (`@~parquet/...`) are not supported yet.
+```python
+spark.read.parquet("hf://datasets/cornell-movie-review-data/rotten_tomatoes@~parquet/default/train/*.parquet").show()
+```
+
+#### Writing
+
+A write to a directory of a dataset (`df.write...` to an `hf://` path) is **one commit** on the branch:
+
+```python
+df.write.mode("append").option("fs.hf.token", token).parquet("hf://datasets/<org>/<name>/data")
+```
+
+- The commit is made when the job has written all its files, with the branch's commit from the start of the job as
+  its parent. If the branch moved meanwhile, the write fails; run it again. A failed job commits nothing.
+- `overwrite` deletes the old files in the same commit.
+- It needs a token that may write to the dataset, and an existing dataset and branch: a commit id or a tag cannot be
+  written, and `@~parquet` is read-only.
+- Large and binary files are uploaded through Git LFS. Each file is held in memory while it is uploaded, and requests
+  are not retried.
+- Tables cannot be located on `hf://`, and writes from distributed executors are not supported.
+
+The tree API gives no modification times, so listed files carry 1970-01-01: `modifiedBefore` and `modifiedAfter` do not
+select `hf://` files by their real age.
 
 ### `http://` and `https://`
 
@@ -86,6 +116,43 @@ refuses it with `FAILED_READ_FILE.UNSUPPORTED_FILE_SYSTEM`, the error Spark give
 refused by that check and goes to the HTTP object store, which needs a server that supports range requests; do not rely on
 it. On the server, `http://` and `https://` locations also need an entry in `allowedPrefixes`.
 Download the file, or use an object store or `hf://`.
+
+### HDFS (`hdfs://`)
+
+`hdfs://namenode:8020/path` or `hdfs://<name service>/path`, without a JVM. No released artifact has it: build the command
+line with `cargo install krishiv-cli --features hdfs`, or the `krishiv` crate with the same feature.
+
+**Embedded sessions only.** `krishiv server` refuses `hdfs://`, and so does a session with
+`krishiv.io.egress.privateAddresses=deny`: the namenode tells the client which data nodes to connect to, and Krishiv cannot
+check those addresses against an egress policy yet. No setting turns this off.
+
+| Option | Meaning |
+|---|---|
+| `fs.hdfs.conf.dir` | directory with the cluster's `core-site.xml` and `hdfs-site.xml` (a Krishiv option) |
+| `fs.hdfs.user` | the HDFS user; the default is your operating-system user (a Krishiv option) |
+| `fs.hdfs.kerberos.principal`, `fs.hdfs.kerberos.keytab`, `fs.hdfs.kerberos.cache` | the Kerberos login, see below (Krishiv options) |
+| `dfs.*`, `hadoop.*`, `ipc.*`, `fs.permissions.umask-mode` | Hadoop client settings of the session; they win over the files |
+
+`HADOOP_CONF_DIR`, `HADOOP_HOME` and `HADOOP_USER_NAME` are not read: set the options above. Not supported:
+encryption zones, `viewfs://`, and `hdfs:///` without a namenode.
+
+**Kerberos.** Set these on the session; a site file alone does not turn it on:
+
+```text
+hadoop.security.authentication  = kerberos
+dfs.namenode.kerberos.principal = nn/namenode.example.com@EXAMPLE.COM   (or in hdfs-site.xml)
+fs.hdfs.kerberos.principal      = ada@EXAMPLE.COM
+fs.hdfs.kerberos.keytab         = /etc/krishiv/ada.keytab               (or a ticket, below)
+```
+
+- It uses the Kerberos library of your system (`libgssapi_krb5`), which Krishiv does not ship: package `libgssapi-krb5-2` on Debian
+  and Ubuntu, `krb5-libs` on Fedora and Red Hat. Without it the first request fails and says so. The library reads `krb5.conf`.
+- Without a keytab, the ticket of `kinit` is used, or the one in `fs.hdfs.kerberos.cache` (such as `FILE:/tmp/krb5cc_1000`).
+- The namenode must be named by `dfs.namenode.kerberos.principal`; a pattern in `dfs.namenode.kerberos.principal.pattern` works too, but only
+  from the session. With neither, the connection is refused. `_HOST` in the principal is looked up in reverse DNS, so write the host name out where
+  you do not trust DNS.
+- `fs.hdfs.user` then names a user to impersonate, which the cluster must allow. `HADOOP_PROXY_USER` is refused.
+- `hadoop.rpc.protection` and `dfs.data.transfer.protection` choose signing and encryption, as in Hadoop.
 
 ## Try it without a cloud account
 

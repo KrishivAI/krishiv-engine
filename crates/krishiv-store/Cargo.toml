@@ -24,16 +24,28 @@ http = { workspace = true, optional = true }
 # with the egress resolver and redirect policy; both already in the tree through object_store.
 reqwest = { workspace = true, optional = true, features = ["http2", "rustls"] }
 humantime = { workspace = true, optional = true }
+# The tree pages of `hf://` listings; only with `cloud`.
+serde_json = { workspace = true, optional = true, features = ["std"] }
 object_store.workspace = true
 # The WHATWG host parser of egress literal checks (already in the tree through object_store).
 url.workspace = true
+# The HDFS client (ADR 0080); `chrono` and `whoami` are already in the tree through it and object_store.
+hdfs-native = { workspace = true, optional = true }
+hadoop-native = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+whoami = { workspace = true, optional = true }
 async-trait.workspace = true
 bytes.workspace = true
+# The object ids of `hf://` LFS uploads; only with `cloud`.
+sha2 = { workspace = true, optional = true }
 futures = { workspace = true, features = ["alloc", "std"] }
 # Single-flight credential fetches (`Mutex`).
 tokio = { workspace = true, features = ["sync"] }
 
 [features]
+# `hdfs://` in embedded sessions (ADR 0080): refused unless the registry's owner calls `with_local_hdfs`. Needs
+# `cloud` for the settings helpers and the second check, against the shared clients' egress policy.
+hdfs = ["cloud", "dep:hdfs-native", "dep:hadoop-native", "dep:chrono", "dep:whoami", "tokio/rt"]
 # The S3, GCS, Azure and web builders (reqwest over rustls). Opt-in so the default build stays inside the
 # dependency and binary-size budgets; `krishiv-io/cloud` turns it on. Without it, cloud URLs parse but no
 # store is built (`KRISHIV_UNSUPPORTED_FEATURE`).
@@ -45,6 +57,8 @@ cloud = [
     "dep:http",
     "dep:reqwest",
     "dep:humantime",
+    "dep:serde_json",
+    "dep:sha2",
     "tokio/net",
 ]
 

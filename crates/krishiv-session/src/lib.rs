@@ -74,11 +74,15 @@ mod explain_graph;
 mod function_commands;
 pub mod functions;
 pub mod grants;
+#[cfg(test)]
+#[cfg(feature = "hdfs")]
+mod hdfs_tests;
 mod history;
 mod hudi;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+mod lerobot;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
