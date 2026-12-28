@@ -43,7 +43,6 @@ from krishiv._udf.worker import (
     _engine_arrow_type,
     _runner_conf,
     _spark_arrow_type,
-    _to_engine,
     _to_spark,
     fail_on_stopiteration,
     with_names,
@@ -241,7 +240,7 @@ def _engine_batch(arrays: list[Any], schema: Any, num_rows: int, fields: Any = N
     out = []
     for arr, field in zip(arrays, schema, strict=False):
         if arr.type != field.type and _engine_form(arr.type) == field.type:
-            arr = _to_engine(arr, field.type)
+            arr = arr.cast(field.type)
         out.append(arr)
     if fields is not None:
         # Every column the UDF returned, so the server's checks see the extra ones (review R2-4).

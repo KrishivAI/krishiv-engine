@@ -236,11 +236,10 @@ class TimeType(AtomicType):
 class VariantType(AtomicType):
     """Semi-structured values (``parse_json``); ``pyspark.sql.types.VariantType``."""
 
-    def needConversion(self) -> bool:
-        return True
-
-    def toInternal(self, obj: Any) -> Any:
-        return None if obj is None else {"value": obj.value, "metadata": obj.metadata}
+    def toInternal(self, variant: VariantVal) -> dict[str, bytes]:
+        """``variant`` as the two binaries the engine stores."""
+        assert isinstance(variant, VariantVal)
+        return {"value": variant.value, "metadata": variant.metadata}
 
 
 class SpatialType(AtomicType):

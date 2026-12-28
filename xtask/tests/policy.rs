@@ -82,11 +82,39 @@ fn notice_skeleton_exists() {
     assert!(n.contains("Apache Spark"));
 }
 
-#[test]
-#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
-fn pre_push_hook_refuses_main_and_force_pushes() {
-    let script = root().join(".githooks/test-pre-push.sh");
-    let out = Command::new("sh").arg(&script).output().unwrap();
+/// Runs a hook test script as if it came from `git -c remote.origin.pushurl=... push`: git hands that setting to
+/// the hook and everything it starts. The script's pushes must stay in its own temporary remote, not the decoy.
+#[cfg(unix)]
+fn run_hook_script_with_inherited_push_url(name: &str) {
+    let decoy = std::env::temp_dir().join(format!("krishiv-decoy-{}-{name}", std::process::id()));
+    let init = Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&decoy)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let out = Command::new("sh")
+        .arg(root().join(".githooks").join(name))
+        .env(
+            "GIT_CONFIG_PARAMETERS",
+            format!("'remote.origin.pushurl={}'", decoy.display()),
+        )
+        // Even a script that leaks the setting can only reach local repositories here.
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .output()
+        .unwrap();
+    let refs = Command::new("git")
+        .arg("--git-dir")
+        .arg(&decoy)
+        .arg("for-each-ref")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&decoy).unwrap();
+    assert!(
+        refs.stdout.is_empty(),
+        "{name} pushed to an inherited remote:\n{}",
+        String::from_utf8_lossy(&refs.stdout)
+    );
     assert!(
         out.status.success(),
         "{}\n{}",
@@ -97,15 +125,14 @@ fn pre_push_hook_refuses_main_and_force_pushes() {
 
 #[test]
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn pre_push_hook_refuses_main_and_force_pushes() {
+    run_hook_script_with_inherited_push_url("test-pre-push.sh");
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn scope_helper_maps_changed_files_to_packages_and_the_push_skips_work_it_may() {
-    let script = root().join(".githooks/test-scope.sh");
-    let out = Command::new("sh").arg(&script).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    run_hook_script_with_inherited_push_url("test-scope.sh");
 }
 
 #[test]
@@ -164,6 +191,19 @@ fn commit_msg_hook_adds_the_sign_off_and_still_refuses_ai_attribution() {
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn the_identity_check_refuses_emails_off_the_allowlist() {
     let script = root().join(".githooks/test-identity.sh");
+    let out = Command::new("sh").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn stop_hook_warns_only_when_code_is_over_two_hours_newer() {
+    let script = root().join(".githooks/test-stop-hook.sh");
     let out = Command::new("sh").arg(&script).output().unwrap();
     assert!(
         out.status.success(),
@@ -521,7 +561,7 @@ fn ci_policy_wiring() {
         );
     }
     // Each gate runs once (owner 2026-11-08): ci.yml has no push or schedule trigger; the nightly run is
-    // nightly.yml, which calls ci.yml; a push to main only measures (main-measure.yml, codspeed.yml).
+    // nightly.yml, which calls ci.yml; a push to main only measures (main-measure.yml after approved growth, codspeed.yml).
     let on_block: Vec<&str> = ci
         .lines()
         .skip_while(|l| *l != "on:")
@@ -614,6 +654,21 @@ fn ci_policy_wiring() {
         !wheels_if.contains("merge_group")
             && wheels_if.contains("needs.changes.outputs.python == 'true'"),
         "the wheels run when the wheels can change: {wheels_if}"
+    );
+    // The Python diff coverage gate needs a wheel on the pull request: `run-full-ci` plus python/krishiv.
+    for needle in [
+        "      pycov: ${{ steps.full.outputs.pycov }}\n",
+        "git diff --name-only \"$BASE_SHA...$HEAD_SHA\" -- python/krishiv",
+    ] {
+        assert!(changes.contains(needle), "changes lacks {needle:?}");
+    }
+    assert!(
+        wheels_if.contains("needs.changes.outputs.pycov == 'true' ||"),
+        "the Python diff coverage gate is reachable on a pull request: {wheels_if}"
+    );
+    assert!(
+        job(&ci, "wheels-ok").contains("[ \"$PYCOV\" != true ] || exit 1"),
+        "a skipped wheel fails when the diff gate was asked for"
     );
     assert!(
         changes.contains("if { [ \"$EVENT\" = \"pull_request\" ] || [ \"$EVENT\" = \"merge_group\" ]; } && ! git diff"),
@@ -782,10 +837,13 @@ fn ci_policy_wiring() {
         ),
         "budgets-measure is for pull requests (CI split, tier C)"
     );
-    // Main measurement: every commit, never cancelled, 90 days.
+    // Main measurement: nightly and after approved growth, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
     for needle in [
         "cron: \"0 23 * * *\"",
+        "push:\n    branches: [main]",
+        "measure=$(.github/scripts/main-measure-needed.sh)",
+        "if: needs.needed.outputs.measure == 'true'",
         "group: main-measure-${{ github.sha }}",
         "cancel-in-progress: false",
         "cargo xtask budgets --build-time --measure-only",
@@ -1033,6 +1091,27 @@ fn main_baseline_script_selects_the_merge_base_measurement() {
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn a_push_to_main_is_measured_only_after_approved_growth() {
+    let script = root().join(".github/scripts/test-main-measure-needed.sh");
+    let out = Command::new("bash").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Every measuring job waits for the decision.
+    let main_measure = read(".github/workflows/main-measure.yml");
+    assert_eq!(
+        main_measure
+            .matches("if: needs.needed.outputs.measure == 'true'")
+            .count(),
+        3
     );
 }
 
@@ -1380,6 +1459,24 @@ fn security_workflows_are_wired() {
             "{name} is a license exception but the Jupyter example does not pin it"
         );
     }
+    // Go modules of the Connect test client only.
+    const GO_MODULES: [&str; 3] = ["golang.org/x/exp", "golang.org/x/net", "golang.org/x/sys"];
+    let mut golang: Vec<&str> = purls
+        .iter()
+        .filter_map(|p| p.strip_prefix("pkg:golang/"))
+        .collect();
+    golang.sort_unstable();
+    assert_eq!(
+        golang, GO_MODULES,
+        "pkg:golang purls must be the Go Connect client's"
+    );
+    let go_mod = read("tests/connect-clients/go/go.mod");
+    for name in GO_MODULES {
+        assert!(
+            go_mod.contains(&format!("\t{name} v")),
+            "{name} is a license exception but the Go Connect client does not require it"
+        );
+    }
     let workflows: String = std::fs::read_dir(root().join(".github/workflows"))
         .unwrap()
         .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
@@ -1392,7 +1489,9 @@ fn security_workflows_are_wired() {
             );
         } else {
             assert!(
-                purl.starts_with("pkg:cargo/") || purl.starts_with("pkg:pypi/"),
+                ["pkg:cargo/", "pkg:pypi/", "pkg:golang/"]
+                    .iter()
+                    .any(|category| purl.starts_with(category)),
                 "unknown exception category: {purl}"
             );
         }

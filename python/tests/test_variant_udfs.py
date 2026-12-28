@@ -24,6 +24,16 @@ ROOT = Path(__file__).resolve().parents[2]
 GOLDEN: dict[str, dict[str, Any]] = json.loads((ROOT / "tests/spark-golden/udf-variant/spark-4.2.0.json").read_text())
 
 
+def _spark_field_order(text: str) -> str:
+    """``text``, a type or a value of the engine's VARIANT struct, with Spark's field order (``value`` first). Arrow
+    UDFs see the engine's order (docs/concepts/known-differences.md)."""
+    text = text.replace(
+        "metadata: binary not null, value: binary not null", "value: binary not null, metadata: binary not null"
+    )
+    literal = r"""(b'(?:[^'\\]|\\.)*'|b"(?:[^"\\]|\\.)*")"""
+    return re.sub(f"'metadata': {literal}, 'value': {literal}", r"'value': \2, 'metadata': \1", text)
+
+
 def _load_cases(spark: SparkSession) -> dict[str, Callable[[], list[Any]]]:
     """The shared cases over ``krishiv.sql``. The module stays out of ``sys.modules``, so cloudpickle sends its
     functions to the UDF worker by value."""
@@ -53,7 +63,10 @@ def test_matches_spark(cases: dict[str, Callable[[], list[Any]]], name: str) -> 
         with pytest.raises(Exception, match="MALFORMED_VARIANT"):
             cases[name]()
     else:
-        assert json.loads(json.dumps(cases[name]())) == expected["rows"]
+        rows = json.loads(json.dumps(cases[name]()))
+        if name.startswith("in/arrow/"):
+            rows = [[_spark_field_order(cell) if isinstance(cell, str) else cell for cell in row] for row in rows]
+        assert rows == expected["rows"]
 
 
 @pytest.mark.parametrize(

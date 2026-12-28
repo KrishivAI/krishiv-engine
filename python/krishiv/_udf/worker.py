@@ -252,34 +252,6 @@ def wrap_scalar_pandas_udf(f: Callable[..., Any], return_type: DataType) -> Call
 
 
 # --- Krishiv: the engine's Arrow forms around Spark's ---
-def _is_engine_variant(t: Any) -> bool:
-    """Whether ``t`` is the engine's VARIANT struct: ``metadata`` first, each child marked ``krishiv.variant``."""
-    import pyarrow as pa
-
-    return (
-        pa.types.is_struct(t)
-        and [f.name for f in t] == ["metadata", "value"]
-        and all(b"krishiv.variant" in (f.metadata or {}) for f in t)
-    )
-
-
-def _has_variant(t: Any) -> bool:
-    """Whether a VARIANT, in the engine's form or Spark's, is anywhere in ``t``."""
-    import pyarrow as pa
-
-    from krishiv._udf.pandas_types import is_variant
-
-    if _is_engine_variant(t):
-        return True
-    if pa.types.is_struct(t):
-        return is_variant(t) or any(_has_variant(f.type) for f in t)
-    if pa.types.is_list(t) or pa.types.is_large_list(t):
-        return _has_variant(t.value_type)
-    if pa.types.is_map(t):
-        return _has_variant(t.key_type) or _has_variant(t.item_type)
-    return False
-
-
 def _spark_arrow_type(t: Any, timezone: str | None = None) -> Any:
     """``t`` with the engine's view types replaced by Spark's (``string``, ``binary``) and, given ``timezone``,
     its zoned timestamps in that zone (Spark sends the session time zone; the engine sends UTC: the same instants)."""
@@ -287,13 +259,6 @@ def _spark_arrow_type(t: Any, timezone: str | None = None) -> Any:
 
     if timezone is not None and pa.types.is_timestamp(t) and t.tz is not None:
         return pa.timestamp(t.unit, tz=timezone)
-    if _is_engine_variant(t):
-        return pa.struct(
-            [
-                pa.field("value", pa.binary(), nullable=False),
-                pa.field("metadata", pa.binary(), nullable=False, metadata={b"variant": b"true"}),
-            ]
-        )
     if pa.types.is_string_view(t):
         return pa.string()
     if pa.types.is_binary_view(t):
@@ -316,15 +281,6 @@ def _engine_arrow_type(t: Any) -> Any:
     """Spark's Arrow type ``t`` as the engine declares results: strings and binaries as views."""
     import pyarrow as pa
 
-    from krishiv._udf.pandas_types import is_variant
-
-    if pa.types.is_struct(t) and is_variant(t):
-        return pa.struct(
-            [
-                pa.field(n, pa.binary_view(), nullable=False, metadata={b"krishiv.variant": n.encode()})
-                for n in ("metadata", "value")
-            ]
-        )
     if pa.types.is_string(t) or pa.types.is_large_string(t):
         return pa.string_view()
     if pa.types.is_binary(t) or pa.types.is_large_binary(t):
@@ -344,34 +300,11 @@ def _engine_arrow_type(t: Any) -> Any:
 
 def _to_spark(arr: Any, timezone: str | None = None) -> Any:
     t = _spark_arrow_type(arr.type, timezone)
-    return arr if t == arr.type else _convert(arr, t)
+    return arr if t == arr.type else arr.cast(t)
 
 
 def _to_engine(arr: Any, engine_type: Any) -> Any:
-    return arr if arr.type == engine_type else _convert(arr, engine_type)
-
-
-def _convert(arr: Any, t: Any) -> Any:
-    """``arr`` as type ``t``. A cast, except around a VARIANT: its children change places, which a cast by
-    position would get wrong, so the arrays above it are rebuilt."""
-    import pyarrow as pa
-
-    if arr.type == t:
-        return arr
-    if not _has_variant(arr.type):
-        return arr.cast(t)
-    if isinstance(arr, pa.ChunkedArray):
-        return pa.chunked_array([_convert(c, t) for c in arr.chunks], type=t)
-    if pa.types.is_struct(t):
-        # A VARIANT's children are matched by name, every other struct's by position.
-        by_name = _has_variant(t) and {f.name for f in t} == {"metadata", "value"}
-        children = [_convert(arr.field(f.name if by_name else i), f.type) for i, f in enumerate(t)]
-        return pa.StructArray.from_arrays(children, fields=list(t), mask=arr.is_null() if arr.null_count else None)
-    # A list or a map: the same validity and offsets over the converted child.
-    entries = t.value_field.type if not pa.types.is_map(t) else pa.struct([t.key_field, t.item_field])
-    return pa.Array.from_buffers(
-        t, len(arr), arr.buffers()[:2], offset=arr.offset, children=[_convert(arr.values, entries)]
-    )
+    return arr if arr.type == engine_type else arr.cast(engine_type)
 
 
 def _arrow_return_type(return_type: DataType, conf: RunnerConf) -> Any:
