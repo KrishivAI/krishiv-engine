@@ -90,6 +90,13 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_COMMITTED_FILE_MISSING" : {
+    "message" : [
+      "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
   "KRISHIV_COMPRESSED_CHUNK_TOO_LARGE" : {
     "message" : [
       "One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files."
@@ -151,6 +158,12 @@
     ],
     "sqlState" : "22003"
   },
+  "KRISHIV_DELTA_VACUUM_PATH_UNREADABLE" : {
+    "message" : [
+      "VACUUM cannot read the path <path> in the Delta log: <reason>. No file was deleted."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_EXPERIMENTAL_FEATURE_DISABLED" : {
     "message" : [
       "The feature <feature> is experimental and off. Set \"<key>\" to \"true\" to use it."
@@ -163,6 +176,12 @@
     ],
     "sqlState" : "KD001",
     "audience" : "operator"
+  },
+  "KRISHIV_FILE_NOT_DECODED" : {
+    "message" : [
+      "The file could not be decoded: <reason>. It may be cut short or damaged: write or copy it again, or set \"spark.sql.files.ignoreCorruptFiles\" to true to skip such files."
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_FLIGHT_SQL_FETCH_IDLE" : {
     "message" : [
@@ -501,6 +520,13 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_LISTENER_IO_ERROR" : {
+    "message" : [
+      "The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
       "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
@@ -770,6 +796,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD" : {
+    "message" : [
+      "The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_SERVER_DRAINING" : {
     "message" : [
       "The server is shutting down and takes no new work. Reconnect once it is back, or to another server."
@@ -899,6 +931,36 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STATE_TTL_CHANGELOG_INPUT" : {
+    "message" : [
+      "A state time-to-live (krishiv.stream.stateTtl) cannot be used in this query: <source> delivers updates and deletes, and one that arrives after its key expired could not be applied. Say what such a change should do by setting krishiv.ivm.lateRetraction, or unset krishiv.stream.stateTtl."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STATE_TTL_CLOCK_CHANGED" : {
+    "message" : [
+      "The checkpoint's state expires on the <previous> clock, but krishiv.stream.stateTtl.clock is now <current>. Set krishiv.stream.stateTtl.clock back to <previous>, or start the query with a new checkpoint location."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATE_TTL_COMPLETE_MODE" : {
+    "message" : [
+      "A state time-to-live (krishiv.stream.stateTtl) cannot be used in the complete output mode, which writes every group in each epoch: an expired group would disappear from the result. Use the update output mode, or unset krishiv.stream.stateTtl."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STATE_TTL_NEEDS_WATERMARK" : {
+    "message" : [
+      "A state time-to-live (krishiv.stream.stateTtl) on the event clock needs an event-time watermark, and this query has none, so its state would never expire. Define one with withWatermark, or set krishiv.stream.stateTtl.clock=processing."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATE_TTL_PROCESSING_NONDETERMINISTIC" : {
+    "message" : [
+      "A state time-to-live on the processing clock expires keys by the time an epoch runs, so its results are not repeatable, which krishiv.deterministicOrder=true requires. Set krishiv.stream.stateTtl.clock=event, or krishiv.deterministicOrder=false."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Percentiles must be in the range [0, 1]"
@@ -916,6 +978,12 @@
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_REAL_TIME_BATCH_DURATION" : {
+    "message" : [
+      "requirement failed: the batch duration should not be negative"
+    ],
+    "sqlState" : "22023"
   },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
@@ -973,6 +1041,12 @@
       "requirement failed: <message>"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_THREAD_START_FAILED" : {
+    "message" : [
+      "The operating system refused a new thread for <purpose>. Run fewer queries at once, or raise the thread and memory limits of the process."
+    ],
+    "sqlState" : "53000"
   },
   "KRISHIV_TIME_TRAVEL_NOT_FOUND" : {
     "message" : [
