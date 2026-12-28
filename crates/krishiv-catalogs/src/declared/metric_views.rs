@@ -270,13 +270,9 @@ fn content(view: StoredView) -> Result<MetricViewContent, &'static str> {
                 .into_iter()
                 .map(|c| (MetricFieldKind::Measure, c)),
         );
-    if declared.clone().count() != schema.fields().len()
-        || declared
-            .clone()
-            .zip(schema.fields())
-            .any(|((_, column), field)| column.name != field.name())
-    {
-        return Err("the schema of the metric view does not have the columns of its YAML");
+    // By position: `CREATE VIEW v (a, b)` renames the columns, and the YAML keeps its own names.
+    if declared.clone().count() != schema.fields().len() {
+        return Err("the schema of the metric view does not have as many columns as its YAML");
     }
     let fields = declared
         .zip(schema.fields())

@@ -1506,8 +1506,8 @@ impl Session {
             env.withhold_profile
                 .store(true, std::sync::atomic::Ordering::Release);
         }
-        // Every permanent view's text and declared metric view's source, kept by identity: nothing of the reading session resolves in
-        // it (review r5 Z1, Z2).
+        // Every permanent view's text and declared metric view's source, kept by identity: nothing of
+        // the reading session resolves in it (review r5 Z1, Z2).
         let stored_texts = krishiv_plan::analyzer::views::DefinerTexts::new(
             expansion
                 .stored_reads

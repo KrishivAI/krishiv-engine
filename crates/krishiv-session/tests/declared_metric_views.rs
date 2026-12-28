@@ -545,6 +545,35 @@ fn a_read_computes_the_measures() {
 }
 
 #[test]
+fn a_column_list_names_the_columns_of_the_view() {
+    let (s, views, _dir) = reader(None);
+    ok(&s, &mv("CREATE VIEW mem.db.named (key, amount)", "sum(v)"));
+    let names: Vec<_> = {
+        let creates = views.creates.lock().unwrap();
+        let fields = &creates.last().unwrap().content.fields;
+        fields
+            .iter()
+            .map(|f| (f.name.clone(), f.expr.clone()))
+            .collect()
+    };
+    let named = |name: &str, expr: &str| (name.to_owned(), expr.to_owned());
+    assert_eq!(names, [named("key", "k"), named("amount", "sum(v)")]);
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT key, MEASURE(amount) AS a FROM mem.db.named GROUP BY key"
+        ),
+        [(1, 30), (2, 5)]
+    );
+    let e = read_error(&s, "SELECT k FROM mem.db.named GROUP BY k");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnresolvedColumnWithSuggestion,
+        "{e}"
+    );
+}
+
+#[test]
 fn a_read_of_a_table_loads_no_view() {
     let (s, views, _dir) = reader(None);
     let df = block_on(s.sql("SELECT x FROM mem.db.t")).unwrap();
@@ -731,6 +760,7 @@ fn a_session_name_in_a_source_is_refused_at_read() {
     let sources = [
         ("one", "SELECT k, session.g(v) AS v FROM src", scalar),
         ("two", "SELECT k, system.session.g(v) AS v FROM src", scalar),
+        ("upper", "SELECT k, SESSION.g(v) AS v FROM src", scalar),
         (
             "nested",
             "SELECT k, v FROM src WHERE v > (SELECT max(session.g(1)) FROM src)",

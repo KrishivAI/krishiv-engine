@@ -285,6 +285,25 @@ const STORED: &str = r#"{
         {"name": "k", "type": "integer", "nullable": false, "metadata": {"comment": "the key"}},
         {"name": "total", "type": "long", "nullable": true, "metadata": {}}]}}"#;
 
+/// `CREATE VIEW v (key, amount)` renames the columns: the stored schema has the new names, the YAML its own.
+#[test]
+fn load_takes_the_column_names_of_the_stored_schema() {
+    let stored = STORED
+        .replace(r#"{"name": "k""#, r#"{"name": "key""#)
+        .replace(r#"{"name": "total""#, r#"{"name": "amount""#);
+    let server = service(move |_| Reply::Json(200, stored.clone()));
+    let catalog = catalog(&server);
+    let views = catalog.as_views().unwrap();
+    let view = block_on(views.load_metric_view(&user("ann"), &ident(&["db"], "v")))
+        .unwrap()
+        .unwrap();
+    let mut key = field("key", MetricFieldKind::Dimension, "k", DataType::Integer);
+    key.nullable = false;
+    key.comment = Some("the key".to_owned());
+    let amount = field("amount", MetricFieldKind::Measure, "sum(v)", DataType::Long);
+    assert_eq!(view.content.unwrap().fields, [key, amount]);
+}
+
 #[test]
 fn load_reads_back_the_definition() {
     let server = always(200, STORED);
@@ -341,14 +360,11 @@ fn load_tells_a_missing_view_from_a_hidden_definition() {
         "resolved_in": {"catalog": "lake", "namespace": ["db"], "path": []},
         "parse_options": {}, "schema_json": {"type": "struct", "fields": []}}"#;
     assert_no_token(&load(&always(200, short)).unwrap_err());
-    // So is one that lists the YAML's columns in another order.
-    let mut swapped: Value = serde_json::from_str(STORED).unwrap();
-    swapped["schema_json"]["fields"]
-        .as_array_mut()
-        .unwrap()
-        .reverse();
-    let swapped = service(move |_| Reply::Json(200, swapped.to_string()));
-    assert_no_token(&load(&swapped).unwrap_err());
+    let mut wide: Value = serde_json::from_str(STORED).unwrap();
+    let columns = wide["schema_json"]["fields"].as_array_mut().unwrap();
+    columns.push(columns[0].clone());
+    let wide = service(move |_| Reply::Json(200, wide.to_string()));
+    assert_no_token(&load(&wide).unwrap_err());
     assert_no_token(&load(&always(200, "{}")).unwrap_err());
     assert_no_token(&load(&always(500, "{}")).unwrap_err());
 }
