@@ -363,8 +363,13 @@ impl Session {
                 ClauseAction::UpdateStar | ClauseAction::InsertStar
             )
         });
+        // An explicit `c = source.c` of a column the target has adds `source.c`'s nested fields
+        // too; the fields it lacks become NULL (unlike `*`).
         let evolved: Vec<TableColumn> = if evolve && star {
             evolved_columns(&columns, &source_schema, is_delta, &m.target)?
+        } else if evolve {
+            let assigned = assigned_by_name(m, &columns, &source_schema);
+            evolved_columns(&columns, &assigned, is_delta, &m.target)?
         } else {
             columns.clone()
         };
@@ -1282,6 +1287,50 @@ impl Session {
         )
         .await
     }
+}
+
+/// The fields of `source` that a clause of `m` assigns to the target column of the same name
+/// (`UPDATE SET c = source.c`, `INSERT (c) VALUES (source.c)`).
+fn assigned_by_name(
+    m: &MergeStatement,
+    columns: &[TableColumn],
+    source: &arrow_schema::Schema,
+) -> arrow_schema::Schema {
+    let same = |a: &str, b: &str| a.trim().trim_matches('`').eq_ignore_ascii_case(b);
+    let assigns = |name: &str| {
+        m.clauses.iter().any(|c| match &c.action {
+            ClauseAction::Update(assignments) | ClauseAction::Insert(assignments) => {
+                assignments.iter().any(|a| {
+                    let key = match a.parts.as_slice() {
+                        [column] => same(column, name),
+                        [alias, column] => same(alias, &m.target_alias) && same(column, name),
+                        _ => false,
+                    };
+                    key && a
+                        .value
+                        .as_deref()
+                        .and_then(|v| v.split_once('.'))
+                        .is_some_and(|(alias, column)| {
+                            same(alias, &m.source_alias) && same(column, name)
+                        })
+                })
+            }
+            _ => false,
+        })
+    };
+    arrow_schema::Schema::new(
+        source
+            .fields()
+            .iter()
+            .filter(|f| {
+                columns
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(f.name()))
+                    && assigns(f.name())
+            })
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// The target's columns after a `*` clause under schema evolution: with the columns and nested

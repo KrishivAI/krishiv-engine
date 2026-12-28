@@ -1718,6 +1718,15 @@ impl DeltaWriteSink {
         orphans: Vec<object_store::path::Path>,
     ) -> Result<bool, Failure> {
         let committer = DeltaCommitter::new(&g.engine, table.name(), table.snapshot(), self.limits);
+        if staged.actions.changes_table() {
+            let mut files = orphans;
+            files.extend(g.release_writers());
+            let committed = committer
+                .commit_whole(staged, files)
+                .await
+                .map_err(|f| Failure::Unknown(f.error))?;
+            return Ok(committed.deduplicated);
+        }
         let (key, read, mut part) = committer
             .prepare(staged, orphans)
             .map_err(Failure::NotCommitted)?;

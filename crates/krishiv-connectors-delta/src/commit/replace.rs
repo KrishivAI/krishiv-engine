@@ -446,6 +446,10 @@ impl ReplaceState {
     /// `read_protocol`; with `column_defaults` the new table supports `allowColumnDefaults`,
     /// with `unclusters` the commit empties the old table's clustering domain; `kept` is what
     /// the metaData keeps of the read table's.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what the replace read and what the new table keeps, each passed once"
+    )]
     pub(crate) fn new(
         root: Url,
         read_version: u64,

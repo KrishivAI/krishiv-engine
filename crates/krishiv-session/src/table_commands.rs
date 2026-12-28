@@ -1926,6 +1926,7 @@ mod delta_alter;
 mod delta_defaults;
 #[cfg(feature = "delta")]
 mod delta_evolution;
+#[cfg(feature = "delta")]
 mod delta_optimize;
 #[cfg(feature = "delta")]
 mod delta_options;
