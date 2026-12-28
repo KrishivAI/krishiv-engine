@@ -26,7 +26,8 @@ use std::time::Duration;
 use krishiv_common::config::{
     CONNECT_HANDSHAKE_TIMEOUT, CONNECT_HTTP2_MAX_CONCURRENT_STREAMS,
     CONNECT_HTTP2_MAX_HEADER_LIST_BYTES, CONNECT_HTTP2_MAX_PENDING_ACCEPT_RESETS,
-    CONNECT_KEEPALIVE_ENABLED, CONNECT_KEEPALIVE_TIME, CONNECT_KEEPALIVE_TIMEOUT,
+    CONNECT_INFLIGHT_DECODE_BYTES, CONNECT_KEEPALIVE_ENABLED, CONNECT_KEEPALIVE_TIME,
+    CONNECT_KEEPALIVE_TIMEOUT, CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
     CONNECT_MAX_CONNECTIONS, CONNECT_MAX_INBOUND_MESSAGE_SIZE,
     CONNECT_SESSION_MAINTENANCE_INTERVAL, Config, ConfigValue, SERVER_SHUTDOWN_TIMEOUT,
 };
@@ -43,6 +44,7 @@ use tonic::transport::server::Connected;
 
 use crate::artifacts::ArtifactLimits;
 use crate::auth::{AuthLayer, ConnectAuth};
+use crate::decode_budget::DecodeBudgetLayer;
 use crate::execute::ResponseBudget;
 use crate::manager::SessionManager;
 use crate::operation::ExecuteLimits;
@@ -76,6 +78,12 @@ pub struct ConnectServerConfig {
     /// Open connections (`krishiv.connect.maxConnections`, 1024); past it
     /// the accept loop waits for one to close.
     pub max_connections: usize,
+    /// `AnalyzePlan` requests of one principal that run at once
+    /// (`krishiv.connect.maxConcurrentAnalysesPerPrincipal`, 8); further ones wait.
+    pub max_concurrent_analyses_per_principal: usize,
+    /// Bytes of request messages decoded or being handled at once, over all
+    /// requests (`krishiv.connect.inflightDecodeBytes`, 1 GiB).
+    pub inflight_decode_bytes: usize,
     /// A new connection that has not finished its handshake (TLS, if any,
     /// then the first 24 bytes, the length of the HTTP/2 client preface) within this long is closed
     /// (`krishiv.connect.handshakeTimeout`, 10 s; zero: no deadline).
@@ -102,6 +110,8 @@ impl Default for ConnectServerConfig {
             max_pending_accept_resets: 20,
             max_local_error_resets: 1024,
             max_connections: 1024,
+            max_concurrent_analyses_per_principal: 8,
+            inflight_decode_bytes: 1024 * 1024 * 1024,
             handshake_timeout: Duration::from_secs(10),
             maintenance_interval: Duration::from_secs(30),
             shutdown_timeout: Duration::from_secs(30),
@@ -153,6 +163,15 @@ impl ConnectServerConfig {
                 .unwrap_or(d.max_pending_accept_resets),
             max_local_error_resets: d.max_local_error_resets,
             max_connections: count(&CONNECT_MAX_CONNECTIONS).unwrap_or(d.max_connections),
+            max_concurrent_analyses_per_principal: count(
+                &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
+            )
+            .unwrap_or(d.max_concurrent_analyses_per_principal),
+            inflight_decode_bytes: config
+                .get(&CONNECT_INFLIGHT_DECODE_BYTES)
+                .and_then(ConfigValue::as_size)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(d.inflight_decode_bytes),
             handshake_timeout: duration(&CONNECT_HANDSHAKE_TIMEOUT).unwrap_or(d.handshake_timeout),
             maintenance_interval: duration(&CONNECT_SESSION_MAINTENANCE_INTERVAL)
                 .unwrap_or(d.maintenance_interval),
@@ -328,6 +347,7 @@ impl ConnectServer {
         let service = ConnectService::new(Arc::clone(&manager), Arc::clone(&draining))
             .with_auth(Arc::clone(&auth))
             .with_limits(config.execute.clone())
+            .with_analysis_limit(config.max_concurrent_analyses_per_principal)
             .with_budget(budget)
             .with_artifacts(config.artifacts.clone());
         let artifacts = Arc::clone(service.artifacts());
@@ -349,6 +369,7 @@ impl ConnectServer {
             .accept_http1(http1)
             // Authentication runs on the headers, before the body is decoded.
             .layer(AuthLayer::new(Arc::clone(&auth)))
+            .layer(DecodeBudgetLayer::new(config.inflight_decode_bytes))
             .add_routes(routes.unwrap_or_default().add_service(service));
 
         // Aborted on drop, so a caller that cancels `serve` leaves no task

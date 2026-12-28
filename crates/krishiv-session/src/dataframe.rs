@@ -1119,6 +1119,30 @@ impl DataFrame {
         }
     }
 
+    /// [`Self::with_statement`] for the result of a command that committed outside any query: the frame's
+    /// executions also report the writes and the commit of `used`.
+    pub(crate) fn with_commit(
+        &self,
+        text: &krishiv_common::redact::RedactedSql,
+        class: &'static str,
+        used: &crate::events::StatementUses,
+    ) {
+        let mut cached = self.analysis.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(a) = cached.as_ref() {
+            let mut env = QueryEnv::clone(&a.env);
+            env.set_text(text);
+            env.statement_class = Some(class);
+            env.used = Arc::new(used.carrying_writes());
+            *cached = Some(Arc::new(Analysis {
+                env: Arc::new(env),
+                analyzed: Arc::clone(&a.analyzed),
+                policy_version: a.policy_version,
+                unrun: AtomicBool::new(a.unrun.load(Ordering::Acquire)),
+                ran: Arc::clone(&a.ran),
+            }));
+        }
+    }
+
     /// The result's schema: names, Arrow types and nullability.
     ///
     /// ```

@@ -562,7 +562,7 @@ pub fn krishiv_session::auth::Credentials<'a>::clone(&self) -> krishiv_session::
 impl<'a> core::marker::Copy for krishiv_session::auth::Credentials<'a>
 #[non_exhaustive] pub struct krishiv_session::auth::DeniedCount
 pub krishiv_session::auth::DeniedCount::count: u64
-pub krishiv_session::auth::DeniedCount::privilege: krishiv_plan::analyzer::catalog::Privilege
+pub krishiv_session::auth::DeniedCount::privilege: krishiv_common::access_control::Privilege
 pub krishiv_session::auth::DeniedCount::surface: krishiv_session::auth::Surface
 impl core::clone::Clone for krishiv_session::auth::DeniedCount
 pub fn krishiv_session::auth::DeniedCount::clone(&self) -> krishiv_session::auth::DeniedCount
@@ -577,8 +577,8 @@ impl krishiv_session::auth::DeniedCounts
 pub fn krishiv_session::auth::DeniedCounts::counts(&self) -> alloc::vec::Vec<krishiv_session::auth::DeniedCount>
 pub fn krishiv_session::auth::DeniedCounts::impersonation_refused(&self, &str)
 pub fn krishiv_session::auth::DeniedCounts::new() -> Self
-pub fn krishiv_session::auth::DeniedCounts::record(&self, krishiv_session::auth::Surface, krishiv_plan::analyzer::catalog::Privilege)
-pub fn krishiv_session::auth::DeniedCounts::refused(&self, krishiv_session::auth::Surface, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
+pub fn krishiv_session::auth::DeniedCounts::record(&self, krishiv_session::auth::Surface, krishiv_common::access_control::Privilege)
+pub fn krishiv_session::auth::DeniedCounts::refused(&self, krishiv_session::auth::Surface, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
 pub fn krishiv_session::auth::DeniedCounts::send_events_to(&self, alloc::sync::Arc<krishiv_session::events::EventBus>) -> bool
 impl core::default::Default for krishiv_session::auth::DeniedCounts
 pub fn krishiv_session::auth::DeniedCounts::default() -> Self
@@ -771,9 +771,9 @@ pub fn krishiv_session::auth::RoleLists::fmt(&self, &mut core::fmt::Formatter<'_
 impl core::marker::StructuralPartialEq for krishiv_session::auth::RoleLists
 pub struct krishiv_session::auth::RolePolicy
 impl krishiv_session::auth::RolePolicy
-pub fn krishiv_session::auth::RolePolicy::allows(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> bool
+pub fn krishiv_session::auth::RolePolicy::allows(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> bool
 pub fn krishiv_session::auth::RolePolicy::new(core::option::Option<krishiv_session::auth::Role>, krishiv_session::auth::Role, krishiv_plan::analyzer::catalog::PolicyVersion) -> Self
-pub fn krishiv_session::auth::RolePolicy::required(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> core::option::Option<krishiv_session::auth::Role>
+pub fn krishiv_session::auth::RolePolicy::required(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> core::option::Option<krishiv_session::auth::Role>
 pub fn krishiv_session::auth::RolePolicy::role(&self) -> core::option::Option<krishiv_session::auth::Role>
 impl core::clone::Clone for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::clone(&self) -> krishiv_session::auth::RolePolicy
@@ -785,7 +785,7 @@ pub fn krishiv_session::auth::RolePolicy::fmt(&self, &mut core::fmt::Formatter<'
 impl core::marker::Copy for krishiv_session::auth::RolePolicy
 impl core::marker::StructuralPartialEq for krishiv_session::auth::RolePolicy
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::auth::RolePolicy
-pub fn krishiv_session::auth::RolePolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::auth::RolePolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::auth::RolePolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::auth::ServerAuth
 impl krishiv_session::auth::ServerAuth
@@ -848,7 +848,7 @@ impl core::cmp::Eq for krishiv_session::auth::TlsConfig
 impl core::cmp::PartialEq for krishiv_session::auth::TlsConfig
 pub fn krishiv_session::auth::TlsConfig::eq(&self, &krishiv_session::auth::TlsConfig) -> bool
 impl core::default::Default for krishiv_session::auth::TlsConfig
-pub fn krishiv_session::auth::TlsConfig::default() -> krishiv_session::auth::TlsConfig
+pub fn krishiv_session::auth::TlsConfig::default() -> Self
 impl core::fmt::Debug for krishiv_session::auth::TlsConfig
 pub fn krishiv_session::auth::TlsConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::auth::TlsConfig
@@ -1127,6 +1127,7 @@ impl core::fmt::Debug for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_session::catalog_registry::CallerCatalog for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
+pub fn krishiv_session::catalog_registry::ServerIdentity::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
@@ -1140,8 +1141,13 @@ pub fn krishiv_session::catalog_registry::ServerIdentity::refresh<'a>(&'a self, 
 impl krishiv_session::catalog_registry::CallerSoftDelete for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_dropped<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog_soft_delete::DroppedObject>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::undrop<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String], core::option::Option<&'a str>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
+impl krishiv_session::catalog_registry::CallerViews for krishiv_session::catalog_registry::ServerIdentity
+pub fn krishiv_session::catalog_registry::ServerIdentity::create_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog_views::CreateMetricViewRequest) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog_views::CreateMetricViewOutcome, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::drop_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog_views::LoadedMetricView>, krishiv_common::error::KrishivError>>
 pub trait krishiv_session::catalog_registry::CallerCatalog: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
+pub fn krishiv_session::catalog_registry::CallerCatalog::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
 pub fn krishiv_session::catalog_registry::CallerCatalog::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::CallerCatalog::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
@@ -1154,6 +1160,7 @@ pub fn krishiv_session::catalog_registry::CallerCatalog::load_table<'a>(&'a self
 pub fn krishiv_session::catalog_registry::CallerCatalog::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
 impl krishiv_session::catalog_registry::CallerCatalog for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
+pub fn krishiv_session::catalog_registry::ServerIdentity::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
@@ -1170,6 +1177,14 @@ pub fn krishiv_session::catalog_registry::CallerSoftDelete::undrop<'a>(&'a self,
 impl krishiv_session::catalog_registry::CallerSoftDelete for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_dropped<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog_soft_delete::DroppedObject>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::undrop<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String], core::option::Option<&'a str>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
+pub trait krishiv_session::catalog_registry::CallerViews: core::marker::Send + core::marker::Sync
+pub fn krishiv_session::catalog_registry::CallerViews::create_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog_views::CreateMetricViewRequest) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog_views::CreateMetricViewOutcome, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerViews::drop_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerViews::load_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog_views::LoadedMetricView>, krishiv_common::error::KrishivError>>
+impl krishiv_session::catalog_registry::CallerViews for krishiv_session::catalog_registry::ServerIdentity
+pub fn krishiv_session::catalog_registry::ServerIdentity::create_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog_views::CreateMetricViewRequest) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog_views::CreateMetricViewOutcome, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::drop_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog_views::LoadedMetricView>, krishiv_common::error::KrishivError>>
 pub trait krishiv_session::catalog_registry::CallerWrite: core::marker::Send + core::marker::Sync
 pub fn krishiv_session::catalog_registry::CallerWrite::create_namespace<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String], krishiv_plan::analyzer::catalog_write::NamespaceInfo) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerWrite::create_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_write::TableInfo, krishiv_plan::analyzer::catalog_write::CreateMode) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
@@ -1187,6 +1202,7 @@ pub fn krishiv_session::egress::egress_policy(&krishiv_common::config::Config, i
 pub fn krishiv_session::egress::egress_proxy(&krishiv_common::config::Config) -> core::option::Option<alloc::string::String>
 pub fn krishiv_session::egress::store_scope(&alloc::sync::Arc<krishiv_store::egress::EgressPolicy>, &krishiv_common::config::Config) -> core::result::Result<krishiv_store::egress::EgressScope, krishiv_common::error::KrishivError>
 pub mod krishiv_session::events
+pub use krishiv_session::events::LocationBytes
 #[non_exhaustive] pub enum krishiv_session::events::AuditEventKind
 pub krishiv_session::events::AuditEventKind::AccessDenied
 pub krishiv_session::events::AuditEventKind::AccessDenied::acting_as: core::option::Option<alloc::string::String>
@@ -1225,7 +1241,6 @@ pub fn krishiv_session::events::AuditEventKind::eq(&self, &krishiv_session::even
 impl core::fmt::Debug for krishiv_session::events::AuditEventKind
 pub fn krishiv_session::events::AuditEventKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::events::AuditEventKind
-pub use krishiv_session::events::LocationBytes
 #[non_exhaustive] pub enum krishiv_session::events::EngineEvent
 pub krishiv_session::events::EngineEvent::Audit(krishiv_session::events::AuditEvent)
 pub krishiv_session::events::EngineEvent::Query(krishiv_session::events::QueryEvent)
@@ -1266,8 +1281,11 @@ impl core::marker::Copy for krishiv_session::events::EventKindTag
 impl core::marker::StructuralPartialEq for krishiv_session::events::EventKindTag
 #[non_exhaustive] pub enum krishiv_session::events::QueryEventKind
 pub krishiv_session::events::QueryEventKind::Cancelled
+pub krishiv_session::events::QueryEventKind::Cancelled::reads: alloc::vec::Vec<krishiv_session::events::SecurableRef>
 pub krishiv_session::events::QueryEventKind::Cancelled::reason: core::option::Option<alloc::string::String>
+pub krishiv_session::events::QueryEventKind::Cancelled::started: bool
 pub krishiv_session::events::QueryEventKind::Cancelled::usage: krishiv_session::events::UsageRecord
+pub krishiv_session::events::QueryEventKind::Cancelled::writes: alloc::vec::Vec<krishiv_session::events::SecurableRef>
 pub krishiv_session::events::QueryEventKind::Finished(alloc::boxed::Box<krishiv_session::events::FinishedEvent>)
 pub krishiv_session::events::QueryEventKind::Progress(krishiv_session::events::UsageRecord)
 pub krishiv_session::events::QueryEventKind::Queued
@@ -1335,6 +1353,7 @@ pub fn krishiv_session::events::EventBus::drop(&mut self)
 #[non_exhaustive] pub struct krishiv_session::events::FinishedEvent
 pub krishiv_session::events::FinishedEvent::error_class: core::option::Option<alloc::string::String>
 pub krishiv_session::events::FinishedEvent::reads: alloc::vec::Vec<krishiv_session::events::SecurableRef>
+pub krishiv_session::events::FinishedEvent::refused: bool
 pub krishiv_session::events::FinishedEvent::result_cache_hit: bool
 pub krishiv_session::events::FinishedEvent::state: alloc::string::String
 pub krishiv_session::events::FinishedEvent::statement_class: core::option::Option<alloc::string::String>
@@ -1422,7 +1441,7 @@ pub krishiv_session::events::SecurableRef::snapshot_id: core::option::Option<all
 pub krishiv_session::events::SecurableRef::table: core::option::Option<alloc::string::String>
 pub krishiv_session::events::SecurableRef::table_uuid: core::option::Option<alloc::string::String>
 impl krishiv_session::events::SecurableRef
-pub fn krishiv_session::events::SecurableRef::new(&krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn krishiv_session::events::SecurableRef::new(&krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn krishiv_session::events::SecurableRef::to_json(&self) -> serde_json::value::Value
 impl core::clone::Clone for krishiv_session::events::SecurableRef
 pub fn krishiv_session::events::SecurableRef::clone(&self) -> krishiv_session::events::SecurableRef
@@ -2114,7 +2133,7 @@ impl core::marker::Copy for krishiv_session::grants::DecidedBy
 impl core::marker::StructuralPartialEq for krishiv_session::grants::DecidedBy
 #[non_exhaustive] pub struct krishiv_session::grants::DeniedCount
 pub krishiv_session::grants::DeniedCount::count: u64
-pub krishiv_session::grants::DeniedCount::privilege: krishiv_plan::analyzer::catalog::Privilege
+pub krishiv_session::grants::DeniedCount::privilege: krishiv_common::access_control::Privilege
 pub krishiv_session::grants::DeniedCount::provider: krishiv_session::grants::DecidedBy
 impl core::clone::Clone for krishiv_session::grants::DeniedCount
 pub fn krishiv_session::grants::DeniedCount::clone(&self) -> krishiv_session::grants::DeniedCount
@@ -2159,9 +2178,9 @@ pub fn krishiv_session::grants::GrantsPolicy::new(alloc::sync::Arc<krishiv_sessi
 impl core::fmt::Debug for krishiv_session::grants::GrantsPolicy
 pub fn krishiv_session::grants::GrantsPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::grants::GrantsPolicy
-pub fn krishiv_session::grants::GrantsPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::grants::GrantsPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::grants::GrantsPolicy::column_level(&self) -> bool
-pub fn krishiv_session::grants::GrantsPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
+pub fn krishiv_session::grants::GrantsPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
 pub fn krishiv_session::grants::GrantsPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::grants::MemoryGrantStore
 impl krishiv_session::grants::MemoryGrantStore
@@ -2749,6 +2768,17 @@ impl core::fmt::Debug for krishiv_session::JoinType
 pub fn krishiv_session::JoinType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for krishiv_session::JoinType
 impl core::marker::StructuralPartialEq for krishiv_session::JoinType
+#[non_exhaustive] pub enum krishiv_session::MetricViewOutlineSource
+pub krishiv_session::MetricViewOutlineSource::Asset(alloc::string::String)
+pub krishiv_session::MetricViewOutlineSource::Sql(alloc::string::String)
+impl core::clone::Clone for krishiv_session::MetricViewOutlineSource
+pub fn krishiv_session::MetricViewOutlineSource::clone(&self) -> krishiv_session::MetricViewOutlineSource
+impl core::cmp::Eq for krishiv_session::MetricViewOutlineSource
+impl core::cmp::PartialEq for krishiv_session::MetricViewOutlineSource
+pub fn krishiv_session::MetricViewOutlineSource::eq(&self, &krishiv_session::MetricViewOutlineSource) -> bool
+impl core::fmt::Debug for krishiv_session::MetricViewOutlineSource
+pub fn krishiv_session::MetricViewOutlineSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::MetricViewOutlineSource
 pub enum krishiv_session::SourceLoad
 pub krishiv_session::SourceLoad::Counter(u64)
 pub krishiv_session::SourceLoad::Plan(i64)
@@ -3265,13 +3295,37 @@ pub fn krishiv_session::IntersectionPolicy::new(alloc::vec::Vec<alloc::sync::Arc
 impl core::fmt::Debug for krishiv_session::IntersectionPolicy
 pub fn krishiv_session::IntersectionPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::IntersectionPolicy
-pub fn krishiv_session::IntersectionPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::IntersectionPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::IntersectionPolicy::column_level(&self) -> bool
 pub fn krishiv_session::IntersectionPolicy::decides(&self, &krishiv_plan::analyzer::catalog::Securable) -> bool
-pub fn krishiv_session::IntersectionPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
-pub fn krishiv_session::IntersectionPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)]) -> futures_core::future::BoxFuture<'a, ()>
+pub fn krishiv_session::IntersectionPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
+pub fn krishiv_session::IntersectionPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)]) -> futures_core::future::BoxFuture<'a, ()>
 pub fn krishiv_session::IntersectionPolicy::refusal_label(&self) -> core::option::Option<&'static str>
 pub fn krishiv_session::IntersectionPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
+#[non_exhaustive] pub struct krishiv_session::MetricViewOutline
+pub krishiv_session::MetricViewOutline::dimensions: alloc::vec::Vec<krishiv_session::MetricViewOutlineColumn>
+pub krishiv_session::MetricViewOutline::filter: core::option::Option<alloc::string::String>
+pub krishiv_session::MetricViewOutline::measures: alloc::vec::Vec<krishiv_session::MetricViewOutlineColumn>
+pub krishiv_session::MetricViewOutline::source: krishiv_session::MetricViewOutlineSource
+impl core::clone::Clone for krishiv_session::MetricViewOutline
+pub fn krishiv_session::MetricViewOutline::clone(&self) -> krishiv_session::MetricViewOutline
+impl core::cmp::Eq for krishiv_session::MetricViewOutline
+impl core::cmp::PartialEq for krishiv_session::MetricViewOutline
+pub fn krishiv_session::MetricViewOutline::eq(&self, &krishiv_session::MetricViewOutline) -> bool
+impl core::fmt::Debug for krishiv_session::MetricViewOutline
+pub fn krishiv_session::MetricViewOutline::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::MetricViewOutline
+#[non_exhaustive] pub struct krishiv_session::MetricViewOutlineColumn
+pub krishiv_session::MetricViewOutlineColumn::expr: alloc::string::String
+pub krishiv_session::MetricViewOutlineColumn::name: alloc::string::String
+impl core::clone::Clone for krishiv_session::MetricViewOutlineColumn
+pub fn krishiv_session::MetricViewOutlineColumn::clone(&self) -> krishiv_session::MetricViewOutlineColumn
+impl core::cmp::Eq for krishiv_session::MetricViewOutlineColumn
+impl core::cmp::PartialEq for krishiv_session::MetricViewOutlineColumn
+pub fn krishiv_session::MetricViewOutlineColumn::eq(&self, &krishiv_session::MetricViewOutlineColumn) -> bool
+impl core::fmt::Debug for krishiv_session::MetricViewOutlineColumn
+pub fn krishiv_session::MetricViewOutlineColumn::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::MetricViewOutlineColumn
 pub struct krishiv_session::Observation
 impl krishiv_session::Observation
 pub fn krishiv_session::Observation::get(&self) -> core::result::Result<arrow_array::record_batch::RecordBatch, krishiv_common::error::KrishivError>
@@ -3324,11 +3378,11 @@ pub fn krishiv_session::PathPrefixPolicy::clone(&self) -> krishiv_session::PathP
 impl core::fmt::Debug for krishiv_session::PathPrefixPolicy
 pub fn krishiv_session::PathPrefixPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::PathPrefixPolicy
-pub fn krishiv_session::PathPrefixPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::PathPrefixPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::PathPrefixPolicy::column_level(&self) -> bool
 pub fn krishiv_session::PathPrefixPolicy::decides(&self, &krishiv_plan::analyzer::catalog::Securable) -> bool
-pub fn krishiv_session::PathPrefixPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
-pub fn krishiv_session::PathPrefixPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, ()>
+pub fn krishiv_session::PathPrefixPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
+pub fn krishiv_session::PathPrefixPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, ()>
 pub fn krishiv_session::PathPrefixPolicy::refusal_label(&self) -> core::option::Option<&'static str>
 pub fn krishiv_session::PathPrefixPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::Permit
@@ -3503,11 +3557,11 @@ pub fn krishiv_session::ReadOnlyPolicy::clone(&self) -> krishiv_session::ReadOnl
 impl core::fmt::Debug for krishiv_session::ReadOnlyPolicy
 pub fn krishiv_session::ReadOnlyPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::ReadOnlyPolicy
-pub fn krishiv_session::ReadOnlyPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::ReadOnlyPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::ReadOnlyPolicy::column_level(&self) -> bool
 pub fn krishiv_session::ReadOnlyPolicy::decides(&self, &krishiv_plan::analyzer::catalog::Securable) -> bool
-pub fn krishiv_session::ReadOnlyPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
-pub fn krishiv_session::ReadOnlyPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, ()>
+pub fn krishiv_session::ReadOnlyPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
+pub fn krishiv_session::ReadOnlyPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, ()>
 pub fn krishiv_session::ReadOnlyPolicy::refusal_label(&self) -> core::option::Option<&'static str>
 pub fn krishiv_session::ReadOnlyPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::ResourceGroupDocument
@@ -3569,7 +3623,7 @@ pub struct krishiv_session::Session
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::analyze(&self, &str) -> core::result::Result<krishiv_session::Analysis, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
-pub async fn krishiv_session::Session::authorize_privilege(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege, krishiv_sql::classify::StatementClass) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub async fn krishiv_session::Session::authorize_privilege(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege, krishiv_sql::classify::StatementClass) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::count_denials(&self, alloc::sync::Arc<krishiv_session::auth::DeniedCounts>, krishiv_session::auth::Surface) -> bool
 pub fn krishiv_session::Session::refuse_read_only(&self, krishiv_sql::classify::StatementClass) -> krishiv_common::error::KrishivError
 impl krishiv_session::Session
@@ -3846,9 +3900,9 @@ pub fn krishiv_session::SystemOnlyPolicy::new(alloc::sync::Arc<dyn krishiv_plan:
 impl core::fmt::Debug for krishiv_session::SystemOnlyPolicy
 pub fn krishiv_session::SystemOnlyPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::SystemOnlyPolicy
-pub fn krishiv_session::SystemOnlyPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::SystemOnlyPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::SystemOnlyPolicy::decides(&self, &krishiv_plan::analyzer::catalog::Securable) -> bool
-pub fn krishiv_session::SystemOnlyPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
+pub fn krishiv_session::SystemOnlyPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
 pub fn krishiv_session::SystemOnlyPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::Unlimited
 impl core::clone::Clone for krishiv_session::Unlimited
@@ -3889,7 +3943,7 @@ impl core::ops::drop::Drop for krishiv_session::WorkGuard
 pub fn krishiv_session::WorkGuard::drop(&mut self)
 pub const krishiv_session::ANONYMOUS_VERSION_BIT: u32
 pub const krishiv_session::MAX_PYTHON_SOURCE_CALLS: usize
-pub const krishiv_session::READ_ONLY_PRIVILEGES: [krishiv_plan::analyzer::catalog::Privilege; 2]
+pub const krishiv_session::READ_ONLY_PRIVILEGES: [krishiv_common::access_control::Privilege; 2]
 pub const krishiv_session::VERBOSE_FORMAT: &str
 pub const krishiv_session::VERBOSE_VERSION: u64
 pub trait krishiv_session::AdmissionController: core::marker::Send + core::marker::Sync + core::fmt::Debug
@@ -3911,6 +3965,7 @@ pub fn krishiv_session::dot_of_plan(&krishiv_exec::planner::explain::ExplainNode
 pub fn krishiv_session::dot_of_profile(&krishiv_exec::profile::QueryProfile) -> alloc::string::String
 pub fn krishiv_session::mermaid_of_plan(&krishiv_exec::planner::explain::ExplainNode) -> alloc::string::String
 pub fn krishiv_session::mermaid_of_profile(&krishiv_exec::profile::QueryProfile) -> alloc::string::String
+pub fn krishiv_session::metric_view_outline(&str, &[(alloc::string::String, alloc::string::String)]) -> core::result::Result<krishiv_session::MetricViewOutline, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::python_source_call<T: core::marker::Send + 'static>(impl core::ops::function::FnOnce() -> core::result::Result<T, krishiv_common::error::KrishivError> + core::marker::Send + 'static) -> core::result::Result<T, krishiv_common::error::KrishivError>
 pub fn krishiv_session::read_profile_history(&std::path::Path) -> core::result::Result<alloc::vec::Vec<krishiv_session::StoredProfile>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::register_build_features(&[(&str, bool)])

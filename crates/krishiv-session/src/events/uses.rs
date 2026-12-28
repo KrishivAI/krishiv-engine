@@ -107,6 +107,8 @@ struct Uses {
     identities: Vec<ReadIdentity>,
     /// What a row-level statement read of its target, before its commit.
     target: Option<TableIdentity>,
+    /// A commit the statement made itself, outside any query ([`StatementUses::note_committed`]).
+    committed: Option<super::Written>,
 }
 
 /// What a statement's checks asked, gathered while it is analyzed and authorized: the reads of its analysis,
@@ -133,7 +135,6 @@ impl StatementUses {
         }
     }
 
-    /// Keeps what the scans of a planning read. It replaces an earlier planning's: a frame that runs twice
     /// Records the version of the target a row-level statement read; the snapshot lists it as a read of the
     /// table it modifies.
     pub(crate) fn note_target_read(&self, table: Option<TableIdentity>) {
@@ -143,6 +144,7 @@ impl StatementUses {
             .target = table;
     }
 
+    /// Keeps what the scans of a planning read. It replaces an earlier planning's: a frame that runs twice
     /// lists the version its last run read, not both.
     pub(crate) fn set_identities(&self, identities: Vec<ReadIdentity>) {
         self.inner
@@ -160,13 +162,14 @@ impl StatementUses {
             .clone()
     }
 
-    /// A fresh list holding this one's write targets and no reads: what a new analysis of the statement starts
-    /// from.
+    /// A fresh list holding this one's write targets and commit and no reads: what a new analysis of the statement
+    /// starts from.
     pub(crate) fn carrying_writes(&self) -> Self {
         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         Self {
             inner: Mutex::new(Uses {
                 writes: inner.writes.clone(),
+                committed: inner.committed.clone(),
                 ..Uses::default()
             }),
         }
@@ -202,6 +205,28 @@ impl StatementUses {
         }
     }
 
+    /// Records a commit the statement made itself (a procedure's), which no query's metrics carry:
+    /// every later snapshot shows it on the written table.
+    pub(crate) fn note_committed(&self, written: super::Written) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .committed = Some(written);
+    }
+
+    /// Whether a commit was made outside any query, so no query's row names it yet.
+    pub(crate) fn has_committed(&self) -> bool {
+        self.committed().is_some()
+    }
+
+    fn committed(&self) -> Option<super::Written> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .committed
+            .clone()
+    }
+
     /// What was gathered so far here and in `statement` (the command this query runs for, whose checks
     /// were made under another env), each securable once per version read.
     pub(crate) fn snapshot_with(&self, statement: &Self) -> RowUses {
@@ -223,11 +248,15 @@ impl StatementUses {
         if let Some(target) = &target {
             read_targets(&mut reads, &writes, target);
         }
-        RowUses {
+        let mut used = RowUses {
             reads: reads.into(),
             writes,
             files: None,
+        };
+        if let Some(written) = self.committed().or_else(|| statement.committed()) {
+            used.wrote(&written);
         }
+        used
     }
 
     fn target(&self) -> Option<TableIdentity> {
@@ -261,11 +290,15 @@ impl StatementUses {
         if let Some(target) = &inner.target {
             read_targets(&mut reads, &inner.writes, target);
         }
-        RowUses {
+        let mut used = RowUses {
             reads: reads.into(),
             writes: inner.writes.clone().into(),
             files: None,
+        };
+        if let Some(written) = &inner.committed {
+            used.wrote(written);
         }
+        used
     }
 }
 

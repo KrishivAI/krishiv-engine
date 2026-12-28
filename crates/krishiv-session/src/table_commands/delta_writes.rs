@@ -53,6 +53,8 @@ pub(crate) enum DeltaTarget {
         properties: BTreeMap<String, String>,
         /// The table's comment, the log's `description`.
         description: Option<String>,
+        /// The `CLUSTER BY` columns, each as its name parts.
+        cluster_by: Vec<Vec<String>>,
     },
     /// A table that replaces the Delta table `source` reads (`CREATE OR REPLACE TABLE`,
     /// `REPLACE TABLE`, `createOrReplace`): one commit at the read version + 1, as delta-spark
@@ -64,6 +66,8 @@ pub(crate) enum DeltaTarget {
         properties: BTreeMap<String, String>,
         /// The table's comment, the log's `description`.
         description: Option<String>,
+        /// The `CLUSTER BY` columns, each as its name parts.
+        cluster_by: Vec<Vec<String>>,
         /// `CREATE OR REPLACE` (the commit's operation name).
         or_create: bool,
         /// A managed catalog table (`operationParameters.isManaged`).
@@ -154,6 +158,7 @@ impl Session {
                 partition_by,
                 properties,
                 description,
+                cluster_by,
             } => {
                 create_local_root(&source).await?;
                 Box::pin(self.write_new_delta(
@@ -163,6 +168,7 @@ impl Session {
                     partition_by,
                     properties,
                     description,
+                    &cluster_by,
                     None,
                 ))
                 .await?
@@ -173,6 +179,7 @@ impl Session {
                 partition_by,
                 properties,
                 description,
+                cluster_by,
                 or_create,
                 managed,
             } => {
@@ -184,6 +191,7 @@ impl Session {
                     partition_by,
                     properties,
                     description,
+                    &cluster_by,
                     Some(replacing),
                 ))
                 .await?
@@ -239,6 +247,7 @@ impl Session {
         partition_by: Vec<String>,
         properties: BTreeMap<String, String>,
         description: Option<String>,
+        cluster_by: &[Vec<String>],
         replacing: Option<Replacing>,
     ) -> Result<(Scan, DataFrame, Option<Arc<crate::dataframe::Analysis>>), KrishivError> {
         let a = df.action_analysis().await?;
@@ -264,6 +273,9 @@ impl Session {
             .delta
             .new_table(&source, &schema, partition_by, properties, name.clone())?
             .with_description(description);
+        if !cluster_by.is_empty() {
+            new = new.with_clustering(cluster_by)?;
+        }
         if let Some(r) = replacing {
             // The table replaced is read in the query's own analysis, so a query that
             // reads it (`AS SELECT .. FROM t`) and the replace see one snapshot.
@@ -403,6 +415,7 @@ impl Session {
                         partition_by: partition_by.to_vec(),
                         properties: BTreeMap::new(),
                         description: None,
+                        cluster_by: Vec::new(),
                     },
                     WriteMode::Append,
                     passed,

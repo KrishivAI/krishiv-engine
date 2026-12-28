@@ -3,7 +3,7 @@
 
 mod descriptors;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -103,6 +103,24 @@ pub(super) struct Bindings {
     /// Spark's search path, for `TABLE_OR_VIEW_NOT_FOUND` and
     /// `UNRESOLVED_ROUTINE`.
     pub(super) search_path: String,
+}
+
+impl Bindings {
+    /// The tables and views the catalogs have, less those only a definer view's text reads.
+    pub(super) fn found(&self) -> BTreeSet<TableIdent> {
+        let tables = self.tables.values().filter_map(|t| match t {
+            BoundTable::Found { securable, .. } => Some(securable),
+            BoundTable::Files(_) | BoundTable::Missing => None,
+        });
+        tables
+            .chain(self.scans.values())
+            .filter(|i| !self.definer_only.contains(i))
+            .filter_map(|&i| match self.securables.get(i) {
+                Some((Securable::Table(t) | Securable::View(t), _)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 pub(super) fn addr<T: ?Sized>(p: &T) -> usize {
@@ -1715,6 +1733,10 @@ async fn bind_files(
     for path in &qualified {
         let path = Securable::Path(path.clone());
         authorize_as(ctx, b, checked, path, Privilege::Select, origin).await?;
+    }
+    for reached in files.also_reads(format, options).map_err(fail)? {
+        let reached = Securable::Path(reached);
+        authorize_as(ctx, b, checked, reached, Privilege::Select, origin).await?;
     }
     // A `secret('scope', 'key')` reference in the options (or a path) is
     // resolved for the principal only with USAGE on its scope (E12), checked

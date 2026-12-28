@@ -210,6 +210,8 @@ mod decimal_carrier;
 mod decimal_rounding_goldens;
 #[path = "declared_catalogs.rs"]
 mod declared_catalogs;
+#[path = "declared_metric_views.rs"]
+mod declared_metric_views;
 #[path = "decode_case.rs"]
 mod decode_case;
 #[path = "delta_disabled.rs"]
@@ -630,6 +632,8 @@ mod spark43_syntax;
 mod spark_catalog;
 #[path = "spark_catalog_ops.rs"]
 mod spark_catalog_ops;
+#[path = "spark_sink_log.rs"]
+mod spark_sink_log;
 #[path = "special_datetime_literals.rs"]
 mod special_datetime_literals;
 #[path = "spill.rs"]

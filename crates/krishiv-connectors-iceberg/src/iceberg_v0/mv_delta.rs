@@ -99,7 +99,8 @@ impl IcebergMvTable {
         let w = self.writer_for_merge()?;
         let head_version = head;
         let head = self.head_snapshot(&head_version)?;
-        let base = self.committer.load(false).await?;
+        // The writer guard walks the branch history, so every snapshot is loaded.
+        let base = self.committer.load(true).await?;
         if let Err(e) = self.same_table(&head_version, &base) {
             return if e.error_class() == ErrorClass::KrishivIcebergCommitConflict {
                 Ok(DeltaAttempt::LostRace(e))
@@ -173,21 +174,15 @@ impl IcebergMvTable {
         // the commit, so the bitmaps staged below are settled per chunk on top of it.
         let (positions, _held) = self.resolve(w, &provider, change).boxed().await?;
 
-        let [query, sink, epoch] = commit.mark().iceberg_summary(commit.epoch());
+        let (query_id, extra) = super::mv_sink::summary_of(commit);
         let write = MergeOnReadWrite::for_mv(
             &provider,
             MvRowDelta {
                 branch: self.ref_name.clone(),
-                query_id: query.1,
-                extra: vec![
-                    sink,
-                    epoch,
-                    (
-                        krishiv_exec::mv_table::ICEBERG_MV_SOURCE_VERSIONS,
-                        commit.source_versions_json(),
-                    ),
-                ],
+                query_id,
+                extra,
                 own_mark: (commit.mark().clone(), commit.epoch()),
+                writer: commit.writer().cloned(),
                 start: Some(head_id),
             },
         )?;

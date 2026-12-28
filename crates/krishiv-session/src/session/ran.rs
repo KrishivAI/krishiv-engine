@@ -342,6 +342,11 @@ impl Session {
         if script || !running.listed.load(Ordering::Relaxed) {
             df.with_statement(redacted, class.name());
         }
+        // A commit made outside any query (`rewrite_data_files`) is on no row yet: the read of the result
+        // reports it.
+        if running.used.has_committed() {
+            df.with_commit(redacted, class.name(), &running.used);
+        }
         Ok(Ran::Frame(df, true))
     }
 }
