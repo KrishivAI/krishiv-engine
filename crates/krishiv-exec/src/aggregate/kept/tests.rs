@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the bounds on kept aggregate state.
+
 use std::sync::Arc;
 
 use arrow_array::types::{Int32Type, Int64Type};

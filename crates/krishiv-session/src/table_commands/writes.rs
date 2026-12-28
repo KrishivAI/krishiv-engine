@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Writing rows: INSERT, INSERT OVERWRITE, saveAsTable, the v2 writer and their authorization.
 
+use super::column_mapping::{Assigned, write_lineage};
 use super::view_insert::Target;
+use super::write_types::{arrow_type_has_map, sortable_type};
 use super::*;
 use krishiv_common::error::LegacyErrorTemp1012;
 #[cfg(feature = "delta")]
@@ -661,8 +663,11 @@ impl Session {
         let base = source.to_df(renamed.iter());
         let mut values = Vec::with_capacity(table.columns.len());
         let mut assigned_columns = assigned.columns.iter().zip(&assignment);
+        // What each column gets, for the statement's column lineage.
+        let mut mapping = Vec::with_capacity(table.columns.len());
         for column in &table.columns {
             if let Some((_, value)) = statics.iter().find(|(k, _)| *k == column.name) {
+                mapping.push((column.name.clone(), Assigned::Static));
                 let value = if value == krishiv_io::partition::DEFAULT_PARTITION {
                     lit_null().cast(column.data_type.clone())
                 } else {
@@ -674,6 +679,15 @@ impl Session {
             let Some((column, from)) = assigned_columns.next() else {
                 return Err(internal("an INSERT lost a column".to_owned()));
             };
+            let gets = match from {
+                Source::Position(i) => Assigned::Output {
+                    ordinal: *i,
+                    cast: output[*i].data_type != column.data_type,
+                },
+                Source::Default if column.default.is_some() => Assigned::Default,
+                Source::Default => Assigned::Unset,
+            };
+            mapping.push((column.name.clone(), gets));
             let value = match from {
                 Source::Position(i) => {
                     let value = col(&renamed[*i]);
@@ -737,7 +751,12 @@ impl Session {
                 crate::char_write::checked(col(name), column, &env.analysis.conf, null_checks)?;
             select.push(checked.alias(&column.name));
         }
-        let df = computed.select(select);
+        let (df, row) = computed.select(select).for_write();
+        let lineage = if dry {
+            None
+        } else {
+            write_lineage(&env, &analysis.analyzed, || mapping)
+        };
         if let Some(declared) = target.declared {
             if dry {
                 return Ok(());
@@ -750,10 +769,11 @@ impl Session {
             if let Some(writer) = target.options {
                 options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
-            return self
-                .write_declared(declared, &df, overwrite, statics, &options)
+            self.write_declared(declared, &df, overwrite, statics, &options)
                 .await
-                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
+            self.record_lineage(row.id(), lineage);
+            return Ok(());
         }
         #[cfg(feature = "delta")]
         if delta {
@@ -766,8 +786,9 @@ impl Session {
             self.state.catalog.store.bump();
             self.forget_column_stats(name);
             self.forget_cached(name);
-            return written
-                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+            written.map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
+            self.record_lineage(row.id(), lineage);
+            return Ok(());
         }
         let _ = reads_target;
         #[cfg(feature = "hudi")]
@@ -816,9 +837,9 @@ impl Session {
         self.forget_cached(name);
         if target.view.is_some() {
             // The folder is no table of the catalog: it has no statistics or partitions there.
-            return written
-                .map(|_| ())
-                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+            written.map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
+            self.record_lineage(row.id(), lineage);
+            return Ok(());
         }
         self.state.catalog.store.bump();
         self.forget_column_stats(name);
@@ -834,6 +855,7 @@ impl Session {
             self.forget_replaced_partitions(name, statics, &dirs, table);
         }
         self.register_partitions(name, &dirs, false);
+        self.record_lineage(row.id(), lineage);
         Ok(())
     }
 
@@ -1741,6 +1763,7 @@ impl Session {
         let mut writer = table_writer(table, df, mode, key)?;
         writer.replace_under = decided.flatten().and_then(|r| r.under.clone());
         writer.overwrite_dynamic = decided.map(|r| r.is_none());
+        writer.table = Some(quoted(&table.namespace, &table.name));
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();
         Box::pin(crate::grants::engine_dir(
@@ -1865,41 +1888,6 @@ enum Access {
     Read,
     /// Writes or changes it.
     Write,
-}
-
-/// Whether an Arrow type is or contains a map (which the bucket hash cannot take).
-fn arrow_type_has_map(t: &arrow_schema::DataType) -> bool {
-    use arrow_schema::DataType as T;
-    match t {
-        T::Map(..) => true,
-        T::List(f) | T::LargeList(f) | T::FixedSizeList(f, _) => arrow_type_has_map(f.data_type()),
-        T::Struct(fs) => fs.iter().any(|f| arrow_type_has_map(f.data_type())),
-        _ => false,
-    }
-}
-
-/// Whether the write's sort can order a column of this type (the rule of the sort operator,
-/// `orderable` in `operators/sort/keys.rs`: a struct or array of sortable parts can, a map cannot).
-fn sortable_type(t: &arrow_schema::DataType) -> bool {
-    use arrow_schema::DataType as T;
-    match t {
-        T::Dictionary(_, values) => {
-            !matches!(**values, T::Float32 | T::Float64) && sortable_type(values)
-        }
-        T::Struct(fields) => fields.iter().all(|f| sortable_type(f.data_type())),
-        T::List(f) | T::LargeList(f) => sortable_type(f.data_type()),
-        T::Float16
-        | T::Interval(
-            arrow_schema::IntervalUnit::DayTime | arrow_schema::IntervalUnit::MonthDayNano,
-        )
-        | T::ListView(_)
-        | T::LargeListView(_)
-        | T::FixedSizeList(..)
-        | T::Map(..)
-        | T::Union(..)
-        | T::RunEndEncoded(..) => false,
-        _ => true,
-    }
 }
 
 /// The class name Spark's `_LEGACY_ERROR_TEMP_1159` prints for a provider (observed on Spark 4.3.0:

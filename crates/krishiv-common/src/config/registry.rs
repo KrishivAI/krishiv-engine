@@ -33,6 +33,7 @@ mod advisor;
 mod connect_client;
 mod io;
 mod lakehouse;
+mod lineage;
 mod mcp;
 mod optimizer;
 mod result_cache;
@@ -88,6 +89,7 @@ pub use lakehouse::{
     ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_MANIFEST_CACHE_BYTES, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED, WRITE_COMMIT_RETRY_TIMEOUT, WRITE_IDEMPOTENCY_KEY,
 };
+pub use lineage::LINEAGE_COLUMNS_ENABLED;
 pub use mcp::{
     MCP_AUDIENCE, MCP_HTTP_ENABLED, MCP_HTTP_WRITE_TOOLS, MCP_ISSUER_ENABLED, MCP_ISSUER_KEY_FILE,
     MCP_ISSUER_PREVIOUS_KEY_FILE, MCP_ISSUER_URL, MCP_LIMITS_CONCURRENT, MCP_LIMITS_MAX_BYTES,
@@ -115,8 +117,8 @@ pub use spill::{
     SPILL_COMPRESSION, SPILL_DIR, SPILL_DROP_BEHIND_BYTES, SPILL_MAX_BYTES, SPILL_ZSTD_LEVEL,
 };
 pub use sql_session::{
-    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_JSON_EXACT_STRINGS, IO_JSON_SURROGATES,
-    IO_PARQUET_IGNORE_VARIANT_ANNOTATION, IO_PARQUET_INFER_EMPTY_FILES,
+    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_JSON_EXACT_STRINGS, IO_JSON_SORT_KEYS,
+    IO_JSON_SURROGATES, IO_PARQUET_IGNORE_VARIANT_ANNOTATION, IO_PARQUET_INFER_EMPTY_FILES,
     IO_PARQUET_VARIANT_ANNOTATE, IO_PARQUET_VARIANT_FIELD_STATISTICS, IO_PARQUET_VARIANT_FORCED,
     IO_PARQUET_VARIANT_INFER, IO_PARQUET_VARIANT_MAX_DEPTH, IO_PARQUET_VARIANT_MAX_WIDTH,
     IO_PARQUET_VARIANT_SHRED, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
@@ -169,6 +171,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_TEXT_COMPRESSION_SUFFIXES,
     &IO_TEXT_JAVA_CHARSETS,
     &IO_JSON_EXACT_STRINGS,
+    &IO_JSON_SORT_KEYS,
     &IO_JSON_SURROGATES,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_PARQUET_VARIANT_ANNOTATE,
@@ -239,6 +242,10 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EVENTS_HTTP_TOKEN_FILE,
     &EVENTS_HTTP_CA_FILE,
     &EVENTS_HTTP_KINDS,
+    &OPENLINEAGE_URL,
+    &OPENLINEAGE_FILE_PATH,
+    &OPENLINEAGE_NAMESPACE,
+    &OPENLINEAGE_AUTH_HEADER_FILE,
     &ADVISOR_ENABLED,
     &ADVISOR_SPILL_MIN_PERCENT,
     &ADVISOR_SPILL_MIN_BYTES,
@@ -254,6 +261,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &ADVISOR_MAX_HINTS,
     &HISTORY_LITERALS,
     &HISTORY_MAX_BYTES,
+    &LINEAGE_COLUMNS_ENABLED,
     &UI_ENABLED,
     &UI_ALLOWED_HOSTS,
     &UI_ALLOWED_ORIGINS,
@@ -327,10 +335,13 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STATE_BLOCK_CACHE_BYTES,
     &STREAM_MIN_EPOCHS_TO_RETAIN,
     &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
+    &STREAM_RESTORE_ON_DEFINITION_CHANGE,
     &STREAM_RECOVERY_VERIFY_STATE,
     &STREAM_RECOVERY_MAX_FAILED_STARTS,
     &STREAM_RECOVERY_MAX_ANCESTORS,
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    &STREAM_WRITER_TOKEN,
+    &STREAM_STATE_FORMAT_UPGRADE,
     &STREAM_STATE_TTL,
     &STREAM_STATE_TTL_CLOCK,
     &EXPERIMENTAL_IVM,
@@ -510,6 +521,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SERVER_READINESS_TIMEOUT,
     &SERVER_READINESS_FAILURE_THRESHOLD,
     &SERVER_READINESS_REQUIRED,
+    &SERVER_MEMBER_ID,
     &SERVER_ALLOW_CORE_DUMPS,
     &SERVER_METRICS_PUBLIC,
     &SERVER_ALLOWED_HOSTS,
@@ -883,6 +895,54 @@ pub static EVENTS_FILE_PATH: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Where OpenLineage events are posted (B2).
+pub static OPENLINEAGE_URL: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.url",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The full URL OpenLineage run events are posted to, for example `https://lineage.example.com/api/v1/lineage`. `https` only, except to this machine; no credentials in it, and redirects are not followed. The names of tables, buckets and paths leave the machine. When unset, nothing is sent.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Where OpenLineage events are written (B2).
+pub static OPENLINEAGE_FILE_PATH: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.file.path",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A path prefix for a file of OpenLineage run events, one JSON document per line, rotated at `krishiv.events.file.maxBytes` and kept to `krishiv.events.file.maxFiles` segments. When unset, no file is written.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The namespace of OpenLineage jobs (B2).
+pub static OPENLINEAGE_NAMESPACE: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.namespace",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The job namespace of the OpenLineage events. When unset, it is `krishiv`.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The credential for the OpenLineage receiver (B2).
+pub static OPENLINEAGE_AUTH_HEADER_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.authHeaderFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A file with the value of the `Authorization` header sent to `krishiv.openlineage.url`, for example `Bearer <token>`. It is read again for each event, so a rotated token needs no restart.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 
