@@ -11,5 +11,6 @@
   "sdk": "Connector SDK (Rust)",
   "kafka": "Kafka",
   "kinesis": "Amazon Kinesis",
+  "pulsar": "Apache Pulsar",
   "cdc": "Change data capture"
 }

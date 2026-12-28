@@ -66,4 +66,12 @@ Apache ORC
   apache/orc, unchanged.
 
 --------------------------------------------------------------------------------
+Apache Pulsar
+  Copyright 2017 and onwards The Apache Software Foundation (https://pulsar.apache.org).
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+  proto/pulsar/5.0/PulsarApi.proto, a verbatim copy of the protocol definition of tag
+  v5.0.2 (it keeps its license header). The Rust types in
+  crates/krishiv-connectors-pulsar/src/proto.pb.rs are generated from it.
+
+--------------------------------------------------------------------------------
 (Further entries: DataFusion, Feldera and others, if code is copied.)

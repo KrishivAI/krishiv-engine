@@ -261,6 +261,15 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "pulsar",
+        name: "Apache Pulsar sources and sinks",
+        source: Source::Crate("krishiv-connectors-pulsar"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "cdc",
         name: "Change data capture sources",
         source: Source::Crate("krishiv-connectors-cdc"),
