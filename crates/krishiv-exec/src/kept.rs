@@ -27,7 +27,6 @@ pub fn kept() -> Option<Kept> {
 
 /// `work`, holding what the calling task keeps: a task the engine spawns
 /// (a sink's commit) can outlive the caller that waits for it.
-#[must_use]
 pub fn inherit(
     work: futures::future::BoxFuture<'static, ()>,
 ) -> futures::future::BoxFuture<'static, ()> {

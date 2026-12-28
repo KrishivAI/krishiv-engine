@@ -257,7 +257,7 @@ pub(super) fn dropped_while_parked(env: &Env, new: &NewDeltaTable, write_id: &st
     let registration = Arc::new(());
     env.rt.block_on(async {
         let mut create = Box::pin(krishiv_exec::keeping(
-            registration.clone(),
+            Arc::<()>::clone(&registration),
             new.create_empty(write_id, None),
         ));
         for _ in 0..500 {

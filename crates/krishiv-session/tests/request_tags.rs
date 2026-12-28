@@ -563,7 +563,11 @@ async fn running_by_tag_reports_a_queued_statement_until_it_returns() {
 
     let now = rt.running_by_tag("etl", &owner, false);
     assert!(!now.ended);
-    let ids: Vec<&str> = now.query_ids.iter().map(|i| i.as_str()).collect();
+    let ids: Vec<&str> = now
+        .query_ids
+        .iter()
+        .map(krishiv_session::QueryId::as_str)
+        .collect();
     assert_eq!(ids, [id(1)]);
     // Without `all_principals` another principal learns nothing about it.
     let bobs = rt.running_by_tag("etl", &other, false);

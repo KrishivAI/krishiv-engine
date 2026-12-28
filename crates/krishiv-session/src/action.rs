@@ -363,7 +363,7 @@ impl ActionGuard {
     ) -> Result<T, KrishivError> {
         let action = Arc::clone(&self.action);
         let mut reason = action.reason.subscribe();
-        let keep: Kept = self.registration.clone();
+        let keep: Kept = Arc::<Registration>::clone(&self.registration);
         let mut work = pin!(CURRENT.scope(Arc::clone(&action), keeping(keep, work)));
         loop {
             // A reason set before the first poll is seen as a change too.
