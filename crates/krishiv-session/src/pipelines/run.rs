@@ -322,7 +322,7 @@ async fn execute(
             }
         })
         .map_err(refused)?;
-    let Some(snapshot) = begun else {
+    let Some(mut snapshot) = begun else {
         // Another caller of the same run drove it, or a stop cancelled it while it waited.
         let run = outcome(session, &target.id, run_id)
             .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
@@ -330,7 +330,11 @@ async fn execute(
     };
     waiter.driving = true;
 
-    let driven = drive(session, &snapshot, events, refresher).await;
+    // A deploy since the run was queued may have dropped a dataset it selected.
+    let driven = match snapshot.reselect(session) {
+        Ok(()) => drive(session, &snapshot, events, refresher).await,
+        Err(err) => Err(err),
+    };
     store.change_pipelines(|catalog| {
         let mut end = match &driven {
             Ok(Driven::Finished) => ended(RunStatus::Succeeded),
@@ -432,20 +436,26 @@ fn selections(
     deployment: &PipelineDeployment,
 ) -> Result<Selections, KrishivError> {
     let sensitive = case_sensitive(session, deployment);
-    let all = |names: &[DatasetName]| {
-        names
-            .iter()
-            .map(|name| {
-                let members = deployment.members.iter().map(|member| &member.ident);
-                named_member(members, name, sensitive).cloned()
-            })
-            .collect::<Result<BTreeSet<_>, _>>()
-    };
     Ok(Selections {
-        refresh: all(&request.refresh_selection)?,
-        full_refresh: all(&request.full_refresh_selection)?,
+        refresh: resolved(&request.refresh_selection, deployment, sensitive)?,
+        full_refresh: resolved(&request.full_refresh_selection, deployment, sensitive)?,
         full_refresh_all: request.full_refresh_all,
     })
+}
+
+/// The members of `deployment` the names stand for; an error for a name that is none.
+fn resolved<'a>(
+    names: impl IntoIterator<Item = &'a DatasetName>,
+    deployment: &PipelineDeployment,
+    case_sensitive: bool,
+) -> Result<BTreeSet<DatasetName>, KrishivError> {
+    names
+        .into_iter()
+        .map(|name| {
+            let members = deployment.members.iter().map(|member| &member.ident);
+            named_member(members, name, case_sensitive).cloned()
+        })
+        .collect()
 }
 
 /// What a run reads of the catalog, taken in the write that starts it.
@@ -465,6 +475,15 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    /// Names the run's selections as the members of the version it starts at.
+    fn reselect(&mut self, session: &Session) -> Result<(), KrishivError> {
+        let sensitive = case_sensitive(session, &self.deployment);
+        let selections = &mut self.run.selections;
+        selections.refresh = resolved(&selections.refresh, &self.deployment, sensitive)?;
+        selections.full_refresh = resolved(&selections.full_refresh, &self.deployment, sensitive)?;
+        Ok(())
+    }
+
     fn take(catalog: &PipelineCatalog, run: RunRecord) -> Option<Self> {
         let id = run.pipeline_id.as_str();
         let row = catalog.row(id)?;

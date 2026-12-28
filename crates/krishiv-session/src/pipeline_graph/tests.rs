@@ -524,3 +524,19 @@ fn a_views_declared_column_names_are_applied_to_its_query() {
     let text = sql(&graph.flows[0]);
     assert!(text.contains("__krishiv_view(`renamed`)"), "{text}");
 }
+
+#[test]
+fn a_primary_key_is_kept_and_other_maintenance_clauses_are_refused() {
+    let graph =
+        registered("CREATE MATERIALIZED VIEW mv PRIMARY KEY (a) REFRESH MANUAL AS SELECT 1 AS a;");
+    assert_eq!(graph.tables[0].primary_key, ["a"]);
+    for clause in [
+        "REFRESH CONTINUOUS",
+        "INCREMENTAL ALWAYS",
+        "ON DEFINITION CHANGE ERROR",
+    ] {
+        let text = format!("CREATE OR REPLACE MATERIALIZED VIEW mv {clause} AS SELECT 1 AS a;");
+        let error = refusal(&text).to_string();
+        assert!(error.contains("not supported"), "{clause}: {error}");
+    }
+}
