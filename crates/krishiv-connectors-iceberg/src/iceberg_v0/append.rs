@@ -70,10 +70,10 @@ pub(crate) const WRITE_METADATA_PATH: &str = "write.metadata.path";
 const PARTITION_SUMMARY_LIMIT: &str = "write.summary.partition-limit";
 
 /// Java's `SnapshotSummary.CHANGED_PARTITION_COUNT_PROP`.
-const CHANGED_PARTITION_COUNT: &str = "changed-partition-count";
+pub(crate) const CHANGED_PARTITION_COUNT: &str = "changed-partition-count";
 
 /// Java's `SnapshotSummary.PARTITION_SUMMARY_PROP`.
-const PARTITION_SUMMARIES_INCLUDED: &str = "partition-summaries-included";
+pub(crate) const PARTITION_SUMMARIES_INCLUDED: &str = "partition-summaries-included";
 
 /// Java's `SnapshotSummary.CREATED_MANIFESTS_COUNT`.
 pub(crate) const MANIFESTS_CREATED: &str = "manifests-created";

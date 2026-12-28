@@ -256,6 +256,9 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
 | `compute_table_stats` | `snapshot_id`, `columns` | none |
+| `cherrypick_snapshot` | `snapshot_id` (required) | none |
+| `publish_changes` | `wap_id` (required) | none |
+| `add_files` | `source_table`, `partition_filter`, `check_duplicate_files`, `parallelism` | none |
 
 `compute_table_stats` reads one snapshot (the current one, unless `snapshot_id` names another) and stores the number of
 distinct values of each column in a statistics file, which the optimizer then uses to order joins. Without `columns` it
@@ -290,7 +293,25 @@ On a format version 3 table the call differs from Iceberg's Java library in two 
 - If another writer adds a deletion vector to one of those data files while the call runs, the commit is refused with
   `KRISHIV_ICEBERG_COMMIT_CONFLICT`. Run the call again.
 
-Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
+`cherrypick_snapshot` applies one snapshot's changes to the `main` branch, and `publish_changes` does the same for the
+snapshot that was staged with that `wap.id`. If the snapshot follows the current one, `main` moves to it. Otherwise its
+changes are copied into a new snapshot, which works for an append and for a dynamic partition overwrite; any other
+snapshot is refused. A snapshot that was already applied is refused too, so running the call again adds no rows twice.
+
+`add_files` registers the Parquet, ORC or Avro files of a folder (``source_table => '`parquet`.`s3://lake/raw/orders`'``) or
+of a table where they are; it copies and deletes nothing. The target and the source then share the files, so do not run
+`expire_snapshots` or `remove_orphan_files` on the target while the source is still in use. With an access policy, the
+caller also needs `SELECT` on the source: on the folder's path, or on the table. A table with a row filter or a column
+mask is refused as a source.
+
+`migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
+error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
+
+`snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
+refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
+leaves nothing behind.
+
+Spark's other procedures (`register_table` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
 `KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).
