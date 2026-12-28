@@ -411,3 +411,31 @@ fn a_z_order_writes_separate_ranges() {
     assert_eq!(read, expected);
     env.assert_memory_returned("OPTIMIZE");
 }
+
+/// Every file of an ordered bin is open until its copy ends, so their number has a limit whatever
+/// `maxFileSize` asks for.
+#[test]
+fn a_z_order_splits_a_bin_over_a_bounded_number_of_files() {
+    let env = Env::new();
+    let rows = ids(0, 1000, "a");
+    let table = new_table(&env, &rows.schema(), &[]);
+    env.write(&table, WriteMode::Append, vec![rows], &[])
+        .unwrap();
+    let version = env.latest();
+    let spec = OptimizeSpec {
+        z_order: vec![vec!["id".to_owned()]],
+        ..OptimizeSpec::default()
+    };
+    let mut config = Config::new();
+    config
+        .set("spark.databricks.delta.optimize.maxFileSize", "0")
+        .unwrap();
+    let mut run = plan_with(&env, spec, &config);
+    let batch = run.next_batch().unwrap().unwrap();
+    sample(&env, &batch.bins[0]);
+    copy(&env, &batch.bins[0]);
+    env.rt.block_on(run.commit(batch)).unwrap();
+    let files = adds(&env.log(version + 1)).len();
+    assert!((2..=256).contains(&files), "{files} files");
+    env.assert_memory_returned("OPTIMIZE");
+}
