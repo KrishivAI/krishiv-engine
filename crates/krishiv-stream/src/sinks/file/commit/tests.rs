@@ -492,7 +492,7 @@ async fn expired_files_are_deleted() {
 }
 
 #[tokio::test]
-async fn the_directorys_interval_wins() {
+async fn the_interval_of_the_directory_wins() {
     let store = Arc::new(MemStore::default());
     // Another writer creates the config file first.
     store.before(CONFIG_FILE, |s| {
