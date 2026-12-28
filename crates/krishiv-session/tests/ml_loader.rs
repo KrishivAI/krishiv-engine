@@ -13,9 +13,10 @@ use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::loader::read_hashes;
 use krishiv_plan::analyzer::{BoxFuture, PolicyVersion, RowColumnPolicy};
+use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use krishiv_session::{
-    AccessDecision, AccessPolicy, DataFrame, Principal, PrincipalKind, Privilege, Securable,
-    Session,
+    AccessDecision, AccessPolicy, AllowAll, CancelReason, DataFrame, EngineRuntime, Principal,
+    PrincipalKind, Privilege, Securable, Session,
 };
 
 const UNSUPPORTED: &str = "KRISHIV_UNSUPPORTED_FEATURE";
@@ -294,4 +295,71 @@ fn accepted_casts_and_functions_ignore_the_time_zone() {
     for zone in ["America/New_York", "Asia/Kolkata", "Pacific/Kiritimati"] {
         assert_eq!(in_zone(zone), utc, "{zone}");
     }
+}
+
+#[test]
+fn a_frame_over_a_definer_view_is_refused_to_its_reader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = EngineRuntime::builder().build().unwrap();
+    let grants = Grants::new(Arc::new(MemoryGrantStore::new()));
+    let session = |name: &str, admin: bool| {
+        let policy = Arc::new(GrantsPolicy::new(
+            Arc::clone(&grants),
+            Arc::new(AllowAll),
+            admin,
+        ));
+        Session::builder()
+            .runtime(Arc::clone(&engine))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+            .grants(policy)
+            .build()
+            .unwrap()
+    };
+    let ok = |s: &Session, sql: &str| {
+        block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    };
+    let root = session("root", true);
+    let dir = tmp.path().join("t");
+    ok(
+        &root,
+        &format!(
+            "CREATE TABLE t USING parquet LOCATION '{}' AS SELECT 1 AS a",
+            dir.display()
+        ),
+    );
+    ok(
+        &root,
+        "CREATE VIEW dv SQL SECURITY DEFINER AS SELECT a FROM t",
+    );
+    ok(&root, "GRANT SELECT ON VIEW dv TO user:bob");
+    let bob = session("bob", false);
+    assert_eq!(
+        refusal(&bob.table("dv")).0,
+        "KRISHIV_INSUFFICIENT_PERMISSIONS"
+    );
+}
+
+#[test]
+fn a_loader_may_not_read_after_its_session_closed_or_was_drained() {
+    let runtime = EngineRuntime::builder().build().unwrap();
+    let open = || {
+        Session::builder()
+            .runtime(Arc::clone(&runtime))
+            .build()
+            .unwrap()
+    };
+    let (closed, drained) = (open(), open());
+    assert!(closed.check_loader_read().is_ok());
+    closed.close();
+    let e = closed.check_loader_read().unwrap_err();
+    assert_eq!(e.error_class().name(), "INVALID_HANDLE.SESSION_CLOSED");
+
+    runtime.set_draining(true);
+    assert!(drained.check_loader_read().is_ok(), "running reads finish");
+    runtime.cancel_all(CancelReason::Drain);
+    let e = drained.check_loader_read().unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_SERVER_DRAINING");
+    runtime.set_draining(false);
+    assert!(drained.check_loader_read().is_ok());
 }

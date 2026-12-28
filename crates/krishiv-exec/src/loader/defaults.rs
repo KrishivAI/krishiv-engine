@@ -2,7 +2,9 @@
 //! Defaults of the order settings: how many lanes, how many units a window
 //! holds, and how even the resulting batches are expected to be.
 
-use krishiv_common::error::{KrishivMlLoaderBatchNotDivisible, KrishivMlLoaderTooFewUnits};
+use krishiv_common::error::{
+    KrishivMlLoaderBatchNotDivisible, KrishivMlLoaderInvalidArgument, KrishivMlLoaderTooFewUnits,
+};
 
 use super::order::dropped_rows;
 use super::{EpochEnd, OrderSettings};
@@ -124,7 +126,13 @@ pub fn row_loss(unit_rows: &[u64], settings: &OrderSettings) -> Result<f64> {
         epoch_end: EpochEnd::Drop,
         ..*settings
     };
-    let total: u64 = unit_rows.iter().sum();
+    let total = unit_rows
+        .iter()
+        .try_fold(0_u64, |sum, rows| sum.checked_add(*rows))
+        .ok_or_else(|| KrishivMlLoaderInvalidArgument {
+            argument: "dataframe".to_owned(),
+            reason: "the row count of its units does not fit 64 bits".to_owned(),
+        })?;
     if total == 0 {
         return Ok(0.0);
     }

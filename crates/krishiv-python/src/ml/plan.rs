@@ -242,7 +242,7 @@ async fn create(
         )?,
     };
     order.check()?;
-    if like.is_none() && asked.lanes.is_some() {
+    if like.is_none() && asked.lanes.is_some() && order.epoch_end == EpochEnd::Drop {
         warn_loss(row_loss(&rows, &order)?, order.lanes, &mut warnings);
     }
     if EpochOrder::new(&rows, &order, 0)?.steps() == 0 {
@@ -317,7 +317,8 @@ fn new_order(
         lanes
     } else {
         let choice = default_lanes(rows, global_batch, shape.ranks, seed, shuffle)?;
-        if choice.loses_too_much() {
+        // Padding repeats rows instead of leaving any out.
+        if choice.loses_too_much() && asked.epoch_end.unwrap_or_default() == EpochEnd::Drop {
             warn_loss(choice.row_loss, choice.lanes, warnings);
         }
         choice.lanes

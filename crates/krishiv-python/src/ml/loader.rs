@@ -141,8 +141,13 @@ impl PyMlLoader {
         let mut steps = self.take_steps(generation).map_err(|e| to_py(py, &e))?;
         let keep = &self.plan.get().plan.keep_arrow;
         // An error or an interrupt drops `steps`, which ends the iteration.
+        let session = self.session.get().session();
         let columns = block_on(py, async {
-            match steps.next().await? {
+            session.check_loader_read()?;
+            let step = steps.next().await?;
+            // The session may have closed or been drained while this batch was waited for.
+            session.check_loader_read()?;
+            match step {
                 Some(step) => columns_of(step, keep).map(Some),
                 None => Ok(None),
             }

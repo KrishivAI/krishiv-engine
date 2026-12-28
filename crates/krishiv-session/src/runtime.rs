@@ -77,6 +77,7 @@ pub struct EngineRuntime {
     /// Set while the server drains (design P3-T066 §5.1): a query that reads more than
     /// `system.*` is refused with `KRISHIV_SERVER_DRAINING` before it is admitted.
     draining: AtomicBool,
+    drain_cancelled: AtomicBool,
     /// The `system.queries` rows of every session.
     pub(crate) history: Arc<QueryHistory>,
     /// The persisted profiles of finished queries (`krishiv.history.path`, P3-T051); `None` when unset.
@@ -568,6 +569,7 @@ impl EngineRuntime {
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
             draining: AtomicBool::new(false),
+            drain_cancelled: AtomicBool::new(false),
             history: Arc::clone(&history),
             _sampler: sampler,
             profile_history,
@@ -605,6 +607,14 @@ impl EngineRuntime {
     /// covered by it.
     pub fn set_draining(&self, draining: bool) {
         self.draining.store(draining, Ordering::Release);
+        if !draining {
+            self.drain_cancelled.store(false, Ordering::Release);
+        }
+    }
+
+    /// Whether [`Self::cancel_all`] ran with [`CancelReason::Drain`] in the current drain.
+    pub(crate) fn is_drain_cancelled(&self) -> bool {
+        self.drain_cancelled.load(Ordering::Acquire)
     }
 
     /// Whether the drain is on ([`Self::set_draining`]).
@@ -616,6 +626,9 @@ impl EngineRuntime {
     /// Cancels every running query of every session with `reason` (the drain deadline uses
     /// [`CancelReason::Drain`]); how many ended, counting statements still being planned.
     pub fn cancel_all(&self, reason: CancelReason) -> usize {
+        if matches!(reason, CancelReason::Drain) {
+            self.drain_cancelled.store(true, Ordering::Release);
+        }
         self.cancel_counted(reason, &|_, _| true).1
     }
 

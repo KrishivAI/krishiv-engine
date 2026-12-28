@@ -139,6 +139,10 @@ impl DataFrame {
             .on_executor(async move {
                 let analysis = df.action_analysis().await?;
                 check_query(analysis.analyzed.plan.root())?;
+                // The frame shows its plan and files, which a definer view's reader may not see.
+                session
+                    .authorize_shown_definer_reads(&analysis.analyzed)
+                    .await?;
                 session.open_loader_frame(&analysis).await
             })
             .await
@@ -146,6 +150,20 @@ impl DataFrame {
 }
 
 impl Session {
+    /// Whether the ML data loader may still read for this session. Loader reads are not
+    /// registered queries, so the loader asks before it reads and before it hands a batch out.
+    ///
+    /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` once the session closed; `KRISHIV_SERVER_DRAINING` once a
+    /// drain cancelled the running queries, unless the session is exempt from the drain.
+    pub fn check_loader_read(&self) -> Result<(), KrishivError> {
+        self.check_open()?;
+        if !self.drain_exempt && self.state.runtime.is_drain_cancelled() {
+            return Err(krishiv_common::error::KrishivServerDraining {}.into());
+        }
+        Ok(())
+    }
+
     async fn open_loader_frame(
         self,
         analysis: &crate::dataframe::Analysis,
@@ -169,7 +187,9 @@ impl Session {
             deterministic_order: true,
             ..ExecConfig::from_config(&env.config)
         };
+        let reading = self.clone();
         let contexts: QueryContexts = Arc::new(move || {
+            reading.check_loader_read()?;
             let id = QueryId(state.runtime.next_index());
             let pool = state.memory.child(&format!("query-loader-{}", id.0), None);
             Ok(QueryContext::new(

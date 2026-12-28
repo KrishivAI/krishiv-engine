@@ -108,7 +108,8 @@ error that names the column: filter the rows or use `coalesce`. Name string and 
 them as `pyarrow` arrays:
 
 ```python
-plan = loader_plan(df, global_batch_size=1024, keep_arrow=["title"])
+titles = spark.read.parquet("/data/clicks").select("user_id", "title")
+plan = loader_plan(titles, global_batch_size=1024, keep_arrow=["title"])
 ```
 
 ## What a query may do

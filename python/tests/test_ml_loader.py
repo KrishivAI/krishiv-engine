@@ -72,7 +72,7 @@ def _open(plan: LoaderPlan, rank: int = 0, ranks: int = 1) -> Any:
         ranks=ranks,
         prefetch_batches=2,
         decode_threads=None,
-        local_world_size=None,
+        local_world_size=ranks,  # as torchrun: the machine's memory is split
     )
     return loader
 
@@ -99,8 +99,9 @@ def test_an_epoch_reads_every_row_once(spark, table):
     ids = list(chain.from_iterable(steps))
     assert {len(step) for step in steps} == {64}
     assert len(ids) == len(set(ids))
-    # `epoch_end="drop"` leaves out less than a step of each lane.
-    assert ROWS - 4 * 64 < len(ids) <= ROWS
+    # `epoch_end="drop"` leaves out what does not fill a step, and no more.
+    assert len(ids) == ROWS // 64 * 64
+    assert set(ids) <= set(range(ROWS))
     assert ids != sorted(ids)
 
 

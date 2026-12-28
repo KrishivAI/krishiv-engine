@@ -91,10 +91,19 @@ pub fn is_engine_source(name: &str) -> bool {
 }
 
 /// Whether some `USING name` of the statement names a source the engine does not know.
+/// The name inside a `"…"` token.
+fn unquote_double(raw: &str) -> String {
+    raw.get(1..raw.len().saturating_sub(1))
+        .unwrap_or_default()
+        .replace("\"\"", "\"")
+}
+
 fn uses_foreign_source(sql: &str, code: &[&Token]) -> bool {
     let part = |t: &Token| match t.kind {
         TokenKind::Word => Some(t.span.text(sql).to_owned()),
         TokenKind::QuotedIdent => Some(unquote_ident(t.span.text(sql))),
+        // `USING "probe"` under doubleQuotedIdentifiers.
+        TokenKind::DoubleQuoted => Some(unquote_double(t.span.text(sql))),
         _ => None,
     };
     code.iter().enumerate().any(|(i, t)| {
@@ -276,10 +285,7 @@ fn aes_key_marks(sql: &str, code: &[&Token], marks: &mut Vec<Mark>) {
             unquote_ident(t.span.text(sql))
         } else if t.kind == TokenKind::DoubleQuoted {
             // `"aes_encrypt"(...)` under doubleQuotedIdentifiers.
-            let raw = t.span.text(sql);
-            raw.get(1..raw.len().saturating_sub(1))
-                .unwrap_or_default()
-                .replace("\"\"", "\"")
+            unquote_double(t.span.text(sql))
         } else {
             t.span.text(sql).to_owned()
         };
@@ -521,6 +527,17 @@ mod bare_value_tests {
         ] {
             let shown = redact_sql(sql).to_string();
             assert!(shown.contains("7041"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_double_quoted_source_name_is_unknown_too() {
+        for sql in [
+            "CREATE TABLE t USING \"probe\" OPTIONS (host 'Canary7f3a')",
+            "CREATE TABLE t USING \"acme\".source OPTIONS (host 'Canary7f3a')",
+        ] {
+            let shown = redact_sql(sql).to_string();
+            assert!(!shown.contains("Canary7f3a"), "{shown}");
         }
     }
 

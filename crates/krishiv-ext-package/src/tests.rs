@@ -435,10 +435,33 @@ fn malformed_allow_list_entries_are_refused() {
 fn unsafe_archives_are_refused() {
     let good = || stored("a.txt", b"a");
     let named = |name: &str| zip(&[stored(name, b"a")]);
-    let mut overlapping = zip(&[good(), stored("b.txt", b"b")]);
-    // Point the second directory record at the first file, under the first file's name.
+    // The second directory record points at a whole local record inside the first file's content.
+    let inner = zip(&[stored("b.txt", b"b")]);
+    let inner = &inner[..30 + 5 + 1];
+    let mut overlapping = zip(&[stored("a.txt", inner), stored("b.txt", b"b")]);
     let second = overlapping.len() - 22 - (46 + 5);
-    overlapping[second + 42..second + 46].fill(0);
+    overlapping[second + 42..second + 46].copy_from_slice(&35_u32.to_le_bytes());
+    assert_eq!(
+        Archive::open(&overlapping).unwrap_err(),
+        "two files of the ZIP file overlap"
+    );
+    // A local record the directory does not list, before the listed file and after it.
+    let mut unlisted_first = zip(&[good(), stored("b.txt", b"b")]);
+    let directory = unlisted_first.len() - 22 - 2 * (46 + 5);
+    let second = unlisted_first[directory + 51..directory + 102].to_vec();
+    unlisted_first.splice(directory..directory + 102, second);
+    let mut unlisted_last = zip(&[good(), stored("b.txt", b"b")]);
+    let directory = unlisted_last.len() - 22 - 2 * (46 + 5);
+    unlisted_last.drain(directory + 51..directory + 102);
+    for bytes in [&mut unlisted_first, &mut unlisted_last] {
+        let end = bytes.len() - 22;
+        bytes[end + 8..end + 12].copy_from_slice(&[1, 0, 1, 0]);
+        bytes[end + 12..end + 16].copy_from_slice(&51_u32.to_le_bytes());
+        assert_eq!(
+            Archive::open(bytes).unwrap_err(),
+            "the ZIP file holds bytes that its directory does not list"
+        );
+    }
     let mut trailing = zip(&[good()]);
     trailing.push(0);
     let cases = [
@@ -491,6 +514,8 @@ fn unsafe_archives_are_refused() {
             }]),
         ),
         ("overlap", overlapping),
+        ("unlisted file first", unlisted_first),
+        ("unlisted file last", unlisted_last),
         ("bytes after the end", trailing),
         ("cut short", zip(&[good()])[1..].to_vec()),
         ("empty", Vec::new()),
@@ -502,6 +527,42 @@ fn unsafe_archives_are_refused() {
             matches!(refused, Refusal::Archive(_)),
             "{what}: {refused:?}"
         );
+    }
+}
+
+/// One stored file with bit 3 set, its local sizes zero and `descriptor` after its content.
+fn with_descriptor(descriptor: &[u8]) -> Vec<u8> {
+    let mut out = zip(&[Part {
+        flags: 8,
+        ..stored("a.txt", b"a")
+    }]);
+    out[14..26].fill(0);
+    let data_end = 30 + 5 + 1;
+    out.splice(data_end..data_end, descriptor.iter().copied());
+    let end = out.len() - 22;
+    let at = u32::try_from(data_end + descriptor.len()).unwrap();
+    out[end + 16..end + 20].copy_from_slice(&at.to_le_bytes());
+    out
+}
+
+#[test]
+fn a_data_descriptor_has_to_agree_with_the_directory() {
+    let mut crc = Crc::new();
+    crc.update(b"a");
+    let values: Vec<u8> = [crc.sum(), 1, 1]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let signed = [&0x0807_4b50_u32.to_le_bytes()[..], &values].concat();
+    for descriptor in [&values, &signed] {
+        let bytes = with_descriptor(descriptor);
+        let read = Archive::open(&bytes).unwrap().read("a.txt", LIMIT);
+        assert_eq!(read.unwrap(), Some(b"a".to_vec()));
+    }
+    let mut other = signed;
+    other[8] = 2;
+    for descriptor in [&other[..], &[], &[0; 12]] {
+        assert!(Archive::open(&with_descriptor(descriptor)).is_err());
     }
 }
 
