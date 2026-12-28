@@ -10,6 +10,7 @@
 use super::*;
 use crate::catalog_registry::{DeclaredLoads, RecordedView};
 use crate::metric_view::{MetricViewColumn, MetricViewSpec};
+use krishiv_common::secret::OptionValue;
 use krishiv_plan::analyzer::{LoadedMetricView, MetricViewContent, ResolvedIn};
 use krishiv_sql::ParserOptions;
 
@@ -41,13 +42,25 @@ impl QueryCatalog {
     }
 }
 
+/// What a name in a declared view's source is.
+enum SourceName {
+    /// The full name of a table or view the creation read.
+    Read(Vec<String>),
+    /// None of them: where the creation would have found it.
+    Unread(Vec<String>),
+}
+
 impl SourceScope {
+    /// Where the view was created.
+    pub(super) fn created_in(&self) -> &ResolvedIn {
+        &self.resolved
+    }
+
     /// The full name `name` had when the view was created. A name that is none of the view's
     /// sources is taken where the creation looked first, never in the reader's namespace: a bare
     /// name in the first schema of the captured path. A table the creation found in a later one is
-    /// then missing, and no other table is read for it. `None` leaves a path (``parquet.`/data` ``)
-    /// as it is written.
-    fn full_name(&self, name: &[String], case_sensitive: bool) -> Option<Vec<String>> {
+    /// then missing, and no other table is read for it.
+    fn full_name(&self, name: &[String], case_sensitive: bool) -> SourceName {
         let join = |head: &[String], tail: &[String]| [head, tail].concat();
         let catalog = std::slice::from_ref(&self.resolved.catalog);
         let mut candidates = vec![name.to_vec()];
@@ -78,17 +91,18 @@ impl SourceScope {
         let found = candidates
             .into_iter()
             .find(|c| self.sources.iter().any(|s| same(&s.parts(), c)));
-        match (found, name) {
-            (Some(found), _) => Some(found),
-            (None, [_, path]) if path.contains('/') => None,
-            (None, _) => Some(created_in),
+        match found {
+            Some(found) => SourceName::Read(found),
+            None => SourceName::Unread(created_in),
         }
     }
 }
 
 impl Expander<'_> {
     /// `plan` with the name of a table read replaced by the one it had when the declared view whose
-    /// source holds it was created. A `WITH` definition in `scope` keeps its name.
+    /// source holds it was created. A `WITH` definition in `scope` keeps its name. A path the
+    /// source reads directly (``parquet.`data.parquet` ``) was no table then, so it is made a read
+    /// of files here: a table the reader's catalog has under that name never takes it over.
     pub(super) fn source_read(&self, plan: Arc<LogicalPlan>, scope: &[String]) -> Arc<LogicalPlan> {
         let Some(source) = &self.declared_source else {
             return plan;
@@ -106,17 +120,29 @@ impl Expander<'_> {
         {
             return plan;
         }
-        match source.full_name(name, self.case_sensitive) {
-            Some(full) if full != *name => Arc::new(
-                LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+        let read = match (source.full_name(name, self.case_sensitive), name.as_slice()) {
+            (SourceName::Unread(_), [format, path]) if self.is_file_format(format) => {
+                let path = OptionValue::from_user("path", path.as_str());
+                let read = ReadSource::files(format.clone(), vec![path], options.clone());
+                match time_travel {
+                    Some(travel) => read.with_time_travel(travel.clone()),
+                    None => read,
+                }
+            }
+            (SourceName::Read(full) | SourceName::Unread(full), _) if full != *name => {
+                ReadSource::Table {
                     name: full,
                     options: options.clone(),
                     time_travel: time_travel.clone(),
-                }))
-                .with_origin(plan.origin),
-            ),
-            _ => plan,
-        }
+                }
+            }
+            _ => return plan,
+        };
+        Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin))
+    }
+
+    fn is_file_format(&self, name: &str) -> bool {
+        (self.stored.and_then(|s| s.file_format)).is_some_and(|is| is(name))
     }
 
     /// The declared metric view a read of `name` is, in the order the analyzer looks tables up:

@@ -17,8 +17,8 @@ use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogViews, CatalogWrite, CreateMetricViewOutcome,
     CreateMetricViewRequest, CreateMode, ExistingKind, LoadedMetricView, MetricFieldKind, NameForm,
-    NamespaceChange, NamespaceInfo, PolicyVersion, TableChange, TableColumn, TableIdent, TableInfo,
-    TableKind, TableMeta,
+    NamespaceChange, NamespaceInfo, PolicyVersion, RowColumnPolicy, TableChange, TableColumn,
+    TableIdent, TableInfo, TableKind, TableMeta,
 };
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
@@ -640,6 +640,160 @@ fn the_source_resolves_where_the_view_was_created() {
     assert_eq!(rows(&s, read), [(1, 30), (2, 5)]);
 }
 
+/// The functions of a source are those of the place the view was created in, as its tables are.
+#[test]
+fn the_functions_of_a_source_resolve_where_the_view_was_created() {
+    let (s, _, _dir) = reader(None);
+    let table = "RETURNS TABLE(k INT, v INT) RETURN SELECT 1,";
+    ok(&s, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x + 1");
+    ok(&s, &format!("CREATE FUNCTION tf(x INT) {table} x"));
+    let sources = [
+        (
+            "bare",
+            "SELECT k, f(v) AS v FROM src",
+            vec![(1, 32), (2, 6)],
+        ),
+        (
+            "qualified",
+            "SELECT k, default.f(v) AS v FROM src",
+            vec![(1, 32), (2, 6)],
+        ),
+        ("bare_table", "SELECT k, v FROM tf(3)", vec![(1, 3)]),
+        (
+            "qualified_table",
+            "SELECT k, v FROM default.tf(3)",
+            vec![(1, 3)],
+        ),
+    ];
+    for (name, source, _) in &sources {
+        ok(
+            &s,
+            &mv_from(&format!("CREATE VIEW mem.db.{name}"), source, "sum(v)"),
+        );
+    }
+    let check = |reader: &str| {
+        for (name, _, expected) in &sources {
+            let read = format!("SELECT k, MEASURE(total) AS t FROM mem.db.{name} GROUP BY k");
+            assert_eq!(rows(&s, &read), *expected, "{name}, {reader}");
+        }
+    };
+    check("where it was created");
+    ok(&s, "CREATE DATABASE other");
+    ok(&s, "USE other");
+    ok(&s, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x * 100");
+    ok(&s, &format!("CREATE FUNCTION tf(x INT) {table} x * 100"));
+    check("in a schema with functions of the same names");
+    ok(&s, "USE mem.db");
+    check("in the declared catalog");
+    ok(&s, "USE spark_catalog.other");
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION f(x INT) RETURNS INT RETURN x * 1000",
+    );
+    ok(
+        &s,
+        &format!("CREATE TEMPORARY FUNCTION tf(x INT) {table} x * 1000"),
+    );
+    check("with temporary functions of the same names");
+}
+
+/// A temporary function can be in a source, as in Spark, but no reader's function is taken for it.
+#[test]
+fn a_temporary_function_in_a_source_is_refused_at_read() {
+    let (s, _, _dir) = reader(None);
+    ok(
+        &s,
+        "CREATE TEMPORARY FUNCTION g(x INT) RETURNS INT RETURN x + 1",
+    );
+    let source = "SELECT k, g(v) AS v FROM src";
+    ok(&s, &mv_from("CREATE VIEW mem.db.temp", source, "sum(v)"));
+    let e = read_error(
+        &s,
+        "SELECT k, MEASURE(total) AS t FROM mem.db.temp GROUP BY k",
+    );
+    assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine, "{e}");
+}
+
+/// `schema.f()` in a stored session view is the session catalog's, whatever catalog reads the view.
+#[test]
+fn the_qualified_functions_of_a_session_view_stay_in_its_catalog() {
+    let (s, _, _dir) = reader(None);
+    ok(&s, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x + 1");
+    ok(
+        &s,
+        "CREATE FUNCTION tf(x INT) RETURNS TABLE(k INT, v BIGINT) RETURN SELECT 1, CAST(x AS BIGINT)",
+    );
+    ok(
+        &s,
+        "CREATE VIEW calls AS SELECT k, CAST(default.f(3) AS BIGINT) + v AS v FROM default.tf(3)",
+    );
+    let read = "SELECT k, v FROM spark_catalog.default.calls";
+    assert_eq!(rows(&s, read), [(1, 7)]);
+    ok(&s, "USE mem.db");
+    assert_eq!(rows(&s, read), [(1, 7)]);
+}
+
+/// The full names of the sources the last creation sent.
+fn recorded_sources(views: &Views) -> Vec<String> {
+    let creates = views.creates.lock().unwrap();
+    let sources = &creates.last().unwrap().content.sources;
+    sources.iter().map(|t| t.parts().join(".")).collect()
+}
+
+/// A bare name found in a later schema of the SQL path is recorded there, not where it was missed,
+/// and so is the table of a `WITH` definition that nothing reads.
+#[test]
+fn a_source_found_later_on_the_path_is_the_one_recorded() {
+    let (s, views, _dir) = reader(None);
+    ok(&s, "CREATE DATABASE first");
+    ok(&s, "CREATE TABLE unused(k INT) USING parquet");
+    ok(&s, "SET spark.sql.path.enabled = true");
+    ok(
+        &s,
+        "SET PATH = system.builtin, spark_catalog.first, spark_catalog.default",
+    );
+    let source = "WITH w AS (SELECT k FROM UNUSED) SELECT k, v FROM SRC";
+    ok(&s, &mv_from("CREATE VIEW mem.db.later", source, "sum(v)"));
+    let mut recorded = recorded_sources(&views);
+    recorded.sort();
+    assert_eq!(
+        recorded,
+        ["spark_catalog.default.src", "spark_catalog.default.unused"]
+    );
+    let read = "SELECT k, MEASURE(total) AS t FROM mem.db.later GROUP BY k";
+    assert_eq!(rows(&s, read), [(1, 30), (2, 5)]);
+    // A table made later in the schema that was searched first does not take over.
+    ok(&s, "CREATE TABLE first.src(k INT, v INT) USING parquet");
+    assert_eq!(rows(&s, read), [(1, 30), (2, 5)]);
+}
+
+/// A path without a slash looks like a table's name, but the source reads the files.
+#[test]
+fn a_source_can_read_a_relative_path_without_a_slash() {
+    let (s, views, _dir) = reader(None);
+    let files = tempfile::Builder::new()
+        .prefix("mv_source_")
+        .tempdir_in(".")
+        .unwrap();
+    let path = files.path().canonicalize().unwrap();
+    ok(
+        &s,
+        &format!(
+            "CREATE TABLE ext(k INT, v INT) USING parquet LOCATION '{}'",
+            path.display()
+        ),
+    );
+    ok(&s, "INSERT INTO ext VALUES (4, 40), (4, 2)");
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let source = format!("SELECT k, v FROM parquet.`{name}`");
+    ok(&s, &mv_from("CREATE VIEW mem.db.files", &source, "sum(v)"));
+    assert_eq!(recorded_sources(&views), [""; 0]);
+    let read = "SELECT k, MEASURE(total) AS t FROM mem.db.files GROUP BY k";
+    assert_eq!(rows(&s, read), [(4, 42)]);
+    ok(&s, "USE mem.db");
+    assert_eq!(rows(&s, read), [(4, 42)]);
+}
+
 /// Without the recorded sources a bare name is looked up where the creation looked first, and never
 /// answered by a table of the same name elsewhere.
 #[test]
@@ -777,6 +931,61 @@ fn the_policy_is_asked_about_the_view_and_its_source() {
             "{name}: {e}"
         );
     }
+}
+
+/// Once `.0` is set, the table `src` is read only through a row filter and a mask of `v`. Not
+/// before: nobody may write to a table with a filter. The version follows `.0`, so no plan from
+/// before the switch is reused.
+struct FilteredSource(AtomicBool);
+
+impl AccessPolicy for FilteredSource {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(u64::from(self.0.load(Ordering::Relaxed)))
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let parsed = |text| {
+            krishiv_sql::parse_and_lower_named_expression(
+                text,
+                &krishiv_sql::ParserOptions::default(),
+                krishiv_plan::SourceId(0),
+            )
+        };
+        let decision = match securable {
+            Securable::Table(t)
+                if t.name == "src"
+                    && privilege == Privilege::Select
+                    && self.0.load(Ordering::Relaxed) =>
+            {
+                AccessDecision::AllowWith(RowColumnPolicy {
+                    row_filter: Some(parsed("v > 5").unwrap()),
+                    column_masks: BTreeMap::from([("v".to_owned(), parsed("v + 1").unwrap())]),
+                })
+            }
+            _ => AccessDecision::Allow,
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// The measures are computed over the rows and values the reader may see.
+#[test]
+fn the_row_filter_and_the_masks_of_the_source_apply() {
+    let policy = Arc::new(FilteredSource(AtomicBool::new(false)));
+    let (s, _, _dir) = reader(Some(Arc::clone(&policy) as Arc<dyn AccessPolicy>));
+    assert_eq!(rows(&s, READ), [(1, 30), (2, 5)]);
+    policy.0.store(true, Ordering::Relaxed);
+    let table = "SELECT k, sum(v) FROM spark_catalog.default.src GROUP BY k";
+    assert_eq!(rows(&s, table), [(1, 32)]);
+    assert_eq!(rows(&s, READ), [(1, 32)]);
+    let query = "SELECT k, v FROM spark_catalog.default.src";
+    ok(&s, &mv_from("CREATE VIEW mem.db.q", query, "sum(v)"));
+    assert_eq!(rows(&s, &READ.replace("db.mv", "db.q")), [(1, 32)]);
 }
 
 /// `global_temp` is the session's own, whatever catalog is current.

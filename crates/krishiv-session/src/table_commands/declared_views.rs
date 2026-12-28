@@ -75,13 +75,18 @@ impl Session {
                 comment: c.comment,
             });
         }
-        // The catalog objects the view reads, once each. A path has no catalog name to send.
+        // The catalog objects the view reads, once each. A name that was only checked (a miss on the
+        // SQL path, a file path) is none; a view inlined before the analysis always is one.
+        let analyzed = &analysis.analyzed;
         let mut sources: Vec<TableIdent> = Vec::new();
-        for used in &analysis.analyzed.securables {
-            if let Securable::Table(t) | Securable::View(t) = &used.securable
-                && !sources.contains(t)
-            {
-                sources.push(t.clone());
+        for used in &analyzed.securables {
+            let read = match &used.securable {
+                Securable::Table(t) if analyzed.found.contains(t) => t,
+                Securable::View(t) => t,
+                _ => continue,
+            };
+            if !sources.contains(read) {
+                sources.push(read.clone());
             }
         }
         let resolver = &env.analysis.catalogs;

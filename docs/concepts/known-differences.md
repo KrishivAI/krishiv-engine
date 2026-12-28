@@ -1425,7 +1425,9 @@ these differences:
   the same for a view in the session catalog. For a view kept by a declared catalog (`option.metricViewsUrl`) the
   names are resolved where the view was created, so it reads the same table under any `USE`. When the catalog does
   not return the sources it recorded, a bare name is looked up in the first schema of the creator's SQL path only: a
-  source the creator found in a later schema is then reported as not found.
+  source the creator found in a later schema is then reported as not found. The functions the source calls are looked
+  up the same way, never among the reader's temporary functions: a view whose source calls a temporary function or a
+  function registered in the session can be created, as in Spark, but a read of it reports `UNRESOLVED_ROUTINE`.
 - **Not matched yet:** `DESCRIBE EXTENDED .. AS JSON` of a metric view (refused, as for every view: Krishiv does not
   record the SQL configuration a view captures); a self-join of a metric view (Spark's
   `UNRESOLVED_COLUMN`, Krishiv's internal error); `WHERE measure(m)` under an aggregate (Spark's

@@ -633,6 +633,7 @@ impl Expander<'_> {
     /// Where the calls of the plan being expanded resolve, when not through the reader's session:
     /// inside a stored view's text, its namespace and frozen path (a view's rule); else, in a stored
     /// function's body, the function's namespace and frozen path (a body's rule, review r7 R7-1).
+    /// The source of a declared catalog's view comes first: where that view was created.
     /// The last field: the rule, a definer view's text calling only the functions it bound when
     /// it was created (review r8 item 1).
     fn call_scope(&self) -> Option<(&str, &[Vec<String>], CallRule<'_>)> {
@@ -649,6 +650,10 @@ impl Expander<'_> {
                 )
             });
         };
+        if let Some(source) = &self.declared_source {
+            let created = source.created_in();
+            return Some((namespace, &created.path, CallRule::Source(created)));
+        }
         if self.in_stored_view > 0 {
             let rule = match &self.view_functions {
                 Some(bound) => CallRule::Bound(bound),

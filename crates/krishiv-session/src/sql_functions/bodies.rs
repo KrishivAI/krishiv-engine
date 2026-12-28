@@ -276,6 +276,7 @@ impl QueryFunctions {
                     qualify_table: Some(&qualify_table),
                     stored_body: stored_in.is_some(),
                     declared: None,
+                    file_format: None,
                     namespace: stored_in
                         .clone()
                         .unwrap_or_else(|| self.catalog.current_namespace()),

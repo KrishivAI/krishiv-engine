@@ -1410,6 +1410,12 @@ impl Session {
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
+        let file_format = |name: &str| {
+            env.analysis
+                .files
+                .as_ref()
+                .is_some_and(|f| f.source_kind(name) == krishiv_plan::analyzer::SourceKind::File)
+        };
         let mut expansion = crate::catalog::expand_views(
             &self.state.catalog,
             plan,
@@ -1443,6 +1449,7 @@ impl Session {
                 }),
                 stored_body: false,
                 declared: Some(env.catalog.declared_views()),
+                file_format: Some(&file_format),
             }),
         )?;
         #[cfg(feature = "delta")]

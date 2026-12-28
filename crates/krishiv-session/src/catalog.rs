@@ -1660,6 +1660,9 @@ pub(crate) struct StoredViews<'a> {
     pub(crate) stored_body: bool,
     /// The metric views of declared catalogs the query found (`None` in a SQL function's body).
     pub(crate) declared: Option<DeclaredViews>,
+    /// Whether a name is that of a file format, so that ``format.`path` `` can be a direct read of
+    /// files (`None` where no declared view is expanded).
+    pub(crate) file_format: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and
