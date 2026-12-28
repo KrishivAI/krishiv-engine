@@ -1209,3 +1209,40 @@ fn a_channel_or_schema_defined_twice_must_be_defined_alike() {
         }
     }
 }
+
+#[test]
+fn an_indexed_chunk_that_repeats_a_record_must_define_it_alike() {
+    use super::build::{Chan, ROBOT_CHANNELS, ROBOT_SCHEMAS, Sch};
+    // The robot's own /imu channel and Imu schema.
+    const IMU: &[Chan] = &[ROBOT_CHANNELS[0]];
+    const IMU_SCHEMA: &[Sch<'static>] = &[ROBOT_SCHEMAS[0]];
+    let env = Env::new();
+    let alike = Layout {
+        chunk_channels: IMU,
+        chunk_schemas: IMU_SCHEMA,
+        ..Layout::indexed("zstd", 4)
+    };
+    let file = env.put("same.mcap", robot(alike).bytes);
+    let got = env.read(&file, &env.options(&[])).unwrap();
+    assert_eq!(got.num_rows(), super::build::robot_messages().len());
+    // The summary keeps the file's definitions: only the chunk's copy
+    // differs.
+    let channel = Layout {
+        chunk_channels: &[(1, 1, "/other", "json", &[("rate", "100")])],
+        summary_chunk_channels: Some(IMU),
+        ..Layout::indexed("zstd", 4)
+    };
+    let schema = Layout {
+        chunk_schemas: &[(1, "Imu", "jsonschema", b"{ }")],
+        ..Layout::indexed("zstd", 4)
+    };
+    for (what, layout) in [("channel 1", channel), ("schema 1", schema)] {
+        let bytes = robot(layout).bytes;
+        let file = env.put("differ.mcap", bytes.clone());
+        let o = env.options(&[]);
+        let e = env.read(&file, &o).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+        let why = env.decode_error(&file, &bytes, &o).unwrap();
+        assert!(why.contains(&format!("{what} defined twice")), "{why}");
+    }
+}

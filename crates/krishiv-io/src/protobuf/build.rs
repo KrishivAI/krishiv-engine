@@ -135,7 +135,9 @@ impl Build {
             oneof_count: 0,
             taken: &mut taken,
         };
-        for (number, f) in (1u32..).zip(fields.fields()) {
+        // protobuf keeps 19000 to 19999 to itself: `protoc` refuses a field with one of them.
+        let numbers = (1u32..).filter(|n| !(19_000..20_000).contains(n));
+        for (number, f) in numbers.zip(fields.fields()) {
             let column = format!("{path}.{}", f.name());
             self.field(&mut m, number, f.name(), f.data_type(), &column)?;
         }
@@ -169,7 +171,14 @@ impl Build {
                     "`{column}`: a map key is a boolean, an integer or a string"
                 ));
             }
-            let entry = free_name(entry_name(name), m.taken);
+            // `protoc` makes this name from the field's, so it cannot be moved out of another field's way.
+            let entry = entry_name(name);
+            if m.taken.contains(&entry) {
+                return Err(format!(
+                    "`{column}`: a map's entry message takes the name `{entry}`, which another field has"
+                ));
+            }
+            m.taken.push(entry.clone());
             let mut taken = vec!["key".to_owned(), "value".to_owned()];
             let mut e = Message {
                 full: format!("{}.{entry}", m.full),
@@ -183,13 +192,18 @@ impl Build {
                 if matches!(t, DataType::Array(_) | DataType::Map(_)) {
                     return Err(format!("`{column}`: a map of arrays or maps"));
                 }
-                let (kind, type_name) = self.kind(&mut e, part, t, &format!("{column}.{part}"))?;
+                let column = format!("{column}.{part}");
+                // A map entry declares no message: a struct value's is the field's, beside the entry.
+                let (kind, type_name) = if matches!(t, DataType::Struct(_)) {
+                    self.kind(m, name, t, &column)?
+                } else {
+                    self.kind(&mut e, part, t, &column)?
+                };
                 push_field(&mut e.fields, part, n, OPTIONAL, kind, &type_name, None);
             }
             let mut proto = Vec::new();
             bytes(&mut proto, 1, entry.as_bytes());
             proto.extend(e.fields);
-            proto.extend(e.nested);
             let mut options = Vec::new();
             int(&mut options, 7, 1);
             bytes(&mut proto, 7, &options);

@@ -12,7 +12,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use super::build::{self, Chan, Layout, Msg};
 use super::{Env, rows};
 use crate::io::{ByteRange, FileRef};
-use crate::request::ScanRequest;
+use crate::request::{ColumnPath, ScanRequest};
 
 /// A pool too small for the reads below.
 const SMALL: usize = 32 << 20;
@@ -896,4 +896,29 @@ fn a_protobuf_schema_that_copies_a_long_field_name_along_many_paths_is_refused()
     let long = field_of(&"n".repeat(500_000), 1, 3, "");
     let set = descriptor_of("t", &[message_of("M0", &many), message_of("M1", &[long])]);
     assert_refused(&env, set, "t.M0", "field-names", "expanded field names");
+}
+
+#[test]
+fn an_indexed_read_reserves_the_schema_data_it_copies_into_rows() {
+    static SCHEMA: [u8; 1 << 20] = [b' '; 1 << 20];
+    let env = Env::new();
+    let written = build::write(
+        Layout::indexed("zstd", 24),
+        &[(1, "Imu", "jsonschema", &SCHEMA)],
+        &[build::ROBOT_CHANNELS[0]],
+        &messages(24, b"x"),
+    );
+    let file = env.put("wide.mcap", written.bytes.clone());
+    let o = env.options(&[("includeSchema", "true")]);
+    let largest = |column: &str| {
+        let req = ScanRequest::new(env.schema(&o), vec![ColumnPath::new(column)]);
+        let (asks, _) = env.asks(&file, &written.bytes, &req, &o, 0);
+        asks.into_iter().max().unwrap_or(0)
+    };
+    // 24 rows each copy the 1 MiB schema; a read of the topics copies none.
+    let (copied, not_copied) = (largest("schema_data"), largest("topic"));
+    assert!(
+        copied >= not_copied + (24 << 20),
+        "{copied} against {not_copied}"
+    );
 }
