@@ -434,8 +434,8 @@ impl AccessPolicy for CallsAUserFunction {
     }
 }
 
-/// Row filters and masks are not applied yet, so the read is refused whole. When they are, a filter
-/// that calls a user function must still be refused here, without its name.
+/// The caller never wrote the function a policy's row filter or mask calls, so the read is refused as
+/// one that uses a user function, without its name.
 #[test]
 fn a_row_filter_or_mask_that_calls_a_user_function_is_refused() {
     let (base, _, _dir) = sessions();
@@ -452,7 +452,11 @@ fn a_row_filter_or_mask_that_calls_a_user_function_is_refused() {
             base.spark_profile(),
         );
         let e = run(&caller, "SELECT id FROM guarded").unwrap_err();
-        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+            "{e}"
+        );
         assert!(!e.to_string().contains("secret_fn"), "{e}");
     }
 }

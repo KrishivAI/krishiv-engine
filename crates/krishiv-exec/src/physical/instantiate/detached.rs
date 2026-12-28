@@ -65,6 +65,8 @@ pub(crate) struct Detached {
     pub(super) loops: HashMap<u32, Arc<Output>>,
     /// The first salt of each shared plan the planning instantiation built.
     pub(super) salts: HashMap<super::super::SharedId, u64>,
+    /// The scans below a security barrier.
+    pub(super) guarded: Arc<[ScanId]>,
 }
 
 impl Detached {
@@ -115,6 +117,7 @@ impl Detached {
                 stages: HashMap::new(),
                 partition_ordered: std::collections::HashSet::new(),
                 sorted_scans: std::collections::HashMap::new(),
+                guarded: Arc::clone(&self.guarded),
                 range_ordered: super::range_ordered_evals([node], None),
             };
             cx.declare_filters(node)?;

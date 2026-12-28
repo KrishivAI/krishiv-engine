@@ -15,6 +15,8 @@
 //!
 //! `cloudFiles.cleanSource` ([`CleanSource::Policy`]) needs the durable log: its [`Cleaner`] runs
 //! from the `committed` hook, by the time each entry was committed.
+//! A directory written by Spark's streaming file sink is read through its `_spark_metadata` log
+//! ([`FileSource::with_sink_log_conf`]); a `cloudFiles` source never uses that log.
 //!
 //! Limits: the store reads a whole file into memory, and the set of seen files is never pruned.
 
@@ -43,6 +45,10 @@ use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 
+mod sink_log;
+
+use sink_log::SinkLog;
+
 const FORMAT: &str = "file";
 const SPLIT: &str = "0";
 const OFFSET_VERSION: u16 = 1;
@@ -66,6 +72,8 @@ pub struct FileEntry {
 pub trait FileStore: Send + Sync + std::fmt::Debug {
     /// Every file under the input path, at any depth.
     fn list(&self) -> BoxFuture<'_, Result<Vec<FileEntry>>>;
+    /// Whether `path` is an existing directory, empty or not.
+    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<bool>>;
     /// A file's bytes.
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
     /// The file at `path` as it is now, or `None` when there is none. `path` may lie outside the
@@ -358,6 +366,7 @@ pub struct FileSource {
     /// Built by [`Self::open`] for a [`CleanSource::Policy`]; out of its place while it runs.
     cleaner: Mutex<Option<Cleaner>>,
     clock: WallClock,
+    sink_log: SinkLog,
     log: Mutex<Log>,
 }
 
@@ -392,6 +401,7 @@ impl FileSource {
             Some(glob) => path_parts(glob.base()),
             None => path_parts(input_path),
         };
+        let cloud_files = options.include_existing_files.is_some();
         Ok(Self {
             id,
             schema,
@@ -404,6 +414,7 @@ impl FileSource {
             clean_log: None,
             cleaner: Mutex::new(None),
             clock: Arc::new(system_time_ms),
+            sink_log: SinkLog::new(input_path, cloud_files),
             log: Mutex::new(Log::new()),
         })
     }
@@ -549,10 +560,33 @@ impl FileSource {
         }
     }
 
+    /// Whether an earlier batch already holds the file at `rel`, a path below the input path:
+    /// the same path, or with `fileNameOnly` the same name.
+    fn was_read(&self, rel: &str) -> bool {
+        let log = self.lock();
+        if self.options.file_name_only {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            return log
+                .seen
+                .iter()
+                .any(|identity| identity.split('\0').next() == Some(name));
+        }
+        log.seen.iter().any(|identity| {
+            // With `allowOverwrites` the identity ends in the modification time.
+            let identity = identity
+                .split_once('\0')
+                .map_or(&**identity, |(path, _)| path);
+            let parts = path_parts(identity);
+            let below = parts.strip_prefix(&*self.input_parts).unwrap_or(&parts);
+            below.join("/") == rel
+        })
+    }
+
     /// The next entry selected from `listed`, with its number; `None` when there is nothing new.
     /// The first entry of a `cloudFiles` source is made even without files: it fixes
     /// `includeExistingFiles`.
     fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Option<(usize, SourceLogEntry)> {
+        let sinked = self.sink_log.used() == Some(true);
         let log = self.lock();
         let number = log.entries.len();
         let include_existing_files = self.options.include_existing_files.filter(|_| number == 0);
@@ -573,7 +607,7 @@ impl FileSource {
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                self.is_input(&f.path)
+                (sinked || self.is_input(&f.path))
                     && !log.seen.contains(&self.identity(f))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
@@ -664,7 +698,7 @@ impl FileSource {
         if let Some(last) = self.adopted(start)? {
             return Ok(last);
         }
-        let listed = self.store.list().await?;
+        let listed = self.through_sink_log(self.store.list().await?).await?;
         self.add_batch(listed, limit).await
     }
 
@@ -781,6 +815,11 @@ fn path_parts(path: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the file's own name is hidden, whatever directories it lies in.
+fn is_hidden_name(path: &str) -> bool {
+    is_hidden_path(path.rsplit('/').next().unwrap_or(path), &[])
+}
+
 /// Spark's `shouldFilterOutPathName`, tested on every part of the path below the input path
 /// (Spark filters names under the path it is given, not the path itself): a part starting with
 /// `.`, or with `_` and no `=`, hides the file (`_k=1` is a partition directory).
@@ -876,7 +915,7 @@ impl StreamSource for FileSource {
         start: &'a BTreeMap<SplitId, SourceOffset>,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
         async move {
-            let listed = self.store.list().await?;
+            let listed = self.through_sink_log(self.store.list().await?).await?;
             let mut log = self.lock();
             log.available_now = Some(listed);
             // The targets are the listing kept above; the offsets only name the splits.

@@ -13,7 +13,7 @@ use krishiv_common::secret::{SecretString, wipe_bytes};
 use serde_json::{Value, json};
 
 use super::Role;
-use super::jose::{self, Alg, Curve, Jwk, KeyMaterial};
+use super::jose::{self, Jwk, KeyMaterial};
 use super::mcp::{LocalIssuer, MAX_LIFETIME_SECS};
 use super::secret_ref::{invalid, read_private_file};
 use crate::durable_file;
@@ -104,10 +104,11 @@ impl McpSigner {
             ));
         }
         let key = read_key(KEY_FILE_KEY, key_file)?;
-        let current = public_jwk(&key);
+        let current = public_jwk(&key).ok_or_else(|| no_public_part(KEY_FILE_KEY, key_file))?;
         let previous = previous_key_file
             .map(|path| {
-                let previous = public_jwk(&read_key(PREVIOUS_KEY_FILE_KEY, path)?);
+                let previous = public_jwk(&read_key(PREVIOUS_KEY_FILE_KEY, path)?)
+                    .ok_or_else(|| no_public_part(PREVIOUS_KEY_FILE_KEY, path))?;
                 if previous.kid == current.kid {
                     return Err(invalid(
                         PREVIOUS_KEY_FILE_KEY,
@@ -210,7 +211,7 @@ pub fn create_key_file(path: &Path) -> std::io::Result<String> {
     let der = key.to_pkcs8v1().map_err(failed)?;
     durable_file::create(path, to_pem(der.as_ref()).expose_secret().as_bytes())?;
     public_jwk(&key)
-        .kid
+        .and_then(|jwk| jwk.kid)
         .ok_or_else(|| std::io::Error::other("the key has no thumbprint"))
 }
 
@@ -231,17 +232,24 @@ fn read_key(config_key: &str, path: &Path) -> Result<EcdsaKeyPair, KrishivError>
         })
 }
 
-fn public_jwk(key: &EcdsaKeyPair) -> Jwk {
-    let mut jwk = Jwk {
-        kid: None,
-        alg: Some(Alg::Es256),
-        material: KeyMaterial::Ec {
-            curve: Curve::P256,
-            point: key.public_key().as_ref().to_vec(),
-        },
-    };
+fn no_public_part(config_key: &str, path: &Path) -> KrishivError {
+    invalid(
+        config_key,
+        &format!("file:{}", path.display()),
+        "the public part of the key cannot be read",
+    )
+}
+
+/// The verifying half of `key`, read back through the JWK-set parser: it is the only source of a [`Jwk`],
+/// so the local key passes the checks a fetched one does.
+fn public_jwk(key: &EcdsaKeyPair) -> Option<Jwk> {
+    let (x, y) = key.public_key().as_ref().get(1..)?.split_at_checked(32)?;
+    let set = json!({"keys": [{
+        "kty": "EC", "crv": "P-256", "alg": "ES256", "x": b64url(x), "y": b64url(y),
+    }]});
+    let mut jwk = jose::parse_jwks(set.to_string().as_bytes()).ok()?.pop()?;
     jwk.kid = thumbprint(&jwk);
-    jwk
+    Some(jwk)
 }
 
 /// The affine coordinates of a P-256 key, base64url.

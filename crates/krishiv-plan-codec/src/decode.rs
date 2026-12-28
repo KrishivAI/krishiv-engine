@@ -1379,6 +1379,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         RegrIntercept => AggregateFunction::RegrIntercept,
         RegrR2 => AggregateFunction::RegrR2,
         Mode => AggregateFunction::Mode,
+        ModeBuilt => crate::decode_aggregate::mode_built_function(a)?,
         ModeMin => AggregateFunction::ModeMin,
         ModeMax => AggregateFunction::ModeMax,
         TrySum => AggregateFunction::TrySum,
@@ -1456,6 +1457,9 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
     {
         return Err(corrupt("a listagg payload on another function"));
     }
+    if !a.mode_value.is_empty() && !matches!(function, AggregateFunction::ModeBuilt { .. }) {
+        return Err(corrupt("a built mode value on another function"));
+    }
     let takes_ignore = matches!(
         function,
         AggregateFunction::First { .. }
@@ -1481,6 +1485,12 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
             "a listagg with another argument count than its orders",
         ));
     }
+    let arg_type = type_from(&a.arg_type)?;
+    if let AggregateFunction::ModeBuilt { value } = &function
+        && !value.fits(&arg_type)
+    {
+        return Err(corrupt("a built mode value that its type cannot have"));
+    }
     Ok(AggregateExpr {
         function,
         args,
@@ -1488,7 +1498,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
             Raw => AggInput::Raw,
             State => AggInput::State,
         })?,
-        arg_type: type_from(&a.arg_type)?,
+        arg_type,
         name: a.name.clone(),
         mask: a.mask.map(usize_of).transpose()?,
         element: if a.result_element.is_empty() {
@@ -1539,6 +1549,7 @@ fn partitioning(p: &pb::Partitioning) -> Result<Partitioning> {
             scheme: match pb::HashScheme::try_from(h.scheme) {
                 Ok(pb::HashScheme::Unpinned) => HashScheme::Unpinned,
                 Ok(pb::HashScheme::KeyGroupV1) => HashScheme::KeyGroupV1,
+                Ok(pb::HashScheme::KeyGroupV2) => HashScheme::KeyGroupV2,
                 Err(_) => return Err(corrupt("an unknown hash scheme")),
             },
         },

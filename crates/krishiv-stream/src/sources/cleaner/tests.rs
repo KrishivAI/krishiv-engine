@@ -56,6 +56,10 @@ impl FileStore for Files {
         ready(Ok(Vec::new())).boxed()
     }
 
+    fn is_dir<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<bool>> {
+        ready(Ok(false)).boxed()
+    }
+
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>> {
         let fill = locked(&self.fill).get(path).copied().unwrap_or(0);
         let size = locked(&self.files).get(path).map_or(0, |f| f.0);
