@@ -13,7 +13,7 @@
 //! does not notice that while it runs a statement, so a [`Cancel`] request goes out as well.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -232,6 +232,9 @@ struct Global {
     /// The commits under way, in the order the inputs ended. Dropping a handle leaves its commit
     /// running: a `COMMIT` that was sent must still be waited for.
     commits: Mutex<Vec<JoinHandle<Result<()>>>>,
+    /// A commit failed, so the drivers stop writing and `finalize` reports it. The query is not
+    /// failed before that: it would stop waiting for the other commits.
+    commit_failed: Arc<AtomicBool>,
 }
 
 fn internal(message: &str) -> KrishivError {
@@ -293,6 +296,7 @@ impl Sink for JdbcSink {
             query: Arc::clone(ctx.query()),
             io: ctx.executor().io_handle().clone(),
             commits: Mutex::default(),
+            commit_failed: Arc::default(),
         }))
     }
 
@@ -321,6 +325,10 @@ impl Sink for JdbcSink {
         if let Some(error) = &writer.failed {
             return Err(error.clone());
         }
+        let global = global_of(global)?;
+        if global.commit_failed.load(Ordering::Acquire) {
+            return Ok(SinkStatus::Finished);
+        }
         if input.data().num_rows() == 0 {
             return Ok(SinkStatus::NeedMoreInput);
         }
@@ -331,7 +339,6 @@ impl Sink for JdbcSink {
         // An empty share of the same consumer, for the connection to grow and hold.
         let memory = writer.batch.split(0);
         let job = Arc::clone(&self.job);
-        let global = global_of(global)?;
         let (query, io) = (Arc::clone(&global.query), global.io.clone());
         Ok(SinkStatus::Blocked(Box::pin(async move {
             let result = write(&job, &mut writer, &input, memory, io).await;
@@ -363,6 +370,10 @@ impl Sink for JdbcSink {
         }
         if let Some(open) = writer.open.take() {
             let global = global_of(global)?;
+            if global.commit_failed.load(Ordering::Acquire) {
+                // The write has failed: dropping the transaction rolls it back.
+                return Ok(());
+            }
             // Dropping the transaction rolls it back.
             global.query.check_cancelled()?;
             let commit = global.io.spawn(commit(
@@ -370,6 +381,7 @@ impl Sink for JdbcSink {
                 open.partition,
                 Arc::clone(&global.query),
                 Arc::clone(&self.committed),
+                Arc::clone(&global.commit_failed),
             ));
             global
                 .commits
@@ -412,6 +424,7 @@ async fn commit(
     partition: Transaction,
     query: Arc<QueryContext>,
     committed: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
 ) -> Result<()> {
     let late = async {
         query.cancelled().await;
@@ -435,10 +448,8 @@ async fn commit(
             if query.is_cancelled() {
                 // Nobody reads this task's result any more.
                 tracing::warn!(write_id = %job.write_id, %error, "a JDBC commit failed after its query was cancelled");
-            } else {
-                // Before `finalize` asks: this stops the writers still sending.
-                query.fail(error.clone());
             }
+            failed.store(true, Ordering::Release);
             Err(error)
         }
     }
