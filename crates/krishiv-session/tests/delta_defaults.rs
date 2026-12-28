@@ -228,12 +228,11 @@ fn krishiv_expectation(case: &str, sql: &str) -> Option<Krishiv> {
         "add_check_constraint" | "default_and_check_together"
             if sql.contains("ADD CONSTRAINT") && sql.contains("CHECK") =>
         {
-            // The parser has no `ALTER TABLE .. ADD CONSTRAINT` yet: the statement is refused as
-            // a syntax error, which is no write either (a named refusal comes with the grammar).
+            // Refused by name: Krishiv writes no table with a CHECK constraint.
             Some(if case == "add_check_constraint" {
-                Krishiv::FailsAndStops("PARSE_SYNTAX_ERROR")
+                Krishiv::FailsAndStops("UNSUPPORTED_FEATURE.TABLE_OPERATION")
             } else {
-                Krishiv::Fails("PARSE_SYNTAX_ERROR")
+                Krishiv::Fails("UNSUPPORTED_FEATURE.TABLE_OPERATION")
             })
         }
         "create_generated_column" | "create_identity_always" | "create_identity_by_default"

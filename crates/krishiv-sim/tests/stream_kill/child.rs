@@ -178,6 +178,7 @@ impl CoordinatorIo for Io {
                 split_watermarks: Vec::new(),
                 state,
                 prepared,
+                late_rows: Vec::new(),
                 ended_splits: Vec::new(),
                 new_splits: Vec::new(),
                 rows_in: count,

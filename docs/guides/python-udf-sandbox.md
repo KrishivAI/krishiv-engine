@@ -53,6 +53,7 @@ each UDF call fails with `KRISHIV_PYTHON_WORKER_UNAVAILABLE`. Queries without Py
 | Reading or writing files outside the allowed paths. | Threads. |
 | Debugging or inspecting other processes (`ptrace`), and signalling them. | Memory, CPU and file-size limits, enforced per worker. |
 | Mounting filesystems, namespaces, kernel modules and similar system calls. | |
+| System V shared memory, semaphores and message queues, and POSIX message queues. Each call raises `PermissionError`. | |
 | Forking. Blocked by default; see `krishiv.python.worker.sandbox.allowFork` below. | |
 
 A UDF that breaks a limit gets an error, and the worker is replaced. The server keeps running.

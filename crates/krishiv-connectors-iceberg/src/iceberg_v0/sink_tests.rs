@@ -140,8 +140,14 @@ impl CommitTable for Catalog {
         CommitOutcome::Committed(Box::new(next))
     }
 
-    async fn load(&self, _all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
-        Ok(self.metadata())
+    async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        let m = self.metadata();
+        // As a REST catalog answers `snapshots=refs`.
+        Ok(if all_snapshots {
+            m
+        } else {
+            super::commit_tests::refs_only(&m)
+        })
     }
 
     async fn load_located(

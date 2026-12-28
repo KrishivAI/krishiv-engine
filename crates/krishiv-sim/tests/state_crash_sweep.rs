@@ -407,7 +407,7 @@ async fn run_epochs(
 ) -> Result<(), KrishivError> {
     let from = published.lock().unwrap().last().cloned();
     let mut handle = backend
-        .open(&namespace(), generation, 0..GROUPS, from.as_ref())
+        .open(&namespace(), generation, 0..GROUPS, from.as_slice())
         .await?;
     let first = *epochs.start();
     if first > 0 {
@@ -533,7 +533,12 @@ fn recover(
             .unwrap_or_else(|e| panic!("{kill:?}: the sweep failed: {e}"));
         assert_eq!(swept.failed, 0, "{kill:?}: {:?}", swept.first_failure);
         let handle = backend
-            .open(&namespace(), generation + 1, 0..GROUPS, Some(&newest))
+            .open(
+                &namespace(),
+                generation + 1,
+                0..GROUPS,
+                std::slice::from_ref(&newest),
+            )
             .await
             .unwrap_or_else(|e| panic!("{kill:?}: no restore after the sweep: {e}"));
         let rows = rows_at(&*handle, last).await.unwrap();

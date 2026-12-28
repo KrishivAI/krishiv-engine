@@ -278,7 +278,7 @@ async fn check_sst(
 
 /// The handle of a snapshot this build can read.
 fn readable(s: &StateSnapshot) -> Result<SlateHandle, VerifyError> {
-    check_snapshot(&s.namespace, &s.groups, s).map_err(|e| {
+    check_snapshot(&s.namespace, s).map_err(|e| {
         let foreign = &*s.backend != SLATEDB_BACKEND || s.format_version > SLATEDB_FORMAT_VERSION;
         if s.checksum_ok() && foreign {
             VerifyError::Store(e)

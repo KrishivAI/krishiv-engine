@@ -87,8 +87,12 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   filter, sweep over a `StateHandle`); the manifest's operator entry holds the TTL, with the checkpoint-only plan
   feature `state-ttl` (`manifest::STATE_TTL_FEATURE`). `ttl/check.rs`: `TtlQuery` and `StateTtl::of_query`, the confs
   read at a query's start and the refusals there; `ttl/tests/model.rs`: the property test against a reference model.
-- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read).
+- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read); `file/sink_log.rs` reads a directory through Spark's `_spark_metadata` sink log, the `AvailableNow` listing included.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
+  `file/log.rs` (+ `file/log/tests.rs`): the format of `_spark_metadata` (file names, compaction interval, compaction,
+  expiry, Krishiv's commit mark and `krishiv.json`), a port of Spark's rules without I/O; change it only with a golden.
+  `file/commit.rs` (+ `file/commit/tests.rs`): `FileCommitter`, one group's commit over a caller's `FileLogStore`
+  (create-if-absent of the next log file, commit mark, `onLostCommitMark`, cleanup); errors get their classes in the sink.
 - `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
   seam: `FrameInput::next` yields `(input index, frame)` and `barrier_cut`; `FrameStep::accept` then `next_output`
   one output at a time, each sent before the next is asked for (one output in flight per task); after a sent `Barrier`
@@ -121,6 +125,22 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `destructive_hold_back`), and the one repeat after a restart (S0 §5.4 step 3a, §6.1).
   After a fall-back the loops (`run.rs`, `continuous.rs`, `Resume`) replay the skipped epochs from their records as
   `BarrierKind::EpochOnly`, with no entry and no marker, and close one group at the first checkpoint past them.
+- `watermark.rs` (+ `watermark/tests.rs`): `WatermarkTracker`, `WatermarkPolicy`, `floor_to_ms` (S5 step A; Spark's
+  `WatermarkTracker`, tested against `tests/spark-golden/streaming/watermark/`).
+- `output_mode.rs` (+ `output_mode/tests.rs`): `OutputMode`, `ShapeNode`, `JoinKind`, `check_streaming` (S5 step D;
+  Spark's `UnsupportedOperationChecker.checkForStreaming` over a plan summary, tested against the goldens' `output_mode_matrix`).
+- `late.rs` (+ `late/tests.rs`): `late_filter`, `late_split`, `EventTimeColumn`, `LateFiltered`, `LateSplit` (S5 step B; the late-row filter every
+  stateful operator applies, Spark's `applyRemovingRowsOlderThanWatermark`; drop counts tested against the goldens).
+- `delivery.rs` (+ `delivery/tests.rs`): `DeliveryMode`, `requested_delivery` (sink option `krishiv.delivery`, else
+  `krishiv.stream.delivery`, else auto) and `effective_delivery` (checked against the sink's `Delivery`; S5 step E).
+- `late_rows.rs` (+ `late_rows/tests.rs`): `LateRowsPolicy` (`krishiv.stream.lateRows`), `QuerySurface`, `LateRowsTally`,
+  `LateRowsAlert`, `side_output_rows`/`side_output_schema`/`side_output_table` (S5 step C: late rows are counted per
+  operator from `BarrierAck::late_rows`, alerted per epoch, and optionally written to `<target>__late`).
+- `propagate.rs` (+ `propagate/tests.rs`): `operator_views`, `PropNode`, `OutputWatermark`, `StatefulOpId` (S5 step B;
+  each stateful operator's input watermark, Spark's `PropagateWatermarkSimulator`).
+- `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,
+  `state_cleanup`, `watermark_bound` (S13 part A; Spark's `StreamingJoinHelper` and `getStateWatermarkPredicates` over a
+  summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).
 - `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2; `RecordHeader`: `start_slot`, `record_id`, `prev_epoch`) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
 - `coordinator/sweep.rs` (+ `sweep/tests.rs`; design D3): `Sweeper`, the pass over the state backend that removes instances
   of older generations no retained checkpoint entry names; the first pass waits for this generation's first checkpoint,

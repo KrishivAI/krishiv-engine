@@ -15,6 +15,7 @@ pub mod memory;
 pub mod slate;
 pub mod snapshot;
 pub mod verify;
+pub mod wide;
 
 pub use backend::{StateBackend, StateHandle, SweepReport};
 pub use instances::{InstanceBudget, InstanceReservation};

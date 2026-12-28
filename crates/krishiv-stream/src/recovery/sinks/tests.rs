@@ -172,6 +172,7 @@ fn ack(epoch: u64, prepared: Vec<PreparedTxn>) -> BarrierAck {
         split_watermarks: Vec::new(),
         state: Vec::new(),
         prepared,
+        late_rows: Vec::new(),
         ended_splits: Vec::new(),
         new_splits: Vec::new(),
         rows_in: 0,

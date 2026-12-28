@@ -62,7 +62,7 @@ async fn main() {
                 name: Arc::from("idle"),
             };
             let mut handle = backend
-                .open(&ns, 1, 0..1, None)
+                .open(&ns, 1, 0..1, &[])
                 .await
                 .unwrap_or_else(|e| panic!("open: {e}"));
             handle.put(encode_key(group, b"k"), Bytes::from_static(b"v"));

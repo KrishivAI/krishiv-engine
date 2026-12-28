@@ -411,7 +411,7 @@ async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Inst
         for i in 0..n {
             let groups = i * GROUPS / n..(i + 1) * GROUPS / n;
             let handle = backend
-                .open(&ns, 1, groups.clone(), None)
+                .open(&ns, 1, groups.clone(), &[])
                 .await
                 .map_err(text)?;
             out.push(Instance {

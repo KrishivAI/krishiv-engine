@@ -440,7 +440,14 @@ impl StateStart {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
             let mut opened = futures::stream::iter(&openings)
-                .map(|o| backend.open(&o.ns, started.generation, o.groups.clone(), o.from))
+                .map(|o| {
+                    backend.open(
+                        &o.ns,
+                        started.generation,
+                        o.groups.clone(),
+                        o.from.map_or(&[], std::slice::from_ref),
+                    )
+                })
                 .buffered(OPEN_AT_ONCE);
             let mut failed = None;
             for o in &openings {
