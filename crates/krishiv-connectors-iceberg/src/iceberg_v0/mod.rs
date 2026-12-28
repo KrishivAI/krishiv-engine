@@ -58,6 +58,7 @@ pub(crate) mod uuid;
 pub(crate) mod validate;
 pub(crate) mod write;
 pub(crate) mod write_metrics;
+pub(crate) mod write_outcome;
 
 #[cfg(test)]
 mod alter_tests;

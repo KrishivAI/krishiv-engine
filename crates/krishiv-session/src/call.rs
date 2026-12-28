@@ -150,15 +150,23 @@ impl Session {
         // the read privilege, asked before it opens the table. One that creates its table needs
         // the create privilege on the namespace, as `CREATE TABLE` does.
         if let (Some(id), Some(privilege)) = (&named, privilege) {
+            let table = krishiv_plan::analyzer::Securable::Table(id.clone());
             let securable = if loaded.creates_table() {
                 let mut parts = vec![id.catalog.clone()];
                 parts.extend(id.namespace.iter().cloned());
                 krishiv_plan::analyzer::Securable::Namespace(parts)
             } else {
-                krishiv_plan::analyzer::Securable::Table(id.clone())
+                table.clone()
             };
             self.authorize_privilege(&securable, privilege, krishiv_sql::StatementClass::Admin)
                 .await?;
+            // The statement's own targets name the cluster only. With the table among its writes,
+            // each query a maintenance procedure runs reports the version it committed.
+            if privilege == krishiv_plan::analyzer::Privilege::Modify
+                && let Some(used) = crate::session::command_uses()
+            {
+                used.note_write(&table, privilege);
+            }
         }
         // A file the arguments name is read with the server's or the catalog's credentials, so it
         // needs the read privilege on its path, in the qualified form a read by path asks.

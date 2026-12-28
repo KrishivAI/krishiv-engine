@@ -61,6 +61,7 @@ pub(crate) mod exact;
 pub(crate) mod files;
 pub mod filter;
 pub mod merge;
+mod outcome;
 mod replace;
 pub(crate) mod sink;
 pub mod stats;
