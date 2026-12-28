@@ -739,6 +739,25 @@ mod tests {
         assert!(!found.files && !found.nondeterministic && found.tables.is_empty());
     }
 
+    /// Stores an empty result under `key`.
+    #[cfg(feature = "delta")]
+    fn plant_empty(key: &ResultKey) {
+        // The store is shared with the tests that run beside this one: an invalidation of theirs between the two
+        // calls refuses the insert, so try again; the cap must not evict their entries.
+        let plant = || {
+            let generation = global().generation();
+            global().insert(
+                key.clone(),
+                Vec::new(),
+                0,
+                generation,
+                usize::MAX,
+                Duration::ZERO,
+            )
+        };
+        assert!((0..1_000).any(|_| plant()), "the entry was never stored");
+    }
+
     /// An uncached frame reads its sources: it neither stores its rows nor is served stored ones.
     #[cfg(feature = "delta")]
     #[test]
@@ -756,20 +775,7 @@ mod tests {
         assert_eq!(rows(&uncached()), 3);
         assert!(!cached(&key), "an uncached run stored its rows");
         // A planted empty result shows who is served from the cache.
-        // The store is shared with the tests that run beside this one: an invalidation of theirs between the two
-        // calls refuses the insert, so try again; the cap must not evict their entries.
-        let plant = || {
-            let generation = global().generation();
-            global().insert(
-                key.clone(),
-                Vec::new(),
-                0,
-                generation,
-                usize::MAX,
-                Duration::ZERO,
-            )
-        };
-        assert!((0..1_000).any(|_| plant()), "the entry was never stored");
+        plant_empty(&key);
         assert_eq!(rows(&run(&s, sql)), 0, "a plain run is served the entry");
         assert_eq!(rows(&uncached()), 3);
     }
@@ -804,6 +810,49 @@ mod tests {
         let mut writer = parquet::arrow::ArrowWriter::try_new(file, schema, None).unwrap();
         writer.write(&batch).unwrap();
         writer.close().unwrap();
+    }
+
+    /// A refresh of a view over files that changed reads them, whatever the cache holds.
+    #[cfg(feature = "delta")]
+    #[test]
+    fn a_view_refresh_reads_its_changed_files_and_not_the_cache() {
+        // A Delta write uses Tokio's blocking pool.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let s = session_as("ana");
+        let run =
+            |sql: &str| rt.block_on(async { s.sql(sql).await.unwrap().collect().await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let (files, view) = (dir.path().join("files"), dir.path().join("mv"));
+        std::fs::create_dir(&files).unwrap();
+        write_ids(&files.join("a.parquet"), 2);
+        run(&format!(
+            "CREATE TABLE rc_view_source (id INT) USING parquet LOCATION '{}'",
+            files.display()
+        ));
+        let query = "SELECT id FROM rc_view_source";
+        let (current_catalog, current_namespace) = s.state.catalog.position_parts();
+        let definition = crate::mv::store::MvDefinition {
+            query: query.to_owned(),
+            current_catalog,
+            current_namespace,
+            primary_key: Vec::new(),
+            every: None,
+            incremental: "auto".to_owned(),
+        };
+        rt.block_on(s.create_materialized_view(&["rc_view".to_owned()], definition, &view))
+            .unwrap();
+        let stored = format!("SELECT id FROM delta.`{}`", view.display());
+        assert_eq!(rows(&run(&stored)), 2);
+
+        write_ids(&files.join("b.parquet"), 3);
+        let key = key_of(&s, query).unwrap();
+        plant_empty(&key);
+        assert_eq!(rows(&run(query)), 0, "a plain run is served the entry");
+        run("REFRESH MATERIALIZED VIEW rc_view");
+        assert_eq!(rows(&run(&stored)), 5);
     }
 
     /// Audit finding F-22: a file replaced, added or removed by another program is seen by the

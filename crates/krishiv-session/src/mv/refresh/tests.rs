@@ -112,17 +112,15 @@ fn refresh_reasons(session: &Session) -> Vec<String> {
     sql(session, "REFRESH MATERIALIZED VIEW v").unwrap();
     let store = &session.runtime().mvs.store;
     let history = store.history(&name(session)).unwrap();
-    let last = history.iter().max_by_key(|r| r.started_us).unwrap();
-    last.reasons.clone()
+    history.last().unwrap().reasons.clone()
 }
 
 /// The view's stored state, and the newest refresh record of view `v`.
 fn times(session: &Session) -> (MvState, RefreshRecord) {
     let store = &session.runtime().mvs.store;
     let state = store.get(&name(session)).unwrap().unwrap().entry.state;
-    let history = store.history(&name(session)).unwrap();
-    let last = history.into_iter().max_by_key(|r| r.started_us).unwrap();
-    (state, last)
+    let last = store.history(&name(session)).unwrap().pop();
+    (state, last.unwrap())
 }
 
 fn edit_state(session: &Session, edit: impl FnOnce(&mut MvState)) {
@@ -135,39 +133,62 @@ fn edit_state(session: &Session, edit: impl FnOnce(&mut MvState)) {
         .unwrap();
 }
 
+/// Gives commit `version` of the Delta table at `table` the time `at_us`: a commit's time is its
+/// file's modification time.
+fn set_commit_time(table: &Path, version: u64, at_us: u64) {
+    let file = table.join(format!("_delta_log/{version:020}.json"));
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_micros(at_us);
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+/// No assertion compares two readings of the clock: the exact times of a refresh are tested with
+/// a given clock in `data_time.rs`.
 #[test]
 fn an_idle_view_moves_its_data_time_and_not_its_source_commit_time() {
+    const FIRST: u64 = 1_700_000_000_000_000;
+    const SECOND: u64 = FIRST + 5_000;
     let dir = tempfile::tempdir().unwrap();
-    let session = Session::new().unwrap();
-    let start = now_us();
-    let source = view_over_source(dir.path(), &session, "a");
-    let (first, record) = times(&session);
-    let t1 = first.data_time_us.unwrap();
-    assert!(t1 >= start && t1 <= now_us());
-    assert_eq!(record.data_time_before_us, None);
-    assert_eq!(record.data_time_after_us, Some(t1));
-    let committed = first.source_commit_time_us.unwrap();
-    // An older stored time, so the test does not depend on the clock moving between two refreshes.
-    let t1 = t1 - 1_000_000;
-    edit_state(&session, |state| state.data_time_us = Some(t1));
+    let root = dir.path().join("source");
+    let source = format!("delta.`{}`", root.display());
+    // Another session writes the source, so the view's session first sees each commit with the
+    // time set here.
+    let writer = Session::new().unwrap();
+    let create = format!("CREATE TABLE {source} (a INT) USING delta");
+    sql(&writer, &create).unwrap();
+    sql(&writer, &format!("INSERT INTO {source} VALUES (1)")).unwrap();
+    set_commit_time(&root, 1, FIRST);
 
+    let session = Session::new().unwrap();
+    let definition = definition(&session, &format!("SELECT a FROM {source}"), "auto");
+    let table = dir.path().join("mv");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+    let (first, record) = times(&session);
+    assert!(first.data_time_us.is_some());
+    assert_eq!(record.data_time_before_us, None);
+    assert_eq!(record.data_time_after_us, first.data_time_us);
+    assert_eq!(first.source_commit_time_us, i64::try_from(FIRST).ok());
+
+    // A stored time older than any clock.
+    edit_state(&session, |state| state.data_time_us = Some(1));
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
     let (second, record) = times(&session);
-    let t2 = second.data_time_us.unwrap();
-    assert!(t2 > t1);
-    assert_eq!(second.source_commit_time_us, Some(committed));
-    assert_eq!(record.data_time_before_us, Some(t1));
-    assert_eq!(record.data_time_after_us, Some(t2));
+    assert!(second.data_time_us > Some(1));
+    assert_eq!(second.source_commit_time_us, first.source_commit_time_us);
+    assert_eq!(record.data_time_before_us, Some(1));
+    assert_eq!(record.data_time_after_us, second.data_time_us);
 
-    let t2 = t2 - 1_000_000;
-    edit_state(&session, |state| state.data_time_us = Some(t2));
-    // Delta's commit times are in milliseconds.
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    edit_state(&session, |state| state.data_time_us = Some(1));
+    sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    set_commit_time(&root, 2, SECOND);
     assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
     let (third, _) = times(&session);
-    assert!(third.data_time_us.unwrap() > t2);
-    assert!(third.source_commit_time_us.unwrap() > committed);
+    assert!(third.data_time_us > Some(1));
+    assert_eq!(third.source_commit_time_us, i64::try_from(SECOND).ok());
 }
 
 #[test]
@@ -219,7 +240,7 @@ fn a_clock_set_back_does_not_move_the_data_time_back() {
     let dir = tempfile::tempdir().unwrap();
     let session = Session::new().unwrap();
     let source = view_over_source(dir.path(), &session, "a");
-    let ahead = Some(now_us() + 3_600_000_000);
+    let ahead = Some(i64::MAX);
     edit_state(&session, |state| state.data_time_us = ahead);
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
     assert_eq!(times(&session).0.data_time_us, ahead);
@@ -299,8 +320,20 @@ fn an_always_incremental_view_refuses_a_plain_refresh() {
         "KRISHIV_MV_NOT_INCREMENTALIZABLE"
     );
     let before = commits(dir.path());
+    let (old, record) = times(&session);
+    assert!(matches!(record.outcome, RefreshOutcome::Failed { .. }));
     sql(&session, "REFRESH MATERIALIZED VIEW v FULL").unwrap();
     assert!(commits(dir.path()) > before, "FULL commits the view's rows");
+    let (new, record) = times(&session);
+    assert_eq!(new.epoch, old.epoch + 1);
+    assert!(new.table_version > old.table_version);
+    assert_eq!(
+        record.outcome,
+        RefreshOutcome::Committed {
+            table_version: new.table_version.unwrap(),
+            rows: 1
+        }
+    );
     assert_eq!(rows(&session, dir.path()), 1);
 }
 
