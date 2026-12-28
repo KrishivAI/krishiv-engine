@@ -77,7 +77,29 @@ impl PartialEq for ExplainNode {
 
 impl Eq for ExplainNode {}
 
+/// The name of the node a security barrier prints as.
+const SECURITY_BARRIER: &str = "SecurityBarrier";
+
 impl ExplainNode {
+    /// The line a security barrier prints, in place of everything below it.
+    pub(crate) fn barrier(detail: impl Into<String>) -> Self {
+        Self::leaf(SECURITY_BARRIER, detail)
+    }
+
+    /// Whether this is the line of a security barrier, whose physical subtree is not printed.
+    pub(crate) fn is_barrier(&self) -> bool {
+        self.name == SECURITY_BARRIER && self.children.is_empty()
+    }
+
+    /// Drops what the planner knew of every node: its estimates come from statistics of the
+    /// tables below, which count the rows a policy hides.
+    pub(crate) fn drop_facts(&mut self) {
+        self.facts = None;
+        for c in &mut self.children {
+            c.drop_facts();
+        }
+    }
+
     /// A node without inputs.
     pub fn leaf(name: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
