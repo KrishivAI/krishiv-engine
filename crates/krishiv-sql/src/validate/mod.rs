@@ -193,6 +193,12 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             Statement::Update(u) => return Checker { sql, opts }.update(u),
             Statement::Merge(m) => return Checker { sql, opts }.merge(m),
             Statement::Truncate(t) => return Checker { sql, opts }.truncate(t),
+            Statement::Optimize(o) => {
+                return Checker { sql, opts }.layout(&o.table, o.where_clause.as_ref());
+            }
+            Statement::Reorg(r) => {
+                return Checker { sql, opts }.layout(&r.table, r.where_clause.as_ref());
+            }
             Statement::Describe(d) => return Checker { sql, opts }.describe(d),
             Statement::Cache(c) => match &c.kind {
                 CacheKind::Cache {
@@ -757,7 +763,7 @@ impl Checker<'_> {
                 }
                 self.column_def(c, a.span)
             }),
-            AlterTableAction::DropColumns(columns, _) => {
+            AlterTableAction::DropColumns(columns, _) | AlterTableAction::ClusterBy(columns) => {
                 columns.iter().try_for_each(|c| self.column_name(c))
             }
             AlterTableAction::RenameColumn { from, to, .. } => {
@@ -955,6 +961,12 @@ impl Checker<'_> {
             self.expr(e)?;
         }
         Ok(())
+    }
+
+    /// An `OPTIMIZE` or `REORG TABLE`: its table and its filter.
+    fn layout(&self, table: &DdlName, filter: Option<&Expr>) -> R {
+        self.ddl_name(table)?;
+        filter.map_or(Ok(()), |e| self.expr(e))
     }
 
     /// An `UPDATE`: its table, assignments and filter.
