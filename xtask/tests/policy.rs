@@ -1280,6 +1280,25 @@ fn security_workflows_are_wired() {
         "watchdog",
         "wirerope",
     ];
+    const INTEGRATION_LOCKS: [&str; 3] = [
+        "integrations/airflow-provider-krishiv/uv.lock",
+        "integrations/dagster-krishiv/uv.lock",
+        "integrations/prefect-krishiv/uv.lock",
+    ];
+    // An eighth: transitive packages of llama-index-core (owner-approved 2026-12-25 for the two
+    // LlamaIndex lock files only). The action excepts a package everywhere, so the scope is
+    // held here: no other Python lock or requirements file may pin one.
+    const LLAMA_PYPI: [&str; 5] = [
+        "aiohappyeyeballs",
+        "dirtyjson",
+        "greenlet",
+        "pillow",
+        "regex",
+    ];
+    const LLAMA_LOCKS: [&str; 2] = [
+        "integrations/llama-index-readers-krishiv/uv.lock",
+        "integrations/llama-index-tools-krishiv/uv.lock",
+    ];
     let mut pypi: Vec<&str> = purls
         .iter()
         .filter_map(|p| p.strip_prefix("pkg:pypi/"))
@@ -1290,23 +1309,21 @@ fn security_workflows_are_wired() {
         &DBT_PYPI[..],
         &INTEROP_PYPI[..],
         &INTEGRATIONS_PYPI[..],
+        &LLAMA_PYPI[..],
     ]
     .concat();
     allowed.sort_unstable();
+    allowed.dedup();
     assert_eq!(
         pypi, allowed,
         "pkg:pypi purls must be the Jupyter example's, dbt's, the Iceberg interop suite's and \
-         the integrations'"
+         LlamaIndex's and the integrations'"
     );
     // Once all three lock files exist, each of the nine must still be locked by one of them.
-    let integration_locks: Vec<&str> = [
-        "integrations/airflow-provider-krishiv/uv.lock",
-        "integrations/dagster-krishiv/uv.lock",
-        "integrations/prefect-krishiv/uv.lock",
-    ]
-    .into_iter()
-    .filter(|path| root().join(path).exists())
-    .collect();
+    let integration_locks: Vec<&str> = INTEGRATION_LOCKS
+        .into_iter()
+        .filter(|path| root().join(path).exists())
+        .collect();
     if integration_locks.len() == 3 {
         let locked: String = integration_locks.iter().copied().map(read).collect();
         for name in INTEGRATIONS_PYPI {
@@ -1315,6 +1332,32 @@ fn security_workflows_are_wired() {
                 "{name} is a license exception but no integration locks it"
             );
         }
+    }
+    let tracked = std::process::Command::new("git")
+        .args(["ls-files", "*uv.lock", "*requirements*.txt"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(tracked.status.success(), "git ls-files failed");
+    let tracked = String::from_utf8(tracked.stdout).unwrap();
+    for name in LLAMA_PYPI {
+        let mut locked: Vec<&str> = tracked
+            .lines()
+            .filter(|path| {
+                let text = read(path);
+                text.contains(&format!("\nname = \"{name}\"\n"))
+                    || text.contains(&format!("\n{name}=="))
+            })
+            .collect();
+        // greenlet and regex are also excepted for the integrations' lock files above.
+        if INTEGRATIONS_PYPI.contains(&name) {
+            locked.retain(|path| !INTEGRATION_LOCKS.contains(path));
+        }
+        locked.sort_unstable();
+        assert_eq!(
+            locked, LLAMA_LOCKS,
+            "{name} is excepted for the two LlamaIndex lock files only"
+        );
     }
     let interop_lock = read("tests/iceberg-interop/uv.lock");
     for name in INTEROP_PYPI {
@@ -1848,9 +1891,10 @@ fn release_publishing_is_manual_and_gated() {
     // because krishiv-session depends on it (owner 2026-11-17); P3-T101 adds krishiv-flight-sql
     // (krishiv-cli depends on it); P3-T067 PR-58b adds krishiv-connectors-iceberg and
     // krishiv-arrow-bridge (krishiv-catalogs' declared-table reads depend on them); R1 (G5/G6)
-    // adds krishiv-access-proto (krishiv-server's external access provider depends on it); the
-    // connector SDK goes out as experimental, 0.0.x with no semver promise (owner 2026-12-21).
-    assert_eq!(listed.len(), 31, "the release publishes 31 crates");
+    // adds krishiv-access-proto (krishiv-server's external access provider depends on it); ADR 0050
+    // adds krishiv-jose (krishiv-session's token verifier depends on it); the connector SDK goes out
+    // as experimental, 0.0.x with no semver promise (owner 2026-12-21).
+    assert_eq!(listed.len(), 32, "the release publishes 32 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));
@@ -2162,4 +2206,24 @@ fn only_the_agreed_jobs_run_on_celesto() {
             "wheels-ok"
         ]
     );
+}
+
+/// Builds of main that publish nothing warn on a stale PGO profile; release callers pass neither input.
+/// Kept out of `xtask/src/pgo.rs`, whose changes make a pull request's profile check strict.
+#[test]
+fn only_unpublished_builds_opt_out_of_the_strict_pgo_check() {
+    let mode = read(".github/scripts/pgo-check-mode.sh");
+    assert!(mode.contains("\"${PGO_UNPUBLISHED:-}\" = true"), "{mode}");
+    assert!(
+        read(".github/workflows/binaries.yml")
+            .contains("PGO_UNPUBLISHED: ${{ inputs.skip_nightly_gate }}")
+    );
+    assert!(
+        read(".github/workflows/docker.yml").contains("PGO_UNPUBLISHED: ${{ inputs.unpublished }}")
+    );
+    for caller in ["release.yml", "publish-release-assets.yml"] {
+        let text = read(&format!(".github/workflows/{caller}"));
+        assert!(!text.contains("skip_nightly_gate: true"), "{caller}");
+        assert!(!text.contains("unpublished: true"), "{caller}");
+    }
 }

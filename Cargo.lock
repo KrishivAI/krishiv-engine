@@ -3639,6 +3639,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-plan",
  "krishiv-session",
+ "krishiv-sql",
  "krishiv-store",
  "krishiv-types",
  "krishiv-udf-pool",
@@ -3815,6 +3816,7 @@ dependencies = [
  "krishiv-connect-server",
  "krishiv-exec",
  "krishiv-memory",
+ "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",
  "krishiv-types",
@@ -3896,6 +3898,15 @@ dependencies = [
  "twox-hash",
  "zip",
  "zstd 0.14.3",
+]
+
+[[package]]
+name = "krishiv-jose"
+version = "0.3.0"
+dependencies = [
+ "aws-lc-rs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4156,6 +4167,7 @@ dependencies = [
  "arrow-select 60.2.0",
  "aws-lc-rs",
  "bytes",
+ "chrono",
  "futures",
  "http",
  "iana-time-zone",
@@ -4167,6 +4179,7 @@ dependencies = [
  "krishiv-exec",
  "krishiv-functions",
  "krishiv-io",
+ "krishiv-jose",
  "krishiv-kernels",
  "krishiv-memory",
  "krishiv-optimizer",
