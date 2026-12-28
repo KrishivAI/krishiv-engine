@@ -14,7 +14,7 @@ use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 use std::sync::Arc;
 
 use super::delta_writes::{columns_differ, ident};
-use super::{InsertTarget, StoreColumn};
+use super::{InsertTarget, StoreColumn, TableName};
 use crate::Column;
 use crate::dataframe::DataFrame;
 use crate::functions::{call_function, col, lambda, lit, lit_null};
@@ -241,6 +241,37 @@ fn renamed(from: &DataType, to: &DataType) -> DataType {
 }
 
 impl Session {
+    /// [`Session::follow_logged_columns`] for a write by path: every catalog table at the written
+    /// location follows the log.
+    pub(super) async fn follow_path_write(&self, qualified: &str) -> Result<(), KrishivError> {
+        use crate::store::CatalogStore as _;
+        let store = &self.state.catalog.store;
+        let written = qualified.trim_end_matches('/');
+        for (namespace, _) in store.namespaces() {
+            for entry in store.tables_in(&namespace) {
+                if !super::delta::is_delta_table(&entry) {
+                    continue;
+                }
+                let location = self.qualify_path(&entry.location.display().to_string())?;
+                if location.trim_end_matches('/') != written {
+                    continue;
+                }
+                self.follow_logged_columns(&entry).await?;
+                let name = TableName {
+                    namespace: entry.namespace.clone(),
+                    name: entry.name.clone(),
+                    written: entry.name.clone(),
+                    bare: false,
+                    session_view: false,
+                };
+                store.bump();
+                self.forget_column_stats(&name);
+                self.forget_cached(&name);
+            }
+        }
+        Ok(())
+    }
+
     /// Brings the entry of a catalog table to the columns its log has now, after a write that
     /// evolved them. The write is committed: an entry another statement changes meanwhile is read
     /// again, and one that is gone or names another table is left alone.
@@ -273,6 +304,9 @@ impl Session {
                     None => l,
                 })
                 .collect();
+            // `overwriteSchema` may partition the table anew.
+            let table = env.catalog.delta.open(&source, Some(label.clone())).await?;
+            changed.layout.partition_columns = table.partition_columns();
             if store.replace_table(&entry, changed) {
                 break;
             }

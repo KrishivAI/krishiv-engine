@@ -258,7 +258,7 @@ impl Session {
                 // (`WRITES.json`: an append of NULL after the CTAS).
                 TableColumn::new(
                     c.name.clone(),
-                    krishiv_plan::without_generated_marker(&c.data_type),
+                    krishiv_plan::without_generated_marker(&c.data_type).as_nullable(),
                     true,
                 )
             })
@@ -484,9 +484,9 @@ impl Session {
                 partition_by: partition_by.to_vec(),
                 merge_schema: merge,
             };
-            return self
-                .write_delta(df, target, WriteMode::Append, passed, &quoted)
-                .await;
+            self.write_delta(df, target, WriteMode::Append, passed, &quoted)
+                .await?;
+            return self.follow_path_write(&qualified).await;
         }
         let mut request_options = passed;
         if let Some(text) = option("replaceWhere") {
@@ -536,7 +536,11 @@ impl Session {
             request_options,
             &quoted,
         )
-        .await
+        .await?;
+        if merge {
+            self.follow_path_write(&qualified).await?;
+        }
+        Ok(())
     }
 
     /// v1 `saveAsTable(mode = overwrite)` on the existing Delta table `name` (design section

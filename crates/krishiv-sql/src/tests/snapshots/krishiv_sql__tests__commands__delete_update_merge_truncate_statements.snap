@@ -741,6 +741,7 @@ Merge(
                                                         span: 34..35,
                                                     },
                                                 ],
+                                                ansi_relation_precedence: false,
                                                 lateral_views: [],
                                                 pivot: None,
                                                 unpivot: None,

@@ -14,6 +14,7 @@
 //! Not here: a new column whose type needs a table feature the table does not have, in-commit
 //! timestamps, and every other `ALTER`: all refused by name.
 
+mod declared;
 mod mapping;
 mod tree;
 

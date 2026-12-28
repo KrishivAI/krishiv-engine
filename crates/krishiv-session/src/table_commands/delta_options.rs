@@ -255,7 +255,6 @@ pub(crate) fn merge_schema_check(
         };
         let update = DataType::from_arrow_field(f)?;
         match merge_type(&c.data_type, &update, widening) {
-            Merged::Kept => {}
             Merged::Incompatible => {
                 return Err(DeltaFailedToMergeFields {
                     current_field: c.name.clone(),
@@ -268,7 +267,7 @@ pub(crate) fn merge_schema_check(
                 // `int_into_short_no_merge`).
                 return Err(krishiv_common::error::DeltaMetadataMismatch {}.into());
             }
-            Merged::Added => {}
+            Merged::Kept | Merged::Added => {}
             Merged::Changed(what) => {
                 return Err(KrishivUnsupportedFeature {
                     feature: format!(

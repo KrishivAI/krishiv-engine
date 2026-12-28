@@ -1173,20 +1173,52 @@ fn a_merge_in_a_script_reads_the_script_s_locals() {
     );
 }
 
-/// A table made by CTAS keeps a struct field's NOT NULL flag from its query (`named_struct('x', 1)` gives
-/// `x INT NOT NULL`); a MERGE that leaves that column as it is still runs and keeps its values.
+/// CTAS creates a query's nested fields nullable, in the catalog as in the log (delta-spark 4.4.1),
+/// so the new table takes a MERGE right away.
 #[test]
-fn a_merge_keeps_a_ctas_struct_column_whose_field_is_not_null() {
+fn a_merge_runs_on_a_table_made_by_ctas_with_a_struct_column() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    sql(
+        &session,
+        &format!(
+            "CREATE TABLE t USING delta LOCATION '{}' AS SELECT 1L AS id, named_struct('x', 1) AS st",
+            tmp.path().join("t").display()
+        ),
+    )
+    .unwrap();
+    sql(
+        &session,
+        "MERGE INTO t USING (SELECT 2L AS id) s ON t.id = s.id \
+         WHEN NOT MATCHED THEN INSERT (id, st) VALUES (s.id, named_struct('x', CAST(NULL AS INT)))",
+    )
+    .unwrap();
+    assert_eq!(
+        sql(&session, "SELECT id, st.x FROM t ORDER BY id")
+            .unwrap()
+            .1,
+        serde_json::json!([[1, 1], [2, null]])
+    );
+}
+
+/// A struct field declared NOT NULL keeps the flag in the table; a MERGE that leaves that column as it
+/// is still runs and keeps its values.
+#[test]
+fn a_merge_keeps_a_struct_column_whose_field_is_declared_not_null() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");
     let session = Session::new().unwrap();
     sql(
         &session,
         &format!(
-            "CREATE TABLE t USING delta LOCATION '{}' AS SELECT * FROM VALUES \
-             (CAST(1 AS BIGINT), 'one', named_struct('x', 1)) AS v(id, s, st)",
+            "CREATE TABLE t (id BIGINT, s STRING, st STRUCT<x: INT NOT NULL>) USING delta LOCATION '{}'",
             dir.display()
         ),
+    )
+    .unwrap();
+    sql(
+        &session,
+        "INSERT INTO t VALUES (1, 'one', named_struct('x', 1))",
     )
     .unwrap();
     sql(

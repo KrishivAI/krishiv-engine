@@ -84,7 +84,7 @@ note = ""
 group = "Spark Connect"
 name = "Spark Connect server (subset)"
 status = "partial"
-note = "`krishiv server` serves it on port 15002. Python table functions (UDTFs) and Python data sources are not available over Connect yet; see the [coverage page](../reference/connect/coverage.md)."
+note = "`krishiv server` serves it on port 15002. Python data sources are not available over Connect, and these PySpark calls fail there: `colRegex`, `transpose`, `df.to(schema)`, `spark.tvf`, `lateralJoin`, `spark.read.json(df)`, `mergeInto`, `repartitionById`, DataFrame subqueries (`scalar()`, `exists()`, `isin(df)`), a `datetime.time` literal, a cast to `char`/`varchar`, and `createDataFrame` of a frame too large for one request. Python table functions are partly supported; see the [coverage page](../reference/connect/coverage.md)."
 
 [[surface]]
 group = "File formats"
@@ -102,7 +102,7 @@ note = "Fails with a clear unsupported-feature error."
 group = "SQL"
 name = "DataFrameWriterV2 (`writeTo`)"
 status = "partial"
-note = "`create` and `append` work in a Python session. `createOrReplace` and `replace` fail as REPLACE TABLE AS SELECT does; `overwrite(condition)` and `overwritePartitions` always fail with KRISHIV_UNSUPPORTED_FEATURE; `partitionedBy` and `clusterBy` fail when the write runs. Spark Connect clients cannot use `writeTo` yet."
+note = "`create`, `append` and `partitionedBy` on columns work, from a Python session and from Spark Connect clients. `replace` and `createOrReplace` replace a Delta table in place and are refused for a table of another format; `overwritePartitions` replaces partitions of a Delta table and is refused for another format; `overwrite(condition)` always fails with KRISHIV_UNSUPPORTED_FEATURE; `clusterBy` fails when the write runs."
 
 [[surface]]
 group = "SQL"

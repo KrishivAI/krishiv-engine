@@ -458,19 +458,21 @@ impl RowLevelTable for DeltaRowLevel {
                 .into(),
             ),
             // `PreprocessTableMerge.scala:136-162` and delta-spark's `UPDATE` alignment.
-            RowLevelProblem::DuplicateAssignment { columns } => Some(
-                DeltaConflictSetColumn {
-                    column_list: format!(
-                        "[{}]",
-                        columns
-                            .iter()
-                            .map(|c| format!("`{}`", c.replace('`', "``")))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                }
-                .into(),
-            ),
+            RowLevelProblem::DuplicateAssignment { columns } if op != RowLevelOperation::Delete => {
+                Some(
+                    DeltaConflictSetColumn {
+                        column_list: format!(
+                            "[{}]",
+                            columns
+                                .iter()
+                                .map(|c| format!("`{}`", c.replace('`', "``")))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    }
+                    .into(),
+                )
+            }
             RowLevelProblem::DuplicateInsertColumn => Some(DeltaDuplicateColumnsOnInsert {}.into()),
             RowLevelProblem::WriteFailed { error, overflow } => {
                 Some(task_write_failed(&self.table, error, *overflow))

@@ -551,6 +551,14 @@ impl Session {
         let analysis = df.analyzed_in(self.query_env()).await?;
         crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
         table.columns = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+        // delta-spark creates every nested field, element and value of a query's column nullable,
+        // so the catalog keeps the same types as the log (`write_new_delta`).
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            for c in &mut table.columns {
+                c.data_type = c.data_type.as_nullable();
+            }
+        }
         let name = TableName {
             namespace: table.namespace.clone(),
             name: table.name.clone(),

@@ -37,6 +37,18 @@ df.write.format("delta").mode("append").save("s3://bucket/trips")
 **Limits.** A table that uses a protocol feature Krishiv cannot read is refused with `DELTA_UNSUPPORTED_FEATURES_FOR_READ`. A write is
 single-writer in 0.3: one task writes every file and makes the commit; writers commit with optimistic concurrency and retry after losing a race.
 
+## Change the schema on a write
+
+A write whose schema differs from the table's is refused with `DELTA_METADATA_MISMATCH` unless you ask for the change.
+
+- **Add columns and nested fields:** `.option("mergeSchema", "true")`, the session setting
+  `spark.databricks.delta.schema.autoMerge.enabled`, `INSERT WITH SCHEMA EVOLUTION` or `MERGE WITH SCHEMA EVOLUTION`.
+  A change of an existing column's type to a wider one is refused by name.
+- **Replace the schema:** `.option("overwriteSchema", "true")` on an overwrite `save` to a path. It is refused in
+  `saveAsTable`, with `replaceWhere` or a dynamic partition overwrite, and on some table features.
+
+[Known differences](../concepts/known-differences.md) lists the refused cases.
+
 ## Make a retried write safe
 
 <!-- no-run: continues the DataFrame of block 1 -->

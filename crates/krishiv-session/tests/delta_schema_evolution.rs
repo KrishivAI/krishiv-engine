@@ -278,6 +278,16 @@ fn check_commits(what: &str, got: &[Vec<Value>], want: &[Value]) {
     }
 }
 
+/// One divergence in where an error surfaces: Spark folds the `MERGE` source's literal
+/// `'e'` while planning and raises its cast error as it is; Krishiv evaluates it while writing,
+/// so a `MERGE` reports it as the cause of `TASK_WRITE_FAILED`.
+fn raised_while_writing<'a>(sql: &str, e: &'a KrishivError) -> &'a KrishivError {
+    if !sql.contains("'e' AS extra") || e.error_class().name() != "TASK_WRITE_FAILED" {
+        return e;
+    }
+    e.cause().expect("TASK_WRITE_FAILED carries its cause")
+}
+
 fn check_error(what: &str, e: &KrishivError, want: &Value) {
     assert_eq!(
         e.error_class().name(),
@@ -415,7 +425,7 @@ fn replay(only: &[&str]) {
                 (Value::Null, Err(e)) => panic!("{what}: failed with {e}"),
                 (want, Ok(_)) => panic!("{what}: succeeded, the oracle failed with {want}"),
                 (want, Err(e)) => {
-                    check_error(&what, &e, want);
+                    check_error(&what, raised_while_writing(&sql, &e), want);
                     assert_eq!(log(&dir).len(), before, "{what}: commits nothing");
                 }
             }
@@ -474,7 +484,7 @@ fn overwrite_schema_keeps_the_table() {
                 .mode("overwrite")
                 .option("overwriteSchema", "true");
             for (k, v) in more {
-                w = w.option(*k, *v);
+                w = w.option(k, v);
             }
             w.save(&dir.to_string_lossy()).await
         })
@@ -563,4 +573,46 @@ fn a_renamed_column_keeps_its_comment_type_and_partitioning() {
     let text = serde_json::to_string(&columns).unwrap();
     assert!(text.contains(r#"["code","char(3)","code"]"#), "{text}");
     assert!(text.contains(r#"["part","string",null]"#), "{text}");
+}
+
+#[test]
+fn a_nested_drop_updates_the_declared_type_of_its_column() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    for sql in [
+        "CREATE TABLE t (id INT, s STRUCT<a: VARCHAR(3), b: INT>) USING delta",
+        "ALTER TABLE t SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')",
+        "ALTER TABLE t DROP COLUMN s.b",
+        "INSERT INTO t VALUES (1, named_struct('a', 'xy'))",
+    ] {
+        run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let rows = rows_of(&run(&s, "SELECT id, s.a FROM t").unwrap());
+    assert_eq!(rows, vec![serde_json::json!([1, "xy"])]);
+    // The length limit survives the drop.
+    let err = run(&s, "INSERT INTO t VALUES (2, named_struct('a', 'long'))").unwrap_err();
+    assert!(err.to_string().contains("EXCEED_LIMIT_LENGTH"), "{err}");
+}
+
+#[test]
+fn show_tblproperties_reports_the_column_mapping_mode_once_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    for sql in [
+        "CREATE TABLE t (id INT) USING delta",
+        "ALTER TABLE t SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')",
+    ] {
+        run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let rows = rows_of(&run(&s, "SHOW TBLPROPERTIES t ('delta.columnMapping.mode')").unwrap());
+    assert_eq!(
+        rows,
+        vec![serde_json::json!(["delta.columnMapping.mode", "name"])]
+    );
 }
