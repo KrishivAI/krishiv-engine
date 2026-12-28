@@ -837,6 +837,18 @@ fn a_link_or_a_pipe_in_place_of_a_package_file_is_refused() {
     assert_eq!(read(&real).unwrap(), (b"bytes".to_vec(), None));
     assert!(read(&link).is_err());
 
+    // A link as a folder on the way is refused too, by both ways of opening.
+    let folder = root.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("real"), b"bytes").unwrap();
+    let linked_folder = root.join("linked");
+    std::os::unix::fs::symlink(&folder, &linked_folder).unwrap();
+    assert_eq!(read(&folder.join("real")).unwrap().0, b"bytes");
+    assert!(read(&linked_folder.join("real")).is_err());
+    assert!(crate::store::open_walking(&folder.join("real")).is_ok());
+    assert!(crate::store::open_walking(&linked_folder.join("real")).is_err());
+    assert!(crate::store::open_walking(&link).is_err());
+
     let pipe = root.join("pipe");
     let status = std::process::Command::new("mkfifo")
         .arg(&pipe)

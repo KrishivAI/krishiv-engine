@@ -336,18 +336,47 @@ fn open_no_links(path: &Path) -> std::io::Result<File> {
     )?))
 }
 
-/// Opens `path` for reading; only a link as its last component is refused here. Opening a named pipe does not
-/// wait for its writer.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn open_no_links(path: &Path) -> std::io::Result<File> {
-    use rustix::fs::{Mode, OFlags, open};
-    let flags =
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
-    Ok(File::from(open(path, flags, Mode::empty())?))
+/// Opens `path` for reading without following a link anywhere in it: each component is opened from its parent's
+/// handle. Opening a named pipe does not wait for its writer. Linux does this in one `openat2` call.
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+pub(crate) fn open_walking(path: &Path) -> std::io::Result<File> {
+    use rustix::fs::{CWD, Mode, OFlags, openat};
+    let step = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let last = step | OFlags::NONBLOCK | OFlags::NOCTTY;
+    let mut components = path.components().peekable();
+    let mut parent: Option<std::os::fd::OwnedFd> = None;
+    while let Some(component) = components.next() {
+        let flags = if components.peek().is_none() {
+            last
+        } else {
+            step | OFlags::DIRECTORY
+        };
+        let name = component.as_os_str();
+        let opened = match &parent {
+            Some(dir) => openat(dir, name, flags, Mode::empty()),
+            None => openat(CWD, name, flags, Mode::empty()),
+        };
+        parent = Some(opened?);
+    }
+    parent
+        .map(File::from)
+        .ok_or_else(|| std::io::Error::from(ErrorKind::NotFound))
 }
 
+#[cfg(all(unix, not(target_os = "linux")))]
+fn open_no_links(path: &Path) -> std::io::Result<File> {
+    open_walking(path)
+}
+
+/// Opens `path` for reading once no component of it is a link. A link put there between the check and the open
+/// is followed.
 #[cfg(not(unix))]
 fn open_no_links(path: &Path) -> std::io::Result<File> {
+    for part in path.ancestors().filter(|part| part.parent().is_some()) {
+        if fs::symlink_metadata(part)?.file_type().is_symlink() {
+            return Err(std::io::Error::other("it is reached through a link"));
+        }
+    }
     File::open(path)
 }
 

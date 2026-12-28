@@ -809,9 +809,9 @@ impl Session {
         }
         if crate::table_commands::connector_tables::is_connector_table(table) {
             if dry {
-                return Ok(());
+                return self.insert_connector(table, &df, target, true).await;
             }
-            let written = self.insert_connector(table, &df, target).await;
+            let written = self.insert_connector(table, &df, target, false).await;
             self.state.catalog.store.bump();
             self.forget_cached(name);
             return written

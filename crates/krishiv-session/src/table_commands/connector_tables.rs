@@ -215,6 +215,7 @@ impl Session {
         table: &CatalogTable,
         df: &DataFrame,
         target: &InsertTarget<'_>,
+        dry: bool,
     ) -> Result<(), KrishivError> {
         let mut options = read_options(&table.options);
         for (key, value) in target.sql_options {
@@ -231,7 +232,7 @@ impl Session {
         } else {
             SaveMode::Append
         };
-        self.write_connector(df, &table.provider, mode, &options, Vec::new())
+        self.connector_write(df, &table.provider, mode, &options, Vec::new(), dry)
             .await
     }
 }

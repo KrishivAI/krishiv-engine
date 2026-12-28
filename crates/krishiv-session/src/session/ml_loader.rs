@@ -149,6 +149,9 @@ impl DataFrame {
     }
 }
 
+/// How often a waiting loader read checks that its session may still read.
+const LOADER_RECHECK: std::time::Duration = std::time::Duration::from_millis(50);
+
 impl Session {
     /// Whether the ML data loader may still read for this session. Loader reads are not
     /// registered queries, so the loader asks before it reads and before it hands a batch out.
@@ -162,6 +165,28 @@ impl Session {
             return Err(krishiv_common::error::KrishivServerDraining {}.into());
         }
         Ok(())
+    }
+
+    /// Runs one wait of the ML data loader for this session.
+    ///
+    /// The wait is dropped, which cancels its reads, within a short time of the session closing
+    /// or a drain cancelling the running queries. Its result is not handed out after either.
+    ///
+    /// # Errors
+    /// Those of [`Session::check_loader_read`] and of `read`.
+    pub async fn loader_read<T>(
+        &self,
+        read: impl std::future::Future<Output = Result<T, KrishivError>>,
+    ) -> Result<T, KrishivError> {
+        self.check_loader_read()?;
+        let mut read = std::pin::pin!(read);
+        loop {
+            if let Ok(done) = tokio::time::timeout(LOADER_RECHECK, &mut read).await {
+                self.check_loader_read()?;
+                return done;
+            }
+            self.check_loader_read()?;
+        }
     }
 
     async fn open_loader_frame(

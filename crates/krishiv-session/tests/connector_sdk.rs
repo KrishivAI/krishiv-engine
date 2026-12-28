@@ -15,8 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use krishiv_common::error::ErrorClass;
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, CheckOutcome, CompareOp, Connector, ConnectorError, ConnectorVersion,
-    Filter, FilterSupport, Literal, MANIFEST_VERSION, OpenRequest, OptionValue, Partition,
-    PlanContext, PushdownResult, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
+    DiscoverRequest, DiscoveredObject, Filter, FilterSupport, Literal, MANIFEST_VERSION,
+    OpenRequest, OptionValue, Partition, PlanContext, PushdownResult, ReadContext, ReadTask,
+    ScanPlan, ScanRequest, Table,
 };
 use krishiv_session::Session;
 
@@ -1719,4 +1720,132 @@ fn a_connector_write_with_a_server_option_needs_manage() {
     .unwrap_err();
     assert!(e.to_string().contains("lacks the MANAGE privilege"), "{e}");
     assert!(j.events.lock().unwrap().is_empty());
+}
+
+/// Allows everything until `deny` is set.
+struct Switch {
+    deny: AtomicUsize,
+}
+
+impl krishiv_session::AccessPolicy for Switch {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(1 + self.deny.load(Ordering::SeqCst) as u64)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        _: &'a krishiv_session::Securable,
+        _: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        let decision = if self.deny.load(Ordering::SeqCst) == 0 {
+            krishiv_session::AccessDecision::Allow
+        } else {
+            krishiv_session::AccessDecision::Deny {
+                reason: "private".to_owned(),
+            }
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A snapshot option on a connector table is refused only after the read is authorized.
+#[test]
+fn a_denied_reader_does_not_learn_that_a_table_is_a_connector_table() {
+    let policy = Arc::new(Switch {
+        deny: AtomicUsize::new(0),
+    });
+    let s = Session::builder()
+        .principal(krishiv_session::Principal::new(
+            "ana",
+            krishiv_session::PrincipalKind::User,
+        ))
+        .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+        .build()
+        .unwrap();
+    s.with_connector(Range).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
+    let read = || {
+        let df = s.read().option("versionAsOf", "1").table("t");
+        block_on(df.collect())
+            .map(|_| ())
+            .unwrap_err()
+            .error_class()
+    };
+    let allowed = read();
+    assert_ne!(allowed, ErrorClass::KrishivInsufficientPermissions);
+    policy.deny.store(1, Ordering::SeqCst);
+    assert_eq!(read(), ErrorClass::KrishivInsufficientPermissions);
+}
+
+/// A multi-clause `INSERT` checks a connector clause before an earlier clause writes.
+#[test]
+fn a_refused_connector_clause_stops_the_whole_multi_insert() {
+    let s = session(true);
+    run(&s, "CREATE TABLE p (id BIGINT) USING parquet").unwrap();
+    run(&s, "CREATE TABLE r USING range OPTIONS (n '2')").unwrap();
+    let multi = "FROM range(3) INSERT INTO p SELECT id INSERT INTO r SELECT id, id";
+    assert_eq!(
+        run(&s, multi).unwrap_err().error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation
+    );
+    assert_eq!(scalar(&s, "SELECT count(*) FROM p"), 0);
+}
+
+/// Fails every open and listing, quoting the password of its path, as a careless connector would.
+struct EchoPath;
+
+fn password(paths: &[String]) -> String {
+    paths
+        .iter()
+        .filter_map(|path| path.split_once("://")?.1.split_once('@')?.0.split_once(':'))
+        .map(|(_, password)| password.to_owned())
+        .collect()
+}
+
+impl Connector for EchoPath {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("echo_path")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn open<'a>(
+        &'a self,
+        req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let quoted = password(&req.paths);
+        Box::pin(async move { Err(ConnectorError::io(format!("bad password {quoted}"))) })
+    }
+    fn discover<'a>(
+        &'a self,
+        req: &'a DiscoverRequest,
+        _cx: PlanContext,
+    ) -> BoxFuture<'a, Result<Vec<DiscoveredObject>, ConnectorError>> {
+        let quoted = password(&req.source.paths);
+        Box::pin(async move { Err(ConnectorError::io(format!("bad password {quoted}"))) })
+    }
+}
+
+/// The password of a path does not show in a connector test or listing that quotes it.
+#[test]
+fn a_test_and_a_discovery_hide_the_password_of_a_path() {
+    let limit = Duration::from_secs(30);
+    let s = session(true);
+    s.with_connector(EchoPath).unwrap();
+    let options = [("path", "https://user:zz7041qq@host/data")];
+
+    let results = block_on(s.test_connector("echo_path", &options, limit)).unwrap();
+    let shown = format!("{results:?}");
+    assert!(shown.contains("bad password ***"), "{shown}");
+    assert!(!shown.contains("zz7041qq"), "{shown}");
+
+    let e = block_on(s.discover_connector("echo_path", &options, &[], 10, limit)).unwrap_err();
+    let shown = format!("{e} {e:?}");
+    assert!(shown.contains("bad password ***"), "{shown}");
+    assert!(!shown.contains("zz7041qq"), "{shown}");
 }

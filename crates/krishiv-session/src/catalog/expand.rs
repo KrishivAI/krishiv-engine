@@ -807,7 +807,15 @@ impl Expander<'_> {
                 .as_ref()
                 .filter(|e| crate::table_commands::connector_tables::is_connector_table(e))
         {
-            super::declared::refuse_snapshot_options(name, options)?;
+            if let Err(error) = super::declared::refuse_snapshot_options(name, options) {
+                // Raised once the reads are authorized: a caller who may not read the table is
+                // denied exactly as for any other read of it.
+                if self.deferred.is_none() {
+                    self.deferred_in_definer = !self.in_definer.is_empty();
+                    self.deferred = Some(error);
+                }
+                return Ok(plan);
+            }
             let read = crate::table_commands::connector_tables::table_read(entry);
             return Ok(Arc::new(
                 LogicalPlan::new(PlanNode::SubqueryAlias {

@@ -10,6 +10,7 @@ use krishiv_exec::loader::{
     EpochOrder, LoaderPosition, LoaderState, MemoryBound, RankLoader, RankShape, Step, Steps,
     bind_units,
 };
+use krishiv_memory::Reservation;
 use krishiv_session::{LoaderFrame, Session};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -143,16 +144,13 @@ impl PyMlLoader {
         // An error or an interrupt drops `steps`, which ends the iteration.
         let session = self.session.get().session();
         let columns = block_on(py, async {
-            session.check_loader_read()?;
-            let step = steps.next().await?;
-            // The session may have closed or been drained while this batch was waited for.
-            session.check_loader_read()?;
-            match step {
+            match session.loader_read(steps.next()).await? {
                 Some(step) => columns_of(step, keep).map(Some),
                 None => Ok(None),
             }
         })?;
-        let Some(columns) = columns else {
+        // The reservation is held until the Python batch is built.
+        let Some((columns, _reservation)) = columns else {
             return Ok(None);
         };
         let batch = PyDict::new(py);
@@ -361,7 +359,7 @@ fn rank_limit(frame: &LoaderFrame, place: &Place) -> Result<Option<u64>> {
 
 /// Copies a step's columns out of the engine's memory; the step's reservation
 /// covers both until the copy is done.
-fn columns_of(step: Step, keep_arrow: &[String]) -> Result<Vec<(String, Column)>> {
+fn columns_of(step: Step, keep_arrow: &[String]) -> Result<(Vec<(String, Column)>, Reservation)> {
     let Step {
         batch,
         mut reservation,
@@ -379,7 +377,7 @@ fn columns_of(step: Step, keep_arrow: &[String]) -> Result<Vec<(String, Column)>
         };
         columns.push((name.clone(), value));
     }
-    Ok(columns)
+    Ok((columns, reservation))
 }
 
 /// `pyarrow.Array`, imported once.

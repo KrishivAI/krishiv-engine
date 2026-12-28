@@ -363,3 +363,25 @@ fn a_loader_may_not_read_after_its_session_closed_or_was_drained() {
     runtime.set_draining(false);
     assert!(drained.check_loader_read().is_ok());
 }
+
+#[tokio::test]
+async fn a_waiting_loader_read_is_dropped_when_its_session_closes() {
+    let session = Session::builder().build().unwrap();
+    let other = session.clone();
+    let closer = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        other.close();
+    });
+    let e = session
+        .loader_read(std::future::pending::<Result<(), KrishivError>>())
+        .await
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), "INVALID_HANDLE.SESSION_CLOSED");
+    closer.await.unwrap();
+    // A batch requested after `close` is refused before it is read.
+    let e = session
+        .loader_read(async { Ok::<_, KrishivError>(()) })
+        .await
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), "INVALID_HANDLE.SESSION_CLOSED");
+}
