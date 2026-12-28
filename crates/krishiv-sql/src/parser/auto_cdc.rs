@@ -5,7 +5,8 @@ use super::*;
 use crate::ast::{StreamRelation, StreamWatermark};
 
 /// The words that, right after `STREAM`, say that `STREAM` is the name of a table: no relation starts with them there.
-const AFTER_TABLE_STREAM: [&str; 14] = [
+const AFTER_TABLE_STREAM: [&str; 15] = [
+    "AS",
     "WHERE",
     "JOIN",
     "ON",

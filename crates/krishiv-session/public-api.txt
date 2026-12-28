@@ -562,7 +562,7 @@ pub fn krishiv_session::auth::Credentials<'a>::clone(&self) -> krishiv_session::
 impl<'a> core::marker::Copy for krishiv_session::auth::Credentials<'a>
 #[non_exhaustive] pub struct krishiv_session::auth::DeniedCount
 pub krishiv_session::auth::DeniedCount::count: u64
-pub krishiv_session::auth::DeniedCount::privilege: krishiv_plan::analyzer::catalog::Privilege
+pub krishiv_session::auth::DeniedCount::privilege: krishiv_common::access_control::Privilege
 pub krishiv_session::auth::DeniedCount::surface: krishiv_session::auth::Surface
 impl core::clone::Clone for krishiv_session::auth::DeniedCount
 pub fn krishiv_session::auth::DeniedCount::clone(&self) -> krishiv_session::auth::DeniedCount
@@ -576,7 +576,7 @@ pub struct krishiv_session::auth::DeniedCounts
 impl krishiv_session::auth::DeniedCounts
 pub fn krishiv_session::auth::DeniedCounts::counts(&self) -> alloc::vec::Vec<krishiv_session::auth::DeniedCount>
 pub fn krishiv_session::auth::DeniedCounts::new() -> Self
-pub fn krishiv_session::auth::DeniedCounts::record(&self, krishiv_session::auth::Surface, krishiv_plan::analyzer::catalog::Privilege)
+pub fn krishiv_session::auth::DeniedCounts::record(&self, krishiv_session::auth::Surface, krishiv_common::access_control::Privilege)
 impl core::default::Default for krishiv_session::auth::DeniedCounts
 pub fn krishiv_session::auth::DeniedCounts::default() -> Self
 impl core::fmt::Debug for krishiv_session::auth::DeniedCounts
@@ -768,9 +768,9 @@ pub fn krishiv_session::auth::RoleLists::fmt(&self, &mut core::fmt::Formatter<'_
 impl core::marker::StructuralPartialEq for krishiv_session::auth::RoleLists
 pub struct krishiv_session::auth::RolePolicy
 impl krishiv_session::auth::RolePolicy
-pub fn krishiv_session::auth::RolePolicy::allows(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> bool
+pub fn krishiv_session::auth::RolePolicy::allows(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> bool
 pub fn krishiv_session::auth::RolePolicy::new(core::option::Option<krishiv_session::auth::Role>, krishiv_session::auth::Role, krishiv_plan::analyzer::catalog::PolicyVersion) -> Self
-pub fn krishiv_session::auth::RolePolicy::required(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> core::option::Option<krishiv_session::auth::Role>
+pub fn krishiv_session::auth::RolePolicy::required(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> core::option::Option<krishiv_session::auth::Role>
 pub fn krishiv_session::auth::RolePolicy::role(&self) -> core::option::Option<krishiv_session::auth::Role>
 impl core::clone::Clone for krishiv_session::auth::RolePolicy
 pub fn krishiv_session::auth::RolePolicy::clone(&self) -> krishiv_session::auth::RolePolicy
@@ -782,7 +782,7 @@ pub fn krishiv_session::auth::RolePolicy::fmt(&self, &mut core::fmt::Formatter<'
 impl core::marker::Copy for krishiv_session::auth::RolePolicy
 impl core::marker::StructuralPartialEq for krishiv_session::auth::RolePolicy
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::auth::RolePolicy
-pub fn krishiv_session::auth::RolePolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::auth::RolePolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::auth::RolePolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::auth::ServerAuth
 impl krishiv_session::auth::ServerAuth
@@ -844,7 +844,7 @@ impl core::cmp::Eq for krishiv_session::auth::TlsConfig
 impl core::cmp::PartialEq for krishiv_session::auth::TlsConfig
 pub fn krishiv_session::auth::TlsConfig::eq(&self, &krishiv_session::auth::TlsConfig) -> bool
 impl core::default::Default for krishiv_session::auth::TlsConfig
-pub fn krishiv_session::auth::TlsConfig::default() -> krishiv_session::auth::TlsConfig
+pub fn krishiv_session::auth::TlsConfig::default() -> Self
 impl core::fmt::Debug for krishiv_session::auth::TlsConfig
 pub fn krishiv_session::auth::TlsConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::auth::TlsConfig
@@ -2022,7 +2022,7 @@ impl core::marker::Copy for krishiv_session::grants::DecidedBy
 impl core::marker::StructuralPartialEq for krishiv_session::grants::DecidedBy
 #[non_exhaustive] pub struct krishiv_session::grants::DeniedCount
 pub krishiv_session::grants::DeniedCount::count: u64
-pub krishiv_session::grants::DeniedCount::privilege: krishiv_plan::analyzer::catalog::Privilege
+pub krishiv_session::grants::DeniedCount::privilege: krishiv_common::access_control::Privilege
 pub krishiv_session::grants::DeniedCount::provider: krishiv_session::grants::DecidedBy
 impl core::clone::Clone for krishiv_session::grants::DeniedCount
 pub fn krishiv_session::grants::DeniedCount::clone(&self) -> krishiv_session::grants::DeniedCount
@@ -2067,9 +2067,9 @@ pub fn krishiv_session::grants::GrantsPolicy::new(alloc::sync::Arc<krishiv_sessi
 impl core::fmt::Debug for krishiv_session::grants::GrantsPolicy
 pub fn krishiv_session::grants::GrantsPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::grants::GrantsPolicy
-pub fn krishiv_session::grants::GrantsPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::grants::GrantsPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::grants::GrantsPolicy::column_level(&self) -> bool
-pub fn krishiv_session::grants::GrantsPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
+pub fn krishiv_session::grants::GrantsPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
 pub fn krishiv_session::grants::GrantsPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::grants::MemoryGrantStore
 impl krishiv_session::grants::MemoryGrantStore
@@ -3531,11 +3531,11 @@ pub fn krishiv_session::IntersectionPolicy::new(alloc::vec::Vec<alloc::sync::Arc
 impl core::fmt::Debug for krishiv_session::IntersectionPolicy
 pub fn krishiv_session::IntersectionPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::IntersectionPolicy
-pub fn krishiv_session::IntersectionPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::IntersectionPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::IntersectionPolicy::column_level(&self) -> bool
 pub fn krishiv_session::IntersectionPolicy::decides(&self, &krishiv_plan::analyzer::catalog::Securable) -> bool
-pub fn krishiv_session::IntersectionPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
-pub fn krishiv_session::IntersectionPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)]) -> futures_core::future::BoxFuture<'a, ()>
+pub fn krishiv_session::IntersectionPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
+pub fn krishiv_session::IntersectionPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)]) -> futures_core::future::BoxFuture<'a, ()>
 pub fn krishiv_session::IntersectionPolicy::refusal_label(&self) -> core::option::Option<&'static str>
 pub fn krishiv_session::IntersectionPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::Observation
@@ -3590,11 +3590,11 @@ pub fn krishiv_session::PathPrefixPolicy::clone(&self) -> krishiv_session::PathP
 impl core::fmt::Debug for krishiv_session::PathPrefixPolicy
 pub fn krishiv_session::PathPrefixPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::PathPrefixPolicy
-pub fn krishiv_session::PathPrefixPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::PathPrefixPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::PathPrefixPolicy::column_level(&self) -> bool
 pub fn krishiv_session::PathPrefixPolicy::decides(&self, &krishiv_plan::analyzer::catalog::Securable) -> bool
-pub fn krishiv_session::PathPrefixPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
-pub fn krishiv_session::PathPrefixPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, ()>
+pub fn krishiv_session::PathPrefixPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
+pub fn krishiv_session::PathPrefixPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, ()>
 pub fn krishiv_session::PathPrefixPolicy::refusal_label(&self) -> core::option::Option<&'static str>
 pub fn krishiv_session::PathPrefixPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::Permit
@@ -3769,11 +3769,11 @@ pub fn krishiv_session::ReadOnlyPolicy::clone(&self) -> krishiv_session::ReadOnl
 impl core::fmt::Debug for krishiv_session::ReadOnlyPolicy
 pub fn krishiv_session::ReadOnlyPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::ReadOnlyPolicy
-pub fn krishiv_session::ReadOnlyPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::ReadOnlyPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::ReadOnlyPolicy::column_level(&self) -> bool
 pub fn krishiv_session::ReadOnlyPolicy::decides(&self, &krishiv_plan::analyzer::catalog::Securable) -> bool
-pub fn krishiv_session::ReadOnlyPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
-pub fn krishiv_session::ReadOnlyPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, ()>
+pub fn krishiv_session::ReadOnlyPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
+pub fn krishiv_session::ReadOnlyPolicy::prefetch<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a [(krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, ()>
 pub fn krishiv_session::ReadOnlyPolicy::refusal_label(&self) -> core::option::Option<&'static str>
 pub fn krishiv_session::ReadOnlyPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::ResourceGroupDocument
@@ -3835,7 +3835,7 @@ pub struct krishiv_session::Session
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::analyze(&self, &str) -> core::result::Result<krishiv_session::Analysis, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
-pub async fn krishiv_session::Session::authorize_privilege(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege, krishiv_sql::classify::StatementClass) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub async fn krishiv_session::Session::authorize_privilege(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege, krishiv_sql::classify::StatementClass) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::count_denials(&self, alloc::sync::Arc<krishiv_session::auth::DeniedCounts>, krishiv_session::auth::Surface) -> bool
 pub fn krishiv_session::Session::refuse_read_only(&self, krishiv_sql::classify::StatementClass) -> krishiv_common::error::KrishivError
 impl krishiv_session::Session
@@ -4112,9 +4112,9 @@ pub fn krishiv_session::SystemOnlyPolicy::new(alloc::sync::Arc<dyn krishiv_plan:
 impl core::fmt::Debug for krishiv_session::SystemOnlyPolicy
 pub fn krishiv_session::SystemOnlyPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_plan::analyzer::catalog::AccessPolicy for krishiv_session::SystemOnlyPolicy
-pub fn krishiv_session::SystemOnlyPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::SystemOnlyPolicy::check<'a>(&'a self, &'a krishiv_common::principal::Principal, &'a krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog::AccessDecision, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::SystemOnlyPolicy::decides(&self, &krishiv_plan::analyzer::catalog::Securable) -> bool
-pub fn krishiv_session::SystemOnlyPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege)
+pub fn krishiv_session::SystemOnlyPolicy::denied(&self, &krishiv_common::principal::Principal, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege)
 pub fn krishiv_session::SystemOnlyPolicy::version(&self) -> krishiv_plan::analyzer::catalog::PolicyVersion
 pub struct krishiv_session::Unlimited
 impl core::clone::Clone for krishiv_session::Unlimited
@@ -4155,7 +4155,7 @@ impl core::ops::drop::Drop for krishiv_session::WorkGuard
 pub fn krishiv_session::WorkGuard::drop(&mut self)
 pub const krishiv_session::ANONYMOUS_VERSION_BIT: u32
 pub const krishiv_session::MAX_PYTHON_SOURCE_CALLS: usize
-pub const krishiv_session::READ_ONLY_PRIVILEGES: [krishiv_plan::analyzer::catalog::Privilege; 2]
+pub const krishiv_session::READ_ONLY_PRIVILEGES: [krishiv_common::access_control::Privilege; 2]
 pub const krishiv_session::VERBOSE_FORMAT: &str
 pub const krishiv_session::VERBOSE_VERSION: u64
 pub trait krishiv_session::AdmissionController: core::marker::Send + core::marker::Sync + core::fmt::Debug

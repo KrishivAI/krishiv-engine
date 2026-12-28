@@ -3,7 +3,7 @@
 
 use krishiv_common::error::ErrorClass;
 
-use super::canonical_storage;
+use super::{canonical_storage, located};
 
 fn canonical(uri: &str) -> String {
     canonical_storage(uri).unwrap_or_else(|error| panic!("{uri}: {error}"))
@@ -120,5 +120,18 @@ fn credentials_are_refused_and_not_repeated() {
         "s3://b/a?X-Amz-Signature=hunter2",
     ] {
         assert!(!refused(uri).contains("hunter2"), "{uri}");
+    }
+}
+
+#[test]
+fn a_file_uri_names_the_directory_it_decodes_to() {
+    for (uri, path) in [
+        ("file:///tmp/a%20b", "file:///tmp/a b"),
+        ("file:///tmp/a b", "file:///tmp/a b"),
+        ("file:///tmp/a%2Fb", "file:///tmp/a%2Fb"),
+        ("file:///tmp/a%FF", "file:///tmp/a%FF"),
+        ("s3://bucket/a%20b", "s3://bucket/a%20b"),
+    ] {
+        assert_eq!(located(uri), path, "{uri}");
     }
 }

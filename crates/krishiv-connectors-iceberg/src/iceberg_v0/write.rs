@@ -76,6 +76,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use arrow_array::builder::BinaryBuilder;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
     Date32Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
@@ -90,6 +91,7 @@ use krishiv_common::config::Config;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
+use krishiv_exec::planner::WriteClustering;
 use krishiv_io::io::upload::Upload;
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{Encoder, FileFormat, FormatOptions, IoContext, PinnedStore, ScalarValue};
@@ -151,7 +153,7 @@ pub(crate) struct TaskIds<'a> {
 
 /// How one partition field's value is found in a row.
 #[derive(Debug, Clone)]
-struct FieldPlan {
+pub(super) struct FieldPlan {
     transform: Transform,
     /// The source column: its top-level index, the names below it, its type;
     /// `None` for `void`.
@@ -269,11 +271,7 @@ impl DataFileWriter {
         }
         let arrow = arrow_schema(&schema)?;
         let spec = Arc::clone(metadata.default_partition_spec());
-        let fields = spec
-            .fields()
-            .iter()
-            .map(|f| field_plan(&schema, &arrow, f.source_id, plan_transform(f.transform)))
-            .collect::<Result<Vec<_>, _>>()?;
+        let fields = partition_plan(metadata, &schema, &arrow)?;
         let options = parquet_options(props)?;
         ParquetFormat
             .check_write(&arrow, &options)
@@ -392,7 +390,7 @@ impl DataFileWriter {
     /// cannot compute (`KRISHIV_UNSUPPORTED_FEATURE`); encode, upload and
     /// memory errors. The writer should then be aborted.
     pub(crate) async fn write(&mut self, batch: &RecordBatch) -> Result<(), KrishivError> {
-        let batch = self.conform(batch)?;
+        let batch = conform(&self.arrow, batch)?;
         if batch.num_rows() == 0 {
             return Ok(());
         }
@@ -462,64 +460,19 @@ impl DataFileWriter {
         self.done = true;
     }
 
-    /// `batch` under the table's Arrow schema (field ids included).
-    fn conform(&self, batch: &RecordBatch) -> Result<RecordBatch, KrishivError> {
-        let fields = self.arrow.fields();
-        let got = batch.schema();
-        if got.fields().len() != fields.len()
-            || got
-                .fields()
-                .iter()
-                .zip(fields.iter())
-                .any(|(a, b)| a.name() != b.name())
-        {
-            return Err(internal(format!(
-                "an Iceberg write of {} got a batch of {}",
-                self.arrow, got
-            )));
-        }
-        let columns = batch
-            .columns()
-            .iter()
-            .zip(fields.iter())
-            .map(|(c, f)| retype(c, f.data_type()))
-            .collect::<Result<Vec<_>, _>>()?;
-        RecordBatch::try_new(Arc::clone(&self.arrow), columns)
-            .map_err(|e| internal(format!("an Iceberg write's batch: {e}")))
-    }
-
     /// The rows of `batch` by partition key, keys in first-row order.
     #[expect(clippy::type_complexity, reason = "a local triple")]
     fn groups(
         &self,
         batch: &RecordBatch,
     ) -> Result<Vec<(Vec<u8>, Vec<Option<ScalarValue>>, Vec<u32>)>, KrishivError> {
-        let sources = self
-            .fields
-            .iter()
-            .map(|f| {
-                f.source
-                    .as_ref()
-                    .map(|(i, path, _)| source_chain(batch.column(*i), path))
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let sources = source_chains(&self.fields, batch)?;
         let mut index: HashMap<Vec<u8>, usize> = HashMap::new();
         let mut groups = Vec::new();
         let mut values = Vec::with_capacity(self.fields.len());
         let mut key = Vec::new();
         for row in 0..batch.num_rows() {
-            values.clear();
-            for (f, chain) in self.fields.iter().zip(&sources) {
-                let value = match (chain, &f.source) {
-                    (Some(chain), Some((_, _, ty))) => {
-                        let v = value_at(chain, row)?;
-                        partition_value(f.transform, ty, v.as_ref())?
-                    }
-                    _ => None,
-                };
-                values.push(value);
-            }
+            row_values(&self.fields, &sources, row, &mut values)?;
             key.clear();
             key_bytes(&values, &mut key);
             let at = match index.get(key.as_slice()) {
@@ -823,8 +776,126 @@ fn check_writable(name: &str, ty: &Type) -> Result<(), KrishivError> {
     }
 }
 
+/// Per field, the arrays down to its source column in `batch`; `None` for `void`.
+fn source_chains(
+    fields: &[FieldPlan],
+    batch: &RecordBatch,
+) -> Result<Vec<Option<Vec<ArrayRef>>>, KrishivError> {
+    fields
+        .iter()
+        .map(|f| {
+            f.source
+                .as_ref()
+                .map(|(i, path, _)| source_chain(batch.column(*i), path))
+                .transpose()
+        })
+        .collect()
+}
+
+/// The partition values of `row`, into `values`.
+fn row_values(
+    fields: &[FieldPlan],
+    sources: &[Option<Vec<ArrayRef>>],
+    row: usize,
+    values: &mut Vec<Option<ScalarValue>>,
+) -> Result<(), KrishivError> {
+    values.clear();
+    for (f, chain) in fields.iter().zip(sources) {
+        let value = match (chain, &f.source) {
+            (Some(chain), Some((_, _, ty))) => {
+                partition_value(f.transform, ty, value_at(chain, row)?.as_ref())?
+            }
+            _ => None,
+        };
+        values.push(value);
+    }
+    Ok(())
+}
+
+/// Hash write distribution (`write.distribution-mode=hash`): a row's cluster
+/// key is its partition key as the writer groups it, so one writer gets every
+/// row of a partition value.
+#[derive(Debug)]
+pub(super) struct IcebergClustering {
+    arrow: arrow_schema::SchemaRef,
+    fields: Vec<FieldPlan>,
+}
+
+impl IcebergClustering {
+    /// The clustering for writes to `metadata`'s default spec; `None` when
+    /// that spec has no partition field.
+    pub(super) fn new(metadata: &TableMetadata) -> Result<Option<Self>, KrishivError> {
+        let schema = Arc::clone(metadata.current_schema());
+        let arrow = arrow_schema(&schema)?;
+        let fields = partition_plan(metadata, &schema, &arrow)?;
+        Ok(fields
+            .iter()
+            .any(|f| f.source.is_some())
+            .then_some(Self { arrow, fields }))
+    }
+}
+
+impl WriteClustering for IcebergClustering {
+    fn keys(&self, batch: &RecordBatch) -> krishiv_exec::Result<Vec<ArrayRef>> {
+        let batch = conform(&self.arrow, batch)?;
+        let sources = source_chains(&self.fields, &batch)?;
+        let mut keys = BinaryBuilder::new();
+        let mut values = Vec::with_capacity(self.fields.len());
+        let mut key = Vec::new();
+        for row in 0..batch.num_rows() {
+            row_values(&self.fields, &sources, row, &mut values)?;
+            key.clear();
+            key_bytes(&values, &mut key);
+            keys.append_value(&key);
+        }
+        Ok(vec![Arc::new(keys.finish())])
+    }
+}
+
+/// How each field of `metadata`'s default partition spec is read.
+fn partition_plan(
+    metadata: &TableMetadata,
+    schema: &SchemaRef,
+    arrow: &arrow_schema::SchemaRef,
+) -> Result<Vec<FieldPlan>, KrishivError> {
+    metadata
+        .default_partition_spec()
+        .fields()
+        .iter()
+        .map(|f| field_plan(schema, arrow, f.source_id, plan_transform(f.transform)))
+        .collect()
+}
+
+/// `batch` under the table's Arrow schema `arrow` (field ids included).
+pub(super) fn conform(
+    arrow: &arrow_schema::SchemaRef,
+    batch: &RecordBatch,
+) -> Result<RecordBatch, KrishivError> {
+    let fields = arrow.fields();
+    let got = batch.schema();
+    if got.fields().len() != fields.len()
+        || got
+            .fields()
+            .iter()
+            .zip(fields.iter())
+            .any(|(a, b)| a.name() != b.name())
+    {
+        return Err(internal(format!(
+            "an Iceberg write of {arrow} got a batch of {got}"
+        )));
+    }
+    let columns = batch
+        .columns()
+        .iter()
+        .zip(fields.iter())
+        .map(|(c, f)| retype(c, f.data_type()))
+        .collect::<Result<Vec<_>, _>>()?;
+    RecordBatch::try_new(Arc::clone(arrow), columns)
+        .map_err(|e| internal(format!("an Iceberg write's batch: {e}")))
+}
+
 /// How the partition field over `source_id` with `transform` is read.
-fn field_plan(
+pub(super) fn field_plan(
     schema: &SchemaRef,
     arrow: &arrow_schema::SchemaRef,
     source_id: i32,
@@ -921,7 +992,7 @@ pub(super) fn value_at(
 /// A partition key as bytes: equal tuples give equal bytes. Floats compare by
 /// bits with every NaN made one NaN, as Java's `Float.equals`/`Double.equals`
 /// (`floatToIntBits` collapses NaN payloads; -0.0 and 0.0 stay apart).
-fn key_bytes(values: &[Option<ScalarValue>], out: &mut Vec<u8>) {
+pub(super) fn key_bytes(values: &[Option<ScalarValue>], out: &mut Vec<u8>) {
     for v in values {
         let mut put = |tag: u8, bytes: &[u8]| {
             out.push(tag);
