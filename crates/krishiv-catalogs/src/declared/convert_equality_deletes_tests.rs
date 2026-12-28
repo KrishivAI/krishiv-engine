@@ -2,9 +2,9 @@
 //! `convert_equality_deletes` through SQL: its arguments, its answer and what it refuses. Krishiv SQL writes no
 //! equality deletes, so the conversion itself is tested in krishiv-connectors-iceberg (`convert_race_tests.rs`).
 
+use arrow_array::ArrowPrimitiveType;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
-use arrow_schema::DataType;
 use serde_json::json;
 
 use super::rewrite_partial_tests::{Table, sql};
@@ -66,11 +66,14 @@ fn a_table_without_equality_deletes_answers_zeros_and_commits_nothing() {
     assert_eq!(
         columns,
         [
-            ("converted_equality_delete_files_count", DataType::Int32),
-            ("added_deletion_vectors_count", DataType::Int32),
-            ("replaced_delete_files_count", DataType::Int32),
-            ("deleted_rows_count", DataType::Int64),
-            ("failed_batches_count", DataType::Int32),
+            (
+                "converted_equality_delete_files_count",
+                Int32Type::DATA_TYPE
+            ),
+            ("added_deletion_vectors_count", Int32Type::DATA_TYPE),
+            ("replaced_delete_files_count", Int32Type::DATA_TYPE),
+            ("deleted_rows_count", Int64Type::DATA_TYPE),
+            ("failed_batches_count", Int32Type::DATA_TYPE),
         ]
     );
     for i in [0, 1, 2, 4] {

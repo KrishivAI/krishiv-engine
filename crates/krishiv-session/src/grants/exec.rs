@@ -178,11 +178,14 @@ impl Session {
                     qualified: true,
                     temporary_only: false,
                 };
-                catalog
-                    .load_table(t, None, form)
-                    .await
-                    .ok()
-                    .map(|m| m.is_some())
+                if catalog.load_table(t, None, form).await.ok()?.is_some() {
+                    return Some(true);
+                }
+                // A metric view of a declared catalog is not one of its tables.
+                match catalog.as_views() {
+                    None => Some(false),
+                    Some(views) => views.load_metric_view(t).await.ok().map(|v| v.is_some()),
+                }
             }
             Securable::Namespace(n) => match n.as_slice() {
                 [catalog, namespace] if catalog == crate::catalog::CATALOG => {

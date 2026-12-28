@@ -87,7 +87,8 @@ release, as Spark does. Spark computes the warehouse directory's default from it
 directory); unset, Krishiv answers no value for it (`<undefined>` in `SET`) and keeps managed tables in its own
 default warehouse. That default warehouse is temporary: it is deleted when the runtime ends, so managed table
 files written under it do not survive a restart. Set `spark.sql.warehouse.dir` when the session is built (it is a
-static key) to keep them, and to read it back.
+static key) to keep them, and to read it back. On Unix, only the user running Krishiv can open the
+default warehouse directory (mode 0700).
 
 The setting keeps the files, not the catalog entry. The session catalog is in memory, so after a restart on the same
 warehouse its tables and persistent views are not listed, reading one is `TABLE_OR_VIEW_NOT_FOUND`, and creating a
@@ -1455,8 +1456,19 @@ these differences:
 - **`CANNOT_UP_CAST_DATATYPE` after a source column changed type.** The class, SQLSTATE and types are Spark's;
   the `expression` parameter is Krishiv's form of the dimension, where Spark qualifies its columns
   (`spark_catalog.default.t.k`).
-- **Not matched yet:** `DESCRIBE EXTENDED .. AS JSON` of a metric view (refused, as for every view: Krishiv does not
-  record the SQL configuration a view captures); a self-join of a metric view (Spark's
+- **Where a declared catalog's view finds its source.** Spark resolves the names in a metric view's source in the
+  reader's current catalog and schema, or, when an ordinary view reads the metric view, in that view's. Krishiv does
+  the same for a view in the session catalog. For a view kept by a declared catalog (`option.metricViewsUrl`) the
+  names are resolved where the view was created, so it reads the same table under any `USE`. When the catalog does
+  not return the sources it recorded, a bare name is looked up in the first schema of the creator's SQL path only: a
+  source the creator found in a later schema is then reported as not found, and a two-part name whose schema is named
+  like a file format (`json.events`) is read as files, where Spark looks for the table first. The functions the source calls are looked
+  up the same way, never among the reader's temporary functions: a view whose source calls a temporary function or a
+  function registered in the session can be created, as in Spark, but a read of it reports `UNRESOLVED_ROUTINE`
+  (`UNRESOLVABLE_TABLE_VALUED_FUNCTION` for a table function), also when the call is written `session.f()`.
+- **Not matched yet:** a declared catalog's metric view read in the body of a SQL function (`TABLE_OR_VIEW_NOT_FOUND`);
+  `DESCRIBE EXTENDED .. AS JSON` of a metric view (refused, as for every view: Krishiv does not record the SQL
+  configuration a view captures); a self-join of a metric view (Spark's
   `UNRESOLVED_COLUMN`, Krishiv's internal error); `WHERE measure(m)` under an aggregate (Spark's
   `MISSING_ATTRIBUTES.*`, Krishiv's `INVALID_WHERE_CONDITION`); the physical plan `EXPLAIN` prints.
 
@@ -1759,3 +1771,19 @@ what Spark 3.5.9, 4.0.0 and 4.1.0 return:
 
 Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
 result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.
+
+## The native Postgres reader (not reachable yet)
+
+The reader in `krishiv-connectors-jdbc` is not yet wired to `format("jdbc")`. Where it differs from Spark with pgjdbc:
+
+- These options and URL parameters are refused with `KRISHIV_UNSUPPORTED_FEATURE`: `service`, `sslfactory` other than
+  pgjdbc's own, `sslcert`, `sslkey`, `sslhostnameverifier`, `socketFactory`, `authenticationPluginClassName`,
+  `localSocketAddress`, `replication`, `targetServerType` other than `any`, `gssEncMode=require`,
+  `channelBinding=require`, `sslNegotiation=direct`, `convertBooleanToNumeric=true`, `keytab`, `principal`,
+  `connectionProvider` and `refreshKrb5Config`.
+- `sslmode=allow` tries TLS first, as `prefer` does.
+- `.pgpass` and `~/.postgresql` are not read, so `verify-ca` and `verify-full` need `sslrootcert`.
+- pgjdbc's timeouts (`connectTimeout`, `loginTimeout`, `socketTimeout`) and tuning properties have no effect.
+- The default `application_name` is `Krishiv`.
+- One server message, so one row, has a size limit set by the engine (128 MiB planned). A row over it fails with
+  `KRISHIV_JDBC_MESSAGE_TOO_LARGE`, although Spark can read it (Postgres allows a row of almost 1 GB).
