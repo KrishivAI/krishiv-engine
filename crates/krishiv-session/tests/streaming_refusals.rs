@@ -526,3 +526,58 @@ fn a_denied_batch_write_is_told_once() {
     });
     assert_eq!(policy.0.load(Ordering::SeqCst), 1);
 }
+
+/// `DataStreamReader.name` and the query evolution settings as Spark 4.2.0 runs them (F-12).
+#[test]
+fn source_names_and_query_evolution() {
+    const SOURCE: &str = "spark.sql.streaming.queryEvolution.enableSourceEvolution";
+    const SINK: &str = "spark.sql.streaming.queryEvolution.enableSinkEvolution";
+    let session = Session::new().unwrap();
+    let class = |e: KrishivError| e.error_class().name().to_owned();
+    let named = |name: &str| session.read_stream().format("rate").name(name);
+    assert_eq!(
+        class(named("a").load().unwrap_err()),
+        "STREAMING_QUERY_EVOLUTION_ERROR.SOURCE_NAMING_NOT_SUPPORTED"
+    );
+    for invalid in ["", "a-b"] {
+        assert_eq!(
+            class(named(invalid).load().unwrap_err()),
+            "STREAMING_QUERY_EVOLUTION_ERROR.INVALID_SOURCE_NAME"
+        );
+    }
+    assert_eq!(
+        class(named("a").format("nope").load().unwrap_err()),
+        "DATA_SOURCE_NOT_FOUND"
+    );
+
+    block_on(async {
+        // Spark ignores a name on a table stream while source evolution is off.
+        session
+            .sql("CREATE TEMPORARY VIEW v AS SELECT 1 AS a")
+            .await
+            .unwrap();
+        let e = session
+            .read_stream()
+            .name("a")
+            .table("v")
+            .await
+            .unwrap_err();
+        let unnamed = session.read_stream().table("v").await.unwrap_err();
+        assert_eq!(e.to_string(), unnamed.to_string());
+
+        for setting in [SOURCE, SINK] {
+            session.conf().set(setting, "true").unwrap();
+            let stream = session.read_stream().format("rate").load().unwrap();
+            let e = stream
+                .write_stream()
+                .format("noop")
+                .start()
+                .await
+                .unwrap_err();
+            assert_eq!(class(e), ACCEPTED, "{setting}");
+            session.conf().set(setting, "false").unwrap();
+        }
+        session.conf().set(SOURCE, "true").unwrap();
+        assert_eq!(class(named("a").load().unwrap_err()), ACCEPTED);
+    });
+}

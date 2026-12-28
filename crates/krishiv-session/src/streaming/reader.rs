@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 
 use krishiv_common::error::{
     DataSourceNotFound, KrishivError, LegacyErrorTemp1008, LegacyErrorTemp2047,
-    LegacyErrorTemp2048, LegacyErrorTemp2242,
+    LegacyErrorTemp2048, LegacyErrorTemp2242, StreamingQueryEvolutionErrorInvalidSourceName,
+    StreamingQueryEvolutionErrorSourceNamingNotSupported,
 };
 use krishiv_plan::{AttrId, BoundColumn, LogicalPlan, PlanNode, ReadSource, StreamScan};
 use krishiv_stream::StreamSource;
@@ -25,6 +26,7 @@ pub struct DataStreamReader {
     format: String,
     options: Options,
     schema: Option<StructType>,
+    name: Option<String>,
 }
 
 impl DataStreamReader {
@@ -34,6 +36,7 @@ impl DataStreamReader {
             format: "parquet".to_owned(),
             options: Options::new(),
             schema: None,
+            name: None,
         }
     }
 
@@ -104,6 +107,34 @@ impl DataStreamReader {
         Ok(self.schema(schema))
     }
 
+    /// The source's name in the query's checkpoint (`DataStreamReader.name`): ASCII letters, digits and `_`; the last
+    /// one wins. Spark takes it only with `spark.sql.streaming.queryEvolution.enableSourceEvolution`, under which
+    /// this engine cannot run a stream yet.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let e = s.read_stream().format("rate").name("ticks").load().unwrap_err();
+    /// assert_eq!(e.error_class().name(), "STREAMING_QUERY_EVOLUTION_ERROR.SOURCE_NAMING_NOT_SUPPORTED");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn name(mut self, name: &str) -> Self {
+        self.name = Some(name.to_owned());
+        self
+    }
+
+    /// Spark's refusal of an invalid name, and ours of source evolution.
+    fn check_name(&self) -> Result<bool, KrishivError> {
+        if let Some(name) = &self.name
+            && (name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        {
+            return Err(StreamingQueryEvolutionErrorInvalidSourceName {
+                source_name: name.clone(),
+            }
+            .into());
+        }
+        Ok(super::flag(&self.session, super::SOURCE_EVOLUTION))
+    }
+
     /// The stream as a frame, with a file source's folder in the option `path`.
     ///
     /// ```
@@ -124,6 +155,15 @@ impl DataStreamReader {
                 provider: self.format,
             }
             .into());
+        }
+        if self.check_name()? {
+            return Err(super::unsupported(format!(
+                "a stream with `{}`",
+                super::SOURCE_EVOLUTION
+            )));
+        }
+        if let Some(name) = self.name {
+            return Err(StreamingQueryEvolutionErrorSourceNamingNotSupported { name }.into());
         }
         let (source, schema) = if let Some(class) = rate_class(&name) {
             if self.schema.is_some() {
@@ -250,6 +290,13 @@ impl DataStreamReader {
             return Err(super::unsupported(
                 "a user schema with `readStream.table`".to_owned(),
             ));
+        }
+        // Without source evolution Spark takes a name here and ignores it.
+        if self.check_name()? {
+            return Err(super::unsupported(format!(
+                "a stream with `{}`",
+                super::SOURCE_EVOLUTION
+            )));
         }
         let table = self.session.table(name);
         let df = table.clone();

@@ -371,6 +371,13 @@ impl DataStreamWriter {
                 .is_some_and(|v| v.eq_ignore_ascii_case("avro")),
         };
         check_streaming(root, mode, rules)?;
+        for setting in [super::SOURCE_EVOLUTION, super::SINK_EVOLUTION] {
+            if flag(&session, setting) {
+                return Err(super::unsupported(format!(
+                    "running a streaming query with `{setting}`"
+                )));
+            }
+        }
         let target = match (self.function, sink.as_str()) {
             (Some(Target::Table(name)), _) => {
                 return Err(super::unsupported(format!(
