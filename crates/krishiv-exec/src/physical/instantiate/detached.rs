@@ -117,6 +117,7 @@ impl Detached {
                 stages: HashMap::new(),
                 partition_ordered: std::collections::HashSet::new(),
                 sorted_scans: std::collections::HashMap::new(),
+                variant_predicates: std::collections::HashMap::new(),
                 guarded: Arc::clone(&self.guarded),
                 range_ordered: super::range_ordered_evals([node], None),
             };

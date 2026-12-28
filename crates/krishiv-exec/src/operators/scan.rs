@@ -147,6 +147,8 @@ pub struct ScanPushdowns {
     /// is returned as the struct of its fields. Only for a scan that
     /// [`supports_variant_requests`](ScanPushdown::supports_variant_requests).
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// Predicates on fields of `variant_requests`, which may only skip row groups.
+    pub variant_predicates: Vec<krishiv_io::PushdownExpr>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.

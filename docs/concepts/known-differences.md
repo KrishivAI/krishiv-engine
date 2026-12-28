@@ -576,12 +576,26 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
 
+## Dynamic partition pruning in cut plans
+
 ## `VARIANT` inputs to Python functions
 
 Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv does this for scalar Python UDFs, also the
 pandas and Arrow ones. It refuses a `VARIANT`, also inside arrays, structs and maps, with
 `KRISHIV_UNSUPPORTED_FEATURE` as the input of a UDTF, of a map, grouped, cogrouped, aggregate or window function and
 of a Python data source write. Pass `to_json(v)` to these and parse the text there.
+
+An `arrow_udf`, and any other scalar function handed `pyarrow` arrays, gets a `VARIANT` as a struct with the fields
+`metadata` then `value`; Spark's order is `value` then `metadata`. Read the fields by name, and build a result in the
+order the argument has. `VariantVal` arguments and results (plain and pandas UDFs) match Spark.
+
+## Dynamic partition pruning in cut plans
+
+Spark prunes partitions by dynamic partition pruning before it lists files, so a conjunct that may raise (a variant
+extraction with a cast, for example) is never evaluated on a pruned partition. Krishiv does the same when the join that
+builds the filter is in the scan's plan fragment. In a plan cut into fragments, a filter built in another fragment does
+not count as such pruning: the scan reads the partitions, so the query can raise where Spark returns rows. It never
+drops rows or returns different ones.
 
 ## Parquet `VARIANT` annotation settings
 
