@@ -39,12 +39,13 @@ use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
+use crate::decode_python::python_relation;
 use crate::decode_sketch::ThetaKind;
 use crate::decode_stream::stream_source;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
-use crate::write_base::{decode_base, decode_read};
+use crate::write_base::{decode_base, decode_conflict, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
 use krishiv_exec::aggregate::KllType;
 
@@ -315,7 +316,7 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         .ok_or_else(|| corrupt("no expression environment"))?;
     // A writer sets the style only when it is not the default, and by its exact name.
     if let Some(style) = env.binary_output_style.as_deref()
-        && !matches!(style, "UTF-8" | "BASIC" | "BASE64" | "HEX")
+        && !crate::is_wire_binary_style(style)
     {
         return Err(corrupt("an unknown binary output style"));
     }
@@ -835,6 +836,8 @@ impl Decoder {
                 request.write_id.clone_from(&r.write_id);
                 request.base = decode_base(r.base.as_ref())?;
                 request.read = decode_read(r.read.as_ref(), |i| self.expr_ref(i))?;
+                (request.conflict_filter, request.conflict_columns) =
+                    decode_conflict(r, |i| self.expr_ref(i))?;
                 TableWriteRequest::RowLevel(request)
             }
         };
@@ -1381,6 +1384,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         RegrIntercept => AggregateFunction::RegrIntercept,
         RegrR2 => AggregateFunction::RegrR2,
         Mode => AggregateFunction::Mode,
+        ModeBuilt => crate::decode_aggregate::mode_built_function(a)?,
         ModeMin => AggregateFunction::ModeMin,
         ModeMax => AggregateFunction::ModeMax,
         TrySum => AggregateFunction::TrySum,
@@ -1458,6 +1462,9 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
     {
         return Err(corrupt("a listagg payload on another function"));
     }
+    if !a.mode_value.is_empty() && !matches!(function, AggregateFunction::ModeBuilt { .. }) {
+        return Err(corrupt("a built mode value on another function"));
+    }
     let takes_ignore = matches!(
         function,
         AggregateFunction::First { .. }
@@ -1483,6 +1490,12 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
             "a listagg with another argument count than its orders",
         ));
     }
+    let arg_type = type_from(&a.arg_type)?;
+    if let AggregateFunction::ModeBuilt { value } = &function
+        && !value.fits(&arg_type)
+    {
+        return Err(corrupt("a built mode value that its type cannot have"));
+    }
     Ok(AggregateExpr {
         function,
         args,
@@ -1490,7 +1503,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
             Raw => AggInput::Raw,
             State => AggInput::State,
         })?,
-        arg_type: type_from(&a.arg_type)?,
+        arg_type,
         name: a.name.clone(),
         mask: a.mask.map(usize_of).transpose()?,
         element: if a.result_element.is_empty() {
@@ -1541,6 +1554,7 @@ fn partitioning(p: &pb::Partitioning) -> Result<Partitioning> {
             scheme: match pb::HashScheme::try_from(h.scheme) {
                 Ok(pb::HashScheme::Unpinned) => HashScheme::Unpinned,
                 Ok(pb::HashScheme::KeyGroupV1) => HashScheme::KeyGroupV1,
+                Ok(pb::HashScheme::KeyGroupV2) => HashScheme::KeyGroupV2,
                 Err(_) => return Err(corrupt("an unknown hash scheme")),
             },
         },
@@ -1943,47 +1957,4 @@ fn day_time_field(v: i32) -> Result<DayTimeField> {
         Minute => DayTimeField::Minute,
         Second => DayTimeField::Second,
     })
-}
-
-/// A Python relation node's UDF, frame sides and declared result.
-fn python_relation(p: &pb::PythonRelation) -> Result<krishiv_exec::physical::PythonRelationPlan> {
-    let u = required(&p.udf, "a Python relation UDF identity")?;
-    if !u.arg_names.is_empty() {
-        return Err(corrupt("a Python relation UDF with argument names"));
-    }
-    let udf = krishiv_plan::PythonUdfRef {
-        name: u.name.clone(),
-        version: u32::try_from(u.version)
-            .map_err(|_| corrupt("a Python UDF version out of range"))?,
-        eval_type: PythonEvalType::from_code(u.eval_type)
-            .ok_or_else(|| corrupt("an unknown Python UDF eval type"))?,
-        thread_safe: u.thread_safe,
-        deterministic: p.deterministic,
-    };
-    let sides = p
-        .sides
-        .iter()
-        .map(|s| {
-            if s.names.len() != s.columns.len() || s.types.len() != s.columns.len() {
-                return Err(corrupt("a Python frame side of uneven lengths"));
-            }
-            Ok(krishiv_exec::physical::PythonFrameSide {
-                columns: usizes(&s.columns)?,
-                names: s.names.clone(),
-                types: s.types.iter().map(spark_type).collect::<Result<_>>()?,
-            })
-        })
-        .collect::<Result<_>>()?;
-    let output = p
-        .output
-        .iter()
-        .map(|c| {
-            Ok(krishiv_exec::physical::PythonOutputColumn {
-                name: c.name.clone(),
-                data_type: spark_type(required(&c.data_type, "a Python result type")?)?,
-                nullable: c.nullable,
-            })
-        })
-        .collect::<Result<_>>()?;
-    Ok(krishiv_exec::physical::PythonRelationPlan { udf, sides, output })
 }

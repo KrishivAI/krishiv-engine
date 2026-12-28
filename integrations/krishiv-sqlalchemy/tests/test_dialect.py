@@ -149,6 +149,13 @@ def test_an_unknown_type_name_is_none(text: str) -> None:
     assert parse_type(text) is None
 
 
+def test_nested_arrays_are_one_array_with_dimensions() -> None:
+    nested = parse_type("array<array<array<int>>>")
+    assert isinstance(nested, sa.ARRAY)
+    assert isinstance(nested.item_type, sa.Integer)
+    assert nested.dimensions == 3
+
+
 def test_type_names_with_lengths_and_collations() -> None:
     struct = parse_type("struct<a-b:int,`c:d`:int,é :int>")
     assert isinstance(struct, STRUCT)

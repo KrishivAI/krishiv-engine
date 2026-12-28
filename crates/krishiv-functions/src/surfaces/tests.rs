@@ -321,10 +321,10 @@ fn an_int_parameter_takes_only_an_int_as_a_literal() {
 fn dict_options_use_the_map_literal_conversion() {
     let g = generated_for(&["from_json", "schema_of_json", "to_json"]);
     assert!(g.py.contains(
-        "def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None = None) -> Column:"
+        "def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None = None) -> Column:"
     ), "{}", g.py);
     assert!(g.py.contains(
-        "return _call(\"from_json\", _named(col, \"col\"), _lit(schema, \"schema\"), *_opt(_opts, options, \"options\"))"
+        "return _call(\"from_json\", _named(col, \"col\"), _schema(schema, \"schema\"), *_opt(_opts, options, \"options\"))"
     ), "{}", g.py);
     assert!(g.py.contains(
         "def schema_of_json(json: Column | str, options: dict[str, str] | None = None) -> Column:"

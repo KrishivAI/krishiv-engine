@@ -23,10 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_schema::{Schema, SchemaRef};
-use krishiv_common::error::{
-    InternalError, KrishivError, KrishivUnsupportedFeature,
-    UnsupportedFeatureQueryOnlyCorruptRecordColumn,
-};
+use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::{ColumnPath, FilterId, MetadataCols};
 use krishiv_optimizer::PlanStats;
 use krishiv_plan::{
@@ -562,7 +559,7 @@ impl<'a> Planner<'a> {
                 let input = self.plan(input)?;
                 self.sort(input, order, *global)
             }
-            PlanNode::SecurityBarrier { input, .. } => self.barrier(input),
+            PlanNode::SecurityBarrier { input, policy } => self.barrier(input, policy),
             PlanNode::JoinHint { input, strategy } => {
                 if !self.consumed_hints.contains(&(Arc::as_ptr(p) as usize)) {
                     self.warnings.push(format!(
@@ -850,7 +847,7 @@ impl<'a> Planner<'a> {
         self.shared.push(SharedPlan {
             id,
             plan: planned.node,
-            explain: planned.explain,
+            explain: self.shared_explain(planned.explain),
             deterministic: krishiv_optimizer::plan_is_deterministic(&def),
             ordered,
         });
@@ -1252,7 +1249,7 @@ impl<'a> Planner<'a> {
             .map(|c| c.name.as_str())
             .collect();
         if !self.cx.inspect && factory.only_reads_corrupt_record(&referenced) {
-            return Err(UnsupportedFeatureQueryOnlyCorruptRecordColumn {}.into());
+            return Err(super::scan_facts::only_corrupt_record(&*factory, &table));
         }
         // Narrowed after the check above, which keeps judging the shared scan.
         let narrowed = if row_id || hidden > 0 || !self.instance_projection {

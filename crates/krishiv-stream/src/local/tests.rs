@@ -454,6 +454,7 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         new_splits: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
     };
     assert!(check_ack(&ack).is_ok());
     ack.prepared.push(PreparedTxn {

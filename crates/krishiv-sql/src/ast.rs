@@ -214,6 +214,10 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// `OPTIMIZE table ...` (Delta Lake).
+    Optimize(Box<Optimize>),
+    /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
+    Reorg(Box<Reorg>),
 }
 
 impl Statement {
@@ -269,6 +273,8 @@ impl Statement {
             Self::AccessControl(a) => a.span,
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
+            Self::Optimize(o) => o.span,
+            Self::Reorg(r) => r.span,
         }
     }
 }
@@ -277,7 +283,7 @@ impl Statement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessControl {
     /// The command, names as written.
-    pub command: krishiv_plan::analyzer::access_control::AccessCommand,
+    pub command: krishiv_common::access_control::AccessCommand,
     /// Source text.
     pub span: Span,
 }

@@ -1,12 +1,12 @@
 ---
-description: "Internal type representations."
+description: "Spark data types, DDL parsing and the Arrow-backed `Batch`: the types the session and UDF APIs speak."
 ---
 
 **Version:** 0.3.0
 
 # Module `krishiv_types`
 
-Internal type representations.
+Spark data types, DDL parsing and the Arrow-backed `Batch`: the types the session and UDF APIs speak.
 
 [`DataType`] models Spark SQL data types with Spark's renderings
 (`simpleString`, `catalogString`, `sql`, `typeName`, `json`), maps them to and from
@@ -86,6 +86,18 @@ pub mod arrow { /* ... */ }
 ```
 
 ### Functions
+
+#### Function `holds_variant`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+Whether `arrow` is a variant, or holds one at any depth.
+
+```rust
+pub fn holds_variant(arrow: &arrow_schema::DataType) -> bool { /* ... */ }
+```
 
 #### Function `calendar_struct`
 

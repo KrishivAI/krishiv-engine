@@ -8,9 +8,10 @@ use krishiv_exec::physical::{
 };
 
 use crate::decode_stream::batch_only_setting;
-use crate::encode::{Encoder, bound_column, indexes, read_source};
+use crate::encode::{Encoder, indexes, read_source};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
+use crate::write_base::bound_column;
 
 /// A stateful operator's id on the wire. 0 is the serving-index slot, which the decoder refuses, so it is refused
 /// here too.

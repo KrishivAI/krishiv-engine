@@ -198,6 +198,9 @@ pub(super) struct Level {
     /// aggregate call of the subquery's `WHERE` over only these columns is
     /// that aggregate's (Spark's outer aggregate), not the subquery's.
     pub(super) having: Option<Arc<[Attr]>>,
+    /// Every id of a `JOIN LATERAL`'s left side, also those it does not output: a relation the right side reads
+    /// again needs a fresh instance, because the join could not renumber the correlated right side afterwards.
+    pub(super) ids: Option<(u64, u64)>,
 }
 
 /// A scope environment: the CTEs visible and the enclosing queries.
@@ -294,6 +297,10 @@ pub(super) struct Resolver<'a> {
     /// The relation being resolved, or one around it, is in a permanent view's text: no session
     /// variable resolves (review r5 Z2).
     pub(super) in_stored_view: bool,
+    /// The expression being resolved is a row filter's or a column mask's: a name in it is a
+    /// column of the guarded table or a built-in written without parentheses, never something
+    /// of the reader's session (`row_policy.rs`).
+    pub(super) in_policy: bool,
     /// SQL function calls inlined so far in this analysis (a budget).
     pub(super) sql_calls: usize,
     /// The inlined SQL function calls in the order they were inlined (an inner call before the
@@ -393,6 +400,7 @@ pub(super) fn resolve(
         collation_scopes: None,
         default_collation: ctx.conf.default_collation,
         in_stored_view: false,
+        in_policy: false,
         sql_calls: 0,
         inlined_calls: Vec::new(),
         pending_nondeterministic: None,
@@ -584,10 +592,11 @@ impl Resolver<'_> {
         outer: Vec<Level>,
     ) -> Arc<Env> {
         self.next_env += 1;
-        let outer_ids = outer
-            .iter()
-            .flat_map(|l| l.scope.iter())
-            .fold(None, |h, a| hull(h, Some((a.col.id.0, a.col.id.0))));
+        let outer_ids = outer.iter().fold(None, |h, l| {
+            l.scope.iter().fold(hull(h, l.ids), |h, a| {
+                hull(h, Some((a.col.id.0, a.col.id.0)))
+            })
+        });
         Arc::new(Env {
             id: self.next_env,
             ctes,
@@ -1837,7 +1846,8 @@ impl Resolver<'_> {
 }
 
 impl<'a> Resolver<'a> {
-    /// The session variables a name may read where resolution is: none in a permanent view's text.
+    /// The session variables a name may read where resolution is: none in a permanent view's text
+    /// or an access policy's expression.
     pub(super) fn variables(&self) -> &'a super::VariableSnapshot {
         static NONE: super::VariableSnapshot = super::VariableSnapshot {
             variables: BTreeMap::new(),
@@ -1845,7 +1855,7 @@ impl<'a> Resolver<'a> {
             locals: Vec::new(),
         };
         let ctx: &'a AnalysisContext = self.ctx;
-        if self.in_stored_view {
+        if self.in_stored_view || self.in_policy {
             &NONE
         } else {
             &ctx.variables
