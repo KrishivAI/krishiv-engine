@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the error-detail cache and its cause chain.
 
 use std::time::{Duration, Instant};
 
