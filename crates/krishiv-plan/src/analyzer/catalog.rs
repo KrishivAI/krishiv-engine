@@ -170,6 +170,11 @@ pub trait Catalog: Send + Sync {
     fn as_soft_delete(&self) -> Option<&dyn super::CatalogSoftDelete> {
         None
     }
+
+    /// The catalog's metric views, when it keeps them ([`super::CatalogViews`]).
+    fn as_views(&self) -> Option<&dyn super::CatalogViews> {
+        None
+    }
     /// The table `id` (as written; the catalog applies `form`, as Spark's
     /// catalogs do) at `version`, or the current one; `None` when it does
     /// not exist.
@@ -773,6 +778,20 @@ pub trait FileSchemaResolver: Send + Sync {
     fn keeps_nullability(&self, format: &str) -> bool {
         let _ = format;
         false
+    }
+
+    /// What reading `format` with `options` reaches besides its paths (design 0.3.3-postgres-reader
+    /// 6.5): the analyzer asks for `SELECT` on each before the schema is asked for.
+    ///
+    /// # Errors
+    ///
+    /// The options do not say what would be reached.
+    fn also_reads(
+        &self,
+        _format: &str,
+        _options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Vec<OptionValue>, KrishivError> {
+        Ok(Vec::new())
     }
 }
 

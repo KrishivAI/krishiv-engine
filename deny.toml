@@ -153,6 +153,13 @@ deny = [
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
     { crate = "iceberg-storage-opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
+    # Post-quantum TLS (rustls `prefer-post-quantum` on aws-lc-rs): `ring` has no ML-KEM. Two paths
+    # link it: parquet 58.4 (iceberg 0.11's subtree, its `crypto` feature), and, only in builds with
+    # the opt-in `lance` feature, rustls' `ring` feature: lance-namespace-reqwest-client 0.13 (a
+    # non-optional dependency of lance-io 15) hard-codes reqwest's `rustls-tls-native-roots`.
+    # Remove `rustls` and `rustls-webpki` when a Lance release stops doing that. A new dependent
+    # fails here: use rustls on aws-lc-rs, or add it to `wrappers` with a justification.
+    { crate = "ring", wrappers = ["parquet", "rustls", "rustls-webpki"], reason = "rustls runs on aws-lc-rs for post-quantum key exchange; ring has none" },
     # Single-version crates (deny duplicates).
     { crate = "tokio", deny-multiple-versions = true },
     { crate = "prost", deny-multiple-versions = true },
@@ -180,17 +187,15 @@ deny = [
 
 # EXCEPTION (ADR 0029 update 2026-11-13, ADR 0028; design/P3-lakehouse.md §5.2):
 # Arrow 58, the major iceberg-rust 0.11 is on (`^58.4`), is allowed beside the
-# workspace's Arrow 60 for the bridge crate krishiv-arrow-bridge only, which
-# moves C Data Interface values 58 -> 60. Remove with that crate when
-# iceberg-rust is on the workspace major (apache/iceberg-rust#3257). The
-# iceberg dependency itself is covered by the skip-tree below.
+# workspace's Arrow 60 for the bridge crate krishiv-arrow-bridge, which moves
+# C Data Interface values 58 -> 60. Remove that crate when iceberg-rust is on
+# the workspace major (apache/iceberg-rust#3257). The iceberg skip-tree below
+# covers the duplicate versions.
+#
+# EXCEPTION (ADR 0028 and ADR 0029 updates 2026-12-22): Arrow 59, the major Lance
+# 15 is on, beside the workspace's Arrow 60, for krishiv-connectors-lance and the
+# bridge. Remove when the pinned Lance release uses the workspace's Arrow major.
 skip = [
-    { crate = "arrow-array@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58 (ADR 0029 update 2026-11-13)" },
-    { crate = "arrow-buffer@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-    { crate = "arrow-data@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-    { crate = "arrow-schema@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-    # ADR 0029 update 2026-12-22: Arrow 59, the major Lance 15 is on. Remove when the
-    # pinned Lance release uses the workspace's Arrow major.
     { crate = "arrow-array@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59 (ADR 0029 update 2026-12-22)" },
     { crate = "arrow-buffer@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
     { crate = "arrow-data@59.3.3", reason = "krishiv-arrow-bridge: Lance's Arrow 59" },
@@ -204,6 +209,7 @@ skip = [
     { crate = "arrow-string@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
     { crate = "arrow-json@59.3.3", reason = "krishiv-connectors-lance: Lance's Arrow 59 (ADR 0028 update 2026-12-22)" },
 ]
+#
 # EXCEPTION (ADR 0028 update 2026-10-17 and 2026-11-06): the iceberg 0.11 subtree,
 # used only by krishiv-connectors-iceberg (metadata, manifests and catalogs; no data
 # path). It brings Arrow and parquet 58.4 beside the workspace's 60, reqwest 0.12

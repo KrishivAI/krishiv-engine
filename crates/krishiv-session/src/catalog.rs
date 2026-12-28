@@ -1674,6 +1674,11 @@ pub(crate) struct StoredViews<'a> {
     /// function's frozen path or namespace as [`Self::qualify`] qualifies them for a body, never
     /// through the reader's session (review r7 R7-1; Spark v4.2.0 `Analyzer.scala` lines 260-270).
     pub(crate) stored_body: bool,
+    /// The metric views of declared catalogs the query found (`None` in a SQL function's body).
+    pub(crate) declared: Option<DeclaredViews>,
+    /// Whether a name is that of a file format, so that ``format.`path` `` can be a direct read of
+    /// files (`None` where no declared view is expanded).
+    pub(crate) file_format: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and
@@ -1754,6 +1759,10 @@ pub(crate) struct ReadCandidate {
     pub(crate) written: Vec<String>,
     /// The namespace and name the catalog stores, when the name is a permanent view.
     pub(crate) view: Option<(String, String)>,
+    /// The metric view of a declared catalog the name is.
+    pub(crate) declared: Option<TableIdent>,
+    /// Whether the catalog says [`Self::declared`] exists but does not show it to the caller.
+    pub(crate) withheld: bool,
 }
 
 /// What [`expand_views`] found besides the expanded plan.
@@ -1779,6 +1788,9 @@ pub(crate) struct Expansion {
     pub(crate) reached: Vec<ReachedView>,
     /// The inlined query of each temporary view read (`AnalysisContext::temp_view_texts`).
     pub(crate) temp_texts: Vec<Arc<LogicalPlan>>,
+    /// The inlined source of each metric view of a declared catalog read: nothing of the reading
+    /// session resolves in it, as in a stored view's text (`AnalysisContext::stored_view_texts`).
+    pub(crate) source_texts: Vec<Arc<LogicalPlan>>,
     /// The inlined query of each temporary view read that has a default collation of its own,
     /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
     pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
@@ -1839,5 +1851,5 @@ pub(crate) fn reserved_temp_view_name(name: &str) -> KrishivError {
 mod tests;
 
 mod expand;
-pub(crate) use expand::ReachedView;
 use expand::*;
+pub(crate) use expand::{DeclaredViews, ReachedView};

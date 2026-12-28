@@ -1191,7 +1191,7 @@ pub use impersonation::is_name;
 #### Re-export `Alg`
 
 ```rust
-pub use jose::Alg;
+pub use krishiv_jose::Alg;
 ```
 
 #### Re-export `ClientCertificates`
@@ -1362,6 +1362,9 @@ krishiv.catalog.<name>.option.catalogName = lake                             (sq
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
+krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
+                                                                                 platform's metric view routes, `http` only on this machine; called with the
+                                                                                 catalog's own credential)
 krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
 krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
@@ -3248,6 +3251,10 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
     ```
 
   - ```rust
+    fn as_views(self: &Self) -> Option<&dyn CallerViews> { /* ... */ }
+    ```
+
+  - ```rust
     fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
     ```
 
@@ -3258,6 +3265,19 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
 
   - ```rust
     fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
+    ```
+
+- **CallerViews**
+  - ```rust
+    fn create_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, request: &'a CreateMetricViewRequest) -> BoxFuture<'a, Result<CreateMetricViewOutcome, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn load_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent) -> BoxFuture<'a, Result<Option<LoadedMetricView>, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn drop_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent, statement_id: &'a str) -> BoxFuture<'a, Result<bool, KrishivError>> { /* ... */ }
     ```
 
 - **CastableFrom**
@@ -3747,6 +3767,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
 
 - ```rust
+  fn as_views(self: &Self) -> Option<&dyn CallerViews> { /* ... */ }
+  ```
+  The metric views, when the catalog keeps them. The default keeps none.
+
+- ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
   ```
   As `Catalog::epoch`.
@@ -3830,6 +3855,14 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
   ```
   Checks `decl` at startup without connecting.
 
+### Re-exports
+
+#### Re-export `CallerViews`
+
+```rust
+pub use views::CallerViews;
+```
+
 ## Module `egress`
 
 The server's egress policy from its startup configuration:
@@ -3898,7 +3931,9 @@ What is not carried: error messages and credentials (the error *class* only), an
 the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
 says for `system.queries`, then cut to `krishiv.events.textMaxBytes`.
 
-Not built yet (design §6, §3.2, §4.2): `Progress` samples, `AuditEvent`s, the OTLP logs sink, `reads` /
+A running query also sends `Progress` usage samples (EN-B2, the `progress` module).
+
+Not built yet (design §6, §3.2, §4.2): `AuditEvent`s, the OTLP logs sink, `reads` /
 `writes` / `profile` on a finished query, store request counters in the usage record.
 
 ```rust
@@ -4047,6 +4082,7 @@ pub struct QueryRef {
     pub task_id: Option<u32>,
     pub attempt: Option<u32>,
     pub worker_id: Option<String>,
+    // Some fields omitted
 }
 ```
 
@@ -4066,6 +4102,7 @@ pub struct QueryRef {
 | `task_id` | `Option<u32>` | The task (partition) of that stage; `None` as `stage_id`. |
 | `attempt` | `Option<u32>` | The task's attempt; `None` as `stage_id`. |
 | `worker_id` | `Option<String>` | The worker that emitted the event; `None` in-process. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -4847,7 +4884,8 @@ combines those records (one, with `worker_id` `None`, in-process) member by memb
 and `spill_files` are summed; `peak_memory_bytes`, `wall_ns` and `queued_ns` take the maximum (a peak and
 two times of the whole query, which workers' records overlap); `window_start_ms` takes the minimum and
 `window_end_ms` the maximum; `record_id` is per record (the query's key is `(session_id, query_id)`), and
-every other member is the same in all of a query's records. A null member counts as absent. The end
+every other member is the same in all of a query's records. `bytes_by_location` entries with the same
+`location`, `cloud` and `region` add up (and are folded again past [`krishiv_io::MAX_LOCATIONS`]). A null member counts as absent. The end
 figures are the usage of a `Finished` event or of a `Cancelled` one, whichever ended the query.
 
 ```rust
@@ -4872,6 +4910,7 @@ pub struct UsageRecord {
     pub rows_read: Option<i64>,
     pub files_read: Option<i64>,
     pub bytes_written: Option<i64>,
+    pub bytes_by_location: Vec<LocationBytes>,
     pub rows_written: Option<i64>,
     pub files_written: Option<i64>,
     pub spill_bytes: Option<i64>,
@@ -4905,6 +4944,7 @@ pub struct UsageRecord {
 | `rows_read` | `Option<i64>` | Rows its scans produced. |
 | `files_read` | `Option<i64>` | Files its scans opened. |
 | `bytes_written` | `Option<i64>` | Bytes it wrote. |
+| `bytes_by_location` | `Vec<LocationBytes>` | What `bytes_scanned` and `bytes_written` moved, per storage location; at most<br>[`krishiv_io::MAX_LOCATIONS`] named entries and one for the rest. Block-cache hits and<br>shuffle are not included. |
 | `rows_written` | `Option<i64>` | Rows its write sinks took. |
 | `files_written` | `Option<i64>` | Files it wrote. |
 | `spill_bytes` | `Option<i64>` | Bytes spilled. |
@@ -5588,6 +5628,14 @@ How long dropping a bus waits for each sink to drain.
 
 ```rust
 pub const SHUTDOWN_FLUSH: std::time::Duration = _;
+```
+
+### Re-exports
+
+#### Re-export `LocationBytes`
+
+```rust
+pub use krishiv_io::LocationBytes;
 ```
 
 ## Module `functions`
@@ -11808,6 +11856,30 @@ pub use memory_table::PlannedRead;
 
 ```rust
 pub use memory_table::SourcePlanner;
+```
+
+### Re-export `MetricViewOutline`
+
+```rust
+pub use metric_view::MetricViewOutline;
+```
+
+### Re-export `MetricViewOutlineColumn`
+
+```rust
+pub use metric_view::MetricViewOutlineColumn;
+```
+
+### Re-export `MetricViewOutlineSource`
+
+```rust
+pub use metric_view::MetricViewOutlineSource;
+```
+
+### Re-export `metric_view_outline`
+
+```rust
+pub use metric_view::metric_view_outline;
 ```
 
 ### Re-export `Observation`
