@@ -7,11 +7,12 @@
 //! configured (feature `oidc`), any other to the static tokens; no credential is
 //! [`AuthFailure::Missing`]. An OIDC token whose key is not cached waits for one JWK set fetch
 //! in [`Authenticator::authenticate`]; the synchronous [`ServerAuth::authenticate_at`] does not
-//! wait and answers [`AuthFailure::Unavailable`] instead. Every failure writes one log
+//! wait and answers [`AuthFailure::Unavailable`] instead. A credential that verified is then checked against the
+//! server's revocation list ([`ServerAuth::revoke`]): a revoked one is [`AuthFailure::Invalid`], like an unknown
+//! one, and only the `krishiv::audit` record says why. Every failure writes one log
 //! record (target `krishiv::auth`: surface, method, peer, failure; never the credential) and
 //! counts once per `(surface, method)`.
 
-#[cfg(feature = "oidc")]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -28,9 +29,12 @@ use super::impersonation::{
 use super::jose::{self, Identity};
 use super::mtls::{ClientCertificates, MtlsConfig};
 #[cfg(feature = "oidc")]
-use super::oidc::{Oidc, Verified, unix_now};
+use super::oidc::{Oidc, Verified};
 use super::principals::PrincipalTable;
 use super::program::ProgramClass;
+use super::revocations::{
+    Presented, Revocations, Revoke, RevokeError, RevokedEntry, RevokedKind, unix_now,
+};
 use super::throttle::FailureThrottle;
 use super::tokens::StaticTokens;
 use super::{AuthFailure, Authenticated, Authenticator, Credentials, Method, Surface};
@@ -77,6 +81,8 @@ pub struct ServerAuth {
     assertions: Option<Oidc>,
     /// `krishiv_auth_impersonation_total{decision}`: allowed, denied.
     impersonations: [AtomicU64; 2],
+    /// The revoked tokens and principals, one list with the MCP endpoint's.
+    revocations: Arc<Revocations>,
 }
 
 /// The impersonation counters (`krishiv_auth_impersonation_total{decision}`, design P3-T061
@@ -185,6 +191,46 @@ impl ServerAuth {
         self.oidc.as_ref()
     }
 
+    /// The revocation list, which the MCP endpoint shares.
+    #[cfg(feature = "oidc")]
+    pub(crate) fn revocation_list(&self) -> &Arc<Revocations> {
+        &self.revocations
+    }
+
+    /// Revokes every token id and principal of `what`, or none of them, until `until` (Unix seconds).
+    ///
+    /// Without `until` a token's entry stays for the longest time a token can be valid, and a principal's has no
+    /// end. A principal's entry refuses its OIDC tokens issued up to now, and every credential that carries no
+    /// issue time (static tokens, client certificates, act-as for it) until the entry ends or is lifted. The caller
+    /// checks that `until` is in the future.
+    ///
+    /// # Errors
+    /// [`RevokeError::Name`] and [`RevokeError::Full`] when nothing was revoked; [`RevokeError::NotSaved`] when the
+    /// revocation is active and could not be confirmed as saved, so do not rely on it after a restart.
+    pub fn revoke(&self, what: &[Revoke<'_>], until: Option<u64>) -> Result<(), RevokeError> {
+        self.revocations.revoke_all(what, until, unix_now())
+    }
+
+    /// Takes every token id and principal of `what` off the list; how many were on it. A static token that leaked
+    /// must leave the configuration first: lifting its principal's entry accepts it again.
+    ///
+    /// # Errors
+    /// [`RevokeError::NotLifted`] when the file cannot be written: the list is then unchanged.
+    pub fn lift(&self, what: &[Revoke<'_>]) -> Result<usize, RevokeError> {
+        self.revocations.lift(what, unix_now())
+    }
+
+    /// At most `limit` entries of the revocation list in the order of kind and name, from the first one after
+    /// `after`.
+    #[must_use]
+    pub fn revocations(
+        &self,
+        after: Option<(RevokedKind, &str)>,
+        limit: usize,
+    ) -> Vec<RevokedEntry> {
+        self.revocations.list(after, limit, unix_now())
+    }
+
     fn build(
         config: &AuthConfig,
         #[cfg(feature = "oidc")] oidc: Option<Oidc>,
@@ -202,6 +248,10 @@ impl ServerAuth {
                  role; prefer krishiv.auth.tokens.<name> with one principal and role per token"
             );
         }
+        let revocations = revocation_list_of(config);
+        if let Some(path) = &config.revocation_file {
+            revocations.open_file("krishiv.auth.revocation.file", path, unix_now())?;
+        }
         Ok(Self {
             tokens,
             mtls: config.mtls.clone(),
@@ -218,6 +268,7 @@ impl ServerAuth {
             #[cfg(feature = "oidc")]
             assertions,
             impersonations: [AtomicU64::new(0), AtomicU64::new(0)],
+            revocations: Arc::new(revocations),
         })
     }
 
@@ -296,11 +347,14 @@ impl ServerAuth {
         match token.and_then(|t| self.tokens.lookup_at(t, std::time::SystemTime::now())) {
             // The right token past its date: not a guess, so the throttle does not count it.
             Some((_, _, true)) => Err(self.fail(credentials, Method::Token, AuthFailure::Expired)),
-            Some((principal, role, false)) => Ok(Authenticated::new(
-                principal.clone(),
-                Some(role),
-                Method::Token,
-            )),
+            Some((principal, role, false)) => {
+                self.not_revoked(credentials, Method::Token, timeless(&principal.name))?;
+                Ok(Authenticated::new(
+                    principal.clone(),
+                    Some(role),
+                    Method::Token,
+                ))
+            }
             None => {
                 self.record_failure(credentials, now);
                 Err(self.fail(credentials, Method::Token, AuthFailure::Invalid))
@@ -380,15 +434,20 @@ impl ServerAuth {
             return Err(self.fail(credentials, Method::Mtls, AuthFailure::Invalid));
         };
         match self.bearer_agrees(credentials, &name, now) {
-            Ok(true) => Ok(match program {
-                // The platform names this session's role, so the program itself has none.
-                Some(program) => Authenticated::new(Principal::new(name, kind), None, Method::Mtls)
-                    .with_program(program),
-                None => {
-                    let role = self.roles.role_of(&name);
-                    Authenticated::new(Principal::new(name, kind), role, Method::Mtls)
-                }
-            }),
+            Ok(true) => {
+                self.not_revoked(credentials, Method::Mtls, timeless(&name))?;
+                Ok(match program {
+                    // The platform names this session's role, so the program itself has none.
+                    Some(program) => {
+                        Authenticated::new(Principal::new(name, kind), None, Method::Mtls)
+                            .with_program(program)
+                    }
+                    None => {
+                        let role = self.roles.role_of(&name);
+                        Authenticated::new(Principal::new(name, kind), role, Method::Mtls)
+                    }
+                })
+            }
             Ok(false) => {
                 self.record_failure(credentials, now);
                 Err(self.fail(credentials, Method::Mtls, AuthFailure::Invalid))
@@ -412,9 +471,14 @@ impl ServerAuth {
             #[cfg(feature = "oidc")]
             (Some(t), _) if self.oidc.is_some() && jose::looks_like_jws(t) => {
                 match self.verify_oidc(t, now, false) {
-                    Ok(Some(id)) => Ok(id.act.is_none() && id.principal == name),
+                    Ok(Some(id)) if id.act.is_none() && id.principal == name => {
+                        if self.is_revoked(credentials, Method::Oidc, presented(&id)) {
+                            return Err(AuthFailure::Invalid);
+                        }
+                        Ok(true)
+                    }
+                    Ok(Some(_)) | Err(AuthFailure::Invalid) => Ok(false),
                     Ok(None) => Err(AuthFailure::Unavailable),
-                    Err(AuthFailure::Invalid) => Ok(false),
                     Err(f) => Err(f),
                 }
             }
@@ -423,6 +487,69 @@ impl ServerAuth {
                 .lookup_at(t, std::time::SystemTime::now())
                 .is_some_and(|(p, _, expired)| !expired && p.name == name)),
             _ => Ok(false),
+        }
+    }
+
+    /// Whether the revocation list refuses the verified credential `shown`; a refusal writes its audit record.
+    fn is_revoked(
+        &self,
+        credentials: &Credentials<'_>,
+        method: Method,
+        shown: Presented<'_>,
+    ) -> bool {
+        let refused = self.revocations.refuses(shown, unix_now());
+        if refused {
+            let (listener, peer) = (credentials.surface.as_str(), credentials.peer);
+            tracing::info!(
+                target: "krishiv::audit",
+                listener,
+                caller = %shown.principal,
+                method = method.as_str(),
+                decision = "denied",
+                reason_code = "revoked",
+                jti = shown.token_id,
+                remote_addr = %peer,
+                "revoked credential"
+            );
+        }
+        refused
+    }
+
+    /// Fails with [`AuthFailure::Invalid`] when [`Self::is_revoked`]. The credential is genuine, so its holder is
+    /// not guessing and the peer's throttle does not count it: other clients behind the same address go on.
+    fn not_revoked(
+        &self,
+        credentials: &Credentials<'_>,
+        method: Method,
+        shown: Presented<'_>,
+    ) -> Result<(), AuthFailure> {
+        if self.is_revoked(credentials, method, shown) {
+            return Err(self.fail(credentials, method, AuthFailure::Invalid));
+        }
+        Ok(())
+    }
+
+    /// `decision`, or a denial when the end user it allows, or the signed assertion `assertion_id`, is revoked.
+    ///
+    /// The end user's entry refuses whatever the assertion's `iat` is: the caller, not the end user's own sign-in,
+    /// vouches for it, so only the end of the entry or a lift lets it act again. The caller needs no check here: it
+    /// signed in on this same request, where its own entry refuses it.
+    fn unless_revoked(&self, decision: Decision, assertion_id: Option<&str>) -> Decision {
+        let revoked = match &decision {
+            Decision::Denied(_) => false,
+            Decision::Allowed(end_user) => self.revocations.refuses(
+                Presented {
+                    token_id: assertion_id,
+                    ..timeless(&end_user.principal.name)
+                },
+                unix_now(),
+            ),
+            Decision::Itself => assertion_id.is_some_and(|id| self.revocations.refuses_token(id)),
+        };
+        if revoked {
+            Decision::Denied(Denial::Revoked)
+        } else {
+            decision
         }
     }
 
@@ -514,6 +641,7 @@ impl ServerAuth {
             act_as,
             std::time::SystemTime::now(),
         );
+        let decision = self.unless_revoked(decision, None);
         self.audit(caller, surface, peer, Some(act_as), None, decision)
     }
 
@@ -570,6 +698,7 @@ impl ServerAuth {
                 std::time::SystemTime::now(),
             )
         };
+        let decision = self.unless_revoked(decision, assertion_id.as_deref());
         let end_user = self.audit(
             caller,
             surface,
@@ -823,7 +952,10 @@ impl ServerAuth {
                 self.record_failure(credentials, now);
                 Err(self.fail(credentials, Method::Oidc, AuthFailure::Invalid))
             }
-            Ok(Some(identity)) => Ok(self.oidc_principal(identity, token)),
+            Ok(Some(identity)) => {
+                self.not_revoked(credentials, Method::Oidc, presented(&identity))?;
+                Ok(self.oidc_principal(identity, token))
+            }
             // Only `authenticate` asks to wait; reaching here without waiting is a refusal.
             Ok(None) => Err(self.fail(credentials, Method::Oidc, AuthFailure::Unavailable)),
             Err(failure) => {
@@ -882,4 +1014,37 @@ fn index(surface: Surface, method: Method) -> usize {
     let s = Surface::ALL.iter().position(|x| *x == surface).unwrap_or(0);
     let m = Method::ALL.iter().position(|x| *x == method).unwrap_or(0);
     s * Method::ALL.len() + m
+}
+
+/// An empty revocation list that keeps an entry for as long as any token this server accepts can be valid: the longest
+/// lifetime and clock skew of the OIDC tokens, the signed assertions and the MCP endpoint's tokens.
+fn revocation_list_of(config: &AuthConfig) -> Revocations {
+    let (oidc, assertion) = (&config.oidc, &config.impersonation.assertion);
+    let skew = oidc.clock_skew.max(assertion.clock_skew);
+    let lifetime = oidc.max_lifetime.max(assertion.max_lifetime);
+    // Part of a second counts as a whole one: an entry may stay longer, never shorter.
+    let whole = |d: std::time::Duration| d.as_secs() + u64::from(d.subsec_nanos() > 0);
+    let lifetime = whole(lifetime);
+    #[cfg(feature = "oidc")]
+    let lifetime = lifetime.max(super::mcp::MAX_LIFETIME_SECS);
+    Revocations::new(whole(skew), lifetime)
+}
+
+/// A credential of `principal` that carries no issue time and no id.
+pub(super) fn timeless(principal: &str) -> Presented<'_> {
+    Presented {
+        principal,
+        token_id: None,
+        issued_at: None,
+    }
+}
+
+/// The verified OIDC token `identity`.
+#[cfg(feature = "oidc")]
+fn presented(identity: &Identity) -> Presented<'_> {
+    Presented {
+        principal: &identity.principal,
+        token_id: identity.token_id.as_deref(),
+        issued_at: identity.iat,
+    }
 }

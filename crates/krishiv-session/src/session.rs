@@ -812,7 +812,7 @@ impl Session {
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
-                DataFrame::new(self.clone(), read(parts.collect()))
+                DataFrame::over_temp_views(self.clone(), read(parts.collect()))
             }
             Err(e) => DataFrame::invalid(self.clone(), read(vec![name.to_owned()]), e.error),
         }
@@ -1178,7 +1178,8 @@ impl Session {
                 Arc::clone(&paths),
                 Arc::clone(&config),
             )
-            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
+            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3)
+            .with_confined_local(cfg!(unix) && !self.state.runtime.local_roots.is_empty()),
         );
         let declared_paths = Arc::clone(&paths);
         let slots =
@@ -1291,7 +1292,7 @@ impl Session {
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),
         );
-        let refused = (self.state.mode == SessionMode::ReadOnlyBuiltins).then(Arc::default);
+        let refused = self.state.mode.builtins_only().then(Arc::default);
         let functions = builtins_only::functions(refused.as_ref(), Arc::clone(&sql_functions) as _);
         let functions_version = functions.version();
         let udtfs = self.table_functions_over(defined);
@@ -1803,6 +1804,7 @@ impl Session {
                 start: QueryStart::capture(&self.state, &env.io, &env.planning),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
+                _running: self.state.runtime.work.run(query.class()),
                 log_id,
                 _permit: permit,
                 _operation: self.operation.clone(),
@@ -1820,14 +1822,17 @@ impl Session {
             }),
             None,
         );
+        if let Some(fold) = &pending.0 {
+            let probe = fold.start.live_probe(&query, withheld);
+            self.state.queries.set_live(&row_id, probe);
+        }
         held.bound();
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
         self.attach(&query, &row_id, &env.config, limits.max_execution_time)?;
         // Before any task reads: every byte from here on counts toward `maxScanBytes`.
         self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
-        // A plan the wire format cannot carry fails as a submit failure does:
-        // its row records the error.
+        // A plan the wire format cannot carry fails as a submit failure: its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
             Ok(decoded) => {
                 let physical = decoded.as_ref().unwrap_or(physical);
