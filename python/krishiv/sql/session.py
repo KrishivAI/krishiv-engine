@@ -9,6 +9,7 @@ import warnings
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
+from krishiv._context import SparkConf, SparkContext
 from krishiv.errors import (
     AnalysisException,
     PySparkRuntimeError,
@@ -60,9 +61,14 @@ class SparkSession:
             key: str | None = None,
             value: Any = None,
             *,
-            conf: None = None,
+            conf: SparkConf | None = None,
             map: dict[str, Any] | None = None,
         ) -> SparkSession.Builder:
+            if conf is not None:
+                # As PySpark: with ``conf`` the other arguments are not read.
+                for k, v in conf.getAll():
+                    self._put(k, v)
+                return self
             if map is not None:
                 for k, v in map.items():
                     self._put(k, v)
@@ -133,6 +139,8 @@ class SparkSession:
         self._profile_registry = Registry()
         # The options the session was built with: `newSession` starts from them.
         self._config = list(config or [])
+        # The `SparkContext` this session showed, kept so that it shows the same one after `stop`.
+        self._context: SparkContext | None = None
         # The session's web console once `krishiv.ui()` has started one; `stop` stops it.
         self._console: Console | None = None
         # Held to read and to change `_console`, here and by `krishiv.ui()`.
@@ -216,9 +224,11 @@ class SparkSession:
             )
 
     @property
-    def sparkContext(self) -> Any:
-        """Not supported: Krishiv has no SparkContext or RDDs; use the DataFrame API."""
-        raise unsupported_attribute("SparkSession.sparkContext (SparkContext and RDDs; use the DataFrame API)")
+    def sparkContext(self) -> SparkContext:
+        """A view of the session for setup code (``appName``, ``getConf``, ``setLogLevel``, ...); no RDDs."""
+        if self._context is None:
+            self._context = SparkContext._of(self._config)
+        return self._context
 
     @property
     def conf(self) -> RuntimeConfig:
@@ -796,8 +806,9 @@ class SparkSession:
         raise not_implemented("SparkSession.copyFromLocalToFs")
 
     def stop(self) -> None:
-        """Ends this session; the next ``getOrCreate`` makes a new one."""
+        """Ends this session and its ``SparkContext``; the next ``getOrCreate`` makes a new one."""
         global _active
+        self.sparkContext._mark_stopped()
         with _lock:
             if _active is self:
                 _active = None

@@ -905,6 +905,21 @@ the masked values, `EXPLAIN` prints `SecurityBarrier [<table>]` in place of the 
 the table writes nothing, and an error the filter or a mask raises is `KRISHIV_INSUFFICIENT_PERMISSIONS`. A session
 without such a policy behaves as Spark does.
 
+## `SparkContext` and `SparkConf` are stand-ins
+
+`spark.sparkContext`, `krishiv.SparkContext` and `krishiv.SparkConf` exist so that setup code runs. A context
+is a view of a session: there are no RDDs, broadcast variables, accumulators or JVM, and those members raise
+`KRISHIV_UNSUPPORTED_FEATURE`. Besides that:
+
+- `getConf()` returns the settings the context started with and `spark.app.id`; Spark also lists its own
+  `spark.driver.*`, `spark.executor.*` and other defaults.
+- `setLogLevel` sets the level of the `krishiv` Python logger only; the engine's own log output is unchanged.
+- `applicationId` is `local-<milliseconds>` of the context's start.
+- `addPyFile` and `pyFiles` raise `NOT_IMPLEMENTED`, as `spark.addArtifacts` does.
+- `SparkConf` starts empty: it reads no `spark.*` system properties. `setSparkHome`, `setExecutorEnv` and
+  `toDebugString` raise.
+- `SQLContext` and `HiveContext` do not exist, and the JavaScript and Rust packages have no `SparkContext`.
+
 ## `remote("local")` is not supported
 
 In Spark 4.3, `SparkSession.builder.remote("local")` starts a JVM `SparkContext` with the Connect plugin and
