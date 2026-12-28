@@ -856,6 +856,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "hash_join_single_match"
             | "nested_loop_existence"
             | "exchange_hash_key_group"
+            | "exchange_hash_key_group_v2"
             | "exchange_filters"
             | "nested_loop_split"
             | "unmatched_build"

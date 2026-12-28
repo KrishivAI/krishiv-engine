@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType as ArrowType, Field, Schema};
-use krishiv_exec::planner::{TableProvider, WriteMode};
+use krishiv_exec::planner::WriteMode;
 use serde_json::Value;
 
 use super::super::NewDeltaTable;
