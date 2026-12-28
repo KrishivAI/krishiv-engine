@@ -125,7 +125,11 @@ fn the_accepted_names_are_pinned() {
     names.dedup();
     let digest = Sha256::digest(names.join("\n").as_bytes());
     let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!((names.len(), hash.as_str()), (0, ""), "{names:#?}");
+    assert_eq!(
+        (names.len(), hash.as_str()),
+        (148, "619cadfe237ab424"),
+        "{names:#?}"
+    );
 }
 
 #[test]
