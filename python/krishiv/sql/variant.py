@@ -11,6 +11,7 @@ as base64); ``toPython`` gives dicts, lists, ``Decimal``, ``date``, ``datetime``
 from __future__ import annotations
 
 import base64
+import json
 import struct
 import uuid
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -206,12 +207,108 @@ def _python(value: bytes, meta: _Metadata, pos: int) -> Any:
     raise ValueError(f"UNKNOWN_PRIMITIVE_TYPE_IN_VARIANT: {info}")
 
 
+def _le(number: int, width: int, *, signed: bool = False) -> bytes:
+    return number.to_bytes(width, "little", signed=signed)
+
+
+def _width(number: int) -> int:
+    return 1 if number <= 0xFF else 2 if number <= 0xFFFF else 3
+
+
+def _json_float(text: str) -> Decimal | float:
+    """A JSON number with a fraction or exponent: a decimal when it has no exponent and fits 38 digits."""
+    if all(c.isdecimal() or c in "-." for c in text):
+        number = Decimal(text)
+        _, digits, exponent = number.as_tuple()
+        if len(digits) <= 38 and -int(exponent) <= 38:
+            return number
+    return float(text)
+
+
+def _encode(item: Any, keys: dict[str, int]) -> bytes:
+    """The value bytes of parsed JSON, adding its object keys to the dictionary `keys`."""
+    if item is None or isinstance(item, bool):
+        return bytes([(0 if item is None else 1 if item else 2) << 2])
+    if isinstance(item, str):
+        text = item.encode()
+        head = bytes([len(text) << 2 | 1]) if len(text) <= 63 else bytes([16 << 2]) + _le(len(text), 4)
+        return head + text
+    if isinstance(item, int):
+        for kind, width in ((3, 1), (4, 2), (5, 4), (6, 8)):
+            if -(1 << (8 * width - 1)) <= item < 1 << (8 * width - 1):
+                return bytes([kind << 2]) + _le(item, width, signed=True)
+        return _encode(_json_float(str(item)), keys)
+    if isinstance(item, float):
+        return bytes([7 << 2]) + struct.pack("<d", item)
+    if isinstance(item, Decimal):
+        sign, digits, exponent = item.as_tuple()
+        scale, precision = -int(exponent), len(digits)
+        unscaled = int("".join(map(str, digits))) * (-1 if sign else 1)
+        kind, width = next(
+            (k, w) for k, w, limit in ((8, 4, 9), (9, 8, 18), (10, 16, 38)) if max(scale, precision) <= limit
+        )
+        return bytes([kind << 2, scale]) + _le(unscaled, width, signed=True)
+    # An array or object: the elements' bytes in the order read, then offsets into them (by sorted key for an object).
+    ids: list[int] = []
+    names: list[str] = []
+    offsets: list[int] = []
+    data = bytearray()
+    for name, child in item.items() if isinstance(item, dict) else ((None, c) for c in item):
+        if name is not None:
+            names.append(name)
+            ids.append(keys.setdefault(name, len(keys)))
+        offsets.append(len(data))
+        data += _encode(child, keys)
+    count, large = len(offsets), len(offsets) > 0xFF
+    offset_width = _width(len(data))
+    head = bytearray(_le(count, 4 if large else 1))
+    if isinstance(item, dict):
+        order = sorted(range(count), key=names.__getitem__)
+        id_width = _width(max(ids, default=0))
+        first = large << 6 | (id_width - 1) << 4 | (offset_width - 1) << 2 | 2
+        for i in order:
+            head += _le(ids[i], id_width)
+        offsets = [offsets[i] for i in order]
+    else:
+        first = large << 4 | (offset_width - 1) << 2 | 3
+    for offset in (*offsets, len(data)):
+        head += _le(offset, offset_width)
+    return bytes([first]) + bytes(head) + bytes(data)
+
+
+def _encode_json(text: str) -> tuple[bytes, bytes]:
+    """The `(value, metadata)` of a JSON text as PySpark's `VariantBuilder` writes them (a port of
+    `pyspark/sql/variant_utils.py`, Apache-2.0); unlike SQL `parse_json`, the last of two equal keys wins."""
+    keys: dict[str, int] = {}
+    value = _encode(json.loads(text, parse_float=_json_float), keys)
+    names = [key.encode() for key in keys]
+    size = sum(map(len, names))
+    width = _width(max(size, len(names)))
+    metadata = bytearray([1 | (width - 1) << 6]) + _le(len(names), width)
+    offset = 0
+    for name in names:
+        metadata += _le(offset, width)
+        offset += len(name)
+    metadata += _le(offset, width) + b"".join(names)
+    limit = 16 * 1024 * 1024
+    if len(value) > limit or len(metadata) > limit:
+        from krishiv.errors import PySparkValueError
+
+        raise PySparkValueError(errorClass="VARIANT_SIZE_LIMIT_EXCEEDED", messageParameters={})
+    return value, bytes(metadata)
+
+
 class VariantVal:
     """A ``VARIANT`` value: its value and metadata bytes (``pyspark.sql.types.VariantVal``)."""
 
     def __init__(self, value: bytes, metadata: bytes) -> None:
         self.value = value
         self.metadata = metadata
+
+    @classmethod
+    def parseJson(cls, json_str: str) -> VariantVal:
+        """The variant of a JSON text."""
+        return cls(*_encode_json(json_str))
 
     def __str__(self) -> str:
         return self.toJson()

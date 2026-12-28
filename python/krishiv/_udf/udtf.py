@@ -39,6 +39,7 @@ from typing import Any
 from krishiv._udf._host import IN_WORKER, PySparkRuntimeError, PySparkTypeError, PySparkValueError, not_implemented
 from krishiv._udf.types import Row, StructType, _create_row
 from krishiv._udf.worker import RunnerConf, _engine_arrow_type, _runner_conf, _spark_arrow_type, _to_spark
+from krishiv._udf.worker import _to_engine as _to_engine_array
 
 #: Spark's ``PythonEvalType`` codes of the table kinds (``pyspark/util.py:655-688``).
 SQL_TABLE_UDF = 300
@@ -484,7 +485,7 @@ def _to_engine(batch: Any, schema: Any) -> Any:
     import pyarrow as pa
 
     pairs = zip(batch.columns, schema, strict=True)
-    arrays = [col if col.type == field.type else col.cast(field.type) for col, field in pairs]
+    arrays = [_to_engine_array(col, field.type) for col, field in pairs]
     return pa.RecordBatch.from_arrays(arrays, schema=schema) if arrays else batch
 
 
