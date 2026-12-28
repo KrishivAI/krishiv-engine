@@ -513,7 +513,7 @@ The value <value> of the option <option> of the <format> data source is invalid:
 SQLSTATE `22023`.
 
 ~~~text
-The format string or its arguments are invalid: <reason>. Spark raises a Java `java.util.IllegalFormatException` here without an error class.
+The format string or its arguments are invalid: <reason>. Spark raises the Java `<exception>` here without an error class.
 ~~~
 
 ## KRISHIV_INVALID_OPERATION_TAG
@@ -772,6 +772,14 @@ SQLSTATE `53400`.
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
 ~~~
 
+## KRISHIV_PREPARED_COMMIT_CORRUPT
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
+~~~
+
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
 
 SQLSTATE `22023`.
@@ -1002,6 +1010,14 @@ SQLSTATE `42501`.
 
 ~~~text
 This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows.
+~~~
+
+## KRISHIV_SINK_WRITER_CONFLICT
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
 ~~~
 
 ## KRISHIV_SPILL_CAP_EXCEEDED
