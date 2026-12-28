@@ -940,10 +940,19 @@ mod stripe_tests {
         let want = rows(decoder(TURNS, 1, None));
         let mut d = limited(TURNS, 1024, 256 << 10);
         let mut got = 0;
-        for batch in d.by_ref() {
-            got += batch.unwrap().num_rows();
+        // The rows of the first batch that was cut, and whether a later one was larger.
+        let (mut cut, mut rose) = (None, false);
+        while let Some(batch) = d.next() {
+            let rows = batch.unwrap().num_rows();
+            got += rows;
+            match cut {
+                None if d.rereads() > 0 => cut = Some(rows),
+                Some(cut) => rose |= rows > cut,
+                None => {}
+            }
         }
         assert_eq!(got, want.len());
+        assert!(rose, "no batch grew past the {cut:?} rows of the first cut");
         assert!((1..=40).contains(&d.rereads()), "{} re-reads", d.rereads());
     }
 

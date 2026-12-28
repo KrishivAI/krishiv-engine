@@ -890,3 +890,42 @@ fn to_xml_writes_void_fields_as_spark_does() {
         ["<ROW>\n    <a>N</a>\n</ROW>"]
     );
 }
+
+#[test]
+fn from_xml_map_keys_keep_attributes_and_the_last_value() {
+    let s = session();
+    // `excludeAttribute` does not reach a map's attributes, as in Spark's `convertMap`.
+    assert_eq!(
+        read(
+            &s,
+            r#"<r><m a="1"><k>2</k></m></r>"#,
+            "m MAP<STRING,STRING>",
+            "'excludeAttribute', 'true'"
+        ),
+        r#"{"m":{"_a":"1","k":"2"}}"#
+    );
+    assert_eq!(
+        read(
+            &s,
+            "<r><m><p:k>1</p:k><j>0</j><q:k>2</q:k></m></r>",
+            "m MAP<STRING,STRING>",
+            "'ignoreNamespace', 'true'"
+        ),
+        r#"{"m":{"k":"2","j":"0"}}"#
+    );
+}
+
+#[test]
+fn to_xml_refuses_a_reserved_array_element_name_for_inner_arrays() {
+    let s = session();
+    for name in ["_VALUE", "_i"] {
+        let sql = format!(
+            "select to_xml(named_struct('a', array(array(1))), map('arrayElementName', '{name}'))"
+        );
+        assert_eq!(
+            class_of(&s, &sql),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{name}"
+        );
+    }
+}

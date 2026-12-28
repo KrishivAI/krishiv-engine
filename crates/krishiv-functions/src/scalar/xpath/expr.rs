@@ -502,26 +502,30 @@ fn compare_whole_name(absolute: bool, steps: &mut [Step]) {
     }
 }
 
-/// Whether a predicate selects by position: a number written as one or computed by an operator, or a use of
-/// `position()` or `last()` outside a nested predicate.
+/// Whether Xalan may treat a predicate as selecting by position (`WalkerFactory.mightBeProximate`): anything
+/// but a location path, or a function or a `=`, `<`, `<=`, `>`, `>=` over operands that are not proximate.
 fn is_positional(e: &Expr) -> bool {
-    matches!(
-        e,
-        Expr::Num(_)
-            | Expr::Neg(_)
-            | Expr::Bin(Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod, _, _)
-    ) || reads_position(e)
+    match e {
+        Expr::Path { .. }
+        | Expr::Call(..)
+        | Expr::Bin(Op::Eq | Op::Lt | Op::Le | Op::Gt | Op::Ge, _, _) => proximate_operand(e),
+        _ => true,
+    }
 }
 
-fn reads_position(e: &Expr) -> bool {
+/// The same inside a function call or a comparison (`WalkerFactory.isProximateInnerExpr`), where a literal
+/// selects nothing by position.
+fn proximate_operand(e: &Expr) -> bool {
     match e {
         Expr::Num(_) | Expr::Str(_) => false,
-        Expr::Bin(_, a, b) | Expr::Union(a, b) => reads_position(a) || reads_position(b),
-        Expr::Neg(a) | Expr::Filter(a, _) => reads_position(a),
+        Expr::Path { base, .. } => base.as_deref().is_some_and(proximate_operand),
         Expr::Call(f, args) => {
-            matches!(f, Func::Position | Func::Last) || args.iter().any(reads_position)
+            matches!(f, Func::Position | Func::Last) || args.iter().any(proximate_operand)
         }
-        Expr::Path { base, .. } => base.as_deref().is_some_and(reads_position),
+        Expr::Bin(Op::Eq | Op::Lt | Op::Le | Op::Gt | Op::Ge, a, b) => {
+            proximate_operand(a) || proximate_operand(b)
+        }
+        _ => true,
     }
 }
 

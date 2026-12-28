@@ -583,14 +583,9 @@ impl<'a> Eval<'a> {
             Func::Id => {
                 // IDs are the values of the attributes the document's DTD declares `ID`. A node-set argument
                 // names the IDs in each node's string-value, anything else those in its string.
-                let texts = match self.eval(&args[0], cx)? {
-                    Val::Nodes(nodes) => {
-                        nodes.iter().map(|&n| self.sv(n)).collect::<Res<Vec<_>>>()?
-                    }
-                    v => vec![self.to_str(&v)],
-                };
                 let mut found = Vec::new();
-                for text in &texts {
+                // One string at a time: together the string-values of nested nodes can be very large.
+                let mut look_up = |text: &str| -> Res<()> {
                     for id in text
                         .split([' ', '\t', '\r', '\n'])
                         .filter(|id| !id.is_empty())
@@ -598,6 +593,15 @@ impl<'a> Eval<'a> {
                         self.spend(1)?;
                         found.extend(d.element_by_id(id));
                     }
+                    Ok(())
+                };
+                match self.eval(&args[0], cx)? {
+                    Val::Nodes(nodes) => {
+                        for n in nodes {
+                            look_up(&self.sv(n)?)?;
+                        }
+                    }
+                    v => look_up(&self.to_str(&v))?,
                 }
                 found.sort_unstable();
                 found.dedup();

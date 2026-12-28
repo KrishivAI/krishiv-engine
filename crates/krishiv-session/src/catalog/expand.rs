@@ -306,6 +306,8 @@ impl Expander<'_> {
                 stored.parser.case_sensitive,
             )
         {
+            // Its `read_files` calls are the reads they stand for, as in `Session::sql` text.
+            let root = crate::read_files_call::rewrite_calls(lowered.root())?;
             // A trial walk on a copy of the walk's inputs: only a text that reads a view is replaced
             // (its reads and checks are then recorded by the real walk, once).
             let mut trial = Expander::new(
@@ -315,9 +317,12 @@ impl Expander<'_> {
                 self.view_namespace.clone(),
                 self.view_path.clone(),
             );
-            trial.go(Arc::clone(lowered.root()), &mut scope.clone())?;
-            if trial.inlined_temp > 0 || !trial.reached.is_empty() {
-                let expanded = self.go(Arc::clone(lowered.root()), scope)?;
+            trial.go(Arc::clone(&root), &mut scope.clone())?;
+            if !Arc::ptr_eq(&root, lowered.root())
+                || trial.inlined_temp > 0
+                || !trial.reached.is_empty()
+            {
+                let expanded = self.go(root, scope)?;
                 // The `SQL` relation is gone: its `plan_id` goes to the plan that replaces it.
                 return Ok(match plan.origin.plan_id {
                     Some(id) => {

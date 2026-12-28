@@ -46,7 +46,7 @@ fn bad_tag(raw: &[u8], name: &[u8]) -> bool {
 fn bad_attributes(raw: &[u8], name: usize) -> bool {
     let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
     let mut rest = raw.get(name..).unwrap_or_default();
-    let mut seen: Vec<&[u8]> = Vec::new();
+    let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
     loop {
         let spaces = rest.iter().take_while(|b| space(b)).count();
         rest = rest.get(spaces..).unwrap_or_default();
@@ -58,10 +58,9 @@ fn bad_attributes(raw: &[u8], name: usize) -> bool {
             .position(|b| space(b) || matches!(b, b'=' | b'\'' | b'"'))
             .unwrap_or(rest.len());
         let (key, after) = rest.split_at(len);
-        if spaces == 0 || key.is_empty() || seen.contains(&key) {
+        if spaces == 0 || key.is_empty() || !seen.insert(key) {
             return true;
         }
-        seen.push(key);
         let Some(after) = after.trim_ascii_start().strip_prefix(b"=") else {
             return true;
         };

@@ -21,6 +21,7 @@ Checked by ``crates/krishiv-io/src/parquet/lzo/tests.rs``.
 import glob
 import shutil
 import sys
+import tempfile
 
 from pyspark.sql import SparkSession
 
@@ -51,18 +52,19 @@ def main(out: str) -> None:
     spark.sparkContext.setLogLevel("ERROR")
     spark.conf.set("spark.sql.parquet.enableVectorizedReader", "false")
     df = spark.sql(QUERY)
-    for name, options in VARIANTS.items():
-        for codec in ("lzo", "uncompressed"):
-            tmp = f"/tmp/out/{name}-{codec}"
-            df.write.options(**options).option("compression", codec).parquet(tmp)
-            # The vectorized reader of 4.2.0 fails on `d` of the uncompressed
-            # `v2_plain` file (NUMERIC_VALUE_OUT_OF_RANGE), which the row
-            # reader reads as written.
-            back = spark.read.parquet(tmp)
-            assert back.count() == ROWS
-            assert back.exceptAll(df).count() == 0, tmp
-            (part,) = glob.glob(f"{tmp}/part-*")
-            shutil.copyfile(part, f"{out}/{name}.{codec}.parquet")
+    with tempfile.TemporaryDirectory(prefix="lzo-") as work:
+        for name, options in VARIANTS.items():
+            for codec in ("lzo", "uncompressed"):
+                tmp = f"{work}/{name}-{codec}"
+                df.write.options(**options).option("compression", codec).parquet(tmp)
+                # The vectorized reader of 4.2.0 fails on `d` of the uncompressed
+                # `v2_plain` file (NUMERIC_VALUE_OUT_OF_RANGE), which the row
+                # reader reads as written.
+                back = spark.read.parquet(tmp)
+                assert back.count() == ROWS
+                assert back.exceptAll(df).count() == 0, tmp
+                (part,) = glob.glob(f"{tmp}/part-*")
+                shutil.copyfile(part, f"{out}/{name}.{codec}.parquet")
     print("DONE", len(VARIANTS))
 
 

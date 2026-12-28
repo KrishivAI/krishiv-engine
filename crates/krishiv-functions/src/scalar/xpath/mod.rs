@@ -292,6 +292,17 @@ mod limits_tests {
     }
 
     #[test]
+    fn namespace_declarations_past_their_budget_are_refused_as_such() {
+        let big = "u".repeat(1 << 20);
+        let doc = |n: usize| format!("<r xmlns:p=\"{big}\">{}</r>", "<a/>".repeat(n));
+        assert!(parse_with(&doc(8), true, usize::MAX).is_ok());
+        assert_eq!(
+            parse_with(&doc(24), true, usize::MAX).err().as_deref(),
+            Some("The namespace declarations in scope exceed the limit.")
+        );
+    }
+
+    #[test]
     fn the_node_bound_is_an_error_just_past_it_and_not_before() {
         // The document node, `r` and two `a` elements.
         let doc = "<r><a/><a/></r>";

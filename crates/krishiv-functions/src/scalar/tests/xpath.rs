@@ -658,3 +658,9 @@ fn a_string_literal_in_a_predicate_is_charged_to_the_copy_bound() {
         ErrorClass::KrishivXpathFailed
     );
 }
+
+#[test]
+fn a_predicate_xalan_may_treat_as_positional_keeps_the_local_name_match() {
+    let doc = "<r><p:x xmlns:p=\"u\"><y/></p:x></r>";
+    assert_eq!(text_of(doc, "count(//x[y or false()])").unwrap(), "1");
+}

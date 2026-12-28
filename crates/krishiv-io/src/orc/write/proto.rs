@@ -14,6 +14,11 @@ const DELIMITED: u64 = 2;
 pub(super) struct Message(Vec<u8>);
 
 impl Message {
+    /// Bytes held.
+    pub(super) fn held_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.0.capacity()
+    }
+
     fn varint(&mut self, mut v: u64) {
         while v >= 0x80 {
             self.0.push(v.to_le_bytes()[0] | 0x80);

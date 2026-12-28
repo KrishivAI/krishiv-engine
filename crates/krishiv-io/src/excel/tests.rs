@@ -1044,7 +1044,7 @@ fn a_write_names_its_sheet() {
     assert_eq!(names(&schema), ["n"]);
     assert_eq!(got, [[s("1")], [s("2")]]);
     let (_, sheets) = env.read(&file, &options(&[("operation", "listSheets")]));
-    assert!(sheets[0].contains(&s("people")), "{sheets:?}");
+    assert_eq!(sheets, [[s("0"), s("people")]]);
 }
 
 #[test]
@@ -1061,6 +1061,11 @@ fn a_write_refuses_what_only_a_read_takes() {
             .check_write(&schema, &options(&[(key, value)]))
             .unwrap_err()
             .into_error("t");
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
+            "{key}={value}"
+        );
         assert!(e.to_string().contains(key), "{key}={value}: {e}");
     }
     let binary = Arc::new(Schema::new(vec![Field::new("a", DataType::Binary, true)]));
@@ -1093,4 +1098,38 @@ fn unsupported_column_types_are_refused() {
         .scan(&file, &ScanRequest::all(schema), &options(&[]))
         .unwrap_err();
     assert!(e.to_string().to_lowercase().contains("binary"), "{e}");
+}
+
+#[test]
+fn a_write_refuses_nulls_that_a_read_would_lose() {
+    use arrow_array::Int32Array;
+    let env = Env::new();
+    let finishes = |a: [Option<i32>; 2], b: [Option<i32>; 2], header: &str| {
+        let rows = batch(vec![
+            ("a", Arc::new(Int32Array::from(a.to_vec())) as ArrayRef),
+            ("b", Arc::new(Int32Array::from(b.to_vec()))),
+        ]);
+        let o = options(&[("headerRows", header)]);
+        let mut encoder = env
+            .rt
+            .block_on(ExcelFormat.writer(&env.io, rows.schema(), &o))
+            .map_err(|e| e.into_error("test"))
+            .unwrap();
+        encoder.write(&rows).unwrap();
+        encoder
+            .finish()
+            .map(drop)
+            .map_err(|e| e.into_error("test").error_class().name().to_owned())
+    };
+    let refused = Err("KRISHIV_UNSUPPORTED_FEATURE".to_owned());
+    // The last row is all NULL, with a header or without.
+    for header in ["0", "1"] {
+        assert_eq!(finishes([Some(1), None], [Some(2), None], header), refused);
+    }
+    // The first row, or the first column, is all NULL.
+    assert_eq!(finishes([None, Some(1)], [None, Some(2)], "0"), refused);
+    assert_eq!(finishes([None, None], [Some(1), Some(2)], "0"), refused);
+    // A header keeps both, and so does a value elsewhere in the row or column.
+    assert_eq!(finishes([None, None], [Some(1), Some(2)], "1"), Ok(()));
+    assert_eq!(finishes([None, Some(1)], [Some(2), None], "0"), Ok(()));
 }

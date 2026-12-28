@@ -254,7 +254,14 @@ impl Encoder for OrcEncoder {
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.out.capacity() + self.root.estimate()
+        // The statistics and the stripe list stay until the file ends.
+        let stripes = self.stripes.iter().chain(&self.stripe_stats);
+        let file_stats = self.stats.iter().map(ColumnStats::held_bytes);
+        self.out.capacity()
+            + self.root.estimate()
+            + self.root.stats_bytes()
+            + stripes.map(Message::held_bytes).sum::<usize>()
+            + file_stats.sum::<usize>()
     }
 
     fn written_bytes(&self) -> u64 {

@@ -74,6 +74,8 @@ The output is a directory of `.xlsx` files, one per write task, as for the other
   text: integers past 2^53, decimals of more than 15 digits, NaN and Infinity, dates before 1900-03-01 and date-times
   finer than a millisecond.
 - NULL and the empty string have no cell, so both read back as NULL.
+- A read takes a sheet's rows and columns from its non-empty cells, so a write refuses a sheet whose last row is all NULL
+  or, without a header row, whose first row or first column is all NULL.
 - Rows past a sheet's 1,048,576 go on to further sheets, each with its own header. Text longer than 32,767 characters,
   and binary, nested and interval columns, are refused.
 - A workbook is held in memory until it is finished.

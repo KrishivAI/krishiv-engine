@@ -39,6 +39,19 @@ fn read_files_reads_an_excel_workbook_in_queries_and_views() {
     assert_eq!(run(&s, &subquery).unwrap(), 5);
     let cte = format!("WITH t AS (SELECT * FROM {call}) SELECT count(*) FROM t");
     assert_eq!(run(&s, &cte).unwrap(), 5);
+    // The SQL relation Spark Connect's `spark.sql(..)` sends back as a root relation.
+    #[cfg(feature = "unstable-ir")]
+    {
+        use krishiv_plan::{LogicalPlan, Plan, PlanNode, SqlArgs};
+        let plan = Plan::try_new(LogicalPlan::new(PlanNode::Sql {
+            query: format!("SELECT * FROM {call}"),
+            args: SqlArgs::None,
+        }))
+        .unwrap();
+        let batches = block_on(s.from_plan(&plan).collect()).unwrap();
+        let rows: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
+        assert_eq!(rows, 5);
+    }
     for view in ["TEMPORARY VIEW tv", "VIEW pv"] {
         run(&s, &format!("CREATE {view} AS SELECT * FROM {call}")).unwrap();
         let name = view.rsplit(' ').next().unwrap();

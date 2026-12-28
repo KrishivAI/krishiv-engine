@@ -150,8 +150,10 @@ pub(super) struct LzoDecoder {
     inner: ParquetDecoder,
     chunks: Vec<LzoChunk>,
     /// Chunks as the file has them, with their index in `chunks`: rewritten
-    /// by the step after the driver reserved what they grow to.
+    /// one per step, after the driver reserved what they grow to.
     held: Vec<(usize, Bytes)>,
+    /// Chunks already rewritten, waiting for the rest of `held`.
+    made: Vec<(Range<u64>, Bytes)>,
     /// The driver reserved [`Decoder::buffered_bytes`] for `held`.
     granted: bool,
     failed: bool,
@@ -165,6 +167,7 @@ impl LzoDecoder {
             inner,
             chunks,
             held: Vec::new(),
+            made: Vec::new(),
             granted: false,
             failed: false,
             grown: 0,
@@ -190,22 +193,25 @@ impl LzoDecoder {
         Ok(asked.clone())
     }
 
-    /// Decompresses the held chunks and gives them to `inner`.
+    /// Decompresses one held chunk; after the last, gives them all to
+    /// `inner`. One chunk at a time bounds the work of a step.
     fn release(&mut self) -> FormatResult<()> {
-        let held = std::mem::take(&mut self.held);
-        self.granted = false;
-        let mut data = Vec::with_capacity(held.len());
-        for (i, bytes) in held {
-            let Some(c) = self.chunks.get(i) else {
-                continue;
-            };
-            let len = usize::try_from(length(&c.remapped))
-                .map_err(|_| corrupt("its sizes are too large"))?;
-            let made = rewrite(&bytes, len).map_err(corrupt)?;
-            self.grown += (made.len() as u64).saturating_sub(bytes.len() as u64);
-            data.push((c.remapped.clone(), Bytes::from(made)));
+        let Some((i, bytes)) = self.held.pop() else {
+            return Ok(());
+        };
+        let Some(c) = self.chunks.get(i) else {
+            return Err(corrupt("a chunk that was not planned"));
+        };
+        let len =
+            usize::try_from(length(&c.remapped)).map_err(|_| corrupt("its sizes are too large"))?;
+        let made = rewrite(&bytes, len).map_err(corrupt)?;
+        self.grown += (made.len() as u64).saturating_sub(bytes.len() as u64);
+        self.made.push((c.remapped.clone(), Bytes::from(made)));
+        if self.held.is_empty() {
+            self.granted = false;
+            self.inner.push(std::mem::take(&mut self.made))?;
         }
-        self.inner.push(data)
+        Ok(())
     }
 
     fn advance(&mut self) -> FormatResult<Step> {
@@ -214,6 +220,10 @@ impl LzoDecoder {
                 return Ok(Step::NeedData(Vec::new()));
             }
             self.release()?;
+            if !self.held.is_empty() {
+                // Back to the driver between chunks.
+                return Ok(Step::NeedData(Vec::new()));
+            }
         }
         match self.inner.step()? {
             Step::NeedData(ranges) => Ok(Step::NeedData(
@@ -268,13 +278,24 @@ impl Decoder for LzoDecoder {
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.held
+        let made_len = |i: usize| {
+            let made = self.chunks.get(i).map_or(0, |c| length(&c.remapped));
+            usize::try_from(made).unwrap_or(usize::MAX)
+        };
+        // [`rewrite`]'s scratch holds one block, at most one rewritten chunk.
+        let scratch = self.held.iter().map(|(i, _)| made_len(*i)).max();
+        let held = self
+            .held
             .iter()
-            .fold(self.inner.buffered_bytes(), |sum, (i, bytes)| {
-                let made = self.chunks.get(*i).map_or(0, |c| length(&c.remapped));
+            .fold(scratch.unwrap_or(0), |sum, (i, bytes)| {
+                sum.saturating_add(bytes.len()).saturating_add(made_len(*i))
+            });
+        self.made
+            .iter()
+            .fold(self.inner.buffered_bytes(), |sum, (_, bytes)| {
                 sum.saturating_add(bytes.len())
-                    .saturating_add(usize::try_from(made).unwrap_or(usize::MAX))
             })
+            .saturating_add(held)
     }
 
     fn working_bytes(&self) -> usize {

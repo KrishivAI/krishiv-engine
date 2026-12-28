@@ -9,10 +9,12 @@ Run in the Spark container, once per version::
         /repo/tests/fixtures/spark-4.2.0/parquet-int96-write.json
 """
 
+import atexit
 import glob
 import json
 import shutil
 import sys
+import tempfile
 
 from pyspark.sql import SparkSession
 
@@ -37,7 +39,9 @@ NESTED = (
     "'n', timestamp_ntz'2024-01-01 00:00:00') st, "
     "map('k', timestamp'1970-01-01 00:00:00') m"
 )
-OUT = "/tmp/int96"
+# A new folder of this run, removed when it ends.
+OUT = tempfile.mkdtemp(prefix="int96-")
+atexit.register(shutil.rmtree, OUT, ignore_errors=True)
 
 spark = (
     SparkSession.builder.master("local[1]")

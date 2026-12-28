@@ -519,6 +519,17 @@ impl ColumnWriter {
         self.rows / 8 + values
     }
 
+    /// Bytes the statistics of this column and the columns under it hold.
+    pub(super) fn stats_bytes(&self) -> usize {
+        let under = match &self.values {
+            Values::List { child, .. } => child.stats_bytes(),
+            Values::Map { key, value, .. } => key.stats_bytes() + value.stats_bytes(),
+            Values::Struct(children) => children.iter().map(Self::stats_bytes).sum(),
+            _ => 0,
+        };
+        self.stats.held_bytes() + under
+    }
+
     /// Ends the stripe: its streams, encodings and statistics go to `parts`, and the column
     /// starts again from nothing.
     pub(super) fn finish_stripe(&mut self, parts: &mut StripeParts) {

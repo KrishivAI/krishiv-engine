@@ -222,6 +222,11 @@ def rows_of(df):
     return [[plain(v) for v in r] for r in df.collect()]
 
 
+def unordered(name):
+    """A case of several rows whose order Spark does not promise; `xml_source_goldens.rs` agrees."""
+    return name.startswith("wildcard_") or name == "special_values_ignored"
+
+
 def run_read(spark, tmp, name, doc, opts, schema):
     p = os.path.join(tmp, name + ".xml")
     with open(p, "w") as f:
@@ -232,6 +237,9 @@ def run_read(spark, tmp, name, doc, opts, schema):
             r = r.schema(schema)
         df = r.xml(p)
         df.cache()
+        rows = rows_of(df)
+        if unordered(name):
+            rows.sort(key=json.dumps)
         return {
             "name": name,
             "kind": "read",
@@ -239,7 +247,7 @@ def run_read(spark, tmp, name, doc, opts, schema):
             "options": opts,
             "schema_ddl": schema,
             "columns": [[f.name, f.dataType.simpleString(), f.nullable] for f in df.schema.fields],
-            "rows": rows_of(df),
+            "rows": rows,
         }
     except Exception as e:
         return {

@@ -18,6 +18,20 @@ pub(super) struct ColumnStats {
     pub(super) typed: TypedStats,
 }
 
+impl ColumnStats {
+    /// Bytes held: the struct, and the smallest and largest string in full.
+    pub(super) fn held_bytes(&self) -> usize {
+        let range = match &self.typed {
+            TypedStats::String {
+                range: Some((low, high)),
+                ..
+            } => low.capacity() + high.capacity(),
+            _ => 0,
+        };
+        std::mem::size_of::<Self>() + range
+    }
+}
+
 /// The part that depends on the type. `None` ranges mean that there was no value.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum TypedStats {

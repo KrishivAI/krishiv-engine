@@ -162,7 +162,7 @@ fn check_read(s: &Session, case: &Value) -> String {
     std::fs::write(&file, case["input"].as_str().unwrap()).unwrap();
     let mut out = String::new();
     match (case.get("error"), load(s, case, &file)) {
-        (None, Ok((cols, rows))) => {
+        (None, Ok((cols, mut rows))) => {
             let want_cols: Vec<(String, String, bool)> = case["columns"]
                 .as_array()
                 .unwrap()
@@ -181,12 +181,19 @@ fn check_read(s: &Session, case: &Value) -> String {
                     "{name}: columns\n  got  {cols:?}\n  want {want_cols:?}"
                 );
             }
-            let want: Vec<Vec<Value>> = case["rows"]
+            let mut want: Vec<Vec<Value>> = case["rows"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|r| r.as_array().unwrap().clone())
                 .collect();
+            // Spark does not promise an order for these; `gen_xml_goldens.py` agrees.
+            let name = case["name"].as_str().unwrap();
+            if name.starts_with("wildcard_") || name == "special_values_ignored" {
+                let key = |r: &Vec<Value>| Value::from(r.clone()).to_string();
+                rows.sort_by_key(key);
+                want.sort_by_key(key);
+            }
             if rows != want {
                 let _ = writeln!(out, "{name}: rows\n  got  {rows:?}\n  want {want:?}");
             }

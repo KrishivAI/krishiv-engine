@@ -133,7 +133,7 @@ fn lzo_files_read_as_their_uncompressed_twins() {
 }
 
 /// The driver is asked for the memory of the decompressed chunks before
-/// they are made, once per row group.
+/// they are made, and gets control back between chunks.
 #[test]
 fn memory_is_asked_for_before_chunks_are_decompressed() {
     let env = Env::new();
@@ -143,7 +143,7 @@ fn memory_is_asked_for_before_chunks_are_decompressed() {
     assert!(units.units.len() > 1);
     let grown: u64 = chunks.iter().map(|c| length(&c.remapped)).sum();
     let got = read(&env, &file).unwrap();
-    assert_eq!(got.asked.len(), units.units.len());
+    assert_eq!(got.asked.len(), chunks.len());
     assert!(got.asked.iter().sum::<usize>() as u64 >= grown);
 }
 
@@ -314,12 +314,21 @@ fn a_column_only_a_filter_reads_is_remapped() {
         .dynamic
         .push(ScanFilter::new(filter, &meta.schema).unwrap());
 
-    for (name, req) in [("predicate", by_predicate), ("keys", by_keys)] {
+    // The ids whose `n` (the id, null for every third) passes each filter.
+    let big = vec![
+        7_981, 7_982, 7_984, 7_985, 7_987, 7_988, 7_990, 7_991, 7_993, 7_994, 7_996, 7_997, 7_999,
+    ];
+    for (name, req, ids) in [
+        ("predicate", by_predicate, big),
+        ("keys", by_keys, vec![4_000, 4_001]),
+    ] {
         assert_eq!(decode::read_leaves(&meta, &req).len(), 2, "{name}");
         let read = joined(&read_as(&env, &lzo, &req).unwrap().batches);
         assert_eq!(read.num_columns(), 1, "{name}");
-        let kept = read.num_rows();
-        assert!((1..100).contains(&kept), "{name}: {kept} rows");
+        let kept = read.column(0).as_any().downcast_ref::<Int64Array>();
+        let mut kept = kept.unwrap().values().to_vec();
+        kept.sort_unstable();
+        assert_eq!(kept, ids, "{name}");
         let twin = joined(&read_as(&env, &plain, &req).unwrap().batches);
         assert_eq!(read, twin, "{name}");
     }

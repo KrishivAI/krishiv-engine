@@ -38,7 +38,9 @@ use bytes::BytesMut;
 #[inline]
 fn low_byte<N: VarintSerde>(v: N) -> u8 {
     // The mask leaves 0..=255, so the conversion always succeeds.
-    (v & N::from_u8(0xFF)).to_u8().unwrap_or_default()
+    let byte = (v & N::from_u8(0xFF)).to_u8();
+    debug_assert!(byte.is_some(), "a masked value fits a byte");
+    byte.unwrap_or_default()
 }
 
 /// Extracting run length from first two header bytes.

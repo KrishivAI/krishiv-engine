@@ -35,6 +35,7 @@
 //! * A DTD is never read: a custom entity makes the document malformed.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use arrow_array::builder::{
@@ -683,12 +684,26 @@ impl Reading<'_> {
                         n.to_owned()
                     }
                 };
-                for (k, v) in self.attributes(e) {
+                // A key that repeats (two prefixes of one name) keeps its last value, as
+                // Spark's map of the pairs does.
+                let mut at: HashMap<String, usize> = HashMap::new();
+                let mut put =
+                    |out: &mut Vec<(String, V)>, key: String, value: V| match at.entry(key) {
+                        Entry::Occupied(o) => out[*o.get()].1 = value,
+                        Entry::Vacant(slot) => {
+                            out.push((slot.key().clone(), value));
+                            slot.insert(out.len() - 1);
+                        }
+                    };
+                // `excludeAttribute` leaves a map's attributes in, as Spark's `convertMap` does.
+                for (k, v) in &e.attrs {
                     let key = format!("{}{}", self.o.attribute_prefix, bare(k));
-                    out.push((key, self.leaf(vt, v, bad)?));
+                    let value = self.leaf(vt, v, bad)?;
+                    put(&mut out, key, value);
                 }
                 for c in &e.children {
-                    out.push((bare(&c.name), self.value(doc, vt, c, bad)?));
+                    let value = self.value(doc, vt, c, bad)?;
+                    put(&mut out, bare(&c.name), value);
                 }
                 Ok(V::Map(out))
             }
@@ -1323,6 +1338,16 @@ impl Writing<'_> {
                         self.newline(out, depth);
                         out.push_str(&format!("<{name}>"));
                         let item = &self.o.array_element_name;
+                        // Spark writes these names as the element's text or an attribute.
+                        let prefix = &self.o.attribute_prefix;
+                        if *item == self.o.value_tag
+                            || (!prefix.is_empty() && item.starts_with(prefix.as_str()))
+                        {
+                            return Err(unsupported(
+                                "to_xml",
+                                "nested arrays with arrayElementName as the value tag or an attribute",
+                            ));
+                        }
                         self.element(out, item, &items, j, depth + 1)?;
                         self.newline(out, depth);
                         out.push_str(&format!("</{name}>"));

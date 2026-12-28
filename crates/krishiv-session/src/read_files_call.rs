@@ -86,21 +86,23 @@ fn rewrite_in(plan: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, KrishivError> 
     })
 }
 
+/// The calls in the subquery plans of `e`. A node several parents share is rewritten once.
 fn in_expr(e: Arc<Expr>) -> Result<Arc<Expr>, KrishivError> {
-    let e = e.map_children(in_expr)?;
-    if let ExprNode::Subquery { kind, plan } = &e.node {
-        let replaced = rewrite_in(Arc::clone(plan))?;
-        if !Arc::ptr_eq(&replaced, plan) {
-            return Ok(Arc::new(Expr {
-                node: ExprNode::Subquery {
-                    kind: kind.clone(),
-                    plan: replaced,
-                },
-                origin: e.origin,
-            }));
+    e.transform_up(&mut |e: Arc<Expr>| {
+        if let ExprNode::Subquery { kind, plan } = &e.node {
+            let replaced = rewrite_in(Arc::clone(plan))?;
+            if !Arc::ptr_eq(&replaced, plan) {
+                return Ok(Arc::new(Expr {
+                    node: ExprNode::Subquery {
+                        kind: kind.clone(),
+                        plan: replaced,
+                    },
+                    origin: e.origin,
+                }));
+            }
         }
-    }
-    Ok(e)
+        Ok(e)
+    })
 }
 
 fn unsupported(feature: String) -> KrishivError {

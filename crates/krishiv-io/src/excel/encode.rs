@@ -8,7 +8,8 @@
 //! Spark's grammar: integers past 2^53, decimals past 15 digits, NaN and the
 //! infinities, dates before 1900-03-01 (Excel counts a 29 February 1900) and
 //! date-times with a part below a millisecond. A null has no cell, and neither
-//! does the empty string, which therefore reads back as null.
+//! does the empty string, which therefore reads back as null. A write whose null
+//! rows or first column would be lost that way is refused.
 //!
 //! Rows past a sheet's limit go to further sheets, each with the header again.
 
@@ -287,6 +288,12 @@ pub(super) struct ExcelEncoder {
     sheet_rows: u32,
     held: usize,
     filed: u64,
+    /// Of the data rows of the current sheet: how many, whether the first and the last
+    /// had no cell, and whether the first column had one.
+    data_rows: u32,
+    first_empty: bool,
+    last_empty: bool,
+    first_column_filled: bool,
 }
 
 impl ExcelEncoder {
@@ -307,9 +314,28 @@ impl ExcelEncoder {
             sheet_rows: MAX_ROWS,
             held: 0,
             filed: 0,
+            data_rows: 0,
+            first_empty: false,
+            last_empty: false,
+            first_column_filled: false,
         };
         encoder.start_sheet()?;
         Ok(encoder)
+    }
+
+    /// Refuses a sheet that would read back shifted or short: a read takes its rows and
+    /// columns from the cells that have a value, so a `NULL` at those edges is lost.
+    fn keeps_bounds(&self) -> FormatResult<()> {
+        let lost = self.data_rows > 0
+            && (self.last_empty
+                || (!self.target.header && (self.first_empty || !self.first_column_filled)));
+        if lost {
+            return Err(FormatError::Other(unsupported(
+                "writing an Excel sheet whose last row is all NULL or, without a header row, \
+                 whose first row or first column is all NULL",
+            )));
+        }
+        Ok(())
     }
 
     /// Adds sheet `self.sheet`, with its header.
@@ -322,6 +348,8 @@ impl ExcelEncoder {
         let sheet = self.book.add_worksheet();
         sheet.set_name(name).map_err(|e| failed(&e))?;
         self.row = 0;
+        self.data_rows = 0;
+        self.first_column_filled = false;
         if self.target.header {
             for (column, name) in (0u16..).zip(&self.names) {
                 sheet
@@ -340,6 +368,7 @@ impl Encoder for ExcelEncoder {
     fn write(&mut self, batch: &RecordBatch) -> FormatResult<()> {
         for row in 0..batch.num_rows() {
             if self.row >= self.sheet_rows {
+                self.keeps_bounds()?;
                 self.sheet += 1;
                 self.start_sheet()?;
             }
@@ -348,10 +377,13 @@ impl Encoder for ExcelEncoder {
                 .book
                 .worksheet_from_index(self.sheet as usize)
                 .map_err(|e| failed(&e))?;
+            let mut empty = true;
             for (column, values) in (0u16..).zip(batch.columns()) {
                 let mut text_len = 0;
                 match cell(values, row, &self.target.zone)? {
                     Cell::Empty => continue,
+                    // An empty string writes no cell either.
+                    Cell::Text(s) if s.is_empty() => continue,
                     Cell::Bool(b) => sheet.write_boolean(at, column, b),
                     Cell::Number(n) => sheet.write_number(at, column, n),
                     Cell::Date(n) => sheet.write_number_with_format(at, column, n, &self.dates),
@@ -369,9 +401,16 @@ impl Encoder for ExcelEncoder {
                     }
                 }
                 .map_err(|e| failed(&e))?;
+                empty = false;
+                self.first_column_filled |= column == 0;
                 self.held += HELD_PER_CELL + text_len;
                 self.filed += FILED_PER_CELL + text_len as u64 / 4;
             }
+            if self.data_rows == 0 {
+                self.first_empty = empty;
+            }
+            self.last_empty = empty;
+            self.data_rows += 1;
             self.row += 1;
         }
         Ok(())
@@ -382,6 +421,7 @@ impl Encoder for ExcelEncoder {
     }
 
     fn finish(mut self: Box<Self>) -> FormatResult<WrittenFile> {
+        self.keeps_bounds()?;
         let bytes = self.book.save_to_buffer().map_err(|e| failed(&e))?;
         let statistics = FileStatistics {
             bytes: Precision::Exact(bytes.len() as u64),
