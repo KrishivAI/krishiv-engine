@@ -138,4 +138,5 @@ KRISHIV_NATIVE_ENGINE=/tmp/krishiv.node npm run examples
 ## Next
 
 - The [JavaScript and TypeScript API reference](../reference/javascript/index.md).
+- [User-defined functions in JavaScript and TypeScript](../guides/javascript-udfs.md).
 - The [SQL reference](../reference/sql/index.md).

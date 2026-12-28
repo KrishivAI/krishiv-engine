@@ -1,0 +1,22 @@
+[package]
+name = "krishiv-js-guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib: the tests run the same code natively.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-data.workspace = true
+arrow-ipc.workspace = true
+arrow-schema.workspace = true
+krishiv-guest-abi.workspace = true
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

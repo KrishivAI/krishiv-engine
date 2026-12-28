@@ -5,6 +5,7 @@ import { embeddedBackend } from "./embedded.js";
 import { KrishivError } from "./errors.js";
 import { notSupported, Options, type OptionValue } from "./options.js";
 import { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
+import { UdfRegistration } from "./udf.js";
 
 /**
  * `spark.read`, Spark's `DataFrameReader`: a file read is `SELECT * FROM <format>.`path``, which Spark SQL reads
@@ -55,9 +56,12 @@ export class Conf {
 
 export class Session {
   readonly conf: Conf;
+  /** Registers JavaScript and TypeScript functions. */
+  readonly udf: UdfRegistration;
   /** @internal use `Session.builder()` */
   constructor(private readonly backend: Backend) {
     this.conf = new Conf(backend);
+    this.udf = new UdfRegistration(backend);
   }
 
   /** A new reader, so the options of one read do not reach the next. */

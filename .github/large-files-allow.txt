@@ -11,5 +11,8 @@ tests/fixtures/spark-4.0.5/*
 tests/fixtures/spark-3.5.9/*
 # PGO profile of the x86-64 release builds (cargo xtask pgo train; xtask/src/pgo.rs)
 pgo/krishiv-x86_64.profdata.zst
+# The JavaScript and TypeScript UDF guests (crates/krishiv-ext-js/guest/build.sh; the nightly job builds them again)
+crates/krishiv-ext-js/modules/js.wasm
+crates/krishiv-ext-js/modules/ts.wasm
 # A Rust guest with Arrow IPC, built by tests/scripts/build-rust-guest.sh (CI has no wasm32 target)
 crates/krishiv-ext-wasm/tests/slug.wasm

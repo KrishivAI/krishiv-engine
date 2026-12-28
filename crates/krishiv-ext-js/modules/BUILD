@@ -1,0 +1,5 @@
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+Ubuntu clang version 21.1.8 (6ubuntu1)
+sources 87054e34c9f8fc06de54f95862f74fa703a15c9402e01d1e1d4a6042fdba3fe8
+d9d538459be8eca57e1e5c0e858bd8bfbea8f90fa53ab1106c842dc12970bcee  js.wasm
+3f86be0437c79df5a15af70e8a1c2ac788e139cbfdf0d04fe077141a80954f44  ts.wasm

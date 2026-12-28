@@ -69,9 +69,40 @@ SAME_TEXTS_AS = {
     "napi-sys": "vendored:napi-rs.LICENSE",
     "napi-derive": "vendored:napi-rs.LICENSE",
     "napi-derive-backend": "vendored:napi-rs.LICENSE",
+    # The modules of krishiv-ext-js (crates/krishiv-ext-js/guest).
+    "rquickjs-core": "rquickjs",  # DelSkayn/rquickjs, MIT
+    "base64-simd": "vendored:nugine-simd.LICENSE",
+    "vsimd": "vendored:nugine-simd.LICENSE",
+    "oxc-browserslist": "vendored:oxc-browserslist.LICENSE",
+    "oxc_allocator": "vendored:oxc.LICENSE",
+    "oxc_ast": "vendored:oxc.LICENSE",
+    "oxc_ast_macros": "vendored:oxc.LICENSE",
+    "oxc_ast_visit": "vendored:oxc.LICENSE",
+    "oxc_codegen": "vendored:oxc.LICENSE",
+    "oxc_compat": "vendored:oxc.LICENSE",
+    "oxc_data_structures": "vendored:oxc.LICENSE",
+    "oxc_diagnostics": "vendored:oxc.LICENSE",
+    "oxc_ecmascript": "vendored:oxc.LICENSE",
+    "oxc_estree": "vendored:oxc.LICENSE",
+    "oxc_parser": "vendored:oxc.LICENSE",
+    "oxc_regular_expression": "vendored:oxc.LICENSE",
+    "oxc_semantic": "vendored:oxc.LICENSE",
+    "oxc_span": "vendored:oxc.LICENSE",
+    "oxc_str": "vendored:oxc.LICENSE",
+    "oxc_syntax": "vendored:oxc.LICENSE",
+    "oxc_transformer": "vendored:oxc.LICENSE",
+    "oxc_traverse": "vendored:oxc.LICENSE",
 }
 # The repository each vendored file was copied from: a crate borrows it only from there.
-VENDORED_FROM = {"napi-rs.LICENSE": "https://github.com/napi-rs/napi-rs"}
+VENDORED_FROM = {
+    "napi-rs.LICENSE": "https://github.com/napi-rs/napi-rs",
+    "nugine-simd.LICENSE": "https://github.com/Nugine/simd",
+    "oxc.LICENSE": "https://github.com/oxc-project/oxc",
+    "oxc-browserslist.LICENSE": "https://github.com/oxc-project/oxc-browserslist",
+}
+# Beside the prebuilt WebAssembly modules a workspace crate embeds: the notices of what they link, which
+# `cargo metadata` of the engine does not see. Written by this script too (the crate's `guest/build.sh`).
+MODULE_NOTICES = Path("modules") / "THIRD-PARTY-NOTICES.txt"
 VENDORED_DIR = Path(__file__).resolve().parent.parent / "notices"
 # The first words of the standard Apache License 2.0 text.
 _APACHE_2 = "Apache License Version 2.0, January 2004"
@@ -166,8 +197,8 @@ def cargo_metadata(manifest: Path, feature_flags: list[str], target: str) -> dic
     return json.loads(out.stdout)
 
 
-def linked_crates(metadata: dict, package: str) -> list[Crate]:
-    """The third-party packages `package` reaches through normal dependencies."""
+def _linked_packages(metadata: dict, package: str) -> list[dict]:
+    """The packages `package` reaches through normal dependencies, itself included."""
     packages = {p["id"]: p for p in metadata["packages"]}
     roots = [p["id"] for p in metadata["packages"] if p["name"] == package and p.get("source") is None]
     if not roots:
@@ -183,9 +214,19 @@ def linked_crates(metadata: dict, package: str) -> list[Crate]:
         for dep in nodes[pid]["deps"]:
             if any(k.get("kind") is None for k in dep["dep_kinds"]):
                 stack.append(dep["pkg"])
+    return [packages[pid] for pid in seen]
+
+
+def module_notices(metadata: dict, package: str) -> set[Path]:
+    """The notices files of the prebuilt modules that the workspace crates `package` links embed."""
+    roots = [Path(p["manifest_path"]).parent for p in _linked_packages(metadata, package) if p.get("source") is None]
+    return {root / MODULE_NOTICES for root in roots if (root / MODULE_NOTICES).is_file()}
+
+
+def linked_crates(metadata: dict, package: str) -> list[Crate]:
+    """The third-party packages `package` reaches through normal dependencies."""
     crates = []
-    for pid in seen:
-        p = packages[pid]
+    for p in _linked_packages(metadata, package):
         if p.get("source") is None:  # a workspace crate: Krishiv's own
             continue
         crates.append(
@@ -284,7 +325,12 @@ def render(title: str, crates: list[Crate]) -> Notices:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Write the third-party notices file of a binary artifact.")
-    ap.add_argument("--package", required=True, help="workspace package the artifact is built from")
+    ap.add_argument(
+        "--package",
+        action="append",
+        required=True,
+        help="workspace package the artifact is built from (repeatable: union)",
+    )
     ap.add_argument(
         "--cargo-args",
         default="",
@@ -302,13 +348,20 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     meta0 = cargo_metadata(a.root / "Cargo.toml", [], a.target[0])
     members = {p["name"]: Path(p["manifest_path"]) for p in meta0["packages"] if p.get("source") is None}
-    if a.package not in members:
-        raise SystemExit(f"error: no workspace package named {a.package!r}")
+    for package in a.package:
+        if package not in members:
+            raise SystemExit(f"error: no workspace package named {package!r}")
     flags = parse_cargo_args(a.cargo_args)
     crates: list[Crate] = []
+    modules: set[Path] = set()
     for t in a.target:
-        crates += linked_crates(cargo_metadata(members[a.package], flags, t), a.package)
+        for package in a.package:
+            metadata = cargo_metadata(members[package], flags, t)
+            crates += linked_crates(metadata, package)
+            modules |= module_notices(metadata, package)
     notices = render(a.title, crates)
+    for path in sorted(modules):
+        notices.text += "\n" + "=" * 78 + "\n\n" + path.read_text(encoding="utf-8")
     if notices.crates == 0:
         raise SystemExit("error: no third-party crates found; the dependency walk is broken")
     a.out.parent.mkdir(parents=True, exist_ok=True)

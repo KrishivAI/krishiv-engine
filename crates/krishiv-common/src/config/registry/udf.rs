@@ -11,8 +11,9 @@ pub static UDF_WASM_ENABLED: ConfigEntry = ConfigEntry {
     value_type: ValueType::Bool,
     default: None,
     doc: "Whether CREATE TEMPORARY FUNCTION may create functions that run as WebAssembly \
-          (LANGUAGE WASM). When not set, they are allowed except in a session of a tenant of a \
-          multi-tenant server. Needs a build with the extensions-wasm feature.",
+          (LANGUAGE WASM, JAVASCRIPT or TYPESCRIPT). When not set, they are allowed except in a \
+          session of a tenant of a multi-tenant server. Needs a build with the extensions-wasm \
+          feature, and extensions-js for JavaScript and TypeScript.",
     scope: Scope::Cluster,
     version_added: "0.4.0",
     spark_alias: None,
@@ -27,6 +28,23 @@ pub static UDF_WASM_MEMORY_LIMIT: ConfigEntry = ConfigEntry {
     doc: "Most memory one running instance of a WebAssembly function may use. A function that \
           needs more fails. The memory is charged to the query. Applies to functions created \
           after the change.",
+    scope: Scope::Cluster,
+    version_added: "0.4.0",
+    spark_alias: None,
+    settable_by: SettableBy::Startup,
+};
+
+/// `krishiv.udf.javascript.memoryLimit`: the linear memory one JavaScript instance may use.
+pub static UDF_JAVASCRIPT_MEMORY_LIMIT: ConfigEntry = ConfigEntry {
+    key: "krishiv.udf.javascript.memoryLimit",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(128 << 20)),
+    doc: "Most memory one running instance of a JavaScript or TypeScript function may use, the \
+          JavaScript engine included. The script itself gets at most 80 MiB of it, so a value above \
+          the default gives a script no more. A function that needs more fails. The memory is \
+          charged to the query. Applies to functions created after the change. The switch and the time \
+          limit are those of WebAssembly functions (krishiv.udf.wasm.enabled and \
+          krishiv.udf.wasm.batchTimeout).",
     scope: Scope::Cluster,
     version_added: "0.4.0",
     spark_alias: None,

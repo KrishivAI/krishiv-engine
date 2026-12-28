@@ -177,7 +177,7 @@ impl WasmUdfLibrary {
     expect(dead_code, reason = "a build without the feature loads no module")
 )]
 struct Module<'a> {
-    wasm: &'a [u8],
+    source: Source<'a>,
     deterministic: bool,
     config: &'a Config,
 }
@@ -203,13 +203,24 @@ impl WasmUdfLibrary {
         let runtime = self
             .runtime
             .get_or_init(|| Arc::new(WasmUdfs::new(host.clone())));
-        let mut udf = Registration::new(module.wasm);
+        #[cfg(feature = "extensions-js")]
+        let setup;
+        let (mut udf, memory) = match module.source {
+            Source::Wasm(wasm) => (Registration::new(wasm), &UDF_WASM_MEMORY_LIMIT),
+            #[cfg(feature = "extensions-js")]
+            Source::Script {
+                language,
+                declared,
+                body,
+            } => {
+                setup = crate::js_udfs::setup(host, language, declared, body).await?;
+                let mut udf = Registration::new(krishiv_ext_js::JAVASCRIPT_MODULE);
+                udf.setup = Some(&setup);
+                (udf, &krishiv_common::config::UDF_JAVASCRIPT_MEMORY_LIMIT)
+            }
+        };
         udf.deterministic = module.deterministic;
-        if let Some(limit) = module
-            .config
-            .get(&UDF_WASM_MEMORY_LIMIT)
-            .and_then(ConfigValue::as_size)
-        {
+        if let Some(limit) = module.config.get(memory).and_then(ConfigValue::as_size) {
             udf.memory = usize::try_from(limit).unwrap_or(usize::MAX);
         }
         if let Some(limit) = module
@@ -232,7 +243,7 @@ impl WasmUdfLibrary {
         &self,
         _name: &str,
         Module {
-            wasm: _,
+            source: Source::Wasm(_),
             deterministic: _,
             config,
         }: Module<'_>,
@@ -245,22 +256,58 @@ impl WasmUdfLibrary {
                 .get(&UDF_WASM_BATCH_TIMEOUT)
                 .and_then(ConfigValue::as_duration),
         );
-        Err(not_built("WASM"))
+        Err(not_built("WASM", "extensions-wasm"))
     }
 }
 
-/// The refusal of a build without the feature.
-fn not_built(language: &str) -> KrishivError {
+/// Where a module comes from.
+#[cfg_attr(
+    not(feature = "extensions-wasm"),
+    expect(dead_code, reason = "a build without the feature loads no module")
+)]
+enum Source<'a> {
+    /// The user's own module.
+    Wasm(&'a [u8]),
+    /// The JavaScript module, set up with a function body.
+    #[cfg(feature = "extensions-js")]
+    Script {
+        language: krishiv_ext_js::Language,
+        declared: &'a Declared,
+        body: &'a str,
+    },
+}
+
+/// The refusal of a build without `feature`.
+fn not_built(language: &str, feature: &str) -> KrishivError {
     unsupported(&format!(
-        "LANGUAGE {language} functions in a build without the extensions-wasm feature"
+        "LANGUAGE {language} functions in a build without the {feature} feature"
     ))
 }
 
+/// The script language named `language`, if this build runs it.
+#[cfg(feature = "extensions-js")]
+fn script_language(language: &str) -> Option<krishiv_ext_js::Language> {
+    krishiv_ext_js::Language::from_name(language)
+}
+
+#[cfg(not(feature = "extensions-js"))]
+fn script_language(_language: &str) -> Option<std::convert::Infallible> {
+    None
+}
+
+/// The module in the base64 text `body`, which is often wrapped to lines.
+fn module_bytes(body: &str) -> Result<Vec<u8>, KrishivError> {
+    let text: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    krishiv_kernels::binary_style::base64_decode(&text)
+        .ok_or_else(|| unsupported("a LANGUAGE WASM function whose body is not a base64 module"))
+}
+
 /// The declaration of a function whose body is not SQL.
-struct Declared {
-    name: String,
-    params: Vec<DataType>,
-    result: DataType,
+pub(crate) struct Declared {
+    pub(crate) name: String,
+    /// The names, as written, and the types.
+    pub(crate) params: Vec<(String, DataType)>,
+    pub(crate) result: DataType,
 }
 
 impl Session {
@@ -281,12 +328,14 @@ impl Session {
         redacted: &RedactedSql,
         language: &str,
     ) -> Result<DataFrame, KrishivError> {
-        if !language.eq_ignore_ascii_case("WASM") {
-            return Err(unsupported(&format!("LANGUAGE {language} functions")));
-        }
+        let (feature, built) = match language.to_ascii_uppercase().as_str() {
+            "WASM" => ("extensions-wasm", cfg!(feature = "extensions-wasm")),
+            "JAVASCRIPT" | "TYPESCRIPT" => ("extensions-js", cfg!(feature = "extensions-js")),
+            _ => return Err(unsupported(&format!("LANGUAGE {language} functions"))),
+        };
         let language = language.to_ascii_uppercase();
-        if !cfg!(feature = "extensions-wasm") {
-            return Err(not_built(&language));
+        if !built {
+            return Err(not_built(&language, feature));
         }
         let config = self.state.runtime.current_config();
         let allowed = config
@@ -302,42 +351,49 @@ impl Session {
             StatementClass::Ddl,
         )
         .await?;
-        let Declared {
-            name,
-            params,
-            result,
-        } = self.declare_language_function(f, redacted, &language)?;
+        let declared = self.declare_language_function(f, redacted, &language)?;
         let FunctionBodyKind::Source(body) = &f.body.kind else {
             return Err(unsupported(&format!(
                 "a LANGUAGE {language} function whose body is not a string after AS"
             )));
         };
-        // A module is often wrapped to lines.
-        let text: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-        let Some(wasm) = krishiv_kernels::binary_style::base64_decode(&text) else {
-            return Err(unsupported(
-                "a LANGUAGE WASM function whose body is not a base64 module",
-            ));
+        let decoded;
+        let source = match script_language(&language) {
+            #[cfg(feature = "extensions-js")]
+            Some(language) => Source::Script {
+                language,
+                declared: &declared,
+                body,
+            },
+            _ => {
+                decoded = module_bytes(body)?;
+                Source::Wasm(&decoded)
+            }
         };
         let deterministic = f.characteristics.deterministic.unwrap_or(true);
         let library = &self.state.wasm_udfs;
         let (digest, loaded) = library
             .load(
-                &name,
+                &declared.name,
                 Module {
-                    wasm: &wasm,
+                    source,
                     deterministic,
                     config: &config,
                 },
             )
             .await?;
+        let Declared {
+            name,
+            params,
+            result,
+        } = declared;
         // Loading took time: another statement may have taken the name.
         self.check_language_function_name(&name, f.or_replace)?;
         let key = name.to_lowercase();
         library.register(
             WasmUdfDef {
                 name,
-                params,
+                params: params.into_iter().map(|(_, t)| t).collect(),
                 result,
                 deterministic,
                 digest,
@@ -404,7 +460,7 @@ impl Session {
             } else if !repeated.contains(&key) {
                 repeated.push(key);
             }
-            params.push(data_type(&p.data_type)?);
+            params.push((ident.value.clone(), data_type(&p.data_type)?));
         }
         if !repeated.is_empty() {
             return Err(DuplicateRoutineParameterNames {

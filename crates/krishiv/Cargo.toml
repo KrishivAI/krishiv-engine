@@ -46,6 +46,8 @@ unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # `CREATE TEMPORARY FUNCTION ... LANGUAGE WASM`; not in `full`, because it links wasmtime (ADR 0066).
 extensions-wasm = ["krishiv-session/extensions-wasm"]
+# `LANGUAGE JAVASCRIPT` and `TYPESCRIPT` functions; implies `extensions-wasm`; not in `full` for the same reason.
+extensions-js = ["krishiv-session/extensions-js"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
 # Arrow Flight SQL on the Connect port: `krishiv::flight_sql`.

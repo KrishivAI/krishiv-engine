@@ -20,6 +20,7 @@
   "observability": "Observability from Rust",
   "wasm-functions": "Functions in WebAssembly",
   "migrating-jvm-udfs": "Migrating JVM UDFs",
+  "javascript-udfs": "JavaScript and TypeScript UDFs",
   "lakehouse-tables": "Iceberg and Delta tables, and catalogs",
   "access-control": "Access control",
   "flight-sql": "Arrow Flight SQL",
