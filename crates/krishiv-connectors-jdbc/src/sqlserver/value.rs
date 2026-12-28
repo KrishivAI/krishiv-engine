@@ -42,9 +42,9 @@ pub(super) fn value<'a>(
                 None => ColumnData::String(Some(Cow::Borrowed(text))),
             },
             Some(ColumnType::Date) => ColumnData::Date(Some(date(text).ok_or_else(out_of_range)?)),
-            Some(ColumnType::Timestamp | ColumnType::TimestampNtz) => {
-                ColumnData::DateTime2(Some(timestamp(text).ok_or_else(out_of_range)?))
-            }
+            Some(
+                ColumnType::Timestamp | ColumnType::TimestampNtz | ColumnType::TimestampNanos(_),
+            ) => ColumnData::DateTime2(Some(timestamp(text).ok_or_else(out_of_range)?)),
             _ => ColumnData::String(Some(Cow::Borrowed(text))),
         },
     })

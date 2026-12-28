@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use arrow_array::ArrayRef;
 
-use super::encode::{EncodeError, parameter};
+use super::encode::{EncodeError, Parameter, parameter};
 use super::options::Isolation;
 use super::session::{CommitError, ServerError, Session};
 use crate::clock::Clock;
@@ -138,6 +138,7 @@ impl Transaction {
         let limit = self.session.max_bytes();
         let (mut held, mut bytes) = (0, 0);
         for row in 0..rows {
+            let (start, mut size) = (values.len(), 0);
             for (position, (array, column)) in columns.iter().zip(types).enumerate() {
                 let value = parameter(
                     array.as_ref(),
@@ -147,22 +148,40 @@ impl Transaction {
                     clock,
                     insert.dialect.date_text(),
                 )?;
-                bytes += value.size();
+                size += value.size();
                 values.push(value);
             }
+            // A row that does not fit starts the next insert. One over the limit goes alone.
+            if held > 0 && bytes + size > limit {
+                self.put(&insert, &values[..start], held).await?;
+                values.drain(..start);
+                (held, bytes) = (0, 0);
+            }
             held += 1;
+            bytes += size;
             if held == most || bytes >= limit || row + 1 == rows {
-                self.session
-                    .insert(&insert, &values, held)
-                    .await
-                    .map_err(TransactionError::Server)?;
-                // As Spark, the rows that were sent: a trigger may keep fewer.
-                self.rows += held as u64;
+                self.put(&insert, &values, held).await?;
                 values.clear();
                 (held, bytes) = (0, 0);
             }
         }
         self.sound = true;
+        Ok(())
+    }
+
+    /// Sends one insert.
+    async fn put(
+        &mut self,
+        insert: &Insert,
+        values: &[Parameter<'_>],
+        rows: usize,
+    ) -> Result<(), TransactionError> {
+        self.session
+            .insert(insert, values, rows)
+            .await
+            .map_err(TransactionError::Server)?;
+        // As Spark, the rows that were sent: a trigger may keep fewer.
+        self.rows += rows as u64;
         Ok(())
     }
 

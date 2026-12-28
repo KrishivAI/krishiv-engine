@@ -315,34 +315,40 @@ impl MySqlSession {
         Arc::clone(&self.kill)
     }
 
-    /// Runs `work` on the connection within `limit`. The connection is given up after any error that
-    /// is not an answer of the server.
+    /// Runs `work` on the connection within `limit`. The connection is taken out meanwhile, so it
+    /// closes when the time runs out, when the caller stops waiting, and after any error that is not
+    /// an answer of the server.
     async fn on<T>(
         &mut self,
         limit: Option<Duration>,
         work: impl AsyncFnOnce(&mut Conn) -> Result<T, Error>,
     ) -> Result<T, ServerError> {
-        let Some(conn) = self.conn.as_mut() else {
+        let Some(mut conn) = self.conn.take() else {
             let text = "the connection is closed";
             return Err(ServerError::new(text.to_owned(), None, None, text));
         };
-        let work = guarded(work(conn));
-        let done = match limit {
-            Some(limit) => tokio::time::timeout(limit, work).await,
-            None => Ok(work.await),
+        let done = {
+            let work = guarded(work(&mut conn));
+            match limit {
+                Some(limit) => tokio::time::timeout(limit, work).await,
+                None => Ok(work.await),
+            }
         };
         match done {
-            Ok(Ok(value)) => Ok(value),
+            Ok(Ok(value)) => {
+                self.conn = Some(conn);
+                Ok(value)
+            }
             Ok(Err(error)) => {
-                if error.is_fatal() {
-                    self.conn = None;
+                if matches!(error, Error::Server(_)) && !error.is_fatal() {
+                    self.conn = Some(conn);
                 }
                 Err(failed(error))
             }
             Err(_) => {
                 // The server goes on with the statement when only the socket closes.
+                drop(conn);
                 (self.kill)().await;
-                self.conn = None;
                 let text = "the statement ran longer than its time limit and was cancelled";
                 Err(ServerError::new(text.to_owned(), None, None, text))
             }

@@ -74,6 +74,13 @@ fn dates_the_server_cannot_hold_are_refused_without_the_value() {
 }
 
 #[test]
+fn a_nanosecond_timestamp_is_sent_as_a_datetime2() {
+    let column = ColumnType::TimestampNanos(9);
+    let data = text_as("2024-01-01 00:00:00.123456", &column).unwrap();
+    assert!(data.starts_with("DateTime2(Some("), "{data}");
+}
+
+#[test]
 fn a_null_is_binary_only_in_a_binary_column() {
     let null = Parameter::Null;
     for (column, binary) in [

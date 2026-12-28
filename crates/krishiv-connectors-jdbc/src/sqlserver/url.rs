@@ -227,11 +227,15 @@ fn encrypt(props: &BTreeMap<String, String>) -> Result<Encrypt, UrlError> {
 
 /// The host without the brackets of an IPv6 address.
 fn host_name(host: &str) -> Result<String, UrlError> {
-    let bare = host
+    let bracketed = host
         .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
-    if crate::url::is_plain_host(bare) {
+        .and_then(|host| host.strip_suffix(']'));
+    let bare = bracketed.unwrap_or(host);
+    let valid = match bracketed {
+        Some(address) => address.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => crate::url::is_plain_host(bare),
+    };
+    if valid {
         Ok(bare.to_owned())
     } else {
         Err(UrlError::Invalid("serverName"))
@@ -252,8 +256,24 @@ fn parse(text: &str) -> Result<BTreeMap<String, String>, UrlError> {
     let mut props = BTreeMap::new();
     let (place, mut rest) = text.split_once(';').unwrap_or((text, ""));
 
-    let end = place.find([':', '\\']).unwrap_or(place.len());
+    // The colons of a bracketed IPv6 address are its own.
+    let address = if place.starts_with('[') {
+        place.find(']').ok_or(UrlError::Malformed)? + 1
+    } else {
+        0
+    };
+    let end = place[address..]
+        .find([':', '\\'])
+        .map_or(place.len(), |at| address + at);
     let (server, mut after) = place.split_at(end);
+    // Nothing but a port or an instance may follow the closing bracket.
+    if address > 0
+        && server
+            .get(address..)
+            .is_some_and(|extra| !extra.trim().is_empty())
+    {
+        return Err(UrlError::Malformed);
+    }
     if server.contains('=') {
         return Err(UrlError::Malformed);
     }

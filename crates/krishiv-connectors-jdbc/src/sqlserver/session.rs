@@ -12,10 +12,10 @@ use std::net::IpAddr;
 use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
-use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use futures::{FutureExt as _, TryStreamExt as _};
 use tiberius::error::Error;
-use tiberius::{AuthMethod, Client, Config, EncryptionLevel, IsolationLevel, Query};
+use tiberius::{AuthMethod, Client, Config, EncryptionLevel, IsolationLevel, Query, QueryStream};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt as _};
 
@@ -257,6 +257,12 @@ impl SqlServerSession {
     }
 }
 
+/// Reads every result, which brings the error of a later statement, and keeps no row.
+async fn drain(mut answer: QueryStream<'_>) -> Result<(), Error> {
+    while answer.try_next().await?.is_some() {}
+    Ok(())
+}
+
 impl Session for SqlServerSession {
     fn begin<'a>(
         &'a mut self,
@@ -345,14 +351,8 @@ impl Session for SqlServerSession {
     }
 
     fn run<'a>(&'a mut self, text: &'a str) -> BoxFuture<'a, Result<(), ServerError>> {
-        // Reading every result is what brings the error of a later statement.
         Box::pin(self.on(self.statement_limit(), async move |client| {
-            client
-                .simple_query(text)
-                .await?
-                .into_results()
-                .await
-                .map(drop)
+            drain(client.simple_query(text).await?).await
         }))
     }
 
@@ -366,7 +366,7 @@ impl Session for SqlServerSession {
                 .iter()
                 .map(|column| column.name().to_owned())
                 .collect();
-            answer.into_results().await?;
+            drain(answer).await?;
             Ok(names)
         }))
     }

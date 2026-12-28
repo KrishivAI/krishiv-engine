@@ -228,6 +228,24 @@ fn statements_of_the_other_databases() {
 }
 
 #[test]
+fn a_backslash_cannot_end_a_mysql_comment() {
+    for (comment, stored) in [
+        (r"a\b", r"a\b"),
+        (r"a\'b", r"a\\''b"),
+        (r"a\\'b", r"a\\''b"),
+        (r"a\", r"a\\"),
+        (r"a\\", r"a\\"),
+        (r"x\', DROP COLUMN a -- ", r"x\\'', DROP COLUMN a -- "),
+    ] {
+        assert_eq!(
+            MySql.comment_text("t", comment).unwrap(),
+            format!("ALTER TABLE t\nCOMMENT = '{stored}'"),
+            "{comment}"
+        );
+    }
+}
+
+#[test]
 fn an_insert_stays_within_the_row_limit() {
     assert_eq!(SqlServer.rows_per_insert(5000, 1), 1000);
     assert_eq!(SqlServer.rows_per_insert(5000, 3), 699);

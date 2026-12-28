@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use arrow_array::{Int32Array, StringArray};
+use futures::future::BoxFuture;
 use krishiv_kernels::datetime::resolve_zone;
 
 use super::*;
@@ -169,4 +170,77 @@ async fn an_unknown_zone_matters_only_to_arrays_of_timestamps() {
     )
     .await;
     assert!(matches!(result, Err(TransactionError::Server(_))));
+}
+
+/// The scripted session with a small limit on the bytes of one insert.
+struct Small(Box<dyn Session>, usize);
+
+impl Session for Small {
+    fn begin<'a>(
+        &'a mut self,
+        insert: &'a Insert,
+        settings: Settings<'a>,
+    ) -> BoxFuture<'a, Result<(), ServerError>> {
+        self.0.begin(insert, settings)
+    }
+
+    fn insert<'a>(
+        &'a mut self,
+        insert: &'a Insert,
+        values: &'a [Parameter<'a>],
+        rows: usize,
+    ) -> BoxFuture<'a, Result<(), ServerError>> {
+        self.0.insert(insert, values, rows)
+    }
+
+    fn commit(&mut self) -> BoxFuture<'_, Result<(), CommitError>> {
+        self.0.commit()
+    }
+
+    fn rollback(&mut self) -> BoxFuture<'_, Result<(), ServerError>> {
+        self.0.rollback()
+    }
+
+    fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
+        self.0.close()
+    }
+
+    fn limit(&mut self, seconds: u64) -> BoxFuture<'_, Result<(), ServerError>> {
+        self.0.limit(seconds)
+    }
+
+    fn run<'a>(&'a mut self, text: &'a str) -> BoxFuture<'a, Result<(), ServerError>> {
+        self.0.run(text)
+    }
+
+    fn columns<'a>(&'a mut self, text: &'a str) -> BoxFuture<'a, Result<Vec<String>, ServerError>> {
+        self.0.columns(text)
+    }
+
+    fn max_bytes(&self) -> usize {
+        self.1
+    }
+}
+
+#[tokio::test]
+async fn a_row_that_does_not_fit_starts_the_next_insert() {
+    let (session, log) = session(&[]).await;
+    let insert = Insert {
+        dialect: crate::dialect::of("jdbc:postgresql:").unwrap(),
+        table: "t".to_owned(),
+        names: vec!["a".to_owned()],
+        types: vec![Some(ColumnType::String)],
+        batch_size: 10,
+    };
+    let zone = resolve_zone("UTC").unwrap();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    let session = Box::new(Small(session, 40));
+    let mut open = Transaction::begin(session, Arc::new(insert), settings(Isolation::None))
+        .await
+        .unwrap();
+    let long = "x".repeat(100);
+    let array: ArrayRef = Arc::new(StringArray::from(vec!["a", "b", &long, "c"]));
+    open.send(&[array], 4, &clock).await.unwrap();
+    assert_eq!(open.commit().await.unwrap(), 4);
+    assert_eq!(*log.lock().unwrap(), [ZONE, TWO, ONE, ONE]);
 }

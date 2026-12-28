@@ -89,7 +89,8 @@ pub trait Session: Send {
     /// Limits how long each later statement may run.
     fn limit(&mut self, seconds: u64) -> BoxFuture<'_, Result<(), ServerError>>;
 
-    /// Runs one statement, and refuses a text that holds more. Its rows are ignored.
+    /// Runs one statement; its rows are ignored. PostgreSQL and MySQL refuse a text that holds more.
+    /// SQL Server reads it as a batch and nothing refuses a second statement, as with Spark's writer.
     fn run<'a>(&'a mut self, text: &'a str) -> BoxFuture<'a, Result<(), ServerError>>;
 
     /// The column names of a query, which is prepared and not run.

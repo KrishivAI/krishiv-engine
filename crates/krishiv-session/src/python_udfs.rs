@@ -124,7 +124,7 @@ impl PythonUdfLibrary {
     /// of that name, and returns the registration with its new version.
     #[must_use]
     pub fn register(&self, def: PythonUdfDef) -> PythonUdfEntry {
-        let key = def.name.to_lowercase();
+        let key = krishiv_types::fold_name(&def.name);
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let version = {
             let mut versions = inner
@@ -146,7 +146,7 @@ impl PythonUdfLibrary {
     /// ([`crate::Session::unregister_python_udf`]) calls it.
     #[cfg(feature = "unstable-ir")]
     pub(crate) fn unregister(&self, name: &str, version: u32) -> bool {
-        let key = name.to_lowercase();
+        let key = krishiv_types::fold_name(name);
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         if inner.udfs.get(&key).is_none_or(|e| e.version != version) {
             return false;
@@ -165,7 +165,7 @@ impl PythonUdfLibrary {
     /// its return type is not a struct.
     pub fn register_udtf(&self, def: PythonUdtfDef) -> Result<PythonUdtfEntry, KrishivError> {
         check_udtf_shape(&def)?;
-        let key = def.name.to_lowercase();
+        let key = krishiv_types::fold_name(&def.name);
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let version = {
             let mut versions = inner
@@ -189,7 +189,7 @@ impl PythonUdfLibrary {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .udtfs
-            .get(&name.to_lowercase())
+            .get(&krishiv_types::fold_name(name))
             .cloned()
     }
 
@@ -200,7 +200,7 @@ impl PythonUdfLibrary {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .udfs
-            .get(&name.to_lowercase())
+            .get(&krishiv_types::fold_name(name))
             .cloned()
     }
 
@@ -229,7 +229,7 @@ impl PythonUdfLibrary {
     /// UDTF, as Spark 4.2.0's `SessionCatalog.dropTempFunction` tries the function
     /// registry before the table-function one. Whether one was removed.
     pub(crate) fn drop_function(&self, name: &str) -> bool {
-        let key = name.to_lowercase();
+        let key = krishiv_types::fold_name(name);
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let dropped = inner.udfs.remove(&key).is_some() || inner.udtfs.remove(&key).is_some();
         if dropped {
@@ -432,7 +432,7 @@ impl krishiv_plan::analyzer::TableFunctionRegistry for SessionTableFunctions {
         Some(krishiv_plan::udtf::ResolvedUdtf {
             registered_name: def.name.clone(),
             udf: krishiv_plan::PythonUdfRef {
-                name: def.name.to_lowercase(),
+                name: krishiv_types::fold_name(&def.name),
                 version,
                 eval_type: def.eval_type,
                 thread_safe: true,

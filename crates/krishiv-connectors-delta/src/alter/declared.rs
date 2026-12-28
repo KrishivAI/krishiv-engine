@@ -52,7 +52,8 @@ fn rewrite(text: &str, path: &[Hop], rename: Option<&str>) -> Option<String> {
             parts[at] = format!("{name}:{}", rewrite(ty, rest, rename)?);
         } else if let Some(to) = rename {
             // A plain name stays plain; `,`, `:` or `<` in a bare one would change the shape.
-            let plain = to.chars().all(|c| c.is_alphanumeric() || c == '_');
+            let plain = to.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && to.starts_with(|c: char| !c.is_ascii_digit());
             let to = if name.trim().starts_with('`') || !plain {
                 format!("`{}`", to.replace('`', "``"))
             } else {

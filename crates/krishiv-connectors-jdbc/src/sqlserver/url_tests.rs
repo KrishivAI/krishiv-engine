@@ -56,6 +56,7 @@ fn a_badly_formed_url_is_refused() {
         "jdbc:sqlserver://db;password={abc",
         "jdbc:sqlserver://db;password=x{abc}",
         "jdbc:sqlserver://db;password={abc}x",
+        "jdbc:sqlserver://[::1",
     ] {
         assert_eq!(error(url), UrlError::Malformed, "{url}");
     }
@@ -136,4 +137,24 @@ fn a_query_timeout_option_is_the_writes_but_one_in_the_url_is_refused() {
     let url = "jdbc:sqlserver://h;databaseName=d";
     assert!(resolved(url, &[("queryTimeout", "30")]).is_ok());
     assert!(resolved("jdbc:sqlserver://h;queryTimeout=30", &[]).is_err());
+}
+
+#[test]
+fn a_bracketed_ipv6_address_is_the_server() {
+    for url in [
+        "jdbc:sqlserver://[::1];user=u",
+        "jdbc:sqlserver://[::1]:1433;user=u",
+        "jdbc:sqlserver://;serverName=[::1];user=u",
+    ] {
+        assert_eq!(target(url).host, "::1", "{url}");
+    }
+    for url in [
+        "jdbc:sqlserver://[db];user=u",
+        "jdbc:sqlserver://[::1]x;user=u",
+    ] {
+        assert!(
+            matches!(error(url), UrlError::Invalid(_) | UrlError::Malformed),
+            "{url}"
+        );
+    }
 }

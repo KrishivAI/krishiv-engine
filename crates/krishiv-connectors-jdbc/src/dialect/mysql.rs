@@ -35,11 +35,9 @@ impl Dialect for MySql {
     }
 
     fn comment_text(&self, table: &str, comment: &str) -> Option<String> {
-        // Only the quote is doubled, as Spark's `MySQLDialect` does (`escapeSql`): MySQL reads a
-        // backslash as an escape, and the stored comment is the one Spark stores.
         Some(format!(
             "ALTER TABLE {table}\nCOMMENT = '{}'",
-            comment.replace('\'', "''")
+            literal(comment)
         ))
     }
 
@@ -51,4 +49,28 @@ impl Dialect for MySql {
     fn max_parameters(&self) -> usize {
         usize::from(u16::MAX)
     }
+}
+
+/// The inside of a string literal. Spark's `MySQLDialect` only doubles the quote (`escapeSql`) and
+/// MySQL reads a backslash as an escape, so this does the same and the stored comment is Spark's.
+/// The one exception: an odd run of backslashes before a quote or at the end would escape our own
+/// quote and let the comment leave the literal, so it gets one more. Under `NO_BACKSLASH_ESCAPES`
+/// that one is stored too.
+fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut odd = false;
+    for c in text.chars() {
+        if c == '\'' {
+            if odd {
+                out.push('\\');
+            }
+            out.push('\'');
+        }
+        odd = c == '\\' && !odd;
+        out.push(c);
+    }
+    if odd {
+        out.push('\\');
+    }
+    out
 }
