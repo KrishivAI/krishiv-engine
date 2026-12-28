@@ -17,10 +17,15 @@ use krishiv_types::DataType;
 
 /// A module whose `call` has `body`; its input is at 1024. `more` adds fields to the module.
 fn module(more: &str, body: &str) -> Vec<u8> {
+    module_with("1", more, body)
+}
+
+/// [`module`] with the memory's limits `pages`: the minimum and, optionally, the maximum.
+fn module_with(pages: &str, more: &str, body: &str) -> Vec<u8> {
     wat::parse_str(format!(
         r#"(module
             {more}
-            (memory (export "memory") 1)
+            (memory (export "memory") {pages})
             (func $deep (param i64) (result i64)
                 (i64.add (i64.const 1) (call $deep (local.get 0))))
             (func (export "input") (param i32) (result i32) (i32.const 1024))
@@ -37,6 +42,7 @@ fn spec(digest: [u8; 32], t: ArrowType) -> UdfCallSpec {
         thread_safe: false,
         digest: Some(digest),
         arg_types: vec![DataType::Long],
+        arg_names: Vec::new(),
         return_type: DataType::Long,
         return_arrow: t,
     }
@@ -336,6 +342,20 @@ fn the_guests_memory_is_charged_and_released() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(pool.reserved(), 0);
+}
+
+#[test]
+fn a_growth_past_the_modules_maximum_is_not_charged() {
+    let body = format!("(drop (memory.grow (i32.const 100))) {ECHO}");
+    let wasm = module_with("1 2", "", &body);
+    let udf = prepare_as(&Registration::new(&wasm), ArrowType::Int64);
+    let (pool, memory) = pool(64 << 20);
+    udf.start(memory);
+    for _ in 0..2 {
+        block_on(udf.call(args())).unwrap();
+        assert_eq!(pool.reserved(), 65_536);
+    }
+    udf.finish();
 }
 
 #[test]

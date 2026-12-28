@@ -55,6 +55,15 @@ impl Charge {
         }
         Ok(())
     }
+
+    fn shrink(&mut self, bytes: usize) {
+        let mut account = self.account.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(r) = account.as_mut() {
+            let bytes = bytes.min(self.bytes);
+            r.shrink(bytes);
+            self.bytes -= bytes;
+        }
+    }
 }
 
 impl Drop for Charge {
@@ -70,6 +79,8 @@ impl Drop for Charge {
 struct Host {
     limit: usize,
     charge: Charge,
+    /// Bytes charged for the growth the limiter last allowed, refunded if it then fails.
+    granted: usize,
     deadline: Instant,
     cancelled: Arc<AtomicBool>,
     /// Why the host stopped the guest, when it did: more exact than the trap it causes.
@@ -81,8 +92,13 @@ impl ResourceLimiter for Host {
         &mut self,
         current: usize,
         desired: usize,
-        _maximum: Option<usize>,
+        maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
+        self.granted = 0;
+        // Past the module's own maximum the guest's `memory.grow` returns -1.
+        if maximum.is_some_and(|maximum| desired > maximum) {
+            return Ok(false);
+        }
         let stop = if desired > self.limit {
             Stop::Failed(format!(
                 "the function needs more than its memory limit of {} bytes",
@@ -91,10 +107,16 @@ impl ResourceLimiter for Host {
         } else if let Err(e) = self.charge.grow(desired.saturating_sub(current)) {
             Stop::Memory(e)
         } else {
+            self.granted = desired.saturating_sub(current);
             return Ok(true);
         };
         self.stop = Some(stop);
         Err(wasmtime::Error::msg("the guest's memory cannot grow"))
+    }
+
+    fn memory_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.charge.shrink(std::mem::take(&mut self.granted));
+        Ok(())
     }
 
     fn table_growing(
@@ -196,6 +218,7 @@ impl Guest {
                     account: Arc::clone(setup.account),
                     bytes: 0,
                 },
+                granted: 0,
                 deadline: Instant::now() + call.time,
                 cancelled: Arc::clone(call.cancelled),
                 stop: None,

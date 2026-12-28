@@ -82,10 +82,15 @@ impl WasmUdfLibrary {
         }
     }
 
-    /// Adds `def`, or replaces the function of its name for queries analyzed from now on.
-    fn register(&self, def: WasmUdfDef, loaded: Loaded) {
+    /// Adds `def`, or with `or_replace` replaces the function of its name for queries analyzed
+    /// from now on. Without it a taken name is left as it is and the result is `false`: the check
+    /// and the insertion are under one lock, so of two concurrent statements one wins.
+    fn register(&self, def: WasmUdfDef, loaded: Loaded, or_replace: bool) -> bool {
         let key = def.name.to_lowercase();
         let mut inner = self.write();
+        if !or_replace && inner.functions.contains_key(&key) {
+            return false;
+        }
         let version = {
             let mut versions = inner
                 .versions
@@ -98,6 +103,7 @@ impl WasmUdfLibrary {
         self.install(&key, version, loaded);
         inner.functions.insert(key, (Arc::new(def), version));
         inner.epoch = inner.epoch.wrapping_add(1);
+        true
     }
 
     #[cfg(feature = "extensions-wasm")]
@@ -390,16 +396,19 @@ impl Session {
         // Loading took time: another statement may have taken the name.
         self.check_language_function_name(&name, f.or_replace)?;
         let key = name.to_lowercase();
-        library.register(
+        if !library.register(
             WasmUdfDef {
-                name,
+                name: name.clone(),
                 params: params.into_iter().map(|(_, t)| t).collect(),
                 result,
                 deterministic,
                 digest,
             },
             loaded,
-        );
+            f.or_replace,
+        ) {
+            return Err(routine_exists(&name));
+        }
         // A SQL function would hide the new one.
         self.state.sql_functions.drop_function(&key);
         self.empty_frame().await
@@ -495,13 +504,18 @@ impl Session {
                 FunctionLookup::NotFound
             );
         if (found || sql) && !(or_replace && (ours || (sql && !found))) {
-            return Err(RoutineAlreadyExists {
-                new_routine_type: "function".to_owned(),
-                routine_name: quote(name),
-                existing_routine_type: "function".to_owned(),
-            }
-            .into());
+            return Err(routine_exists(name));
         }
         Ok(())
     }
+}
+
+/// `ROUTINE_ALREADY_EXISTS` of the function `name`.
+fn routine_exists(name: &str) -> KrishivError {
+    RoutineAlreadyExists {
+        new_routine_type: "function".to_owned(),
+        routine_name: quote(name),
+        existing_routine_type: "function".to_owned(),
+    }
+    .into()
 }

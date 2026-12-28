@@ -140,6 +140,30 @@ fn replace_and_drop() {
 }
 
 #[test]
+fn of_concurrent_creates_of_one_name_one_wins() {
+    let statement = create("TEMPORARY", &module(ECHO));
+    for _ in 0..8 {
+        let s = Session::new().unwrap();
+        let start = std::sync::Barrier::new(4);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let run = || {
+                start.wait();
+                sql(&s, &statement)
+            };
+            let threads: Vec<_> = (0..4).map(|_| scope.spawn(run)).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        for error in results.into_iter().filter_map(Result::err) {
+            assert!(
+                error.to_string().contains("ROUTINE_ALREADY_EXISTS"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_module_replaces_a_sql_function_but_not_the_reverse() {
     let s = Session::new().unwrap();
     let in_sql = "CREATE OR REPLACE TEMPORARY FUNCTION f(x BIGINT) RETURNS BIGINT RETURN x * 10";
