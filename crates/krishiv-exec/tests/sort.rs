@@ -1037,6 +1037,78 @@ async fn an_unread_bucketed_result_spills_each_bucket() {
     assert!(spilled > 0, "some limit spilled the result");
 }
 
+/// Files in `dir` (a spill scope's directory; 0 once it is gone).
+#[cfg(target_os = "linux")]
+fn files_in(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, Iterator::count)
+}
+
+/// Design P2-T055, spill fan-out (audit F-16): with 4096 buckets under a
+/// 16 MiB pool a spill writes one run per bucket with rows, one writer at a
+/// time, and the readers merge at most the fan-in of runs each. So the open
+/// files do not grow with the buckets, and the spill files are at most one
+/// per bucket and spill, all gone at the end.
+///
+/// The files grow with the runs written, not with the bucket count alone, so
+/// the rows are few and wide: with many narrow rows 600 drivers write tens of
+/// thousands of 1 KB runs and the test takes minutes.
+#[cfg(target_os = "linux")]
+#[tokio::test(start_paused = true)]
+async fn spill_files_and_open_files_stay_bounded_with_4096_buckets() {
+    use std::sync::atomic::AtomicUsize;
+
+    // 4,096 buckets take more than 512 drivers.
+    let (rows, pad, drivers, fan_in) = (4_000, 4_000, 600, 8);
+    let root = root();
+    let config = ExecConfig {
+        batch_size: 512,
+        morsel_rows: 2048,
+        ..ExecConfig::default()
+    };
+    let q = query(&root, config, Some(16 << 20));
+    let (manager, scope) = spill();
+    let open = || files_in(std::path::Path::new("/proc/self/fd"));
+    let before = open();
+    let (most_open, most_files) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let sample: Arc<dyn Fn() + Send + Sync> = {
+        let (most_open, most_files) = (Arc::clone(&most_open), Arc::clone(&most_files));
+        let dir = scope.dir().to_path_buf();
+        let calls = AtomicUsize::new(0);
+        Arc::new(move || {
+            // Every 64th call: listing thousands of files on each one does
+            // not finish.
+            if !calls.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
+                return;
+            }
+            most_open.fetch_max(open(), Ordering::Relaxed);
+            most_files.fetch_max(files_in(&dir), Ordering::Relaxed);
+        })
+    };
+    scope.set_test_writer_hook(Arc::clone(&sample));
+    scope.set_test_finish_hook(sample);
+    let sort = bucketed_sort_with(200, Some(scope), Some(fan_in));
+    // No buffer downstream: the output streams out of the pool.
+    let reader = plan_unordered(table(rows, pad), &sort);
+    let out = run(&deterministic(drivers), reader, &q).await.unwrap();
+    check_grouped(rows, &out);
+    let m = sort.metrics();
+    assert_eq!(m.buckets, 4096, "{m:?}");
+    assert!(m.runs_spilled > 0, "{m:?}");
+    let (most_open, most_files) = (
+        most_open.load(Ordering::Relaxed).saturating_sub(before),
+        most_files.load(Ordering::Relaxed),
+    );
+    // About 10 are open at once here.
+    assert!(most_open <= 64, "{most_open} open files: {m:?}");
+    assert!(
+        (1..=4096).contains(&most_files),
+        "{most_files} spill files: {m:?}"
+    );
+    drop(out);
+    assert_released(&root);
+    assert_eq!(manager.used_bytes(), 0, "every spill file is gone");
+}
+
 #[test]
 fn hash_buckets_need_keys() {
     let schema = table(1, 4)[0].schema();
