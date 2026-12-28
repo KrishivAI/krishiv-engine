@@ -1,6 +1,11 @@
 {
   "index": "Concepts",
   "compatibility": "Compatibility",
+  "spark-3.5": "Spark 3.5",
+  "spark-4.0": "Spark 4.0",
+  "spark-4.1": "Spark 4.1",
+  "spark-4.2": "Spark 4.2",
+  "spark-4.3": "Spark 4.3",
   "known-differences": "Known differences",
   "variant": "VARIANT and shredding",
   "stability": "API stability"

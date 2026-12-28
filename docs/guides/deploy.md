@@ -80,7 +80,9 @@ A viewer sees metadata and its own queries and sessions, an operator also reads 
 work, an admin may also write, create, drop and change the cluster. A caller with no role is refused.
 
 TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others, except that a key owned by root may be readable by its group: 0440 or 0640) turn on TLS for
-both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. The server refuses to start
+both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. Both ports accept
+TLS 1.3 only and prefer the post-quantum key exchange X25519MLKEM768; set `krishiv.server.tls.minVersion=1.2` for
+clients that have only TLS 1.2. The server refuses to start
 when the settings do not fit: a non-loopback address without an authentication method, a token or OIDC on a
 non-loopback address without TLS, or client certificates without TLS. The server looks at the certificate, the key and
 the client CA file (`krishiv.auth.clientCa`) every 10 seconds and reloads them when one changes, so a renewed
@@ -97,6 +99,10 @@ Every refused request is counted on `/metrics`: `krishiv_auth_failed_total` (una
 method) and `krishiv_auth_denied_total` (permission denied, by port and privilege). The `krishiv::auth` and
 `krishiv::audit` log records describe each refusal, but logs are rate limited (`KRISHIV_LOG_RATE`) and best effort:
 they are not an audit trail. Use the counters to see how many refusals happened.
+
+A session without `spark.sql.warehouse.dir` keeps its tables in a temporary directory that only the server's user can
+open. A warehouse directory you configure is created with the process's umask: set the umask, or create the directory
+with the permissions you want, before the server starts.
 
 ## The web console
 
