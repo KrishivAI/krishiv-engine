@@ -15,10 +15,11 @@
 //! These statements start only where no Spark statement can (`GRANT`, `REVOKE`, `CREATE ROLE`,
 //! `DROP ROLE`, `SHOW GRANTS` before the end, `ON` or `TO`), so nothing Spark parses changes.
 
-use krishiv_common::secret::OptionValue;
-use krishiv_plan::analyzer::access_control::{
-    AccessCommand, GrantObject, GrantPrivilege, GrantPrivileges, Grantee, grantable_privilege,
+use krishiv_common::access_control::{
+    AccessCommand, GrantObject, GrantPrivilege, GrantPrivileges, Grantee, Privilege,
+    grantable_privilege,
 };
+use krishiv_common::secret::OptionValue;
 
 use super::{PR, Parser};
 use crate::ast::{AccessControl, Statement};
@@ -171,7 +172,7 @@ impl Parser<'_> {
         };
         self.bump();
         let columns = if self.sym_at(0, Sym::LParen) {
-            if privilege != krishiv_plan::analyzer::Privilege::Select {
+            if privilege != Privilege::Select {
                 return self.fail();
             }
             self.paren_list(|p| Ok(p.any_ident()?.value))?

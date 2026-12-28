@@ -14,6 +14,9 @@ pub(crate) enum SessionMode {
     /// Reads, writes and DDL under the principal's grants, but no path, no client code and no
     /// change of the session beyond its own current catalog and namespace (WR-1).
     NoPaths,
+    /// [`Self::NoPaths`], and only with built-in functions (a remote MCP caller's session for a
+    /// write tool).
+    NoPathsBuiltins,
 }
 
 impl SessionMode {
@@ -28,6 +31,16 @@ impl SessionMode {
         matches!(self, Self::ReadOnly | Self::ReadOnlyBuiltins)
     }
 
+    /// Whether the session reads and writes by name only (WR-1).
+    pub(crate) fn no_paths(self) -> bool {
+        matches!(self, Self::NoPaths | Self::NoPathsBuiltins)
+    }
+
+    /// Whether the session runs built-in functions only, and replaces no `${...}`.
+    pub(crate) fn builtins_only(self) -> bool {
+        matches!(self, Self::ReadOnlyBuiltins | Self::NoPathsBuiltins)
+    }
+
     /// The mode's name in `KRISHIV_SESSION_MODE_NOT_ALLOWED`.
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -35,6 +48,7 @@ impl SessionMode {
             Self::ReadOnly => "read-only",
             Self::ReadOnlyBuiltins => "read-only, built-in functions only",
             Self::NoPaths => "no-paths",
+            Self::NoPathsBuiltins => "no-paths, built-in functions only",
         }
     }
 }

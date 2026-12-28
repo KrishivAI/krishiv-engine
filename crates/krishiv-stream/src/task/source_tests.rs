@@ -518,6 +518,7 @@ fn task_context(partition: u32) -> StreamTaskContext {
         generation: 1,
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
+        released: crate::ReleasedThrough::default(),
         exec: exec_context(&q),
     }
 }
