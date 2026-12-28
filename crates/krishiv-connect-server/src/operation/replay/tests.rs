@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the reattach replay buffer.
+
 use super::*;
 
 fn held() -> Held {
