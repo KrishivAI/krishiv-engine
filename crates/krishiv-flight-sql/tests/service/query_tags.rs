@@ -52,8 +52,9 @@ async fn header_tags_are_query_tags() {
     let _: Vec<_> = response.into_inner().try_collect().await.expect("results");
 
     for text in ["SELECT 71 AS n", &command.query] {
-        let sql =
-            format!("SELECT CAST(tags AS STRING) FROM system.queries WHERE query_text = '{text}'");
+        let sql = format!(
+            "SELECT CAST(map_keys(tags) AS STRING) FROM system.queries WHERE query_text = '{text}'"
+        );
         let (q, _) = info(&mut h, OPS, Some(&cookie), &sql).await.expect("info");
         let batches = fetch(&mut h, OPS, Some(&cookie), ticket(&q))
             .await
