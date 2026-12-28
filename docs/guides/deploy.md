@@ -56,6 +56,27 @@ curl -s http://127.0.0.1:8080/readyz      # 200
 `krishiv.metrics.enabled=true` folds each query's metrics into it. The [web console](#the-web-console) is served on
 the admin port.
 
+### The cluster record
+
+A server can keep a small record of itself: the id of its cluster and a log with one entry group per start. This
+release uses it only to name the cluster in the start message. A later release opens the same folder when the server
+becomes a cluster, so set the key now if you plan to grow this server into one. Without the key nothing is written.
+
+```bash
+krishiv server --port 8080 --conf krishiv.coordinator.dir=/var/lib/krishiv/coordinator
+```
+
+- **Storage.** Use a local disk or a block volume that only this server mounts. A network file system is not
+  supported: the folder's lock keeps out a second server on the same machine, not one on another machine.
+- **Its own folder.** The server creates the folder when it is missing. It must hold nothing else, and it must be apart
+  from every root of `krishiv.io.local.allowedRoots` and from the spill, cache, result, history, event and checkpoint
+  folders, in both directions and through links. Otherwise the server does not start and reports
+  [`KRISHIV_COORDINATOR_START_REFUSED`](../reference/errors/krishiv.md#krishiv_coordinator_start_refused).
+  In the container image `/data` is an allowed root by default, so mount a second volume for the record.
+- **Copies.** Never start two servers from copies of one folder: both would claim to be the same cluster.
+- **Authentication.** Without `krishiv.auth.*` every client can read and write any file that the server can, this
+  record included. The server starts and prints a warning.
+
 ### Authentication, roles and TLS
 
 These settings belong to the single-node server. The Spark Connect listener has its own settings; see the [configuration reference](../reference/config/index.md).

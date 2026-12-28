@@ -65,8 +65,8 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use self::signals::Signals;
-use crate::stderr_report;
 use crate::tls_watch::{SharedWatch, TlsWatch};
+use crate::{coordinator_dir, stderr_report};
 
 mod gate;
 
@@ -463,6 +463,8 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
             .and_then(|p| u16::try_from(p).ok())
             .ok_or("krishiv.connect.port is not a port number")?,
     };
+    // Held until the engine is gone: the folder's lock ends with this value.
+    let coordinator = coordinator_dir::open(&config, auth.is_enabled())?;
     let tokio = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("krishiv-server")
@@ -487,6 +489,7 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     // Every handle on the engine runtime went with the async block; dropping
     // the tokio runtime ends the tasks that were left.
     drop(tokio);
+    drop(coordinator);
     result
 }
 

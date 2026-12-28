@@ -18,6 +18,7 @@ krishiv-state
 krishiv-stream
 krishiv-connectors-iceberg
 krishiv-connectors-delta
+krishiv-metadata
 krishiv-udf-pool
 krishiv-sql
 krishiv-session
