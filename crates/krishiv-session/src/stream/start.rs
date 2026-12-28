@@ -106,7 +106,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             name: request.name,
             lowered,
             source: facts,
-            limit: ReadLimit::All,
+            limit: ReadLimit::SourceDefault,
             sink,
             guarantee: DeliveryGuarantee::AtLeastOnce,
             trigger: request.trigger,

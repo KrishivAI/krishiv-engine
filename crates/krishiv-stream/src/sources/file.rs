@@ -374,8 +374,12 @@ impl FileSource {
         if self.options.latest_first {
             fresh.reverse();
         }
-        let (mut max_files, mut max_bytes) = (self.options.max_files, self.options.max_bytes);
-        apply_limit(limit, &mut max_files, &mut max_bytes);
+        // `Trigger.Once` reads every new file whatever the options say (`ReadAllAvailable`).
+        let (mut max_files, mut max_bytes) = (None, None);
+        if !limit.reads_all() {
+            (max_files, max_bytes) = (self.options.max_files, self.options.max_bytes);
+            apply_limit(limit, &mut max_files, &mut max_bytes);
+        }
         let mut taken: Vec<FileEntry> = Vec::new();
         let mut bytes = 0u64;
         for file in fresh {
@@ -514,7 +518,7 @@ fn apply_limit(limit: &ReadLimit, files: &mut Option<u64>, bytes: &mut Option<u6
                 apply_limit(l, files, bytes);
             }
         }
-        ReadLimit::All | ReadLimit::MaxRows(_) => {}
+        ReadLimit::SourceDefault | ReadLimit::All | ReadLimit::MaxRows(_) => {}
     }
 }
 

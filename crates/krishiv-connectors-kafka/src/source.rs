@@ -446,13 +446,14 @@ impl KafkaSource {
         limit: &ReadLimit,
     ) -> Result<BTreeMap<SplitId, SourceOffset>> {
         let (from, until) = self.available(start).await?;
-        if self.wait_for_more(&from, &until).await {
+        if self.wait_for_more(limit, &from, &until).await {
             return Ok(start.clone());
         }
         Ok(encode_offsets(self.limited(limit, &from, until)))
     }
 
-    /// `until` cut to the smaller of `maxOffsetsPerTrigger` and `limit`.
+    /// `until` cut to the smaller of `maxOffsetsPerTrigger` and `limit`; not cut when `limit` reads
+    /// everything available.
     fn limited(
         &self,
         limit: &ReadLimit,
@@ -480,7 +481,7 @@ impl KafkaSource {
         until.retain(|tp, _| from.contains_key(tp));
         // As in Spark, `minOffsetsPerTrigger` holds a batch back here too: a rest below it ends the
         // run and stays for the next one.
-        if self.wait_for_more(&from, &until).await {
+        if self.wait_for_more(limit, &from, &until).await {
             return Ok(start.clone());
         }
         let end = self.limited(limit, &from, until);
@@ -580,8 +581,17 @@ impl KafkaSource {
     }
 
     /// Spark's `delayBatch`: whether a batch waits, as it has fewer than `minOffsetsPerTrigger` new
-    /// offsets and the last one went less than `maxTriggerDelay` ago.
-    async fn wait_for_more(&self, from: &BTreeMap<Tp, i64>, until: &BTreeMap<Tp, i64>) -> bool {
+    /// offsets and the last one went less than `maxTriggerDelay` ago. A batch of everything
+    /// available (`Trigger.Once`) never waits.
+    async fn wait_for_more(
+        &self,
+        limit: &ReadLimit,
+        from: &BTreeMap<Tp, i64>,
+        until: &BTreeMap<Tp, i64>,
+    ) -> bool {
+        if limit.reads_all() {
+            return false;
+        }
         let Some(min) = self.options.min_offsets_per_trigger else {
             return false;
         };
@@ -957,7 +967,9 @@ pub(crate) fn headers_type() -> DataType {
     )))
 }
 
-/// The row limit of a trigger: the smaller of `maxOffsetsPerTrigger` and the coordinator's.
+/// The row limit of a trigger: the smaller of `maxOffsetsPerTrigger` and the coordinator's, none
+/// when the coordinator asks for everything available (`KafkaMicroBatchStream.latestOffset`:
+/// "`ReadAllAvailable` has the highest priority").
 fn row_limit(option: Option<i64>, limit: &ReadLimit) -> Option<i64> {
     fn rows(limit: &ReadLimit) -> Option<i64> {
         match limit {
@@ -965,6 +977,9 @@ fn row_limit(option: Option<i64>, limit: &ReadLimit) -> Option<i64> {
             ReadLimit::Composite(limits) => limits.iter().filter_map(rows).min(),
             _ => None,
         }
+    }
+    if limit.reads_all() {
+        return None;
     }
     match (option, rows(limit)) {
         (Some(a), Some(b)) => Some(a.min(b)),

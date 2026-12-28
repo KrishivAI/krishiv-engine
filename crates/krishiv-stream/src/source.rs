@@ -159,9 +159,15 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
 }
 
 /// How much one epoch may read (Spark's `ReadLimit`).
+///
+/// A numeric limit holds together with the source's own options: the smaller one counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadLimit {
-    /// Everything available.
+    /// What the source's own options allow (Spark's `getDefaultReadLimit`), everything when they
+    /// set no limit: the limit of every trigger but `Once`.
+    SourceDefault,
+    /// Everything available, whatever the source's options say (Spark's `ReadAllAvailable`, which
+    /// `Trigger.Once` uses). It wins over the other limits of a [`Self::Composite`].
     All,
     /// At most this many rows (`maxOffsetsPerTrigger`).
     MaxRows(u64),
@@ -169,8 +175,20 @@ pub enum ReadLimit {
     MaxFiles(u64),
     /// At most this many bytes (`maxBytesPerTrigger`).
     MaxBytes(u64),
-    /// Every limit holds.
+    /// Every limit holds, unless one of them is [`Self::All`].
     Composite(Vec<ReadLimit>),
+}
+
+impl ReadLimit {
+    /// Whether everything available is read and the source ignores its own limits.
+    #[must_use]
+    pub fn reads_all(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Composite(limits) => limits.iter().any(Self::reads_all),
+            Self::SourceDefault | Self::MaxRows(_) | Self::MaxFiles(_) | Self::MaxBytes(_) => false,
+        }
+    }
 }
 
 /// One unit of reading: a logical split (files, Delta, Iceberg) yields many per epoch, spread over

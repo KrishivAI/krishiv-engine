@@ -197,7 +197,7 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
                 name: None,
             }],
             tasks: vec![task_id(0), task_id(1)],
-            limit: ReadLimit::All,
+            limit: ReadLimit::SourceDefault,
             conf: BTreeMap::new(),
             commit_every: 1,
             close_timeout: Duration::from_secs(10),
@@ -454,6 +454,7 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         new_splits: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
     };
     assert!(check_ack(&ack).is_ok());
     ack.prepared.push(PreparedTxn {

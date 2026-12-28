@@ -101,7 +101,7 @@ fn starting(
             supports_available_now: true,
             read_limit: None,
         },
-        limit: ReadLimit::All,
+        limit: ReadLimit::SourceDefault,
         sink: Box::new(move |_| {
             Ok(Arc::new(ForeachBatchSink::new(
                 SinkId::default_single(),

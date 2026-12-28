@@ -11,6 +11,10 @@
 //! |---|---|---|---|
 //! | no | `exactly_once` | `idempotent` | `at_least_once` |
 //! | yes | `at_most_once` | `none` | `none` |
+//!
+//! No query calls this yet: starts use [`crate::delivery`]. The caller has to settle one thing first: the errors here can
+//! tell the user to set `krishiv.stream.delivery` to `at_most_once`, `idempotent` or `none`, and that key accepts only
+//! `auto`, `exactly_once` and `at_least_once`.
 
 use krishiv_common::error::{KrishivError, KrishivStreamDeliveryUnsupported};
 
