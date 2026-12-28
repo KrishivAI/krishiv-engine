@@ -502,3 +502,28 @@ async fn results_equal_the_wave_runners() {
     assert_eq!(results[1], [2, 10_000 + 49_995_000]);
     assert_released(&root);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_querys_tasks_hold_what_the_caller_keeps() {
+    let runner = runner();
+    let root = root();
+    let (plan, gate, _, _) = chain(8);
+    let q = query(&root, 1, true);
+    let keep: krishiv_exec::Kept = Arc::new(());
+    let stream = krishiv_exec::keeping(Arc::clone(&keep), runner.execute(plan, q))
+        .await
+        .unwrap();
+    assert!(
+        Arc::strong_count(&keep) > 1,
+        "the running query keeps the caller's registration"
+    );
+    let _ = gate.send(true);
+    drop(stream);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while Arc::strong_count(&keep) > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the registration is released when the query ends");
+}

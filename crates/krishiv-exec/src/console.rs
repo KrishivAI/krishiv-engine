@@ -60,6 +60,7 @@ pub fn spawn_named(
     name: &str,
     fut: BoxFuture<'static, ()>,
 ) -> TaskHandle {
+    let fut = crate::kept::inherit(fut);
     #[cfg(all(feature = "tokio-console", tokio_unstable))]
     {
         let _ = class;

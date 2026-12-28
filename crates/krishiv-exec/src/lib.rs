@@ -139,7 +139,7 @@ pub use join::{
     NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec, SharedBuildJoinNode, SkewSplit,
     SortMergeJoin, SortMergeJoinNode, merge_join_supported, skew_split_sides,
 };
-pub use kept::{Kept, keeping, kept};
+pub use kept::{Kept, inherit, keeping, kept};
 pub use metrics::prometheus;
 pub use metrics::registry::{
     AUTH_METHOD_LABEL, BUCKETS, CACHE_LABEL, CATALOGUE, CLASS_LABEL, CounterSample,

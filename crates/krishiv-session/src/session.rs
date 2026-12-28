@@ -1850,7 +1850,7 @@ impl Session {
                 drop(
                     self.state.runtime.executor.spawn(
                         WorkloadClass::Interactive,
-                        Box::pin(
+                        krishiv_exec::inherit(Box::pin(
                             async move {
                                 let result = worker.after_reads(&plan, reading, submit).await;
                                 let started = result.is_ok();
@@ -1861,7 +1861,7 @@ impl Session {
                                 let _ = done_tx.send(started);
                             }
                             .instrument(tracing::Span::current()),
-                        ),
+                        )),
                     ),
                 );
                 stream_rx

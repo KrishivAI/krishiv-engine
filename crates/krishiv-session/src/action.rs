@@ -247,7 +247,8 @@ impl Actions {
     }
 
     /// The actions `pick` selects whose work has not returned, each with its
-    /// statement's row id where it has one. Like [`Self::cancel_tagged`], it
+    /// statement's row id where it has one. An action that returned stays
+    /// among them while work it started keeps its registration. Like [`Self::cancel_tagged`], it
     /// never holds the registry's lock while it takes an action's.
     pub(crate) fn unfinished(&self, pick: impl Fn(u64, &Tagging) -> bool) -> Vec<Option<Arc<str>>> {
         let picked: Vec<Arc<Action>> = self
@@ -260,10 +261,9 @@ impl Actions {
             .collect();
         picked
             .iter()
-            .filter_map(|action| {
-                let state = action.lock();
-                (!state.finished)
-                    .then(|| action.operation.clone().or_else(|| state.noted_row.clone()))
+            .map(|action| {
+                let noted = || action.lock().noted_row.clone();
+                action.operation.clone().or_else(noted)
             })
             .collect()
     }
@@ -644,8 +644,10 @@ mod tests {
         }))
         .unwrap();
         assert!(held.is_some());
-        // Both ran to their end, so neither is unfinished, but both are still listed.
+        let any = |_: u64, _: &Tagging| true;
+        // Both returned, but what `held` keeps may still be running.
         assert_eq!(actions.live_count(), 2);
+        assert_eq!(actions.unfinished(any).len(), 2);
         drop(held);
         assert_eq!(actions.live_count(), 0);
 
@@ -658,7 +660,6 @@ mod tests {
         }));
         assert!(run.as_mut().now_or_never().is_none());
         drop(run);
-        let any = |_: u64, _: &Tagging| true;
         assert_eq!(actions.unfinished(any), vec![Some(Arc::<str>::from("op"))]);
         drop(held);
         assert!(actions.unfinished(any).is_empty());

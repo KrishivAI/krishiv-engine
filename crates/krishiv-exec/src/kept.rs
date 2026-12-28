@@ -24,3 +24,15 @@ pub async fn keeping<F: Future>(keep: Kept, work: F) -> F::Output {
 pub fn kept() -> Option<Kept> {
     KEPT.try_with(Arc::clone).ok()
 }
+
+/// `work`, holding what the calling task keeps: a task the engine spawns
+/// (a sink's commit) can outlive the caller that waits for it.
+#[must_use]
+pub fn inherit(
+    work: futures::future::BoxFuture<'static, ()>,
+) -> futures::future::BoxFuture<'static, ()> {
+    match kept() {
+        Some(keep) => Box::pin(keeping(keep, work)),
+        None => work,
+    }
+}
