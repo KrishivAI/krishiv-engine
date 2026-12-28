@@ -14,7 +14,7 @@ use krishiv_common::error::{FailedReadFileFileNotExist, LegacyErrorTemp2261};
 use krishiv_exec::Result;
 use krishiv_io::spark_sink_log;
 
-use super::{CleanSource, FileEntry, FileSource, is_hidden_path, path_parts};
+use super::{CleanSource, FileEntry, FileSource, is_hidden_name, is_hidden_path, path_parts};
 
 /// Whether the source reads through a sink log.
 #[derive(Debug)]
@@ -36,7 +36,7 @@ impl SinkLog {
         }
     }
 
-    fn used(&self) -> Option<bool> {
+    pub(super) fn used(&self) -> Option<bool> {
         *self.used.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -136,7 +136,7 @@ impl FileSource {
             }
             match files.remove(&rel) {
                 Some(file) => kept.push(file),
-                None if is_hidden_path(&rel, &[]) || self.was_read(&rel) => {}
+                None if is_hidden_name(&rel) || self.was_read(&rel) => {}
                 None => return Err(FailedReadFileFileNotExist { path: entry }.into()),
             }
         }

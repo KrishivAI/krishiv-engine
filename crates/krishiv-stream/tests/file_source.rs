@@ -15,6 +15,7 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
 use krishiv_exec::Result as ExecResult;
+use krishiv_io::uri_path;
 use krishiv_stream::sources::file::{
     FileDecoder, FileEntry, FileSource, FileSourceOptions, FileStore,
 };
@@ -604,8 +605,9 @@ fn the_file_source_names_itself_and_refuses_what_is_not_its_own() -> TestResult 
 fn sink_batch(paths: &[&str]) -> String {
     let cwd = std::env::current_dir().unwrap_or_default();
     let entries = paths.iter().map(|path| {
-        let uri = format!("file://{}", cwd.join(path).display());
-        format!("\n{{\"path\":\"{uri}\",\"action\":\"add\"}}")
+        let path = uri_path(&cwd.join(path).display().to_string());
+        let entry = serde_json::json!({"path": format!("file://{path}"), "action": "add"});
+        format!("\n{entry}")
     });
     format!("v1{}", entries.collect::<String>())
 }
@@ -624,6 +626,31 @@ fn a_sink_log_limits_the_stream_to_its_files() -> TestResult {
     store.put("w/out/stray-1", 10, 4, 9);
     store.put_text("w/out/_spark_metadata/1", &sink_batch(&["w/out/part-1"]));
     assert_eq!(run.drain()?, vec![vec![2]]);
+    Ok(())
+}
+
+/// Spark 4.2.0 (golden `foreign-hidden-staging-directory`): a logged file is read wherever it
+/// lies; the hidden-name rule is for plain listings. A missing one is an error.
+#[test]
+fn a_logged_file_under_a_hidden_directory_is_read() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/_stage/p=1/part-0", 10, 1, 1);
+    store.put("w/out/.staging/part-1", 10, 2, 2);
+    store.put("w/out/_stage/stray", 10, 3, 9);
+    store.put_text(
+        "w/out/_spark_metadata/0",
+        &sink_batch(&["w/out/_stage/p=1/part-0", "w/out/.staging/part-1"]),
+    );
+    let mut run = Run::new(source_at(&store, &[], "w/out")?)?;
+    assert_eq!(run.drain()?, vec![vec![1, 2]]);
+    store.put_text(
+        "w/out/_spark_metadata/1",
+        &sink_batch(&["w/out/_stage/gone"]),
+    );
+    let error = run
+        .drain()
+        .map_or_else(|e| e.to_string(), |d| format!("{d:?}"));
+    assert!(error.contains("FILE_NOT_EXIST"), "{error}");
     Ok(())
 }
 

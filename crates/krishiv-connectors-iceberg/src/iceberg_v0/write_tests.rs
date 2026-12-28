@@ -6,7 +6,7 @@
 //! the table properties, an append of the written files read back through
 //! SQL and iceberg-rust, and failed writes leaving no file behind.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -1211,8 +1211,8 @@ impl object_store::ObjectStore for GatedDeletes {
     }
 }
 
-/// Equal clustering keys are exactly the writer's partitions: one data file
-/// per distinct key, over identity (with nulls), bucket, truncate, day and
+/// Equal clustering keys are exactly the writer's partitions: the rows of one
+/// key make one data file, and no two keys share a partition tuple, over identity (with nulls), bucket, truncate, day and
 /// void, and with more than 100 keys.
 #[test]
 fn clustering_keys_are_the_writers_partitions() {
@@ -1231,9 +1231,23 @@ fn clustering_keys_are_the_writers_partitions() {
         assert_eq!(keys.len(), 1);
         let keys = keys[0].as_binary::<i32>();
         assert_eq!(keys.len(), 150);
-        let distinct: HashSet<&[u8]> = keys.iter().map(Option::unwrap).collect();
-        let files = write_all(&env, writer(&env, &m, 200), std::slice::from_ref(&batch));
-        assert_eq!(distinct.len(), files.len(), "case {i}");
+        let mut groups: HashMap<&[u8], Vec<u32>> = HashMap::new();
+        for (row, key) in (0..).zip(keys.iter()) {
+            groups.entry(key.unwrap()).or_default().push(row);
+        }
+        let mut tuples = Vec::new();
+        for rows in groups.into_values() {
+            let rows = arrow_array::UInt32Array::from(rows);
+            let group = arrow_select::take::take_record_batch(&batch, &rows).unwrap();
+            let files = write_all(&env, writer(&env, &m, 200), &[group]);
+            assert_eq!(files.len(), 1, "case {i}: one key, several partitions");
+            let tuple = files[0].partition.clone();
+            assert!(
+                !tuples.contains(&tuple),
+                "case {i}: two keys, one partition"
+            );
+            tuples.push(tuple);
+        }
     }
 }
 

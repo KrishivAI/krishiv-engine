@@ -4,7 +4,10 @@
 //! "scan_all_files":B}`. A start with `scan_all_files` reads every data file of snapshot `S`
 //! (path order), then each later snapshot's added files; a snapshot-less table starts at
 //! `snapshot_id = -1`. `replace` snapshots are skipped, `delete` and `overwrite` snapshots refuse
-//! unless `streaming-skip-delete-snapshots` / `streaming-skip-overwrite-snapshots`. Each data
+//! unless `streaming-skip-delete-snapshots` / `streaming-skip-overwrite-snapshots`. The one
+//! snapshot a start reads whole is a read of the table's state, not a change, so its operation
+//! is not checked (iceberg-spark, which reads only that snapshot's added files, refuses it
+//! there too). Each data
 //! file is one read unit, read through the provider's delete-aware scan of the snapshot that
 //! holds it. The caller runs the scans ([`ScanRunner`]) and says how to reload the table.
 
@@ -577,6 +580,11 @@ impl StreamSource for IcebergStreamSource {
 
     fn replayable(&self) -> bool {
         true
+    }
+
+    /// Skipped overwrites drop the rows they rewrote or added.
+    fn may_lose(&self) -> bool {
+        self.options.skip_overwrite
     }
 
     fn splits(&self) -> BoxFuture<'_, krishiv_exec::Result<Vec<SplitId>>> {

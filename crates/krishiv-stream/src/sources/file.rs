@@ -358,6 +358,7 @@ impl FileSource {
 
     /// Selects the next batch from `listed` and appends it; the newest batch id after.
     fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<i64> {
+        let sinked = self.sink_log.used() == Some(true);
         let mut log = self.lock();
         // Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
         // (`FileStreamSource.scala:105-110`): the oldest files would never be read.
@@ -369,7 +370,7 @@ impl FileSource {
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                !is_hidden_path(&f.path, &self.input_parts)
+                (sinked || !is_hidden_path(&f.path, &self.input_parts))
                     && !log.seen.contains(&self.identity(&f.path))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
@@ -490,6 +491,11 @@ fn path_parts(path: &str) -> Vec<String> {
         .filter(|p| !p.is_empty() && *p != ".")
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether the file's own name is hidden, whatever directories it lies in.
+fn is_hidden_name(path: &str) -> bool {
+    is_hidden_path(path.rsplit('/').next().unwrap_or(path), &[])
 }
 
 /// Spark's `shouldFilterOutPathName`, tested on every part of the path below the input path

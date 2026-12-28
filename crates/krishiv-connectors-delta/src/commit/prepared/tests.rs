@@ -226,9 +226,10 @@ fn merge(
     PreparedCommit::merge(parts, key(), ReadSet::default(), snapshot)
 }
 
-fn refused(result: Result<impl Sized, KrishivError>, text: &str) {
-    let error = result.err().expect("refused").to_string();
-    assert!(error.contains(text), "{error}");
+fn refused(result: Result<impl Sized, KrishivError>, class: ErrorClass, text: &str) {
+    let error = result.err().expect("refused");
+    assert_eq!(error.error_class(), class, "{error}");
+    assert!(error.to_string().contains(text), "{error}");
 }
 
 /// A part with every kind of content.
@@ -333,25 +334,57 @@ fn bad_bytes_are_refused() {
     let bytes = full(&env, &snapshot).to_bytes().unwrap();
     let mut newer = bytes.clone();
     newer[4] = 2;
-    refused(PreparedCommit::from_bytes(&newer), "format version 2");
+    refused(
+        PreparedCommit::from_bytes(&newer),
+        ErrorClass::KrishivUnsupportedFeature,
+        "format version 2",
+    );
     let mut zero = bytes.clone();
     zero[4] = 0;
-    refused(PreparedCommit::from_bytes(&zero), "version is 0");
-    refused(PreparedCommit::from_bytes(b"PAR1"), "magic");
+    refused(
+        PreparedCommit::from_bytes(&zero),
+        ErrorClass::KrishivPreparedCommitCorrupt,
+        "version is 0",
+    );
+    refused(
+        PreparedCommit::from_bytes(b"PAR1"),
+        ErrorClass::KrishivPreparedCommitCorrupt,
+        "magic",
+    );
     for end in [0, 3, 6, 12, PREFIX + 5, bytes.len() - 1] {
-        refused(PreparedCommit::from_bytes(&bytes[..end]), "cut short");
+        refused(
+            PreparedCommit::from_bytes(&bytes[..end]),
+            ErrorClass::KrishivPreparedCommitCorrupt,
+            "cut short",
+        );
     }
     let mut longer = bytes.clone();
     longer.push(0);
-    refused(PreparedCommit::from_bytes(&longer), "checksum");
-    refused(PreparedCommit::from_bytes(&sealed(longer)), "bytes follow");
+    refused(
+        PreparedCommit::from_bytes(&longer),
+        ErrorClass::KrishivPreparedCommitCorrupt,
+        "checksum",
+    );
+    refused(
+        PreparedCommit::from_bytes(&sealed(longer)),
+        ErrorClass::KrishivPreparedCommitCorrupt,
+        "bytes follow",
+    );
     let operation = with_header(&bytes, |h| h["operation"] = json!("OPTIMIZE"));
-    refused(PreparedCommit::from_bytes(&operation), "operation");
+    refused(
+        PreparedCommit::from_bytes(&operation),
+        ErrorClass::KrishivPreparedCommitCorrupt,
+        "operation",
+    );
     for (kind, selected) in [("removes", 0), ("removes", 1000), ("dvUpdates", 0)] {
         let selection = with_header(&bytes, |h| {
             h[kind][0]["selection"] = json!(vec![true; selected]);
         });
-        refused(PreparedCommit::from_bytes(&selection), "selection");
+        refused(
+            PreparedCommit::from_bytes(&selection),
+            ErrorClass::KrishivPreparedCommitCorrupt,
+            "selection",
+        );
     }
 }
 
@@ -394,7 +427,7 @@ fn a_selection_unlike_its_rows_is_not_written() {
     let snapshot = env.snapshot();
     let mut part = full(&env, &snapshot);
     part.removes[0].selection.push(false);
-    refused(part.to_bytes(), "selection");
+    refused(part.to_bytes(), ErrorClass::InternalError, "selection");
 }
 
 #[test]
@@ -407,10 +440,15 @@ fn hostile_lengths_and_batches_are_refused() {
     header[8..PREFIX].copy_from_slice(&u64::MAX.to_le_bytes());
     refused(
         PreparedCommit::from_bytes(&sealed(header)),
+        ErrorClass::KrishivPreparedCommitCorrupt,
         "cannot be read",
     );
     let batch = with_header(&bytes, |h| h["adds"][0] = json!(1_u64 << 60));
-    refused(PreparedCommit::from_bytes(&batch), "cut short");
+    refused(
+        PreparedCommit::from_bytes(&batch),
+        ErrorClass::KrishivPreparedCommitCorrupt,
+        "cut short",
+    );
     // The same length, but no Arrow stream.
     let length = u64::from_le_bytes(bytes[8..PREFIX].try_into().unwrap());
     let start = PREFIX + usize::try_from(length).unwrap();
@@ -419,6 +457,7 @@ fn hostile_lengths_and_batches_are_refused() {
         garbage[start..].fill(fill);
         refused(
             PreparedCommit::from_bytes(&sealed(garbage)),
+            ErrorClass::KrishivPreparedCommitCorrupt,
             "cannot be read",
         );
     }
@@ -474,7 +513,11 @@ fn parts_of_different_writes_are_refused() {
     let env = Env::new();
     let snapshot = env.snapshot();
     let a = part(staged("w", "p=a/x.parquet", 3), &snapshot);
-    refused(merge(Vec::new(), &snapshot), "no prepared parts");
+    refused(
+        merge(Vec::new(), &snapshot),
+        ErrorClass::InternalError,
+        "no prepared parts",
+    );
     let edits: [fn(&mut PreparedCommit); 5] = [
         |p| p.table = "other".to_owned(),
         |p| p.metadata = json!({}),
@@ -485,11 +528,19 @@ fn parts_of_different_writes_are_refused() {
     for edit in edits {
         let mut b = a.clone();
         edit(&mut b);
-        refused(merge(vec![a.clone(), b], &snapshot), "different writes");
+        refused(
+            merge(vec![a.clone(), b], &snapshot),
+            ErrorClass::InternalError,
+            "different writes",
+        );
     }
     let mut old = a;
     old.metadata["configuration"] = json!({"x": "y"});
-    refused(merge(vec![old], &snapshot), "other table metadata");
+    refused(
+        merge(vec![old], &snapshot),
+        ErrorClass::InternalError,
+        "other table metadata",
+    );
 }
 
 #[test]
@@ -501,16 +552,25 @@ fn two_parts_cannot_change_one_file() {
     // The same part twice.
     refused(
         merge(vec![a.clone(), a.clone()], &snapshot),
+        ErrorClass::InternalError,
         "add the same file",
     );
     a.removes = vec![env.first_file(&snapshot)];
     b.dv_updates = vec![env.first_file(&snapshot)];
-    refused(merge(vec![a.clone(), b], &snapshot), "change the same file");
+    refused(
+        merge(vec![a.clone(), b], &snapshot),
+        ErrorClass::InternalError,
+        "change the same file",
+    );
     let mut other = part(staged("w", "p=a/y.parquet", 1), &snapshot);
     let dv = full(&env, &snapshot).dv_descriptors;
     (a.dv_descriptors, other.dv_descriptors) = (dv.clone(), dv);
     let both = vec![a.clone(), other.clone()];
-    refused(merge(both, &snapshot), "one file a deletion vector");
+    refused(
+        merge(both, &snapshot),
+        ErrorClass::InternalError,
+        "one file a deletion vector",
+    );
     other.dv_descriptors.clear();
     merge(vec![a, other], &snapshot).unwrap();
 }
@@ -523,6 +583,7 @@ fn only_a_data_write_can_be_prepared() {
     staged.operation = CommitOperation::AlterTable;
     refused(
         PreparedCommit::split(staged, &snapshot, Vec::new()),
+        ErrorClass::InternalError,
         "only a data write",
     );
 }

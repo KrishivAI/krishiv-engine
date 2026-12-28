@@ -225,7 +225,17 @@ async fn commits_and_compacts() {
     assert_eq!(store.names(), ["0", "1", "2.compact", "3"]);
     assert_eq!(store.visible(), paths(&["f0", "f1", "f2", "f3"]));
     // The compaction keeps only the newest mark.
-    assert_eq!(store.entries("2.compact").len(), 4);
+    let mark = CommitMark {
+        query: QUERY,
+        sink: sink("0"),
+        commit: 2,
+        writer: writer(1),
+    };
+    let mark = mark.to_entry(BASE, 0).unwrap();
+    assert_eq!(
+        store.entries("2.compact"),
+        [file("f0"), file("f1"), file("f2"), mark]
+    );
 }
 
 #[tokio::test]

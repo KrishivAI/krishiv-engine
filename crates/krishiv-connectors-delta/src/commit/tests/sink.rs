@@ -202,12 +202,20 @@ fn another_runs_commit_is_refused_whatever_its_epoch() {
 fn the_lineages_commits_and_commits_without_a_writer_pass() {
     let env = Env::new();
     let s = env.snapshot();
-    env.commit(&s, sink_commit("w0", "w0.parquet", 1)).unwrap();
-    env.commit(&s, written_by("w1", 2, SinkLineage::new(run(7, 1))))
-        .unwrap();
-    // The next generation of the same run, from a stale and from a fresh snapshot.
-    env.commit(&s, written_by("w2", 3, SinkLineage::new(run(7, 2))))
-        .unwrap();
+    let written = |commit: StagedCommit, epoch: i64| {
+        let done = env.commit(&s, commit).unwrap();
+        assert!(!done.deduplicated, "epoch {epoch}");
+        let log = env.log(done.version);
+        assert!(
+            log.iter()
+                .any(|a| a["txn"]["appId"] == APP && a["txn"]["version"] == epoch),
+            "{log:?}"
+        );
+    };
+    written(sink_commit("w0", "w0.parquet", 1), 1);
+    written(written_by("w1", 2, SinkLineage::new(run(7, 1))), 2);
+    // The next generation of the same run, also from the stale snapshot.
+    written(written_by("w2", 3, SinkLineage::new(run(7, 2))), 3);
     // A run restored from it.
     let restored = SinkLineage::new(run(9, 1)).with_ancestor(run(7, 2));
     let done = env

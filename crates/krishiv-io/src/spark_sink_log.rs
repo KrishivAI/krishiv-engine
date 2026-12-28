@@ -84,11 +84,13 @@ fn compact_interval(compacted: &[u64], default: u64) -> u64 {
 }
 
 /// The largest batch count whose divisors are searched: at most about a million steps.
-const MAX_SEARCHED_BATCHES: u64 = 1 << 40;
+pub const MAX_SEARCHED_BATCHES: u64 = 1 << 40;
 
 /// The smallest divisor of `n` in `min..=n / 2` (`min` at least 1), found by trial division up
 /// to the square root, so that a log with an absurd batch number cannot stall the read.
-fn smallest_divisor_from(n: u64, min: u64) -> Option<u64> {
+/// `None` also for an `n` above [`MAX_SEARCHED_BATCHES`].
+#[must_use]
+pub fn smallest_divisor_from(n: u64, min: u64) -> Option<u64> {
     if n > MAX_SEARCHED_BATCHES {
         return None;
     }
