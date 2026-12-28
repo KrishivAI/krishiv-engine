@@ -655,6 +655,21 @@ fn ci_policy_wiring() {
             && wheels_if.contains("needs.changes.outputs.python == 'true'"),
         "the wheels run when the wheels can change: {wheels_if}"
     );
+    // The Python diff coverage gate needs a wheel on the pull request: `run-full-ci` plus python/krishiv.
+    for needle in [
+        "      pycov: ${{ steps.full.outputs.pycov }}\n",
+        "git diff --name-only \"$BASE_SHA...$HEAD_SHA\" -- python/krishiv",
+    ] {
+        assert!(changes.contains(needle), "changes lacks {needle:?}");
+    }
+    assert!(
+        wheels_if.contains("needs.changes.outputs.pycov == 'true' ||"),
+        "the Python diff coverage gate is reachable on a pull request: {wheels_if}"
+    );
+    assert!(
+        job(&ci, "wheels-ok").contains("[ \"$PYCOV\" != true ] || exit 1"),
+        "a skipped wheel fails when the diff gate was asked for"
+    );
     assert!(
         changes.contains("if { [ \"$EVENT\" = \"pull_request\" ] || [ \"$EVENT\" = \"merge_group\" ]; } && ! git diff"),
         "changes.python is path-scoped in the merge queue too"
