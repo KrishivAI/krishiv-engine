@@ -205,7 +205,8 @@ uv run --frozen ty check
 
 Any `ignore` or `noqa` needs a reason comment. Python line coverage (`pytest --cov=krishiv`, Codecov flag `python`)
 is reported from the `wheels` job; a nightly job also reports the Rust code reached through the Python API (flag
-`rust-from-python`). Both are informational.
+`rust-from-python`). Both are informational. On a pull request labelled `run-full-ci` that changes
+`python/krishiv`, the `wheels` job also gates the added lines at 90%.
 
 ## Python versions
 
@@ -258,7 +259,7 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   `rust-toolchain.toml` (the AVX2 UTF-8 job: `crates/krishiv-kernels/` or the toolchain file); the fuzz build needs
   such a change too, and `miri-bridges` also runs on one under
   `crates/krishiv-sql-wasm/`. No other crate has a Miri job, so a pull request elsewhere gets no Miri run even if it changes
-  `unsafe` code. No wheel is built on a pull request, and the dbt, Prefect and Iceberg interop suites and the release
+  `unsafe` code. No wheel is built on a pull request (except for Python diff coverage, below), and the dbt, Prefect and Iceberg interop suites and the release
   dry run do not run there; a pull request labelled `perf` runs CodSpeed on the benchmarked paths. The UI job runs only for `ui/` and
   the committed UI assets, the proto checks only for the protos, their generators and the crates holding the
   generated code, the npm package's job only for `js/` or a Rust change that reaches `crates/krishiv-node`, and the
@@ -266,7 +267,8 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   The feature-gated test runs and doctests (`test-extra`) run in the merge queue, not on the pull request: there the
   required `test` check covers the shards only. Diff coverage and the build-time and size budgets run only on a pull
   request labelled `run-full-ci` (add the label and re-run CI); otherwise `diff-coverage` and `budgets` pass at once,
-  and they are skipped in the merge queue. Wheel sizes are measured on `main` every night. The image (`docker.yml`),
+  and they are skipped in the merge queue. With that label, a pull request that changes `python/krishiv` also builds
+  the abi3 wheel and gates Python diff coverage. Wheel sizes are measured on `main` every night. The image (`docker.yml`),
   the binaries (`binaries.yml`) and the npm packages (`publish-js.yml`) are built on a pull request only when their own
   paths change.
 - **Merge queue:** the whole workspace test suite with `test-extra` (which also tests the CLI with the release

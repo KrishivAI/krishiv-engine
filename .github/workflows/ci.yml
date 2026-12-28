@@ -93,6 +93,9 @@ jobs:
       # pull request labelled `run-full-ci` (read live, so re-running CI after adding the label is enough), where it
       # also turns on budgets-measure, the budgets gate and coverage.yml's diff-coverage.
       full: ${{ steps.full.outputs.full }}
+      # `true` only on a `run-full-ci` pull request that changes python/krishiv: the smoke wheel is then built
+      # there, for the Python diff coverage gate.
+      pycov: ${{ steps.full.outputs.pycov }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -247,13 +250,20 @@ jobs:
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           full=true
+          pycov=false
           if [ "$EVENT" = "pull_request" ]; then
             full=$(gh api "repos/$REPO/issues/$PR/labels" --jq 'any(.[]; .name == "run-full-ci")')
+            if [ "$full" = true ]; then
+              changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- python/krishiv)
+              if [ -n "$changed" ]; then pycov=true; fi
+            fi
           fi
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          echo "full run (tier C): $full"
+          { echo "full=$full"; echo "pycov=$pycov"; } >> "$GITHUB_OUTPUT"
+          echo "full run (tier C): $full; Python diff coverage: $pycov"
 
   # Formatting and spelling of non-Rust files; no Rust toolchain needed.
   text-lint:
@@ -1618,10 +1628,10 @@ jobs:
   # requires `wheels-ok` below, not the matrix legs.
   wheels:
     needs: changes
-    # Tier 1: one smoke wheel on a pull request that can change the wheels (`changes.python`); tier 2 and 3: both
-    # main wheels in the merge queue and nightly (`changes.wheel-legs`). `wheels-ok` passes when it is skipped.
-    # CI split (tier B): on a pull request and in the merge queue only when the wheels can change (`changes.python`).
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.python == 'true' && github.event_name != 'pull_request'
+    # No wheel on a plain pull request. With `run-full-ci` and a change under python/krishiv (`changes.pycov`), one
+    # smoke wheel there, for the Python diff coverage gate below. Both main wheels (`changes.wheel-legs`) in the
+    # merge queue and nightly, when the wheels can change (`changes.python`). `wheels-ok` passes when it is skipped.
+    if: needs.changes.outputs.pycov == 'true' || needs.changes.outputs.rust == 'true' && needs.changes.outputs.python == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # `id-token: write` lets the coverage leg upload to Codecov via OIDC (no secret).
     permissions:
@@ -1762,8 +1772,8 @@ jobs:
         env:
           PY: ${{ matrix.python }}
         run: .github/scripts/docs-examples-test.sh dist "$PY" --all
-      # Python diff coverage is a merge gate (this job is part of the required
-      # `wheels-ok`): at least 90% of the executable lines a PR adds under
+      # Python diff coverage gates a `run-full-ci` pull request (this job is part of
+      # the required `wheels-ok`): at least 90% of the executable lines a PR adds under
       # python/krishiv must run in the pytest run above, counted as coverage.py
       # defines them. It is gated on its own, not summed with the Rust gate
       # (`diff-coverage` in coverage.yml), so a well-covered Rust diff cannot
@@ -1843,15 +1853,20 @@ jobs:
           EVENT: ${{ github.event_name }}
           RUST: ${{ needs.changes.outputs.rust }}
           PYTHON: ${{ needs.changes.outputs.python }}
+          PYCOV: ${{ needs.changes.outputs.pycov }}
         run: |
           echo "changes: $CHANGES, wheels: $RESULT, wheel targets: $TARGETS, event: $EVENT"
           # A skip only counts when `changes` itself succeeded and the job's own condition allows it: the main
-          # wheels skip without a Python-relevant change (CI split, tier B) or a Rust change, the wheel targets outside nightly and release
-          # runs or without a Python change.
+          # wheels skip on a pull request unless `pycov` asks for them, and elsewhere without a Python-relevant change
+          # (CI split, tier B) or a Rust change; the wheel targets skip outside nightly and release runs or without a
+          # Python change.
           [ "$CHANGES" = success ] || exit 1
           case "$RESULT" in
             success) ;;
-            skipped) [ "$EVENT" = pull_request ] || [ "$PYTHON" != true ] || [ "$RUST" != true ] || exit 1 ;;
+            skipped)
+              [ "$PYCOV" != true ] || exit 1
+              [ "$EVENT" = pull_request ] || [ "$PYTHON" != true ] || [ "$RUST" != true ] || exit 1
+              ;;
             *) exit 1 ;;
           esac
           case "$TARGETS" in
