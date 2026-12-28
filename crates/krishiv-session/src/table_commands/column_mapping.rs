@@ -198,24 +198,31 @@ pub(super) fn updated<'a>(
     let mut next = 0;
     let mut out: Vec<(usize, String, Assigned)> = assignments
         .map(|(a, bare_default)| {
+            // A field assignment (`s.a`) rewrites the whole column `s`.
+            let target = match a.parts.first() {
+                Some(first) if a.nested() => first,
+                _ => &a.column,
+            };
             let at = columns
                 .iter()
-                .position(|c| c.name.eq_ignore_ascii_case(&a.column));
+                .position(|c| c.name.eq_ignore_ascii_case(target));
             let column = at.and_then(|i| columns.get(i));
             let assigned = if !bare_default {
                 let ordinal = next;
                 next += 1;
-                let cast = match (output.get(ordinal), column) {
-                    (Some(value), Some(column)) => value.data_type != column.data_type,
-                    _ => false,
-                };
+                // The rebuilt struct is never its source unchanged.
+                let cast = a.nested()
+                    || match (output.get(ordinal), column) {
+                        (Some(value), Some(column)) => value.data_type != column.data_type,
+                        _ => false,
+                    };
                 Assigned::Output { ordinal, cast }
             } else if a.declared_default {
                 Assigned::Default
             } else {
                 Assigned::Unset
             };
-            let name = column.map_or_else(|| a.column.clone(), |c| c.name.clone());
+            let name = column.map_or_else(|| target.clone(), |c| c.name.clone());
             (at.unwrap_or(usize::MAX), name, assigned)
         })
         .collect();

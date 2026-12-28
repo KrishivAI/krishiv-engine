@@ -312,3 +312,19 @@ fn a_merge_reads_its_probes_outputs_clause_by_clause() {
             .into()
     );
 }
+
+#[test]
+fn an_update_of_a_struct_field_writes_its_top_level_column() {
+    let field = Assignment {
+        column: "s.a".to_owned(),
+        parts: vec!["s".to_owned(), "a".to_owned()],
+        ..set("s", false)
+    };
+    let out = updated(
+        &store_columns(&["s"]),
+        [(&field, false)].into_iter(),
+        &typed(&[DataType::Integer]),
+    );
+    // The column is rebuilt, so it is not an identity even when the field's type stays.
+    assert_eq!(named(&out), [("s", output(0, true))]);
+}

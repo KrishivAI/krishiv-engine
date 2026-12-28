@@ -424,7 +424,7 @@ impl Session {
             .await?;
         // Off the source as the statement wrote it, before it is pinned or spilled.
         let lineage = self
-            .merge_lineage(&probe.env, m, &resolved, &columns, &source)
+            .merge_lineage(&probe.env, m, &resolved, &evolved, &source)
             .await;
 
         let has = |k: ClauseKind| resolved.iter().any(|c| c.kind == k);

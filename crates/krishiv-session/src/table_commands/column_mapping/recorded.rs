@@ -506,3 +506,30 @@ fn row_level_writes_that_fail_or_are_not_asked_for_record_nothing() {
     }
     assert!(!mapped());
 }
+
+#[cfg(feature = "delta")]
+#[test]
+fn a_merge_that_evolves_the_schema_maps_the_new_columns_clause_by_clause() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session();
+    let create = format!(
+        "CREATE TABLE t (a INT) USING delta LOCATION '{}'",
+        dir.path().display()
+    );
+    block_on(s.sql(&create)).unwrap();
+    assert_eq!(
+        recorded(
+            &s,
+            "MERGE WITH SCHEMA EVOLUTION INTO t USING src ON t.a = src.a \
+             WHEN MATCHED AND src.b > 0 THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
+        ),
+        [
+            "a <- src.a: identity",
+            "b <- src.b: identity",
+            "s <- src.s: identity",
+            "filter src.b",
+            "join src.a",
+            "join t.a",
+        ]
+    );
+}
