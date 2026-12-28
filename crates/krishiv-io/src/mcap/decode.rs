@@ -46,6 +46,9 @@ use self::chunk::*;
 const BATCH_ROWS: usize = 8192;
 /// Payload bytes a batch holds at most (before the row that passes it).
 const BATCH_BYTES: usize = 32 << 20;
+/// The least a catalog batch's builders allocate: each of its buffers is
+/// rounded up to 64 bytes.
+const CATALOG_BUFFERS: usize = 2048;
 /// Rows of one row-count batch answered from the statistics.
 const COUNT_ROWS: u64 = 1 << 20;
 /// Bytes fetched at once by the linear reader.
@@ -261,14 +264,22 @@ impl MessageRows {
 
 /// A map<string, string> builder named as Spark names map fields.
 fn map_builder() -> MapBuilder<StringBuilder, StringBuilder> {
-    MapBuilder::new(
+    map_builder_of(StringBuilder::new(), StringBuilder::new())
+}
+
+fn map_builder_of(
+    keys: StringBuilder,
+    values: StringBuilder,
+) -> MapBuilder<StringBuilder, StringBuilder> {
+    MapBuilder::with_capacity(
         Some(MapFieldNames {
             entry: "entries".to_owned(),
             key: "key".to_owned(),
             value: "value".to_owned(),
         }),
-        StringBuilder::new(),
-        StringBuilder::new(),
+        keys,
+        values,
+        0,
     )
 }
 
@@ -403,6 +414,37 @@ fn channel_row_bytes(catalog: &Catalog, c: &ChannelInfo) -> usize {
             .sum::<usize>()
 }
 
+/// Room for the `schema_data` one batch copies from a chunk of at most
+/// `most_messages` messages, listed by channel in `by_channel` when the
+/// chunk's message indexes name them: a batch closes once its values reach
+/// [`BATCH_BYTES`], with the schema that took it there.
+fn schema_copies(
+    catalog: &Catalog,
+    by_channel: Option<&BTreeMap<u16, u64>>,
+    most_messages: usize,
+) -> usize {
+    let len = |id: &u16| {
+        catalog
+            .channels
+            .get(id)
+            .and_then(|c| catalog.schema_of(c))
+            .map_or(0, |s| s.data.len())
+    };
+    let largest = match by_channel {
+        Some(m) => m.keys().map(len).max(),
+        None => catalog.channels.keys().map(len).max(),
+    }
+    .unwrap_or(0);
+    let all = match by_channel {
+        Some(m) => m.iter().fold(0_usize, |sum, (id, n)| {
+            let n = usize::try_from(*n).unwrap_or(usize::MAX);
+            sum.saturating_add(n.saturating_mul(len(id)))
+        }),
+        None => most_messages.saturating_mul(largest),
+    };
+    all.min(BATCH_BYTES.saturating_add(largest))
+}
+
 /// What building the batch [`catalog_columns`] makes from row `from` on may
 /// take: its value bytes, offsets and fixed columns, twice over for the
 /// builders' growth.
@@ -439,6 +481,7 @@ fn catalog_batch_need(table: Table, catalog: &Catalog, from: u32) -> usize {
         .saturating_add(n * 64)
         .saturating_add(entries.saturating_mul(16))
         .saturating_mul(2)
+        .saturating_add(CATALOG_BUFFERS)
 }
 
 /// Rows `from` (a channel or schema id) on of the channels or schemas table
@@ -451,15 +494,15 @@ fn catalog_columns(
     from: u32,
 ) -> FormatResult<CatalogBatch> {
     let from = u16::try_from(from).ok();
-    let mut id = Int32Builder::new();
+    let mut id = Int32Builder::with_capacity(0);
     let mut rows = 0_usize;
     let mut bytes = 0_usize;
     let mut next = None;
     if table == Table::Schemas {
         let (mut name, mut enc, mut data) = (
-            StringBuilder::new(),
-            StringBuilder::new(),
-            BinaryBuilder::new(),
+            StringBuilder::with_capacity(0, 0),
+            StringBuilder::with_capacity(0, 0),
+            BinaryBuilder::with_capacity(0, 0),
         );
         for (k, s) in from.into_iter().flat_map(|f| catalog.schemas.range(f..)) {
             let size = schema_row_bytes(s);
@@ -486,12 +529,15 @@ fn catalog_columns(
         ));
     }
     let (mut topic, mut enc, mut schema_id, mut schema_name, mut metadata, mut count) = (
-        StringBuilder::new(),
-        StringBuilder::new(),
-        Int32Builder::new(),
-        StringBuilder::new(),
-        map_builder(),
-        Int64Builder::new(),
+        StringBuilder::with_capacity(0, 0),
+        StringBuilder::with_capacity(0, 0),
+        Int32Builder::with_capacity(0),
+        StringBuilder::with_capacity(0, 0),
+        map_builder_of(
+            StringBuilder::with_capacity(0, 0),
+            StringBuilder::with_capacity(0, 0),
+        ),
+        Int64Builder::with_capacity(0),
     );
     for (k, c) in from.into_iter().flat_map(|f| catalog.channels.range(f..)) {
         let schema = catalog.schema_of(c).map(|s| &*s.name);
@@ -1068,6 +1114,19 @@ impl McapDecoder {
                         plain_size.saturating_add(scratch_bytes(&codec, unit.index.compressed_size))
                     }
                     .saturating_add(index);
+                    // `schema_data` is copied into every message's row, so
+                    // its copies can be far more than the chunk: room for
+                    // them is reserved with the chunk.
+                    let copies = if self.messages.with_schema_data {
+                        schema_copies(
+                            &self.meta.catalog,
+                            unit.channel_rows.as_ref(),
+                            most_messages,
+                        )
+                    } else {
+                        0
+                    };
+                    let extra = extra.saturating_add(copies);
                     if !self.holds(&range) {
                         return Ok(Step::NeedData(vec![range]));
                     }
@@ -1155,11 +1214,14 @@ impl McapDecoder {
                     // payloads, at most what one batch takes (it closes
                     // once its payloads reach `BATCH_BYTES`, with the
                     // payload that took it there).
-                    if self.messages.with_payload {
-                        self.payload = checked
+                    let payloads = if self.messages.with_payload {
+                        checked
                             .payloads
-                            .min(BATCH_BYTES.saturating_add(checked.payload));
-                    }
+                            .min(BATCH_BYTES.saturating_add(checked.payload))
+                    } else {
+                        0
+                    };
+                    self.payload = payloads.saturating_add(copies);
                 }
             }
         }

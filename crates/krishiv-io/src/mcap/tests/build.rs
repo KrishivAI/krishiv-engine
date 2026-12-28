@@ -62,6 +62,9 @@ pub(super) struct Layout {
     /// The summary lists them too, unless `summary_chunk_channels` names
     /// other records for their ids.
     pub chunk_channels: &'static [Chan],
+    /// Schema records written at the start of every chunk, before those of
+    /// `chunk_channels`.
+    pub chunk_schemas: &'static [Sch<'static>],
     /// The summary's records for the channels of `chunk_channels`, when they
     /// differ from the chunks' (a chunk's copy damaged).
     pub summary_chunk_channels: Option<&'static [Chan]>,
@@ -85,6 +88,7 @@ impl Layout {
             chunk_index: true,
             index_padding: 0,
             chunk_channels: &[],
+            chunk_schemas: &[],
             summary_chunk_channels: None,
             chunk_padding: 0,
             index_swap: None,
@@ -101,6 +105,7 @@ impl Layout {
             chunk_index: false,
             index_padding: 0,
             chunk_channels: &[],
+            chunk_schemas: &[],
             summary_chunk_channels: None,
             chunk_padding: 0,
             index_swap: None,
@@ -347,6 +352,9 @@ pub(super) fn write_side(
     } else {
         for group in messages.chunks(layout.per_chunk) {
             let mut records = Vec::new();
+            for sc in layout.chunk_schemas {
+                schema_record(&mut records, sc);
+            }
             for c in layout.chunk_channels {
                 channel_record(&mut records, c);
             }
