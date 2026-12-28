@@ -320,6 +320,13 @@ mod tests {
     }
 
     proptest! {
+        // Miri's isolation refuses the `getcwd` of failure persistence.
+        #![proptest_config(ProptestConfig {
+            cases: if cfg!(miri) { 2 } else { 256 },
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
         #[test]
         fn integers_keep_their_order(a: i64, b: i64) {
             prop_assert_eq!(a.cmp(&b), integer_key(a).cmp(&integer_key(b)));
