@@ -65,8 +65,8 @@ use parquet::file::properties::WriterPropertiesBuilder;
 
 pub use self::meta::ParquetMetadata;
 use self::meta::SchemaOptions;
-pub use self::write::SPARK_FILE_VERSION;
 use crate::error::{FormatError, FormatResult};
+pub use crate::format::SPARK_FILE_VERSION;
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity, MetadataNeeds, ScanUnit,
     Splittable, UnitPlan,

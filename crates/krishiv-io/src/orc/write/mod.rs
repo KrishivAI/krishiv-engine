@@ -21,9 +21,8 @@ use self::proto::Message;
 use self::stats::ColumnStats;
 use super::compression::CompressionType;
 use crate::error::{FormatError, FormatResult};
-use crate::format::{Encoder, WrittenFile};
+use crate::format::{Encoder, SPARK_FILE_VERSION, WrittenFile};
 use crate::options::FormatOptions;
-use crate::parquet::SPARK_FILE_VERSION;
 use crate::stats::{FileStatistics, Precision};
 
 const MAGIC: &[u8] = b"ORC";

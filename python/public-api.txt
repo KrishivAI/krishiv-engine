@@ -1706,15 +1706,15 @@ class ProfileView()
 def ui(source: Any, *, path: str | Path | None=None) -> ProfileView
 ## sql/readwriter.py
 DataFrameReader.def __init__(self, session: SparkSession) -> None
-DataFrameReader.def csv(self, path: str | list[str], **options: object) -> DataFrame
+DataFrameReader.def csv(self, path: str | list[str], schema: StructType | str | None=None, sep: object=None, encoding: object=None, quote: object=None, escape: object=None, comment: object=None, header: object=None, inferSchema: object=None, ignoreLeadingWhiteSpace: object=None, ignoreTrailingWhiteSpace: object=None, nullValue: object=None, nanValue: object=None, positiveInf: object=None, negativeInf: object=None, dateFormat: object=None, timestampFormat: object=None, maxColumns: object=None, maxCharsPerColumn: object=None, maxMalformedLogPerPartition: object=None, mode: object=None, columnNameOfCorruptRecord: object=None, multiLine: object=None, charToEscapeQuoteEscaping: object=None, samplingRatio: object=None, enforceSchema: object=None, emptyValue: object=None, locale: object=None, lineSep: object=None, pathGlobFilter: object=None, recursiveFileLookup: object=None, modifiedBefore: object=None, modifiedAfter: object=None, unescapedQuoteHandling: object=None, **options: object) -> DataFrame
 DataFrameReader.def excel(self, path: str | list[str], **options: object) -> DataFrame
 DataFrameReader.def format(self, source: str) -> DataFrameReader
 DataFrameReader.def jdbc(self, *args: object, **kwargs: object) -> DataFrame
-DataFrameReader.def json(self, path: str | list[str], **options: object) -> DataFrame
+DataFrameReader.def json(self, path: str | list[str], schema: StructType | str | None=None, primitivesAsString: object=None, prefersDecimal: object=None, allowComments: object=None, allowUnquotedFieldNames: object=None, allowSingleQuotes: object=None, allowNumericLeadingZero: object=None, allowBackslashEscapingAnyCharacter: object=None, mode: object=None, columnNameOfCorruptRecord: object=None, dateFormat: object=None, timestampFormat: object=None, multiLine: object=None, allowUnquotedControlChars: object=None, lineSep: object=None, samplingRatio: object=None, dropFieldIfAllNull: object=None, encoding: object=None, locale: object=None, pathGlobFilter: object=None, recursiveFileLookup: object=None, modifiedBefore: object=None, modifiedAfter: object=None, allowNonNumericNumbers: object=None, useUnsafeRow: object=None, **options: object) -> DataFrame
 DataFrameReader.def load(self, path: str | list[str] | None=None, format: str | None=None, **options: object) -> DataFrame
 DataFrameReader.def option(self, key: str, value: object) -> DataFrameReader
 DataFrameReader.def options(self, **options: object) -> DataFrameReader
-DataFrameReader.def orc(self, path: str | list[str], **options: object) -> DataFrame
+DataFrameReader.def orc(self, path: str | list[str], mergeSchema: object=None, pathGlobFilter: object=None, recursiveFileLookup: object=None, modifiedBefore: object=None, modifiedAfter: object=None, **options: object) -> DataFrame
 DataFrameReader.def parquet(self, *paths: str, **options: object) -> DataFrame
 DataFrameReader.def schema(self, schema: StructType | str) -> DataFrameReader
 DataFrameReader.def table(self, tableName: str) -> DataFrame

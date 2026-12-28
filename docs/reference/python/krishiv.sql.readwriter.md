@@ -26,10 +26,10 @@ Reads files and tables into DataFrames.
 ### `csv`
 
 ```python
-def csv(self, path: str | list[str], **options: object) -> DataFrame
+def csv(self, path: str | list[str], schema: StructType | str | None=None, sep: object=None, encoding: object=None, quote: object=None, escape: object=None, comment: object=None, header: object=None, inferSchema: object=None, ignoreLeadingWhiteSpace: object=None, ignoreTrailingWhiteSpace: object=None, nullValue: object=None, nanValue: object=None, positiveInf: object=None, negativeInf: object=None, dateFormat: object=None, timestampFormat: object=None, maxColumns: object=None, maxCharsPerColumn: object=None, maxMalformedLogPerPartition: object=None, mode: object=None, columnNameOfCorruptRecord: object=None, multiLine: object=None, charToEscapeQuoteEscaping: object=None, samplingRatio: object=None, enforceSchema: object=None, emptyValue: object=None, locale: object=None, lineSep: object=None, pathGlobFilter: object=None, recursiveFileLookup: object=None, modifiedBefore: object=None, modifiedAfter: object=None, unescapedQuoteHandling: object=None, **options: object) -> DataFrame
 ```
 
-Reads CSV file(s) at `path`.
+Reads CSV file(s) at `path`. PySpark's parameters, in its order; one given as `None` is not set.
 
 ### `excel`
 
@@ -64,10 +64,10 @@ Not supported: there is no JDBC (`KRISHIV_UNSUPPORTED_FEATURE`).
 ### `json`
 
 ```python
-def json(self, path: str | list[str], **options: object) -> DataFrame
+def json(self, path: str | list[str], schema: StructType | str | None=None, primitivesAsString: object=None, prefersDecimal: object=None, allowComments: object=None, allowUnquotedFieldNames: object=None, allowSingleQuotes: object=None, allowNumericLeadingZero: object=None, allowBackslashEscapingAnyCharacter: object=None, mode: object=None, columnNameOfCorruptRecord: object=None, dateFormat: object=None, timestampFormat: object=None, multiLine: object=None, allowUnquotedControlChars: object=None, lineSep: object=None, samplingRatio: object=None, dropFieldIfAllNull: object=None, encoding: object=None, locale: object=None, pathGlobFilter: object=None, recursiveFileLookup: object=None, modifiedBefore: object=None, modifiedAfter: object=None, allowNonNumericNumbers: object=None, useUnsafeRow: object=None, **options: object) -> DataFrame
 ```
 
-Reads JSON-lines file(s) at `path`.
+Reads JSON-lines file(s) at `path`. PySpark's parameters in its order; `None` means not set.
 
 ### `load`
 
@@ -96,10 +96,10 @@ Adds several reader options.
 ### `orc`
 
 ```python
-def orc(self, path: str | list[str], **options: object) -> DataFrame
+def orc(self, path: str | list[str], mergeSchema: object=None, pathGlobFilter: object=None, recursiveFileLookup: object=None, modifiedBefore: object=None, modifiedAfter: object=None, **options: object) -> DataFrame
 ```
 
-Reads ORC file(s) at `path`.
+Reads ORC file(s) at `path`. PySpark's parameters, in its order; one given as `None` is not set.
 
 ### `parquet`
 
