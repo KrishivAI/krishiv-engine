@@ -41,6 +41,9 @@ iceberg-rest = [
 session = [
     "iceberg-rest",
     "dep:krishiv-session",
+    # These catalogs build remote stores (`krishiv-store/cloud`); only a session built with `cloud` hands those stores
+    # the egress-checking HTTP clients, so without it `krishiv.io.egress.privateAddresses` would not apply to them.
+    "krishiv-session/cloud",
     "dep:krishiv-sql",
     "dep:krishiv-plan",
     "dep:krishiv-types",
