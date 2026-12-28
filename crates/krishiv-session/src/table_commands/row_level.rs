@@ -202,6 +202,7 @@ impl Session {
         let Some(table) = provider.row_level(op) else {
             return Ok(None);
         };
+        note_target_read(&*provider);
         // A table whose commit records the key takes it; any other refuses it here, before any scan or
         // path split (E34).
         let caps = table.capabilities();
@@ -680,6 +681,13 @@ impl Session {
         }
         self.refresh_files();
         self.empty_frame().await.map(Some)
+    }
+}
+
+/// Notes the version of the target a row-level statement reads, for the statement's query events.
+pub(super) fn note_target_read(target: &dyn TableProvider) {
+    if let Some(statement) = crate::session::command_uses() {
+        statement.note_target_read(target.identity());
     }
 }
 

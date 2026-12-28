@@ -217,6 +217,7 @@ impl Session {
             .ok_or_else(|| KrishivUnsupportedFeature {
                 feature: "rewrite_data_files on a table that is not an Iceberg table".to_owned(),
             })?;
+        super::note_target_read(&*provider);
         let columns = probe
             .analyzed
             .output

@@ -105,6 +105,8 @@ struct Uses {
     writes: Vec<SecurableRef>,
     /// What the scans of the last planning read.
     identities: Vec<ReadIdentity>,
+    /// What a row-level statement read of its target, before its commit.
+    target: Option<TableIdentity>,
 }
 
 /// What a statement's checks asked, gathered while it is analyzed and authorized: the reads of its analysis,
@@ -132,6 +134,15 @@ impl StatementUses {
     }
 
     /// Keeps what the scans of a planning read. It replaces an earlier planning's: a frame that runs twice
+    /// Records the version of the target a row-level statement read; the snapshot lists it as a read of the
+    /// table it modifies.
+    pub(crate) fn note_target_read(&self, table: Option<TableIdentity>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .target = table;
+    }
+
     /// lists the version its last run read, not both.
     pub(crate) fn set_identities(&self, identities: Vec<ReadIdentity>) {
         self.inner
@@ -196,6 +207,7 @@ impl StatementUses {
     pub(crate) fn snapshot_with(&self, statement: &Self) -> RowUses {
         let mine = self.snapshot();
         let theirs = statement.snapshot();
+        let target = self.target().or_else(|| statement.target());
         let join = |a: &[SecurableRef], b: &[SecurableRef]| -> Arc<[SecurableRef]> {
             // Those with an identity first: one without stands for every version the others name.
             let (known, plain): (Vec<_>, Vec<_>) =
@@ -206,11 +218,24 @@ impl StatementUses {
             }
             all.into()
         };
+        let writes = join(&mine.writes, &theirs.writes);
+        let mut reads = join(&mine.reads, &theirs.reads).to_vec();
+        if let Some(target) = &target {
+            read_targets(&mut reads, &writes, target);
+        }
         RowUses {
-            reads: join(&mine.reads, &theirs.reads),
-            writes: join(&mine.writes, &theirs.writes),
+            reads: reads.into(),
+            writes,
             files: None,
         }
+    }
+
+    fn target(&self) -> Option<TableIdentity> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .target
+            .clone()
     }
 
     /// What was gathered so far: a read of a table at two versions is two entries with the same columns.
@@ -233,11 +258,30 @@ impl StatementUses {
                 reads.push(r.clone());
             }
         }
+        if let Some(target) = &inner.target {
+            read_targets(&mut reads, &inner.writes, target);
+        }
         RowUses {
             reads: reads.into(),
             writes: inner.writes.clone().into(),
             files: None,
         }
+    }
+}
+
+/// Adds to `reads` the version `target` of each table the statement modifies.
+fn read_targets(reads: &mut Vec<SecurableRef>, writes: &[SecurableRef], target: &TableIdentity) {
+    for w in writes
+        .iter()
+        .filter(|w| w.privilege == Privilege::Modify.to_string())
+    {
+        let read = SecurableRef {
+            privilege: Privilege::Select.to_string(),
+            columns: Vec::new(),
+            outcome: None,
+            ..identified(w, target)
+        };
+        merge(reads, &read);
     }
 }
 

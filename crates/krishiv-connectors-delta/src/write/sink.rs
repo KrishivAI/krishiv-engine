@@ -24,7 +24,7 @@ use krishiv_common::error::{
     TableOrViewAlreadyExists, UnsupportedFeatureTableOperation,
 };
 use krishiv_exec::planner::{
-    TableCapabilities, TableProvider, WriteMode, WriteOutcomeCell, WriteRequest,
+    TableCapabilities, TableIdentity, TableProvider, WriteMode, WriteOutcomeCell, WriteRequest,
 };
 use krishiv_exec::{
     ExtraMetrics, GlobalState, LocalState, QueryContext, ScanPushdown, Sink, SinkStatus,
@@ -309,6 +309,13 @@ impl NewDeltaTable {
 }
 
 impl TableProvider for NewDeltaTable {
+    /// Only where the table will be, for the lineage of the write that makes it.
+    fn identity(&self) -> Option<TableIdentity> {
+        let mut identity = TableIdentity::of_format("delta");
+        identity.location = Some(hadoop_path(self.table.engine.table_root()));
+        Some(identity)
+    }
+
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         krishiv_exec::planner::MemoryTable::new(Arc::clone(&self.arrow), Vec::new()).scan()
     }

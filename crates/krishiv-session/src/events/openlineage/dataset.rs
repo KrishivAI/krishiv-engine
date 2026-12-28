@@ -39,6 +39,8 @@ pub(super) struct Dataset {
     /// The same table as its catalog names it: namespace and name.
     symlink: Option<(String, String)>,
     version: Option<String>,
+    /// Two different versions were read, so no later one is taken.
+    mixed: bool,
     table_uuid: Option<String>,
 }
 
@@ -92,6 +94,7 @@ impl Dataset {
             name,
             symlink,
             version: r.snapshot_id.clone(),
+            mixed: false,
             table_uuid: r.table_uuid.clone(),
         })
     }
@@ -121,7 +124,8 @@ impl Dataset {
 }
 
 /// Adds `d` unless its dataset is there: by name, or by the table's own id. One read at two versions keeps
-/// no version, since the event has room for one.
+/// no version, since the event has room for one; a reference without a version (a table's own directory,
+/// beside the table) leaves the other's.
 pub(super) fn add(all: &mut Vec<Dataset>, d: Dataset) {
     let same = all.iter_mut().find(|x| {
         (x.namespace == d.namespace && x.name == d.name)
@@ -129,9 +133,12 @@ pub(super) fn add(all: &mut Vec<Dataset>, d: Dataset) {
     });
     match same {
         Some(x) => {
-            if x.version != d.version {
-                x.version = None;
-            }
+            x.mixed |= d.mixed || matches!((&x.version, &d.version), (Some(a), Some(b)) if a != b);
+            x.version = if x.mixed {
+                None
+            } else {
+                x.version.take().or(d.version)
+            };
             if x.symlink.is_none() {
                 x.symlink = d.symlink;
             }
