@@ -4055,6 +4055,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-plan",
  "krishiv-session",
+ "krishiv-sql",
  "krishiv-store",
  "krishiv-types",
  "krishiv-udf-pool",
@@ -4105,6 +4106,7 @@ dependencies = [
  "arrow-buffer 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-data 60.2.0",
+ "arrow-ipc 60.2.0",
  "arrow-json 60.2.0",
  "arrow-ord 60.2.0",
  "arrow-row 60.2.0",
@@ -4161,6 +4163,7 @@ dependencies = [
  "krishiv-optimizer",
  "krishiv-plan",
  "krishiv-sql",
+ "krishiv-stream",
  "krishiv-types",
  "object_store",
  "parquet 60.2.0",
@@ -4307,6 +4310,7 @@ dependencies = [
  "krishiv-connect-server",
  "krishiv-exec",
  "krishiv-memory",
+ "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",
  "krishiv-types",
@@ -4731,7 +4735,9 @@ name = "krishiv-sim"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
  "arrow-schema 60.2.0",
+ "bytes",
  "futures",
  "krishiv-common",
  "krishiv-exec",
@@ -4744,6 +4750,7 @@ dependencies = [
  "krishiv-scheduler",
  "krishiv-shuffle",
  "krishiv-sql",
+ "krishiv-state",
  "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sdk",
@@ -4782,16 +4789,22 @@ dependencies = [
 name = "krishiv-state"
 version = "0.3.0"
 dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
  "async-trait",
  "bytes",
  "codspeed-criterion-compat",
  "futures",
+ "krishiv-alloc",
  "krishiv-common",
  "krishiv-kernels",
+ "krishiv-memory",
  "krishiv-types",
+ "mimalloc",
  "object_store",
  "proptest",
  "slatedb",
+ "tempfile",
  "tokio",
  "uuid",
 ]
@@ -4817,6 +4830,7 @@ name = "krishiv-stream"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
  "async-trait",
@@ -4824,6 +4838,8 @@ dependencies = [
  "futures",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-io",
+ "krishiv-kernels",
  "krishiv-memory",
  "krishiv-plan-codec",
  "krishiv-state",
@@ -7494,9 +7510,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",

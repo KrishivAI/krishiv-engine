@@ -87,6 +87,12 @@ impl IoContext {
         self.parent_names(store, path).await
     }
 
+    /// Whether `store` may hold a directory that a recursive listing does not show: a file
+    /// system, or an Azure hierarchical namespace. A bucket shows one only as a marker object.
+    pub fn has_empty_directories(&self, store: &StoreId) -> bool {
+        !store.is_remote() || empty_directories_exist(store)
+    }
+
     /// Whether the listing of `path`'s parent names `path` as a directory.
     async fn parent_names(&self, store: &StoreId, path: &Path) -> Result<bool> {
         let (s, lane) = self.sched.store(store)?;

@@ -510,6 +510,8 @@ mod python_udf;
 mod python_udtf;
 #[path = "query_group_limits.rs"]
 mod query_group_limits;
+#[path = "query_history.rs"]
+mod query_history;
 #[path = "query_scan_limit.rs"]
 mod query_scan_limit;
 #[path = "query_start.rs"]
@@ -546,6 +548,8 @@ mod restrict;
 mod result_cache_order;
 #[path = "roles_matrix.rs"]
 mod roles_matrix;
+#[path = "row_policies.rs"]
+mod row_policies;
 #[path = "runtime.rs"]
 mod runtime;
 #[path = "runtime_cancel.rs"]
@@ -622,6 +626,8 @@ mod spark43_syntax;
 mod spark_catalog;
 #[path = "spark_catalog_ops.rs"]
 mod spark_catalog_ops;
+#[path = "spark_sink_log.rs"]
+mod spark_sink_log;
 #[path = "special_datetime_literals.rs"]
 mod special_datetime_literals;
 #[path = "spill.rs"]
@@ -785,6 +791,8 @@ mod unix_parts_ntz;
 mod unnest_from;
 #[path = "url_csv_functions.rs"]
 mod url_csv_functions;
+#[path = "usage.rs"]
+mod usage;
 #[path = "using_hidden.rs"]
 mod using_hidden;
 #[path = "using_hidden_columns.rs"]

@@ -86,6 +86,7 @@ impl Session {
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: table_collation(t)?,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -864,6 +865,13 @@ impl Session {
         } else {
             return Err(source.not_found(self.search_path()));
         };
+        // The copied store options are stored with the new table: asked as `CREATE TABLE` asks.
+        self.authorize_store_options(
+            krishiv_sql::StatementClass::Ddl,
+            &self.state.conf.snapshot(),
+            options.keys().map(String::as_str),
+        )
+        .await?;
         let (provider, provider_written) = match &t.using {
             Some(u) => {
                 let using = u
@@ -904,6 +912,7 @@ impl Session {
             layout,
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,

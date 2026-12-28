@@ -219,6 +219,7 @@ fn task() -> StreamTaskContext {
         generation: 0,
         conf: Arc::default(),
         key_groups: 0..1,
+        released: krishiv_stream::ReleasedThrough::default(),
         exec: standalone_task_context().unwrap(),
     }
 }
