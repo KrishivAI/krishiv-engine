@@ -204,6 +204,9 @@ impl SpillFrames {
             .seek(SeekFrom::Start(offset))
             .map_err(|e| SpillError::io("seek in", &r.file.path, e))?;
         r.pos = offset;
+        // The header read ahead with the last frame belongs to the frame
+        // after that one, not to `offset`.
+        r.next = None;
         let (header, start) = r.next_header()?;
         match header.kind {
             KIND_PLAIN | KIND_WEIGHTED => r.read_data(&header, start),
