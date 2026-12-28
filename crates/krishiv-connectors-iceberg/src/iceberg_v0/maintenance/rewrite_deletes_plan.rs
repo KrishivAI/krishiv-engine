@@ -88,10 +88,7 @@ pub(crate) fn plan_deletes(
 
 /// The commits of `groups`: one, or with partial progress at most `max_commits` of equal size
 /// (`ceil(groups / max_commits)`).
-pub(crate) fn batches(
-    groups: Vec<DeletesGroup>,
-    options: &RewriteOptions,
-) -> Vec<Vec<DeletesGroup>> {
+pub(crate) fn batches<T>(groups: Vec<T>, options: &RewriteOptions) -> Vec<Vec<T>> {
     if groups.is_empty() {
         return Vec::new();
     }
@@ -187,7 +184,8 @@ fn join(groups: Vec<Vec<usize>>, deletes: &[LiveDelete], index: &Index) -> Vec<V
     joined.into_values().collect()
 }
 
-fn root(parent: &mut [usize], mut g: usize) -> usize {
+/// The root of `g` in a union-find forest.
+pub(super) fn root(parent: &mut [usize], mut g: usize) -> usize {
     while parent[g] != g {
         parent[g] = parent[parent[g]];
         g = parent[g];
