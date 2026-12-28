@@ -9,21 +9,17 @@
 //!
 //! `DROP SCHEMA ... CASCADE` drops no tables, as in Iceberg's catalogs: a schema that holds tables is not dropped.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::{
     KrishivError, SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
 };
-use krishiv_connectors_iceberg::{CreateOutcome, NewTable, TableCreator, create_table};
+use krishiv_connectors_iceberg::{CreateOutcome, TableCreator};
 use krishiv_plan::analyzer::{BoxFuture, CreateMode, NamespaceInfo, TableIdent, TableInfo};
 use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, ScanInputs};
-use krishiv_types::{StructField, StructType};
 
-use super::file_scan::refused;
-use super::metastore::{
-    Metastore, MetastoreDeclared, MetastoreFormat, block_on, drop_answers, on_io,
-};
+use super::iceberg_ddl::{NewIceberg, create_iceberg, refused, table_properties};
+use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, drop_answers};
 use super::quoted;
 
 /// What a request to drop a schema did.
@@ -119,45 +115,6 @@ fn default_location<M: MetastoreDdl>(
     }
 }
 
-/// The table properties Iceberg keeps: Spark's reserved keys go, a file format in USING becomes the default
-/// write format (`Spark3Util.rebuildCreateProperties`).
-fn table_properties(
-    relation: &str,
-    comment: Option<String>,
-    given: BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, KrishivError> {
-    const RESERVED: [&str; 6] = [
-        "provider",
-        "location",
-        "owner",
-        "external",
-        "is_managed_location",
-        "comment",
-    ];
-    let provider = given.get("provider").map(|p| p.to_lowercase());
-    let given_comment = given.get("comment").cloned();
-    let mut kept: BTreeMap<String, String> = given
-        .into_iter()
-        .filter(|(k, _)| !RESERVED.contains(&k.as_str()))
-        .collect();
-    match provider.as_deref() {
-        None | Some("iceberg") => {}
-        Some(format @ ("parquet" | "avro" | "orc")) => {
-            kept.insert("write.format.default".to_owned(), format.to_owned());
-        }
-        Some(other) => {
-            return Err(refused(
-                relation,
-                &format!("CREATE TABLE USING {other} (the catalog creates Iceberg tables)"),
-            ));
-        }
-    }
-    if let Some(c) = comment.or(given_comment) {
-        kept.insert("comment".to_owned(), c);
-    }
-    Ok(kept)
-}
-
 /// The new name of a rename, `(database, table)`: a leading catalog name is dropped, as Iceberg's catalogs do.
 fn new_name(catalog: &str, to: &TableIdent) -> Option<(String, String)> {
     let database = match to.namespace.as_slice() {
@@ -234,20 +191,13 @@ impl<M: MetastoreDdl> MetastoreDeclared<M> {
         let Some(creator) = self.store.creator(&database, &table, &relation, forget) else {
             return Err(refused(&relation, "CREATE TABLE in a read-only catalog"));
         };
-        let columns = StructType::new(
-            info.columns
-                .into_iter()
-                .map(|c| StructField::new(c.name, c.data_type, c.nullable)),
-        );
-        let partitions = info.partition_columns;
-        let (io, paths) = (inputs.io.clone(), Arc::clone(&inputs.paths));
-        let outcome = on_io(&inputs, move |handle| {
-            let new = NewTable::new(&location, &columns)
-                .partitioned_by(&partitions)
-                .with_properties(properties);
-            block_on(handle, create_table(creator.as_ref(), io, paths, new))
-        })
-        .await?;
+        let new = NewIceberg {
+            location,
+            columns: info.columns,
+            partition_columns: info.partition_columns,
+            properties,
+        };
+        let outcome = create_iceberg(&inputs, creator, new).await?;
         match outcome {
             CreateOutcome::Created => Ok(true),
             _ => exists(relation),

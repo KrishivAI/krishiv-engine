@@ -20,8 +20,8 @@ use krishiv_session::catalog_decl::{
 };
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory};
 
-use super::file_scan::refused;
 use super::hive_commit::{HmsPointerStore, HmsWriteSettings};
+use super::iceberg_ddl::refused;
 use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable};
 use super::table::{EmbeddedLocations, METADATA_TTL};
 use super::{bool_option, key_of, quoted, unsupported, writes};

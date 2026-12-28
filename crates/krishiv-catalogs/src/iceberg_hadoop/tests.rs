@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The file-system catalog's layout against directories made here the way Spark's `HadoopCatalog` leaves them:
+//! listings, the version a table is at (hint, stale hint, no hint), unreadable entries (links out of the
+//! allowed folders, FIFOs), an object-store warehouse refused, and links out of the allowed folders.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use krishiv_common::error::KrishivError;
+
+use super::HadoopWarehouse;
+use crate::location::{LocationPolicy, LocationRule, ServerLocations};
+
+fn ns(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|p| (*p).to_owned()).collect()
+}
+
+fn class(e: &KrishivError) -> &'static str {
+    e.error_class().name()
+}
+
+/// Every absolute local path passes (an embedded catalog).
+#[derive(Debug)]
+struct AnyLocal;
+
+impl LocationPolicy for AnyLocal {
+    fn check(&self, location: &str) -> Result<(), LocationRule> {
+        if location.starts_with("file:///") {
+            Ok(())
+        } else {
+            Err(LocationRule::SchemeNotAllowed)
+        }
+    }
+}
+
+fn open(root: &Path) -> HadoopWarehouse {
+    HadoopWarehouse::new("lake", root.to_str().unwrap(), Arc::new(AnyLocal)).unwrap()
+}
+
+/// `root/<ns>/<t>/metadata` with `v1..=vN.metadata.json` and the hint at `hint` (none when `None`).
+fn table(
+    root: &Path,
+    namespace: &[&str],
+    name: &str,
+    versions: u64,
+    hint: Option<&str>,
+) -> PathBuf {
+    let mut dir = root.to_path_buf();
+    for level in namespace {
+        dir.push(level);
+    }
+    let meta = dir.join(name).join("metadata");
+    std::fs::create_dir_all(&meta).unwrap();
+    for v in 1..=versions {
+        std::fs::write(
+            meta.join(format!("v{v}.metadata.json")),
+            format!("{{\"v\":{v}}}"),
+        )
+        .unwrap();
+    }
+    if let Some(h) = hint {
+        std::fs::write(meta.join("version-hint.text"), h).unwrap();
+    }
+    meta
+}
+
+fn canonical_tempdir() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = std::fs::canonicalize(dir.path()).unwrap();
+    (dir, path)
+}
+
+#[test]
+fn listings_follow_the_directories() {
+    let (_d, root) = canonical_tempdir();
+    table(&root, &["db"], "t", 1, Some("1"));
+    table(&root, &["db"], "u", 1, Some("1"));
+    table(&root, &["db", "inner"], "x", 1, Some("1"));
+    std::fs::create_dir_all(root.join("empty")).unwrap();
+    // A directory without metadata files is a namespace, not a table; a plain file is neither.
+    std::fs::create_dir_all(root.join("db").join("not_a_table").join("metadata")).unwrap();
+    std::fs::write(root.join("db").join("file.txt"), "x").unwrap();
+    let w = open(&root);
+    assert_eq!(
+        w.list_namespaces(&[]).unwrap(),
+        Some(vec![ns(&["db"]), ns(&["empty"])])
+    );
+    assert_eq!(
+        w.list_namespaces(&ns(&["db"])).unwrap(),
+        Some(vec![ns(&["db", "inner"]), ns(&["db", "not_a_table"])])
+    );
+    assert_eq!(
+        w.list_tables(&ns(&["db"])).unwrap(),
+        Some(vec!["t".to_owned(), "u".to_owned()])
+    );
+    assert_eq!(w.list_tables(&ns(&["empty"])).unwrap(), Some(Vec::new()));
+    // A missing namespace, a table named as a namespace and names that are no directory are not there.
+    for missing in [
+        ns(&["nope"]),
+        ns(&["db", "t"]),
+        ns(&[".."]),
+        ns(&["db/inner"]),
+        ns(&[""]),
+    ] {
+        assert_eq!(w.list_tables(&missing).unwrap(), None, "{missing:?}");
+        assert_eq!(w.list_namespaces(&missing).unwrap(), None, "{missing:?}");
+    }
+}
+
+#[test]
+fn a_table_is_at_the_version_its_hint_names_or_a_later_one() {
+    let (_d, root) = canonical_tempdir();
+    let meta = table(&root, &["db"], "t", 2, Some("2"));
+    let w = open(&root);
+    let at = |w: &HadoopWarehouse| w.current(&ns(&["db"]), "t").unwrap().unwrap();
+    assert_eq!(at(&w).version, 2);
+    assert_eq!(at(&w).path, meta.join("v2.metadata.json"));
+    // A stale hint (a writer died between its commit and the hint): the later files are found, as Java does.
+    std::fs::write(meta.join("v3.metadata.json"), "{}").unwrap();
+    assert_eq!(at(&w).version, 3);
+    // No hint, or one that is not a number: the highest version in the directory.
+    std::fs::remove_file(meta.join("version-hint.text")).unwrap();
+    assert_eq!(at(&w).version, 3);
+    std::fs::write(meta.join("version-hint.text"), "garbage").unwrap();
+    assert_eq!(at(&w).version, 3);
+    // A hint with a newline, as some writers leave it.
+    std::fs::write(meta.join("version-hint.text"), "3\n").unwrap();
+    assert_eq!(at(&w).version, 3);
+    // Missing tables.
+    assert!(w.current(&ns(&["db"]), "nope").unwrap().is_none());
+    assert!(w.current(&ns(&["nope"]), "t").unwrap().is_none());
+    assert!(w.current(&[], "t").unwrap().is_none());
+    assert!(w.current(&ns(&["db"]), "..").unwrap().is_none());
+}
+
+#[test]
+fn a_hint_at_the_last_version_number_is_followed_no_further() {
+    let (_d, root) = canonical_tempdir();
+    let meta = table(&root, &["db"], "t", 0, Some(&u64::MAX.to_string()));
+    std::fs::write(meta.join(format!("v{}.metadata.json", u64::MAX)), "{}").unwrap();
+    let current = open(&root).current(&ns(&["db"]), "t").unwrap().unwrap();
+    assert_eq!(current.version, u64::MAX);
+}
+
+#[test]
+fn a_hint_naming_a_missing_file_is_a_catalog_failure_and_no_versions_is_no_table() {
+    let (_d, root) = canonical_tempdir();
+    let meta = table(&root, &["db"], "t", 0, Some("4"));
+    // Java's TABLE_FILTER: any `*.metadata.json` makes the directory a table.
+    std::fs::write(meta.join("00000-x.metadata.json"), "{}").unwrap();
+    let w = open(&root);
+    let e = w.current(&ns(&["db"]), "t").unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_CATALOG_FAILURE", "{e}");
+    std::fs::remove_file(meta.join("version-hint.text")).unwrap();
+    assert!(w.current(&ns(&["db"]), "t").unwrap().is_none());
+    assert_eq!(
+        w.list_tables(&ns(&["db"])).unwrap(),
+        Some(vec!["t".to_owned()])
+    );
+}
+
+#[test]
+fn an_object_store_warehouse_is_refused_and_points_to_the_other_catalogs() {
+    let w = HadoopWarehouse::new("lake", "s3://bucket/wh", Arc::new(AnyLocal)).unwrap();
+    assert!(!w.is_local());
+    let e = w.list_namespaces(&[]).unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    let text = e.to_string();
+    for part in ["object store", "sql", "iceberg-rest"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("bucket"), "{text}");
+}
+
+#[test]
+fn warehouses_are_absolute() {
+    for ok in [
+        "/wh",
+        "file:/wh",
+        "file:///wh",
+        "s3://b/wh",
+        "abfss://c@a.dfs.core.windows.net/wh",
+    ] {
+        assert!(
+            HadoopWarehouse::new("lake", ok, Arc::new(AnyLocal)).is_ok(),
+            "{ok}"
+        );
+    }
+    for bad in ["wh", "", "file://host/wh", "file:wh", "/a/../b", "s3:///wh"] {
+        assert!(
+            HadoopWarehouse::new("lake", bad, Arc::new(AnyLocal)).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+/// A link inside the warehouse that leads out of the allowed folders is refused when it is opened.
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_allowed_folders_is_refused() {
+    let (_d, base) = canonical_tempdir();
+    let root = base.join("wh");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&root).unwrap();
+    table(&outside, &["db"], "t", 1, Some("1"));
+    std::os::unix::fs::symlink(outside.join("db"), root.join("db")).unwrap();
+    let policy = Arc::new(ServerLocations::new(vec![root.clone()]));
+    let w = HadoopWarehouse::new("lake", root.to_str().unwrap(), policy).unwrap();
+    for e in [
+        w.list_tables(&ns(&["db"])).unwrap_err(),
+        w.current(&ns(&["db"]), "t").unwrap_err(),
+    ] {
+        assert_eq!(class(&e), "KRISHIV_CATALOG_LOCATION_REFUSED", "{e}");
+    }
+}
+
+/// One link out of the allowed folders is left out of a listing, not the whole listing refused.
+#[cfg(unix)]
+#[test]
+fn a_listing_leaves_out_an_entry_outside_the_allowed_folders() {
+    let (_d, base) = canonical_tempdir();
+    let root = base.join("wh");
+    let outside = base.join("outside");
+    table(&root, &["db"], "t", 1, Some("1"));
+    table(&outside, &[], "x", 1, Some("1"));
+    std::os::unix::fs::symlink(outside.join("x"), root.join("db").join("x")).unwrap();
+    // Nor is a link to a folder that holds no table listed as a namespace.
+    std::fs::create_dir_all(outside.join("empty")).unwrap();
+    std::os::unix::fs::symlink(outside.join("empty"), root.join("db").join("empty")).unwrap();
+    let policy = Arc::new(ServerLocations::new(vec![root.clone()]));
+    let w = HadoopWarehouse::new("lake", root.to_str().unwrap(), policy).unwrap();
+    assert_eq!(
+        w.list_tables(&ns(&["db"])).unwrap(),
+        Some(vec!["t".to_owned()])
+    );
+    assert_eq!(w.list_namespaces(&ns(&["db"])).unwrap(), Some(Vec::new()));
+    let e = w.current(&ns(&["db"]), "x").unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_CATALOG_LOCATION_REFUSED", "{e}");
+}
+
+/// A FIFO where the hint is expected is refused at once instead of waiting for a writer.
+#[cfg(unix)]
+#[test]
+fn a_fifo_hint_is_refused_without_blocking() {
+    let (_d, root) = canonical_tempdir();
+    let meta = table(&root, &["db"], "t", 1, None);
+    let made = std::process::Command::new("mkfifo")
+        .arg(meta.join("version-hint.text"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let e = open(&root).current(&ns(&["db"]), "t").unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_CATALOG_FAILURE", "{e}");
+}

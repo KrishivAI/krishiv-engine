@@ -48,3 +48,5 @@ Regenerate with `tests/scripts/gen_iceberg_w2a_goldens.py` (command in its docst
 Generator: `tests/scripts/gen_iceberg_rewrite_curve_goldens.py`; replayed by krishiv-catalogs'
 `declared/rewrite_curve_tests.rs`. In `zorder.options.max-size.{8,9,10}` rows 1, 4, 6, 7 and 8 have equal
 truncated keys: their order among themselves is not fixed in Spark, and the test ignores it.
+
+`rest-ddl.json`: CREATE/DROP TABLE, namespace DDL and TRUNCATE against an Iceberg REST catalog, Spark 4.1.0 (the 4.1 runtime does not load on 4.2.0). Recorded by `tests/scripts/iceberg_rest_ddl_goldens.sh`; `<out>` replaces the run folder.

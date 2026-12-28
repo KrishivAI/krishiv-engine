@@ -52,6 +52,8 @@ const EXISTS_PROPERTY: &str = "exists";
 enum Failure {
     /// SQLite said no; the detail is logged, never returned.
     Sql(String),
+    /// The COMMIT itself failed, so the file may hold the change or not; the detail is logged.
+    Commit(String),
     /// The file is not a catalog this build reads; the reason is returned.
     Shape(String),
     /// The step's own refusal.
@@ -62,6 +64,26 @@ impl From<rusqlite::Error> for Failure {
     fn from(e: rusqlite::Error) -> Self {
         Self::Sql(e.to_string())
     }
+}
+
+/// The failure of a COMMIT. Busy means that the lock to write was never had, so nothing was written and the
+/// transaction is rolled back; any other answer (an I/O error, a full disk) does not say which it was.
+fn commit_failure(e: &rusqlite::Error) -> Failure {
+    match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy) => Failure::Sql(e.to_string()),
+        _ => Failure::Commit(e.to_string()),
+    }
+}
+
+/// Why [`IcebergSqlCatalog::swap`] or [`IcebergSqlCatalog::add`] did not succeed.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct SwapFailure {
+    /// The error for the caller.
+    pub error: KrishivError,
+    /// Whether the table may name the new metadata file all the same: the new file must then be kept, and the
+    /// table read again. `false` means that nothing was changed.
+    pub may_have_moved: bool,
 }
 
 impl From<KrishivError> for Failure {
@@ -451,13 +473,31 @@ impl IcebergSqlCatalog {
         name: &str,
         metadata_location: &str,
     ) -> Result<(), KrishivError> {
-        let text = self.namespace_text(namespace)?;
-        check_name(name)?;
+        self.add(namespace, name, metadata_location)
+            .map_err(|e| e.error)
+    }
+
+    /// As [`register_table`](Self::register_table), and says whether a failed call may have been saved.
+    ///
+    /// # Errors
+    /// [`SwapFailure`] with the errors of [`register_table`](Self::register_table).
+    pub fn add(
+        &self,
+        namespace: &[String],
+        name: &str,
+        metadata_location: &str,
+    ) -> Result<(), SwapFailure> {
+        let unchanged = |error: KrishivError| SwapFailure {
+            error,
+            may_have_moved: false,
+        };
+        let text = self.namespace_text(namespace).map_err(unchanged)?;
+        check_name(name).map_err(unchanged)?;
         if metadata_location.is_empty() {
-            return Err(invalid("", "metadata location", "it is empty"));
+            return Err(unchanged(invalid("", "metadata location", "it is empty")));
         }
         let relation = self.relation(namespace, name);
-        self.change(&relation, |c| {
+        self.try_change(|c| {
             if !self.namespace_exists_in(c, &text)? {
                 return Err(self.namespace_not_found(namespace).into());
             }
@@ -481,6 +521,10 @@ impl IcebergSqlCatalog {
                 )?,
             };
             Ok(())
+        })
+        .map_err(|failure| SwapFailure {
+            may_have_moved: matches!(failure, Failure::Commit(_)),
+            error: fault(&self.name, &relation, failure),
         })
     }
 
@@ -507,7 +551,7 @@ impl IcebergSqlCatalog {
         })
     }
 
-    /// Renames table `from` of `from_namespace` to `to` of `to_namespace`.
+    /// Renames table `from` of `from_namespace` to `to` of `to_namespace`. A rename to its own name changes nothing.
     ///
     /// # Errors
     /// `TABLE_OR_VIEW_NOT_FOUND`; `SCHEMA_NOT_FOUND` for the target namespace; `TABLE_OR_VIEW_ALREADY_EXISTS`;
@@ -526,6 +570,9 @@ impl IcebergSqlCatalog {
         self.change(&relation, |c| {
             if self.entry(c, &from_text, from)?.is_none() {
                 return Err(self.table_not_found(from_namespace, from).into());
+            }
+            if (&from_text, from) == (&to_text, to) {
+                return Ok(());
             }
             if !self.namespace_exists_in(c, &to_text)? {
                 return Err(self.namespace_not_found(to_namespace).into());
@@ -563,12 +610,32 @@ impl IcebergSqlCatalog {
         next: &str,
         snapshot_id: Option<i64>,
     ) -> Result<(), KrishivError> {
-        let text = self.namespace_text(namespace)?;
+        self.swap(namespace, name, expected, next, snapshot_id)
+            .map_err(|failure| failure.error)
+    }
+
+    /// As [`commit`](Self::commit), and says whether a failed commit may have been saved.
+    ///
+    /// # Errors
+    /// [`SwapFailure`] with the errors of [`commit`](Self::commit).
+    pub fn swap(
+        &self,
+        namespace: &[String],
+        name: &str,
+        expected: &str,
+        next: &str,
+        snapshot_id: Option<i64>,
+    ) -> Result<(), SwapFailure> {
+        let unchanged = |error: KrishivError| SwapFailure {
+            error,
+            may_have_moved: false,
+        };
+        let text = self.namespace_text(namespace).map_err(unchanged)?;
         if next.is_empty() {
-            return Err(invalid("", "metadata location", "it is empty"));
+            return Err(unchanged(invalid("", "metadata location", "it is empty")));
         }
         let relation = self.relation(namespace, name);
-        self.change(&relation, |c| {
+        self.try_change(|c| {
             // The swap itself, as Java's `JdbcUtil.V0_DO_COMMIT_SQL` / `V1_DO_COMMIT_TABLE_SQL` and PyIceberg's
             // `commit_table` write it.
             let moved = c.execute(
@@ -597,6 +664,10 @@ impl IcebergSqlCatalog {
                 files: "the catalog was not changed".to_owned(),
             }
             .into())
+        })
+        .map_err(|failure| SwapFailure {
+            may_have_moved: matches!(failure, Failure::Commit(_)),
+            error: fault(&self.name, &relation, failure),
         })
     }
 
@@ -736,14 +807,20 @@ impl IcebergSqlCatalog {
         relation: &str,
         f: impl FnOnce(&Connection) -> Result<(), Failure>,
     ) -> Result<(), KrishivError> {
+        self.try_change(f)
+            .map_err(|failure| fault(&self.name, relation, failure))
+    }
+
+    /// [`change`](Self::change) before its failure becomes an error. After [`Failure::Commit`] the change may be in
+    /// the file; after any other it is not.
+    fn try_change(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
         let mut conn = self.lock();
-        let run = |conn: &mut Connection| -> Result<(), Failure> {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            f(&tx)?;
-            tx.commit()?;
-            Ok(())
-        };
-        run(&mut conn).map_err(|failure| fault(&self.name, relation, failure))
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        f(&tx)?;
+        tx.commit().map_err(|e| commit_failure(&e))
     }
 }
 
@@ -775,6 +852,21 @@ fn invalid(value: &str, key: &str, reason: &str) -> KrishivError {
     .into()
 }
 
+/// Logs what SQLite said, cut short.
+fn log_failure(catalog: &str, relation: &str, detail: &str) {
+    let mut cut: String = detail.chars().take(LOGGED_DETAIL_CHARS).collect();
+    if detail.chars().count() > LOGGED_DETAIL_CHARS {
+        cut.push('…');
+    }
+    tracing::warn!(
+        target: "krishiv::catalog",
+        catalog,
+        table = relation,
+        detail = cut.as_str(),
+        "the Iceberg SQL catalog failed"
+    );
+}
+
 /// The error for `failure`: a refusal as it is; a SQLite failure as `KRISHIV_CATALOG_FAILURE`, with the detail in the
 /// log only (cut short) unless it is one the caller can act on.
 fn fault(catalog: &str, relation: &str, failure: Failure) -> KrishivError {
@@ -788,18 +880,14 @@ fn fault(catalog: &str, relation: &str, failure: Failure) -> KrishivError {
             "the catalog file cannot be opened or made (check that its directory exists and can be written)"
                 .to_owned()
         }
+        Failure::Commit(detail) => {
+            log_failure(catalog, relation, &detail);
+            "saving the change failed, so it may or may not have been made; read the table again before a retry \
+             (the server log has the detail, target `krishiv::catalog`)"
+                .to_owned()
+        }
         Failure::Sql(detail) => {
-            let mut cut: String = detail.chars().take(LOGGED_DETAIL_CHARS).collect();
-            if detail.chars().count() > LOGGED_DETAIL_CHARS {
-                cut.push('…');
-            }
-            tracing::warn!(
-                target: "krishiv::catalog",
-                catalog,
-                table = relation,
-                detail = cut.as_str(),
-                "the Iceberg SQL catalog failed"
-            );
+            log_failure(catalog, relation, &detail);
             "the call failed; the server log has the detail (target `krishiv::catalog`)".to_owned()
         }
     };

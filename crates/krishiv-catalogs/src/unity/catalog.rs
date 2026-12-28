@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use krishiv_common::error::{
     KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError, KrishivUnsupportedFeature,
@@ -81,6 +82,8 @@ struct Inner {
     name: String,
     client: Arc<UnityClient>,
     policy: Arc<dyn LocationPolicy + Send + Sync>,
+    /// Whether the log already says that drops go by name on this server.
+    warned_drop_by_name: AtomicBool,
 }
 
 /// A Unity Catalog catalog, read-only. Cheap to clone.
@@ -116,6 +119,7 @@ impl UnityCatalog {
                 name,
                 client: Arc::new(client),
                 policy,
+                warned_drop_by_name: AtomicBool::new(false),
             }),
         })
     }
@@ -262,7 +266,7 @@ impl UnityCatalog {
             }
             .into()),
             Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
-            Err(UcWriteError::Failed(e)) => Err(e),
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => Err(e),
         }
     }
 
@@ -276,9 +280,9 @@ impl UnityCatalog {
     /// `DROP SCHEMA`; without `cascade` a schema with tables is `SCHEMA_NOT_EMPTY` (checked by listing first: the
     /// server's own refusal code is unverified, and a table created between the two calls is the server's to refuse).
     /// With `cascade` every listed table must be `EXTERNAL`, checked before anything is deleted; they are then dropped
-    /// one by one, each name pushed to `dropped` (also when a later request fails). The schema's own delete is never
-    /// forced: UC's `force` deletes `MANAGED` data, volumes and functions, so a schema that still holds any of those,
-    /// or a table the caller cannot see, is the server's to refuse.
+    /// one by one as [`Self::drop_table_as`] does, each name pushed to `dropped` (also when a later request fails). The
+    /// schema's own delete is never forced: UC's `force` deletes `MANAGED` data, volumes and functions, so a schema
+    /// that still holds any of those, or a table the caller cannot see, is the server's to refuse.
     ///
     /// # Errors
     /// `SCHEMA_NOT_FOUND`, `SCHEMA_NOT_EMPTY`; `UNSUPPORTED_FEATURE.TABLE_OPERATION` for `cascade` over a table that
@@ -305,8 +309,9 @@ impl UnityCatalog {
                 self.check_droppable(&schema, table, &raw)?;
             }
         }
+        let by_rename = !tables.is_empty() && self.inner.client.renames_tables_as(caller)?;
         for table in tables {
-            if self.drop_table_as(caller, namespace, &table)? {
+            if self.drop_one(caller, &schema, &table.to_lowercase(), Some(by_rename))? {
                 dropped.push(table);
             }
         }
@@ -314,7 +319,7 @@ impl UnityCatalog {
             Ok(()) => Ok(()),
             Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
             Err(UcWriteError::AlreadyExists) => Err(self.unsupported_operation("DROP SCHEMA")),
-            Err(UcWriteError::Failed(e)) => Err(e),
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => Err(e),
         }
     }
 
@@ -407,7 +412,7 @@ impl UnityCatalog {
             }
             .into()),
             Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
-            Err(UcWriteError::Failed(e)) => Err(e),
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => Err(e),
         }
     }
 
@@ -428,13 +433,18 @@ impl UnityCatalog {
 
     /// `DROP TABLE` of an `EXTERNAL` table (its files are never touched). Whether it existed.
     ///
-    /// The type check is a GET and the delete a second call by name: UC v0.7.0 has no conditional delete (no table id
-    /// or etag precondition), so a table dropped and recreated as MANAGED between the two is deleted with its data. A
-    /// server version that takes a `table_id` precondition should use it. A `MANAGED` table (or
-    /// one of another type) is refused by name before the delete: dropping it deletes data (UC-7).
+    /// UC v0.7.0's delete goes by name and takes no table id, so a table dropped and recreated as `MANAGED` after the
+    /// type check would be deleted with its data. The drop therefore moves the entry to a private name first
+    /// (`__krishiv_drop_<random>`), checks what it moved (same id, `EXTERNAL`) and deletes that name; anything else is
+    /// renamed back and the drop fails. A process that dies in between leaves the entry under the private name, where
+    /// it can be dropped or renamed. A server without the rename route gets the check and the delete by name, with that
+    /// race. A `MANAGED` table (or one of another type) is refused before anything is sent: dropping it deletes data
+    /// (UC-7).
     ///
     /// # Errors
-    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a table that is not `EXTERNAL`; the catalog's failure.
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a table that is not `EXTERNAL`; the catalog's failure, which names the
+    /// private name when the entry has it or may still get it (a rename without a clear answer), and which is also what
+    /// a table without a usable id gets on a server that renames.
     pub fn drop_table_as(
         &self,
         caller: &RestCaller,
@@ -442,18 +452,197 @@ impl UnityCatalog {
         table: &str,
     ) -> Result<bool, KrishivError> {
         let schema = self.schema_part(namespace)?;
-        let name = table.to_lowercase();
-        let Some(raw) = self.inner.client.get_table_as(caller, &schema, &name)? else {
+        self.drop_one(caller, &schema, &table.to_lowercase(), None)
+    }
+
+    /// [`Self::drop_table_as`]; `by_rename` is whether the server renames tables, `None` to ask it once the table is
+    /// known to be there and `EXTERNAL`.
+    fn drop_one(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        name: &str,
+        by_rename: Option<bool>,
+    ) -> Result<bool, KrishivError> {
+        let client = &self.inner.client;
+        let Some(raw) = client.get_table_as(caller, schema, name)? else {
             return Ok(false);
         };
-        self.check_droppable(&schema, &name, &raw)?;
-        match self.inner.client.delete_table_as(caller, &schema, &name) {
+        self.check_droppable(schema, name, &raw)?;
+        let by_rename = match by_rename {
+            Some(known) => known,
+            None => client.renames_tables_as(caller)?,
+        };
+        if by_rename {
+            return self.drop_by_rename(caller, schema, name, &raw);
+        }
+        if !self.inner.warned_drop_by_name.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                catalog = %self.inner.name,
+                "this Unity Catalog server has no table rename call, so DROP TABLE deletes by name: a table dropped and recreated as managed just before the delete would lose its data (logged once per catalog)"
+            );
+        }
+        match client.delete_table_as(caller, schema, name) {
             Ok(()) => Ok(true),
             Err(UcWriteError::NotFound) => Ok(false),
             Err(UcWriteError::AlreadyExists) => Err(self.unsupported_operation("DROP TABLE")),
-            Err(UcWriteError::Failed(e)) => Err(e),
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => Err(e),
         }
     }
+
+    fn drop_by_rename(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        name: &str,
+        checked: &UcTable,
+    ) -> Result<bool, KrishivError> {
+        let client = &self.inner.client;
+        // Without an id the entry that was moved cannot be told from another one.
+        if checked.table_id.is_none() {
+            return Err(self.drop_failure(
+                schema,
+                name,
+                "the server gave no usable table id, so the drop cannot check which table it deletes; nothing was changed",
+            ));
+        }
+        let private = private_name()
+            .ok_or_else(|| self.drop_failure(schema, name, "no random name could be made"))?;
+        match client.rename_table_as(caller, schema, name, &private) {
+            Ok(()) => {}
+            Err(UcWriteError::NotFound) => return Ok(false),
+            Err(UcWriteError::AlreadyExists) => {
+                return Err(self.drop_failure(schema, name, "the server refused the rename"));
+            }
+            Err(UcWriteError::Failed(e)) => return Err(e),
+            // The rename may have been applied all the same (a lost answer), or may still be: nothing under the
+            // private name now does not mean there will be nothing later.
+            Err(UcWriteError::Unclear(e)) => {
+                return Err(match self.put_back(caller, schema, name, &private) {
+                    PutBack::Done => e,
+                    PutBack::NotThere => {
+                        tracing::warn!(
+                            target: "krishiv::catalog",
+                            catalog = %self.inner.name,
+                            table = %self.relation(schema, name),
+                            private_name = %private,
+                            "the rename that starts a Unity Catalog drop got no clear answer; the table may still be registered under the private name later"
+                        );
+                        self.drop_failure(
+                            schema,
+                            name,
+                            &format!(
+                                "the rename that starts the drop got no clear answer; nothing was deleted, but the table may later be registered as {}",
+                                self.relation(schema, &private)
+                            ),
+                        )
+                    }
+                    PutBack::Taken | PutBack::Unknown => self.stranded(schema, name, &private),
+                });
+            }
+        }
+        let mut delete_sent = false;
+        let cause = match client.get_table_as(caller, schema, &private) {
+            // Someone else deleted it: it is gone, which is what was asked.
+            Ok(None) => return Ok(true),
+            Ok(Some(moved)) if moved.table_id != checked.table_id => self.drop_failure(
+                schema,
+                name,
+                "the table was replaced by another one while it was being dropped; nothing was deleted",
+            ),
+            Ok(Some(moved)) => match self.check_droppable(schema, name, &moved) {
+                Ok(()) => {
+                    delete_sent = true;
+                    match client.delete_table_as(caller, schema, &private) {
+                        Ok(()) | Err(UcWriteError::NotFound) => return Ok(true),
+                        Err(UcWriteError::AlreadyExists) => {
+                            self.unsupported_operation("DROP TABLE")
+                        }
+                        Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => e,
+                    }
+                }
+                Err(e) => e,
+            },
+            Err(e) => e,
+        };
+        match self.put_back(caller, schema, name, &private) {
+            // The delete was applied and its answer was lost.
+            PutBack::NotThere if delete_sent => Ok(true),
+            PutBack::Done | PutBack::NotThere => Err(cause),
+            PutBack::Taken | PutBack::Unknown => Err(self.stranded(schema, name, &private)),
+        }
+    }
+
+    /// Renames the entry a drop moved back to its own name.
+    fn put_back(&self, caller: &RestCaller, schema: &str, name: &str, private: &str) -> PutBack {
+        let (outcome, detail) = match self
+            .inner
+            .client
+            .rename_table_as(caller, schema, private, name)
+        {
+            Ok(()) => return PutBack::Done,
+            Err(UcWriteError::NotFound) => return PutBack::NotThere,
+            Err(UcWriteError::AlreadyExists) => {
+                (PutBack::Taken, "the old name is taken".to_owned())
+            }
+            Err(UcWriteError::Failed(e) | UcWriteError::Unclear(e)) => {
+                (PutBack::Unknown, e.to_string())
+            }
+        };
+        tracing::warn!(
+            target: "krishiv::catalog",
+            catalog = %self.inner.name,
+            table = %self.relation(schema, name),
+            private_name = %private,
+            detail = %shortened(&detail),
+            "a dropped Unity Catalog table could not be renamed back; it may still be registered under the private name"
+        );
+        outcome
+    }
+
+    fn stranded(&self, schema: &str, name: &str, private: &str) -> KrishivError {
+        self.drop_failure(
+            schema,
+            name,
+            &format!(
+                "the drop did not finish and the table could not be renamed back; it may still be registered as {}, and its files are untouched",
+                self.relation(schema, private)
+            ),
+        )
+    }
+
+    fn drop_failure(&self, schema: &str, name: &str, reason: &str) -> KrishivError {
+        KrishivCatalogFailure {
+            catalog: quoted(&self.inner.name),
+            relation_name: self.relation(schema, name),
+            reason: reason.to_owned(),
+        }
+        .into()
+    }
+}
+
+/// What became of renaming a moved entry back.
+enum PutBack {
+    /// It has its own name again.
+    Done,
+    /// Nothing has the private name.
+    NotThere,
+    /// Another table has the old name.
+    Taken,
+    /// The rename failed, or its answer was lost.
+    Unknown,
+}
+
+/// A name no other table has: `__krishiv_drop_` and 128 random bits in hex. `None` when the system gives no random
+/// bytes.
+fn private_name() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(format!(
+        "__krishiv_drop_{:032x}",
+        u128::from_be_bytes(bytes)
+    ))
 }
 
 impl Catalog for UnityCatalog {

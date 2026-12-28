@@ -217,6 +217,7 @@ impl IcebergRestFactory {
     ) -> Result<RestConfig, KrishivError> {
         writes(decl)?;
         let act_as_user = acts_as_user(decl)?;
+        store_options::check_allowed(decl)?;
         if decl.options.contains_key("prefix") {
             // The client takes the prefix from the catalog's `/v1/config` only.
             return Err(unsupported(format!(
@@ -382,6 +383,7 @@ mod glue_ddl;
 mod glue_ddl_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_write_tests;
+mod hadoop;
 #[cfg(feature = "hive-session")]
 mod hive;
 #[cfg(feature = "hive-session")]
@@ -394,6 +396,9 @@ mod hive_ddl;
 mod hive_ddl_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+#[cfg(any(feature = "hive-session", feature = "glue-session", feature = "sqlite"))]
+mod iceberg_ddl;
+mod local_iceberg;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
@@ -401,6 +406,11 @@ mod metastore_ddl;
 mod metric_views;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "sqlite")]
+mod sql_commit;
+#[cfg(feature = "sqlite")]
+mod sql_ddl;
+mod store_options;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -414,6 +424,7 @@ mod vended;
 
 #[cfg(feature = "glue-session")]
 pub use glue::GlueFactory;
+pub use hadoop::IcebergHadoopFactory;
 #[cfg(feature = "hive-session")]
 pub use hive::HiveFactory;
 #[cfg(feature = "sqlite")]
@@ -430,14 +441,21 @@ mod call_tests;
 mod compute_table_stats_tests;
 #[cfg(test)]
 mod conflict_tests;
+#[cfg(test)]
+mod ctas_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
 mod dml_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_tests;
+#[cfg(test)]
+mod interop_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(all(test, unix))]
@@ -454,7 +472,15 @@ mod rewrite_position_deletes_tests;
 mod rewrite_sort_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
+mod sql_ddl_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_write_tests;
+#[cfg(test)]
+mod store_options_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "unity-session"))]

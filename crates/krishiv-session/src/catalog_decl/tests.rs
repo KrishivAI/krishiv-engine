@@ -7,12 +7,13 @@ use krishiv_io::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
 
 use super::*;
 
-const ALL: [CatalogType; 6] = [
+const ALL: [CatalogType; 7] = [
     CatalogType::IcebergRest,
     CatalogType::Hive,
     CatalogType::Unity,
     CatalogType::Glue,
     CatalogType::Sqlite,
+    CatalogType::Hadoop,
     CatalogType::Memory,
 ];
 
@@ -405,6 +406,43 @@ fn empty_tenants_fails_startup() {
         DeclMode::Server,
     );
     assert!(text.contains("krishiv.catalog.m.tenants"), "{text}");
+}
+
+/// `allowConfigKeys` is read only by an `iceberg-rest` catalog with vended storage; anywhere else it would be
+/// accepted and do nothing.
+#[test]
+fn allow_config_keys_needs_a_vended_iceberg_rest_catalog() {
+    let refused = |settings: &[(&str, &str)], keys: &str| {
+        let mut all = settings.to_vec();
+        all.push(("krishiv.catalog.m.allowConfigKeys", keys));
+        let text = err(&all, DeclMode::Embedded);
+        assert!(text.contains("krishiv.catalog.m.allowConfigKeys"), "{text}");
+    };
+    let rest = [
+        ("krishiv.catalog.m.type", "iceberg-rest"),
+        ("krishiv.catalog.m.uri", "http://localhost:1"),
+    ];
+    let vended = [rest[0], rest[1], ("krishiv.catalog.m.storage", "vended")];
+    refused(&[("krishiv.catalog.m.type", "memory")], "s3.endpoint");
+    refused(&rest, "s3.endpoint");
+    refused(
+        &[
+            ("krishiv.catalog.m.type", "unity"),
+            ("krishiv.catalog.m.uri", "http://localhost:1"),
+            ("krishiv.catalog.m.storage", "vended"),
+        ],
+        "s3.endpoint",
+    );
+    refused(&vended, " , ");
+
+    let mut accepted = vended.to_vec();
+    accepted.push((
+        "krishiv.catalog.m.allowConfigKeys",
+        " s3.endpoint , client.region",
+    ));
+    let decls = parse(&accepted, DeclMode::Embedded).unwrap();
+    let keys: Vec<_> = decls.catalogs[0].allow_config_keys.iter().collect();
+    assert_eq!(keys, ["client.region", "s3.endpoint"]);
 }
 
 #[test]
@@ -1079,7 +1117,7 @@ fn delegated_debug_hides_userinfo_and_secret() {
 }
 
 /// Iceberg's JDBC ("SQL") catalog on a SQLite file (IF-2a): `type = sql` as PyIceberg names it, `sqlite`, and Spark's
-/// `type = jdbc`, each with a SQLite URI in SQLAlchemy's or Java's form; `catalogName` is its one option.
+/// `type = jdbc`, each with a SQLite URI in SQLAlchemy's or Java's form; its options are `catalogName` and `write`.
 #[test]
 fn sql_catalogs_parse_from_every_spelling() {
     for pairs in [
@@ -1090,6 +1128,7 @@ fn sql_catalogs_parse_from_every_spelling() {
                 "sqlite:////var/lib/k/catalog.db",
             ),
             ("krishiv.catalog.lake.option.catalogName", "warehouse"),
+            ("krishiv.catalog.lake.option.write", "true"),
         ],
         vec![
             ("krishiv.catalog.lake.type", "sqlite"),
@@ -1125,11 +1164,67 @@ fn sql_catalogs_parse_from_every_spelling() {
         vec![
             ("krishiv.catalog.lake.type", "sql"),
             ("krishiv.catalog.lake.uri", "sqlite:////x.db"),
-            ("krishiv.catalog.lake.option.write", "true"),
+            ("krishiv.catalog.lake.option.lock-enabled", "true"),
         ],
-        "krishiv.catalog.lake.option.write",
+        "krishiv.catalog.lake.option.lock-enabled",
     ));
     for (pairs, key) in refused {
+        let e = parse(&pairs, DeclMode::Embedded).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INVALID_CONFIG_VALUE",
+            "{pairs:?}: {e}"
+        );
+        assert!(e.to_string().contains(key), "{pairs:?}: {e}");
+    }
+}
+
+/// Iceberg's file-system ("Hadoop") catalog (IF-2a PR 2, design `0.4-hms-glue.md` §6): `type = hadoop` and Spark's
+/// `type = hadoop`, over a `warehouse`; it takes no `uri` and no option.
+#[test]
+fn hadoop_catalogs_parse_from_both_spellings() {
+    for pairs in [
+        vec![
+            ("krishiv.catalog.lake.type", "hadoop"),
+            ("krishiv.catalog.lake.warehouse", "/var/lib/k/wh"),
+        ],
+        vec![
+            (
+                "spark.sql.catalog.lake",
+                "org.apache.iceberg.spark.SparkCatalog",
+            ),
+            ("spark.sql.catalog.lake.type", "hadoop"),
+            ("spark.sql.catalog.lake.warehouse", "file:///var/lib/k/wh"),
+        ],
+    ] {
+        let d = parse(&pairs, DeclMode::Server).unwrap();
+        assert_eq!(d.catalogs[0].kind, CatalogType::Hadoop, "{pairs:?}");
+        assert_eq!(d.catalogs[0].kind.name(), "hadoop");
+        assert!(d.catalogs[0].warehouse.is_some());
+        assert!(d.catalogs[0].declared_hosts().is_empty());
+    }
+    for (pairs, key) in [
+        (
+            vec![
+                ("krishiv.catalog.lake.type", "hadoop"),
+                ("krishiv.catalog.lake.warehouse", "/wh"),
+                ("krishiv.catalog.lake.uri", "https://example.com/"),
+            ],
+            "krishiv.catalog.lake.uri",
+        ),
+        (
+            vec![
+                ("krishiv.catalog.lake.type", "hadoop"),
+                ("krishiv.catalog.lake.warehouse", "/wh"),
+                ("krishiv.catalog.lake.option.write", "true"),
+            ],
+            "krishiv.catalog.lake.option.write",
+        ),
+        (
+            vec![("krishiv.catalog.lake.type", "hadoop")],
+            "krishiv.catalog.lake.warehouse",
+        ),
+    ] {
         let e = parse(&pairs, DeclMode::Embedded).unwrap_err();
         assert_eq!(
             e.error_class().name(),

@@ -57,9 +57,8 @@ PyIceberg's `SqlCatalog` and Krishiv's declared `sql` catalog open the same `cat
 - `test_a_*`: PyIceberg writes a partitioned table, Krishiv reads it (rows checked against PyIceberg's own scan), sees a
   later PyIceberg commit, and time-travels to the first snapshot (expected to fail until the session accepts
   `VERSION AS OF` on declared tables).
-- `test_b_*`: PyIceberg creates the table, Krishiv appends, PyIceberg reads. A strict `xfail`: the `sql` catalog type
-  has no `write` option on main (`KRISHIV_INVALID_CONFIG_VALUE`), only `iceberg-rest` does. It fails, and the marker
-  is removed, when writes through the `sql` catalog land (IF-2a step 3).
+- `test_b_*`: with `option.write = true`, Krishiv appends to a table PyIceberg created, and creates, renames and drops
+  tables and schemas that PyIceberg then loads, appends to or no longer finds.
 
 PyIceberg is pinned in `uv.lock`. CI runs the suite on the abi3 wheel leg of `ci.yml` (`wheels`); locally:
 
@@ -86,8 +85,8 @@ local-file warehouse, only S3, ADLS and GCS). Lakekeeper is on the host network 
 the test process. Warehouse `kwh` has STS on (MinIO's), so PyIceberg and Krishiv get vended credentials; warehouse `swh`
 has remote signing, which Krishiv refuses on read (`KRISHIV_UNSUPPORTED_FEATURE`). Findings:
 
-- Krishiv ignores the `s3.endpoint` a catalog vends by design (`declared/table.rs`); with `storage = vended` a MinIO or
-  other non-AWS store also needs the session's `fs.s3a.endpoint` (and `fs.s3a.path.style.access`), or reads go to
-  `s3.us-east-1.amazonaws.com`. `allowConfigKeys = s3.endpoint` does not apply
-  the vended endpoint either: the declaration accepts the key and nothing reads it.
+- Krishiv ignores the `s3.endpoint` a catalog vends unless the declaration allows it. With `storage = vended`, a MinIO or
+  other non-AWS store needs either `allowConfigKeys = s3.endpoint,s3.path-style-access,client.region` or the session's
+  `fs.s3a.endpoint` (and `fs.s3a.path.style.access`); with neither, reads go to `s3.us-east-1.amazonaws.com`. The suite
+  covers both ways.
 - Same `string_view` limit as above: appends are integer columns only.

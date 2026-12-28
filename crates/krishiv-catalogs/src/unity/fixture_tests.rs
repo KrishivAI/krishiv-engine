@@ -11,7 +11,7 @@ use std::sync::Arc;
 use krishiv_common::error::ErrorClass;
 use url::Url;
 
-use super::{UnityCatalog, UnityConfig, UnityFormat};
+use super::{RestCaller, UnityCatalog, UnityClient, UnityConfig, UnityFormat};
 use crate::location::{LocationPolicy, LocationRule};
 
 /// The seeded tables name the server's own local disk (`file:`), which a remote catalog may never name in
@@ -158,7 +158,29 @@ fn fixture_lists_and_loads_what_the_uc_server_holds() {
     #[cfg(feature = "iceberg-rest")]
     iceberg_rest_endpoint(&base);
 
+    drop_by_rename(&base, &catalog);
+
     probes(&base);
+}
+
+/// The server lists the rename route, and `DROP TABLE` through it leaves nothing registered.
+fn drop_by_rename(base: &Url, catalog: &UnityCatalog) {
+    let caller = RestCaller::server();
+    let mut config = UnityConfig::new(base.as_str(), "krishiv_acc").unwrap();
+    config.allow_http = true;
+    let client = UnityClient::new("fixture", config).unwrap();
+    assert!(client.renames_tables_as(&caller).unwrap());
+    create(base, "/tables", &table_body("gone", "EXTERNAL", "DELTA"));
+    let schema = ["s".to_owned()];
+    assert!(catalog.drop_table_as(&caller, &schema, "gone").unwrap());
+    assert!(!catalog.drop_table_as(&caller, &schema, "gone").unwrap());
+    let left = catalog.list_tables("s").unwrap();
+    assert!(
+        !left
+            .iter()
+            .any(|t| t == "gone" || t.starts_with("__krishiv_drop_")),
+        "{left:?}"
+    );
 }
 
 /// What UC's Iceberg REST endpoint must do for the Iceberg client a declared catalog reads it with (UC-4): take the
@@ -216,6 +238,24 @@ fn probes(base: &Url) {
             r#"{"name": "m", "catalog_name": "krishiv_acc", "schema_name": "s"}"#.to_owned(),
         ),
         ("view", "POST", "/tables", table_body("v", "VIEW", "DELTA")),
+        (
+            "delta config",
+            "GET",
+            "/delta/v1/config?catalog=krishiv_acc&protocol-versions=1.0",
+            String::new(),
+        ),
+        (
+            "rename of a missing table",
+            "POST",
+            "/delta/v1/catalogs/krishiv_acc/schemas/s/tables/absent/rename",
+            r#"{"new-name": "absent2"}"#.to_owned(),
+        ),
+        (
+            "rename to a taken name",
+            "POST",
+            "/delta/v1/catalogs/krishiv_acc/schemas/s/tables/d/rename",
+            r#"{"new-name": "q"}"#.to_owned(),
+        ),
     ] {
         let (status, answer) = call(base, method, path, &body);
         eprintln!("probe: {label}: HTTP {status} {answer}");

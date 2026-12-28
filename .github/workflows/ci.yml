@@ -784,7 +784,7 @@ jobs:
           # The external catalog clients (Hive metastore, Iceberg REST) are feature-gated; their hostile-catalog tests
           # run here, not only nightly. The Docker acceptance against Apache's REST fixture is env-gated (skipped).
           if in_scope krishiv-catalogs; then
-            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session,hive-session,glue-session,kerberos --locked
+            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session,hive-session,glue-session,kerberos,sqlite --locked
           fi
           # The CLI as it is released: its tests with the release feature set of binaries.yml (the one place that lists
           # it). Only with no crate scope (the merge queue, nightly): any crate below the CLI can break this build.
