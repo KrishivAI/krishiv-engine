@@ -341,6 +341,9 @@ smoke-tests the npm tarballs); dispatch `publish-release-assets.yml` on the rc t
 checked against `install.sh`; delete the draft afterwards); deploy the site to staging. Anything that fails is fixed before the day before the
 release (T-1). A later candidate takes the next number.
 
+3d. **RC wheel check**, before the tag: run "RC wheel check" (`rc-wheel-check.yml`) with `-f run_id=<the ci.yml run on
+the release-candidate commit>`. It installs that run's aarch64 wheel on an arm64 runner and its x86-64 and compat wheels
+under a CPU without AVX2. It publishes nothing; a failure is fixed before the release.
 4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.
 5. Sign and push the tag (`git tag -s`, `git verify-tag`).
 6. PyPI, crates.io (TestPyPI was rehearsed on a candidate tag, step 3c), then the GitHub Release (see the step-by-step above).
