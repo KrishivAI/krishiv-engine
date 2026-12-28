@@ -305,18 +305,23 @@ impl TypedStats {
             }
             Self::String { range, sum } => {
                 let (min, max) = range.as_ref()?;
-                if min.len() <= MAX_STRING {
+                // The statistics are protobuf strings: a bound that is not UTF-8 is left out.
+                let text = |s: &[u8]| std::str::from_utf8(s).is_ok();
+                if min.len() <= MAX_STRING && text(min) {
                     m.bytes(1, min);
                 }
-                if max.len() <= MAX_STRING {
+                if max.len() <= MAX_STRING && text(max) {
                     m.bytes(2, max);
                 }
                 m.sint(3, *sum);
-                if min.len() > MAX_STRING {
+                if min.len() > MAX_STRING && text(min) {
                     m.bytes(4, prefix(min).as_bytes());
                 }
-                if max.len() > MAX_STRING {
-                    m.bytes(5, upper_bound(max)?.as_bytes());
+                if max.len() > MAX_STRING
+                    && text(max)
+                    && let Some(bound) = upper_bound(max)
+                {
+                    m.bytes(5, bound.as_bytes());
                 }
                 4
             }

@@ -257,7 +257,23 @@ impl Encoder for OrcEncoder {
         // The statistics and the stripe list stay until the file ends.
         let stripes = self.stripes.iter().chain(&self.stripe_stats);
         let file_stats = self.stats.iter().map(ColumnStats::held_bytes);
+        // Live entries are counted below, so only the unused slots are added here.
+        let unused = |len: usize, capacity: usize, size: usize| (capacity - len) * size;
+        let slots = unused(
+            self.stripes.len(),
+            self.stripes.capacity(),
+            size_of::<Message>(),
+        ) + unused(
+            self.stripe_stats.len(),
+            self.stripe_stats.capacity(),
+            size_of::<Message>(),
+        ) + unused(
+            self.stats.len(),
+            self.stats.capacity(),
+            size_of::<ColumnStats>(),
+        );
         self.out.capacity()
+            + slots
             + self.root.estimate()
             + self.root.stats_bytes()
             + stripes.map(Message::held_bytes).sum::<usize>()

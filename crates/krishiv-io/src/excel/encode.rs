@@ -8,8 +8,8 @@
 //! Spark's grammar: integers past 2^53, decimals past 15 digits, NaN and the
 //! infinities, dates before 1900-03-01 (Excel counts a 29 February 1900) and
 //! date-times with a part below a millisecond. A null has no cell, and neither
-//! does the empty string, which therefore reads back as null. A write whose null
-//! rows or first column would be lost that way is refused.
+//! does the empty string, which therefore reads back as null. A write whose rows
+//! or edge columns would be lost that way is refused.
 //!
 //! Rows past a sheet's limit go to further sheets, each with the header again.
 
@@ -328,16 +328,22 @@ impl ExcelEncoder {
     /// Refuses a sheet that would read back shifted or short: a read takes its rows and
     /// columns from the cells that have a value, so a `NULL` at those edges is lost.
     fn keeps_bounds(&self) -> FormatResult<()> {
-        let lost = self.data_rows > 0
-            && (self.last_empty
-                || (!self.target.header
-                    && (self.first_empty
-                        || !self.first_column_filled
-                        || !self.last_column_filled)));
+        // A column with an empty name has no header cell, so only its values hold it.
+        let unnamed = |name: Option<&String>| name.is_some_and(String::is_empty);
+        let lost = (self.data_rows > 0 && self.last_empty)
+            || if self.target.header {
+                (!self.names.is_empty() && self.names.iter().all(String::is_empty))
+                    || (unnamed(self.names.first()) && !self.first_column_filled)
+                    || (unnamed(self.names.last()) && !self.last_column_filled)
+            } else {
+                self.data_rows > 0
+                    && (self.first_empty || !self.first_column_filled || !self.last_column_filled)
+            };
         if lost {
             return Err(FormatError::Other(unsupported(
-                "writing an Excel sheet whose last row is all NULL or, without a header row, \
-                 whose first row, first column or last column is all NULL",
+                "writing an Excel sheet whose last row is all NULL; without a header row, whose \
+                 first row, first column or last column is all NULL; or with one, whose first \
+                 or last column has an empty name and only NULLs, or whose names are all empty",
             )));
         }
         Ok(())

@@ -75,7 +75,8 @@ The output is a directory of `.xlsx` files, one per write task, as for the other
   finer than a millisecond.
 - NULL and the empty string have no cell, so both read back as NULL.
 - A read takes a sheet's rows and columns from its non-empty cells, so a write refuses a sheet whose last row is all NULL
-  or, without a header row, whose first row, first column or last column is all NULL.
+  or, without a header row, whose first row, first column or last column is all NULL. With a header row, it refuses a
+  first or last column that has an empty name and only NULLs, and names that are all empty.
 - Rows past a sheet's 1,048,576 go on to further sheets, each with its own header. Text longer than 32,767 characters,
   and binary, nested and interval columns, are refused.
 - A workbook is held in memory until it is finished.

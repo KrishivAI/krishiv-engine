@@ -323,6 +323,24 @@ fn a_string_stored_as_binary_is_written_as_a_string() {
 }
 
 #[test]
+fn a_string_bound_that_is_not_utf8_is_left_out_of_the_statistics() {
+    let field = krishiv_types::DataType::String
+        .to_arrow_field_with_storage("s", DataType::BinaryView, true)
+        .unwrap();
+    let long = [0xff_u8; 2000];
+    for value in [b"\xff".as_slice(), &long] {
+        let values = BinaryViewArray::from_iter([Some(b"a".as_slice()), Some(value)]);
+        let schema = Arc::new(Schema::new(vec![field.clone()]));
+        let b = RecordBatch::try_new(schema, vec![Arc::new(values)]).unwrap();
+        let bytes = encode(&b.schema(), std::slice::from_ref(&b), "zstd", false);
+        // The footer's statistics decode: they hold no string that is not UTF-8.
+        let env = Env::new();
+        let file = env.put("written.orc", &bytes);
+        env.metadata(&file).unwrap();
+    }
+}
+
+#[test]
 fn a_batch_of_another_type_is_an_error() {
     let b = batch(vec![("a", Arc::new(Int32Array::from(vec![1])))]);
     let other = batch(vec![("a", Arc::new(Int64Array::from(vec![1])))]);

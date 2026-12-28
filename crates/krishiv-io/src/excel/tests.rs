@@ -1066,7 +1066,14 @@ fn a_write_refuses_what_only_a_read_takes() {
             "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
             "{key}={value}"
         );
-        assert!(e.to_string().contains(key), "{key}={value}: {e}");
+        for (name, expected) in [("option", key), ("value", value)] {
+            assert!(
+                e.message_parameters()
+                    .iter()
+                    .any(|(n, v)| *n == name && v.contains(expected)),
+                "{key}={value}: {e}"
+            );
+        }
     }
     let binary = Arc::new(Schema::new(vec![Field::new("a", DataType::Binary, true)]));
     let e = ExcelFormat
@@ -1132,4 +1139,25 @@ fn a_write_refuses_nulls_that_a_read_would_lose() {
     // A header keeps both, and so does a value elsewhere in the row or column.
     assert_eq!(finishes([None, None], [Some(1), Some(2)], "1"), Ok(()));
     assert_eq!(finishes([None, Some(1)], [Some(2), None], "0"), Ok(()));
+    // A header cell of an empty name holds nothing, so its column needs a value.
+    let named = |names: [&str; 2], a: [Option<i32>; 2]| {
+        let rows = batch(vec![
+            (names[0], Arc::new(Int32Array::from(a.to_vec())) as ArrayRef),
+            (names[1], Arc::new(Int32Array::from(vec![1, 2]))),
+        ]);
+        let o = options(&[("headerRows", "1")]);
+        let mut encoder = env
+            .rt
+            .block_on(ExcelFormat.writer(&env.io, rows.schema(), &o))
+            .map_err(|e| e.into_error("test"))
+            .unwrap();
+        encoder.write(&rows).unwrap();
+        encoder
+            .finish()
+            .map(drop)
+            .map_err(|e| e.into_error("test").error_class().name().to_owned())
+    };
+    assert_eq!(named(["", "b"], [None, None]), refused);
+    assert_eq!(named(["b", ""], [None, None]), Ok(()));
+    assert_eq!(named(["", "b"], [None, Some(1)]), Ok(()));
 }
