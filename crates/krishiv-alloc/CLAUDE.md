@@ -44,4 +44,9 @@ across T and alignments up to 16 pages, contents checked after every resize); ru
 - A limit from a configuration file or a runtime `SET` is enforced by the memory pools and uses `release`, without the options.
 - `remap`: whether a block is mapped depends only on its (size, align), which `GlobalAlloc` passes back at `dealloc`/`realloc`, so T is a `const` for the whole process; never make it a runtime setting.
 - A `MIMALLOC_*` variable the user set wins over the policy for `remap`'s mapped blocks too: `init` stores `HUGE_MAPPINGS` from `MIMALLOC_ALLOW_THP` (else `!bounded`) in both the generous and the tight branch.
-- Its `unsafe` blocks (the constructor, the mimalloc calls) each carry a `// SAFETY:` comment.
+- Its `unsafe` blocks (the constructors, the mimalloc and glibc calls, `remap`'s mappings) each carry a `// SAFETY:`
+  comment. Miri runs `remap`'s unit tests (ci.yml `miri-bridges`). It cannot run the rest: the constructors
+  (`.preinit_array`, `.init_array`; not registered under `cfg(miri)`), `release` and the heap counters call mimalloc's C
+  code and glibc's `mallopt`, `getenv` and `mallinfo2`. The unit tests in `src/lib.rs`, their child processes among
+  them, cover those on the real libraries. Miri also skips `remap`'s huge-page and failed-mapping tests; the normal
+  test run has them.

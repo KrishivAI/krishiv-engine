@@ -21,6 +21,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Kernels: `integer`, `decimal`, `float`, `compare`, `cast` (its text parsers are in `cast/text.rs`)
 - `string`: Spark string functions on `Utf8`/`LargeUtf8`
 - `hash`: `hash`, `xxhash64`, `md5`/`sha1`/`sha2`/`crc32`, and `java_decimal_hash` (Spark's `Decimal.hashCode`)
+- `hash/routing.rs`, `hash/routing/nested.rs`: the engine's routing hash `H_kg` versions 1 and 2, a format (`tests/routing.rs`, `tests/routing_nested.rs`)
 - `map`: the map functions over `MapArray`/`ListArray`/`StructArray`
 - `datetime`: `date_add`/`date_sub` and `date_diff`, field extraction, `date`/`timestamp` ± interval, and `current_date` from the query-start instant
 - `math`: the `double` functions, `round`/`bround`/`ceil`/`floor`, `pmod`, `greatest`/`least`
