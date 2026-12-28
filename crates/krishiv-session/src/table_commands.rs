@@ -1893,6 +1893,7 @@ mod insert_parameters;
 mod v2_write;
 pub(crate) use v2_write::{V2Mode, V2WriteSpec};
 mod view_insert;
+mod write_helpers;
 mod writes;
 
 #[cfg(any(feature = "delta", feature = "lance"))]

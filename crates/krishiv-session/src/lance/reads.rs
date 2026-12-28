@@ -306,6 +306,27 @@ impl LanceReads {
         fields_columns(self.open(source).await?.schema())
     }
 
+    /// The columns of the table `source` reads and each one's comment, from one open.
+    ///
+    /// # Errors
+    /// As [`Self::columns`].
+    pub(crate) async fn commented_columns(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Vec<(TableColumn, Option<String>)>, KrishivError> {
+        let schema = std::sync::Arc::clone(self.open(source).await?.schema());
+        let fields =
+            DataType::from_arrow(&arrow_schema::DataType::Struct(schema.fields().clone()))?;
+        let DataType::Struct(fields) = fields else {
+            return Err(internal("a Lance schema that is not a struct"));
+        };
+        let comments = fields
+            .fields()
+            .iter()
+            .map(|f| f.metadata().comment().map(str::to_owned));
+        Ok(fields_columns(&schema)?.into_iter().zip(comments).collect())
+    }
+
     /// The top-level fields of the table `source` reads (opening it), with their comments.
     ///
     /// # Errors

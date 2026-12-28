@@ -236,7 +236,21 @@ impl Session {
         }
         let source = crate::catalog::table_source(&table);
         let mut fresh = (*table).clone();
-        fresh.columns = stored(env.catalog.lance().columns(&source).await?);
+        let (columns, comments): (Vec<_>, Vec<_>) = env
+            .catalog
+            .lance()
+            .commented_columns(&source)
+            .await?
+            .into_iter()
+            .unzip();
+        fresh.columns = stored(columns);
+        for (column, comment) in fresh.columns.iter_mut().zip(comments) {
+            // A comment only the catalog holds (declared over data written without one) stays.
+            column.comment = comment.or_else(|| {
+                let before = table.columns.iter().find(|c| c.name == column.name);
+                before.and_then(|c| c.comment.clone())
+            });
+        }
         Ok(Arc::new(fresh))
     }
 }
