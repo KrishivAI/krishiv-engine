@@ -421,7 +421,8 @@ impl Session {
             )),
         );
         hidden.keep.push(entry);
-        let rows = DataFrame::new(self.clone(), Arc::clone(&df.plan)).union(&hidden.limit(0));
+        // `df` itself, not its plan alone: its observations go with it.
+        let rows = df.union(&hidden.limit(0));
         Ok((scan, rows))
     }
 

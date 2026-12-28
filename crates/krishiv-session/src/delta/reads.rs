@@ -99,6 +99,8 @@ pub(crate) struct DeltaShape {
     pub(crate) columns: Vec<TableColumn>,
     /// The log's partition columns.
     pub(crate) partition_columns: Vec<String>,
+    /// The liquid clustering columns, `None` without the clustering feature.
+    pub(crate) clustering_columns: Option<Vec<String>>,
     /// Whether the location holds a Delta table (a commit or checkpoint under `_delta_log/`);
     /// when it does not, the other fields are empty.
     pub(crate) existing: bool,
@@ -378,17 +380,23 @@ impl DeltaReads {
         source: &ReadSource,
         name: Option<String>,
     ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
+        self.column_metadata(source, name, "CURRENT_DEFAULT").await
+    }
+
+    /// The value of the field metadata `key` of each top-level column of the table `source`
+    /// reads, by name.
+    pub(crate) async fn column_metadata(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+        key: &str,
+    ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
         let table = self.open(source, name).await?;
         Ok(table
             .schema()
             .fields()
             .iter()
-            .map(|f| {
-                (
-                    f.name().clone(),
-                    f.metadata().get("CURRENT_DEFAULT").cloned(),
-                )
-            })
+            .map(|f| (f.name().clone(), f.metadata().get(key).cloned()))
             .collect())
     }
 
@@ -476,6 +484,7 @@ impl DeltaReads {
             return Ok(DeltaShape {
                 columns: Vec::new(),
                 partition_columns: Vec::new(),
+                clustering_columns: None,
                 existing: false,
                 path,
             });
@@ -484,6 +493,7 @@ impl DeltaReads {
         Ok(DeltaShape {
             columns: columns_of(&table)?,
             partition_columns: table.partition_columns(),
+            clustering_columns: table.clustering_columns().await?,
             existing: true,
             path,
         })

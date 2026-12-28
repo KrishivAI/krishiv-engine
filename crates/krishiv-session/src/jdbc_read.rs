@@ -54,6 +54,13 @@ pub(crate) struct JdbcReads {
     loaded: Mutex<Vec<Loaded>>,
 }
 
+impl std::fmt::Debug for JdbcReads {
+    /// Without the loads: their options hold passwords.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JdbcReads").finish_non_exhaustive()
+    }
+}
+
 impl JdbcReads {
     /// The loads of one query of the session, under the configuration the query reads.
     pub(crate) fn for_session(state: &SessionState, config: &Arc<Config>) -> Arc<Self> {

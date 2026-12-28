@@ -94,9 +94,10 @@ use krishiv_exec::planner::{
 use krishiv_exec::{ScanPushdown, Sink};
 use krishiv_plan::{Expr, ExprNode};
 
+use super::exact::ExactCheck;
 use super::files::Written;
 use super::filter::{partition_conjuncts, partition_predicate};
-use super::sink::{ExactCheck, Failure, append_only_refusal, for_each_scan_batch, row_level_sink};
+use super::sink::{Failure, append_only_refusal, for_each_scan_batch, row_level_sink};
 use crate::commit::winner::FileAction;
 use crate::commit::{CommitOperation, ReadSet, StagedCommit, StagedRemoves};
 use crate::engine::DeltaEngine;
@@ -224,12 +225,23 @@ impl DeltaRowLevel {
 }
 
 impl RowLevelTable for DeltaRowLevel {
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        krishiv_exec::planner::TableProvider::identity(&self.table)
+    }
+
     fn capabilities(&self) -> RowLevelCapabilities {
         let mut c = RowLevelCapabilities::copy_on_write(
             CardinalityRule::DeltaWithUnconditionalDeleteExemption,
         );
         c.idempotent_commit = true;
         c
+    }
+
+    fn has_idempotency_key<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_exec::Result<bool>> {
+        Box::pin(self.table.has_idempotency_key(key))
     }
 
     /// A `MERGE` marks rows whenever the command writes vectors; a `DELETE` or `UPDATE` only
@@ -380,6 +392,7 @@ impl RowLevelTable for DeltaRowLevel {
             write_id,
             request.idempotency_key(),
             self.table.retry_limits(),
+            super::sink::file_limits(&request.options)?,
         ))
     }
 
@@ -629,7 +642,7 @@ impl RowLevelPlan {
         *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(Outcome {
             removed_files: 0,
             rows: Some(0),
-            merge: None,
+            merge: Some(super::merge::MergeOutcome::default()),
         });
     }
 
@@ -1079,7 +1092,7 @@ fn totals(units: &[ScanUnit], actions: Vec<FileAction>) -> Removed {
 }
 
 /// The `path` column of scan metadata rows.
-fn paths_of(batch: &RecordBatch) -> Result<Vec<Option<String>>, KrishivError> {
+pub(crate) fn paths_of(batch: &RecordBatch) -> Result<Vec<Option<String>>, KrishivError> {
     let column = batch
         .column_by_name("path")
         .ok_or_else(|| internal("scan metadata without a path"))?;

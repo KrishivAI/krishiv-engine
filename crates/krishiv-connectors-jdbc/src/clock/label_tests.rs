@@ -18,15 +18,15 @@ fn zone(name: &str) -> ZoneRef {
 }
 
 #[test]
-fn dates_carry_the_offset_of_their_midnight() {
+fn dates_are_sent_as_the_day_alone() {
     let berlin = zone("Europe/Berlin");
     let clock = Clock::new(&berlin, SparkLine::V4);
-    assert_eq!(clock.date_text(day(2005, 1, 1)), "2005-01-01 +01");
-    assert_eq!(clock.date_text(day(2005, 7, 1)), "2005-07-01 +02");
-    assert_eq!(clock.date_text(day(1582, 10, 4)), "1582-10-04 +01");
-    assert_eq!(clock.date_text(day(1582, 10, 7)), "1582-10-15 +01");
-    assert_eq!(clock.date_text(day(0, 3, 1)), "0001-03-01 BC +01");
-    assert_eq!(clock.date_text(day(12_020, 3, 1)), "12020-03-01 +01");
+    assert_eq!(clock.date_text(day(2005, 1, 1)), "2005-01-01");
+    assert_eq!(clock.date_text(day(2005, 7, 1)), "2005-07-01");
+    assert_eq!(clock.date_text(day(1582, 10, 4)), "1582-10-04");
+    assert_eq!(clock.date_text(day(1582, 10, 7)), "1582-10-15");
+    assert_eq!(clock.date_text(day(0, 3, 1)), "0001-03-01 BC");
+    assert_eq!(clock.date_text(day(12_020, 3, 1)), "12020-03-01");
     assert_eq!(clock.date_element(day(2005, 7, 1)), "2005-07-01");
 }
 
@@ -34,7 +34,7 @@ fn dates_carry_the_offset_of_their_midnight() {
 fn a_date_whose_midnight_is_skipped_keeps_its_day() {
     let zone = zone("America/Sao_Paulo");
     let clock = Clock::new(&zone, SparkLine::V4);
-    assert_eq!(clock.date_text(day(2018, 11, 4)), "2018-11-04 -02");
+    assert_eq!(clock.date_text(day(2018, 11, 4)), "2018-11-04");
 }
 
 #[test]
@@ -72,11 +72,11 @@ fn a_skipped_wall_time_moves_on_and_a_double_one_is_the_later() {
     let clock = Clock::new(&berlin, SparkLine::V4);
     assert_eq!(
         clock.timestamp_ntz_text(wall(2024, 3, 31, 2, 30)),
-        "2024-03-31 03:30:00+02"
+        "2024-03-31 03:30:00"
     );
     assert_eq!(
         clock.timestamp_ntz_text(wall(2024, 10, 27, 2, 30)),
-        "2024-10-27 02:30:00+01"
+        "2024-10-27 02:30:00"
     );
 }
 
@@ -86,19 +86,24 @@ fn days_the_old_calendar_skips_move_as_spark_moves_them() {
     let clock = Clock::new(&utc, SparkLine::V4);
     let skipped = wall(1582, 10, 7, 12, 0);
     assert_eq!(clock.timestamp_text(skipped), "1582-10-15 12:00:00+00");
-    assert_eq!(clock.timestamp_ntz_text(skipped), "1582-10-17 12:00:00+00");
+    assert_eq!(clock.timestamp_ntz_text(skipped), "1582-10-17 12:00:00");
 }
 
 #[test]
-fn old_wall_times_get_the_standard_offset() {
+fn old_wall_times_are_made_with_the_standard_offset() {
     let berlin = zone("Europe/Berlin");
     let clock = Clock::new(&berlin, SparkLine::V4);
     // Berlin was at +00:53:28 before April 1893.
     let instant = wall(1850, 1, 1, 0, 0) - (53 * 60 + 28) * SECOND;
-    assert_eq!(clock.timestamp_text(instant), "1850-01-01 00:00:00+01");
+    // As recorded for Kolkata before 1900: the standard offset (+01) makes the old calendar's
+    // moment, and the offset of the zone's history prints it.
+    assert_eq!(
+        clock.timestamp_text(instant),
+        "1849-12-31 23:53:28+00:53:28"
+    );
     assert_eq!(
         clock.timestamp_ntz_text(wall(1850, 1, 1, 0, 0)),
-        "1850-01-01 00:00:00+01"
+        "1850-01-01 00:00:00"
     );
 }
 

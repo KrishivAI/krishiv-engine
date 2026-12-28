@@ -15,6 +15,8 @@ use crate::write::scripted::{Answer, Log, Script, session};
 /// Answers each dial with a new scripted server.
 struct Scripts {
     script: Script,
+    /// What the first connection follows instead.
+    first: Option<Script>,
     logs: Mutex<Vec<Log>>,
     dials: AtomicUsize,
     cancels: Arc<AtomicUsize>,
@@ -27,11 +29,12 @@ impl Dial for Scripts {
         _memory: Reservation,
     ) -> BoxFuture<'_, std::result::Result<Dialled, ConnectError>> {
         Box::pin(async move {
-            self.dials.fetch_add(1, Ordering::AcqRel);
+            let nth = self.dials.fetch_add(1, Ordering::AcqRel);
             if self.refuse {
                 return Err(ConnectError::NoTls);
             }
-            let (client, connection, log) = session(self.script).await;
+            let script = self.first.filter(|_| nth == 0).unwrap_or(self.script);
+            let (client, connection, log) = session(script).await;
             self.logs.lock().unwrap().push(log);
             let cancels = Arc::clone(&self.cancels);
             Ok(Dialled {
@@ -50,11 +53,19 @@ impl Scripts {
     fn new(script: Script, refuse: bool) -> Arc<Self> {
         Arc::new(Self {
             script,
+            first: None,
             logs: Mutex::default(),
             dials: AtomicUsize::new(0),
             cancels: Arc::default(),
             refuse,
         })
+    }
+
+    /// The first connection follows `first`, every later one `script`.
+    fn first_then(first: Script, script: Script) -> Arc<Self> {
+        let mut scripts = Self::new(script, false);
+        Arc::get_mut(&mut scripts).unwrap().first = Some(first);
+        scripts
     }
 
     /// The last statement each connection ran.
@@ -153,26 +164,43 @@ async fn a_failed_connection_names_the_server_and_why() {
 }
 
 #[tokio::test]
-async fn a_lost_commit_is_unknown_and_stops_the_rest() {
+async fn a_lost_commit_is_unknown() {
     let dial = Scripts::new(&[("COMMIT", Answer::HangUp)], false);
     let sink = sink_of(&dial);
-    let error = run(&sink, vec![vec![rows(&[1])], vec![rows(&[2])]])
-        .await
-        .unwrap_err();
+    let error = run(&sink, vec![vec![rows(&[1])]]).await.unwrap_err();
     assert_eq!(
         error.error_class(),
         ErrorClass::KrishivWriteCommitStateUnknown
     );
     let text = error.to_string();
     assert!(text.contains("w1") && text.contains('t'), "{text}");
-    let last = dial.last();
-    assert_eq!(last.first().map(String::as_str), Some("COMMIT"));
-    assert_ne!(last.get(1).map(String::as_str), Some("COMMIT"));
     assert_eq!(sink.committed(), 0);
 }
 
+/// Another writer may wait for a lock this one holds, so its commit cannot wait for that writer.
 #[tokio::test]
-async fn a_cancelled_query_commits_nothing() {
+async fn a_partition_commits_when_its_input_ends() {
+    let dial = Scripts::new(&[], false);
+    let sink = sink_of(&dial);
+    let ctx = standalone_task_context().unwrap();
+    let global = sink.global_state(&ctx).unwrap();
+    let mut first = sink.local_state(&ctx, &global).unwrap();
+    let mut second = sink.local_state(&ctx, &global).unwrap();
+    for (local, value) in [(&mut first, 1), (&mut second, 2)] {
+        let SinkStatus::Blocked(work) = sink.sink(rows(&[value]), local, &global).unwrap() else {
+            panic!("the first batch waits for the server");
+        };
+        work.await;
+    }
+    sink.combine(first, &global).unwrap();
+    until(|| sink.committed() == 1).await;
+    sink.combine(second, &global).unwrap();
+    sink.finalize(&global, &ctx).await.unwrap();
+    assert_eq!(sink.committed(), 2);
+}
+
+#[tokio::test]
+async fn a_query_cancelled_before_the_end_of_input_commits_nothing() {
     let dial = Scripts::new(&[], false);
     let sink = sink_of(&dial);
     let ctx = standalone_task_context().unwrap();
@@ -182,10 +210,66 @@ async fn a_cancelled_query_commits_nothing() {
         panic!("the first batch waits for the server");
     };
     work.await;
-    sink.combine(local, &global).unwrap();
     ctx.query().cancel();
-    sink.finalize(&global, &ctx).await.unwrap_err();
+    sink.combine(local, &global).unwrap_err();
     assert!(!dial.last().contains(&"COMMIT".to_owned()));
+    assert_eq!(sink.committed(), 0);
+}
+
+/// Two drivers that each have one row sent, the first on the first connection.
+async fn two_writers(sink: &JdbcSink, ctx: &TaskContext, global: &GlobalState) -> [LocalState; 2] {
+    let mut locals = [(); 2].map(|()| sink.local_state(ctx, global).unwrap());
+    for (local, value) in locals.iter_mut().zip([1, 2]) {
+        let SinkStatus::Blocked(work) = sink.sink(rows(&[value]), local, global).unwrap() else {
+            panic!("the first batch waits for the server");
+        };
+        work.await;
+    }
+    locals
+}
+
+/// The commit at `at`, in the order the inputs ended, has its answer.
+fn answered(global: &GlobalState, at: usize) -> bool {
+    global_of(global).unwrap().commits.lock().unwrap()[at].is_finished()
+}
+
+/// Failing the query would drop `finalize`, and with it the wait for the other commits.
+#[tokio::test]
+async fn a_failed_commit_leaves_the_other_commits_waited_for() {
+    let dial = Scripts::first_then(
+        &[("COMMIT", Answer::Refuse("23505"))],
+        &[("COMMIT", Answer::Stall)],
+    );
+    let sink = sink_of(&dial);
+    let ctx = standalone_task_context().unwrap();
+    let global = sink.global_state(&ctx).unwrap();
+    let [refused, stalled] = two_writers(&sink, &ctx, &global).await;
+    sink.combine(stalled, &global).unwrap();
+    sink.combine(refused, &global).unwrap();
+    until(|| answered(&global, 1)).await;
+    assert!(!ctx.query().is_cancelled());
+    let finalize = sink.finalize(&global, &ctx);
+    tokio::select! {
+        result = finalize => panic!("a commit is still under way: {result:?}"),
+        () = tokio::time::sleep(Duration::from_millis(200)) => {}
+    }
+}
+
+#[tokio::test]
+async fn after_a_failed_commit_no_other_driver_writes_or_commits() {
+    let dial = Scripts::first_then(&[("COMMIT", Answer::Refuse("23505"))], &[]);
+    let sink = sink_of(&dial);
+    let ctx = standalone_task_context().unwrap();
+    let global = sink.global_state(&ctx).unwrap();
+    let [refused, mut other] = two_writers(&sink, &ctx, &global).await;
+    sink.combine(refused, &global).unwrap();
+    until(|| answered(&global, 0)).await;
+    let status = sink.sink(rows(&[3]), &mut other, &global).unwrap();
+    assert!(matches!(status, SinkStatus::Finished), "{status:?}");
+    sink.combine(other, &global).unwrap();
+    let error = sink.finalize(&global, &ctx).await.unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::FailedJdbcUnclassified);
+    assert!(!dial.last()[1].contains("COMMIT"), "{:?}", dial.last());
     assert_eq!(sink.committed(), 0);
 }
 

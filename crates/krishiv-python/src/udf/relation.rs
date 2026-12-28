@@ -35,6 +35,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, PythonException,
 };
+use krishiv_exec::python_eval::{ARG_NAMES_CONF, refuse_variant_input};
 use krishiv_exec::python_relation::{
     Frame, PreparedRelationUdf, RelationCallSpec, RelationSlot, RelationSlots, SchemaCheck,
     UdfTask, VALIDATE_SCHEMA,
@@ -103,6 +104,10 @@ impl PyUdfRuntime {
         // A window aggregate's frame kind, which the planner puts in the call's own conf.
         if let Some(bound) = spec.conf.settings.get(WINDOW_BOUND_TYPES) {
             runner.push((WINDOW_BOUND_TYPES, bound.clone()));
+        }
+        // The names of an aggregate call's arguments, there too.
+        if let Some(names) = spec.conf.settings.get(ARG_NAMES_CONF) {
+            runner.push((ARG_NAMES_CONF, names.clone()));
         }
         Ok(Arc::new(PreparedRelation {
             registered,
@@ -273,6 +278,8 @@ fn drive(
         FrameSource {
             frames: Mutex::new(Some(frames)),
             names: spec.input_names.clone(),
+            // The scalar iterator kinds convert a VARIANT to `VariantVal` as the other scalar UDFs do.
+            takes_variant: matches!(spec.eval_type.code(), 204 | 251),
             array_type: array_type.clone().unbind(),
             batch_type: batch_type.clone().unbind(),
         },
@@ -445,6 +452,7 @@ struct FrameSource {
     frames: Mutex<Option<mpsc::Receiver<Frame>>>,
     /// The column names of each side's frames.
     names: Vec<Vec<String>>,
+    takes_variant: bool,
     array_type: Py<PyType>,
     batch_type: Py<PyType>,
 }
@@ -472,6 +480,9 @@ impl FrameSource {
         let array_type = self.array_type.bind(py);
         let mut columns = Vec::with_capacity(batch.num_columns());
         for column in batch.columns() {
+            if !self.takes_variant {
+                refuse_variant_input(column.data_type())?;
+            }
             columns.push(to_pyarrow(py, array_type, column)?);
         }
         let names = self.names.get(usize::from(side)).ok_or_else(|| {

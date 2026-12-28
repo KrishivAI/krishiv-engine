@@ -10,6 +10,7 @@ use std::sync::{Arc, PoisonError};
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
+use krishiv_exec::files::{FileListing, KnownPartitions};
 use krishiv_exec::planner::FileTable;
 use krishiv_plan::{LogicalPlan, ReadSource};
 use krishiv_types::StructType;
@@ -114,9 +115,20 @@ impl QueryCatalog {
                         }
                         .into());
                     };
-                    self.files
-                        .listing_known(format, paths, options, Arc::clone(table), partitions)
-                        .await?
+                    match self.listed(key) {
+                        Some(listing) => listing,
+                        None => {
+                            self.files
+                                .listing_known(
+                                    format,
+                                    paths,
+                                    options,
+                                    Arc::clone(table),
+                                    partitions,
+                                )
+                                .await?
+                        }
+                    }
                 }
                 // A user schema: its columns, then the partition columns under
                 // the paths (Spark 4.2.0's `userSpecifiedSchema`); nothing is
@@ -142,7 +154,7 @@ impl QueryCatalog {
                                 paths,
                                 options,
                                 Arc::clone(table),
-                                &krishiv_exec::files::KnownPartitions::default(),
+                                &KnownPartitions::default(),
                             )
                             .await?
                     }
@@ -174,6 +186,59 @@ impl QueryCatalog {
         Ok(())
     }
 
+    /// The listing [`Self::list_known_files`] kept for `key`.
+    fn listed(&self, key: &FilesKey) -> Option<Arc<FileListing>> {
+        self.listed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, listing)| Arc::clone(listing))
+    }
+
+    /// Lists the files of every permanent file table `plan` reads and returns a digest of their
+    /// names, sizes and versions: the part of a result-cache key that sees a change made outside
+    /// the engine. The listings are kept for [`Self::open_files`], so the rows a run stores under
+    /// the key are those of the files the key names. `None`: a table's files cannot be listed as
+    /// one listing, or listing failed; the run itself reports why.
+    pub(crate) async fn list_known_files(&self, plan: &LogicalPlan) -> Option<u128> {
+        let mut digest = FilesDigest::default();
+        for (key, source, table, _, partitions) in self.file_scans(plan) {
+            if !matches!(
+                key,
+                FilesKey::Table(_) | FilesKey::Reference { known: true, .. }
+            ) {
+                continue;
+            }
+            let ReadSource::Files {
+                format,
+                paths,
+                options,
+                ..
+            } = &source
+            else {
+                continue;
+            };
+            let listing = match self.listed(&key) {
+                Some(listing) => listing,
+                None => {
+                    let listing = self
+                        .files
+                        .listing_known(format, paths, options, table, partitions.as_ref()?)
+                        .await
+                        .ok()?;
+                    self.listed
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((key, Arc::clone(&listing)));
+                    listing
+                }
+            };
+            digest.table(&listing);
+        }
+        Some(digest.finish())
+    }
+
     /// Refuses a reference whose option has the key (any case) of one the catalog table stores
     /// with another value, as Spark's `DataSourceUtils.generateDatasourceOptions` does
     /// (`_LEGACY_ERROR_TEMP_1151`); the same value is accepted and the table's own is kept.
@@ -200,23 +265,26 @@ impl QueryCatalog {
                 // The relation resolved (a missing one failed in analysis): Spark's
                 // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
                 // (a declared catalog's table) is named as written, never as `spark_catalog`'s.
-                let relation_id = if name.len() >= 3
-                    && !name[0].eq_ignore_ascii_case("spark_catalog")
-                {
-                    super::declared::relation_id(name)
-                } else {
-                    let (namespace, table) = match &name[..] {
-                        [table] => (
-                            self.namespace()
-                                .first()
-                                .map_or_else(|| "default".to_owned(), |n| n.to_lowercase()),
-                            table.to_lowercase(),
-                        ),
-                        [.., namespace, table] => (namespace.to_lowercase(), table.to_lowercase()),
-                        [] => continue,
+                let relation_id =
+                    if name.len() >= 3 && !name[0].eq_ignore_ascii_case("spark_catalog") {
+                        super::declared::relation_id(name)
+                    } else {
+                        let (namespace, table) = match &name[..] {
+                            [table] => (
+                                self.namespace().first().map_or_else(
+                                    || "default".to_owned(),
+                                    |n| krishiv_types::fold_name(n),
+                                ),
+                                krishiv_types::fold_name(table),
+                            ),
+                            [.., namespace, table] => (
+                                krishiv_types::fold_name(namespace),
+                                krishiv_types::fold_name(table),
+                            ),
+                            [] => continue,
+                        };
+                        format!("`spark_catalog`.`{namespace}`.`{table}`")
                     };
-                    format!("`spark_catalog`.`{namespace}`.`{table}`")
-                };
                 let error = match time_travel {
                     Some(_) => Some(
                         krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into(),
@@ -337,6 +405,35 @@ impl QueryCatalog {
                 Some((key, source, table, ids, partitions))
             })
             .collect()
+    }
+}
+
+/// Digests file listings. Every field is written with its length, so two different listings
+/// never write the same bytes.
+#[derive(Default)]
+struct FilesDigest(Vec<u8>);
+
+impl FilesDigest {
+    fn field(&mut self, bytes: &[u8]) {
+        self.0
+            .extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn table(&mut self, listing: &FileListing) {
+        self.0
+            .extend_from_slice(&(listing.files.len() as u64).to_le_bytes());
+        for file in listing.files.iter() {
+            self.field(format!("{:?}", file.store).as_bytes());
+            self.field(file.path.as_ref().as_bytes());
+            self.0.extend_from_slice(&file.size.to_le_bytes());
+            self.field(file.version.to_string().as_bytes());
+            self.field(format!("{:?}", file.modified_micros).as_bytes());
+        }
+    }
+
+    fn finish(&self) -> u128 {
+        twox_hash::XxHash3_128::oneshot(&self.0)
     }
 }
 

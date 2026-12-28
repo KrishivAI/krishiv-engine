@@ -6,7 +6,6 @@ use std::time::Duration;
 use krishiv_common::error::ErrorClass;
 
 use super::*;
-use crate::connect::ConnectError;
 use crate::url::SslMode;
 
 fn target() -> Target {
@@ -44,4 +43,30 @@ fn any_other_read_error_is_failed_jdbc_unclassified() {
     let text = error.to_string();
     assert!(text.contains("returns no rows"), "{text}");
     assert!(!text.contains("marker-password"), "{text}");
+}
+
+#[test]
+fn a_server_message_over_the_limit_is_message_too_large() {
+    let too_large = LimitError::TooLarge {
+        length: 2048,
+        limit: 1024,
+    };
+    let error = failed(&target(), &ReadError::Session(too_large.into()));
+    assert_eq!(error.error_class(), ErrorClass::KrishivJdbcMessageTooLarge);
+    let text = error.to_string();
+    assert!(text.contains("2048") && text.contains("1024"), "{text}");
+    assert!(!text.contains("marker-password"), "{text}");
+}
+
+#[test]
+fn a_scan_reads_only_the_projected_columns() {
+    let field = |name: &str| Field::new(name, arrow_schema::DataType::Int32, true);
+    let schema = Schema::new(vec![field("a"), field("b"), field("c")]);
+    let path = |name: &str| ColumnPath(vec![name.to_owned()]);
+    let read = |projection: Option<&[ColumnPath]>| chosen(&schema, projection).unwrap();
+    let paths = [path("c"), path("a"), path("c")];
+
+    assert_eq!(read(None), [0, 1, 2]);
+    assert_eq!(read(Some(&paths)), [2, 0]);
+    assert!(read(Some(&[])).is_empty());
 }

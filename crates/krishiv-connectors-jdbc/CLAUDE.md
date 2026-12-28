@@ -30,7 +30,7 @@ ADR 0068 (krishiv-internal).
 - `write/connection.rs` (feature `postgres`): connection properties to the server a write dials, and the secret-free name access is granted on.
 - `clock/label.rs`: the way back, the text pgjdbc sends for a date or time.
 - `write/encode.rs` (feature `postgres`): one Arrow value as a parameter of the insert, typed and written as pgjdbc does.
-- `write/sink.rs` (feature `postgres`): the engine's sink over `write/partition.rs`, one connection per driver, opened at its first row; `finalize` commits them in turn; a statement whose query is cancelled gets a cancel request. The write side's one module that names engine types.
+- `write/sink.rs` (feature `postgres`): the engine's sink over `write/partition.rs`, one connection per driver, opened at its first row; a partition commits when its input ends (`combine` starts it, `finalize` waits); a statement whose query is cancelled gets a cancel request. The write side's one module that names engine types.
 - `write/target.rs` (feature `postgres`): makes the target table ready before the first row.
 - `write/partition.rs` (feature `postgres`): a transaction with its session, driving the connection itself and borrowing nothing, so the engine's sink can hold one per driver; dropping it closes the connection. `write/scripted.rs` is the tests' fake server.
 - `write/postgres_golden_tests.rs`: the write against what real Spark ran (`tests/scripts/gen_jdbc_write_postgres_goldens.py`).

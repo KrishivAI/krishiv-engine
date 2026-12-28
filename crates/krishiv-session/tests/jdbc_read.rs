@@ -57,7 +57,7 @@ fn class(error: &KrishivError) -> &'static str {
     error.error_class().name()
 }
 
-fn runtime(settings: &[(&str, &str)]) -> EngineRuntime {
+fn runtime(settings: &[(&str, &str)]) -> Arc<EngineRuntime> {
     settings
         .iter()
         .fold(EngineRuntime::builder(), |b, &(key, value)| {

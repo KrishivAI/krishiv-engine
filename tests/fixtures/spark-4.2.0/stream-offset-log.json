@@ -1,0 +1,310 @@
+{
+ "cases": {
+  "empty_first_batch": {
+   "commits": [
+    0
+   ],
+   "offsets": {
+    "0": [
+     "v1",
+     "{\"batchWatermarkMs\":0,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "-1"
+    ]
+   },
+   "rows": {
+    "0": []
+   }
+  },
+  "one_watermark": {
+   "commits": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "offsets": {
+    "0": [
+     "v1",
+     "{\"batchWatermarkMs\":0,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":0}"
+    ],
+    "1": [
+     "v1",
+     "{\"batchWatermarkMs\":100000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":0}"
+    ],
+    "2": [
+     "v1",
+     "{\"batchWatermarkMs\":100000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":1}"
+    ],
+    "3": [
+     "v1",
+     "{\"batchWatermarkMs\":125000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":1}"
+    ],
+    "4": [
+     "v1",
+     "{\"batchWatermarkMs\":125000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":2}"
+    ],
+    "5": [
+     "v1",
+     "{\"batchWatermarkMs\":155000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":2}"
+    ]
+   },
+   "runs": [
+    {
+     "progress": [
+      {
+       "batch": 0,
+       "eventTime": {
+        "avg": "1970-01-01T00:01:42.500Z",
+        "max": "1970-01-01T00:01:45.000Z",
+        "min": "1970-01-01T00:01:40.000Z",
+        "watermark": "1970-01-01T00:00:00.000Z"
+       },
+       "late": [
+        0
+       ],
+       "rows": 2
+      },
+      {
+       "batch": 1,
+       "eventTime": {
+        "watermark": "1970-01-01T00:01:40.000Z"
+       },
+       "late": [
+        0
+       ],
+       "rows": 0
+      },
+      {
+       "batch": 2,
+       "eventTime": {
+        "avg": "1970-01-01T00:02:10.000Z",
+        "max": "1970-01-01T00:02:10.000Z",
+        "min": "1970-01-01T00:02:10.000Z",
+        "watermark": "1970-01-01T00:01:40.000Z"
+       },
+       "late": [
+        0
+       ],
+       "rows": 1
+      },
+      {
+       "batch": 3,
+       "eventTime": {
+        "watermark": "1970-01-01T00:02:05.000Z"
+       },
+       "late": [
+        0
+       ],
+       "rows": 0
+      }
+     ],
+     "rows": {
+      "0": [],
+      "1": [],
+      "2": [],
+      "3": [
+       [
+        100,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "progress": [
+      {
+       "batch": 4,
+       "eventTime": {
+        "avg": "1970-01-01T00:02:06.666Z",
+        "max": "1970-01-01T00:02:40.000Z",
+        "min": "1970-01-01T00:01:35.000Z",
+        "watermark": "1970-01-01T00:02:05.000Z"
+       },
+       "late": [
+        1
+       ],
+       "rows": 3
+      },
+      {
+       "batch": 5,
+       "eventTime": {
+        "watermark": "1970-01-01T00:02:35.000Z"
+       },
+       "late": [
+        0
+       ],
+       "rows": 0
+      }
+     ],
+     "rows": {
+      "4": [],
+      "5": [
+       [
+        120,
+        1
+       ],
+       [
+        130,
+        1
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  "two_watermarks_one_silent": {
+   "commits": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "offsets": {
+    "0": [
+     "v1",
+     "{\"batchWatermarkMs\":0,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":0}",
+     "{\"logOffset\":0}"
+    ],
+    "1": [
+     "v1",
+     "{\"batchWatermarkMs\":40000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":0}",
+     "{\"logOffset\":0}"
+    ],
+    "2": [
+     "v1",
+     "{\"batchWatermarkMs\":40000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":1}",
+     "{\"logOffset\":1}"
+    ],
+    "3": [
+     "v1",
+     "{\"batchWatermarkMs\":60000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":1}",
+     "{\"logOffset\":1}"
+    ],
+    "4": [
+     "v1",
+     "{\"batchWatermarkMs\":60000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":2}",
+     "{\"logOffset\":1}"
+    ],
+    "5": [
+     "v1",
+     "{\"batchWatermarkMs\":60000,\"batchTimestampMs\":0,\"conf\":{\"spark.sql.streaming.stateStore.providerClass\":\"org.apache.spark.sql.execution.streaming.state.HDFSBackedStateStoreProvider\",\"spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion\":\"2\",\"spark.sql.streaming.stateStore.rocksdb.formatVersion\":\"5\",\"spark.sql.streaming.queryEvolution.enableSourceEvolution\":\"false\",\"spark.sql.streaming.stateStore.encodingFormat\":\"unsaferow\",\"spark.sql.streaming.statefulOperator.useStrictDistribution\":\"true\",\"spark.sql.streaming.flatMapGroupsWithState.stateFormatVersion\":\"2\",\"spark.sql.streaming.multipleWatermarkPolicy\":\"min\",\"spark.sql.streaming.stateStore.rowChecksum.enabled\":\"false\",\"spark.sql.streaming.aggregation.stateFormatVersion\":\"2\",\"spark.sql.function.protobufExtensions.enabled\":\"false\",\"spark.sql.shuffle.partitions\":\"2\",\"spark.sql.streaming.join.stateFormatVersion\":\"2\",\"spark.sql.streaming.stateStore.compression.codec\":\"lz4\",\"spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan\":\"false\"}}",
+     "{\"logOffset\":3}",
+     "{\"logOffset\":1}"
+    ]
+   },
+   "runs": [
+    {
+     "progress": [
+      {
+       "batch": 0,
+       "eventTime": {
+        "avg": "1970-01-01T00:01:40.000Z",
+        "max": "1970-01-01T00:01:40.000Z",
+        "min": "1970-01-01T00:01:40.000Z",
+        "watermark": "1970-01-01T00:00:00.000Z"
+       },
+       "late": [
+        0
+       ],
+       "rows": 2
+      },
+      {
+       "batch": 1,
+       "eventTime": {
+        "watermark": "1970-01-01T00:00:40.000Z"
+       },
+       "late": [
+        0
+       ],
+       "rows": 0
+      },
+      {
+       "batch": 2,
+       "eventTime": {
+        "avg": "1970-01-01T00:03:20.000Z",
+        "max": "1970-01-01T00:03:20.000Z",
+        "min": "1970-01-01T00:03:20.000Z",
+        "watermark": "1970-01-01T00:00:40.000Z"
+       },
+       "late": [
+        0
+       ],
+       "rows": 2
+      },
+      {
+       "batch": 3,
+       "eventTime": {
+        "watermark": "1970-01-01T00:01:00.000Z"
+       },
+       "late": [
+        0
+       ],
+       "rows": 0
+      }
+     ],
+     "rows": {
+      "0": [],
+      "1": [],
+      "2": [],
+      "3": [
+       [
+        40,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "progress": [
+      {
+       "batch": 4,
+       "eventTime": {
+        "avg": "1970-01-01T00:02:10.000Z",
+        "max": "1970-01-01T00:05:00.000Z",
+        "min": "1970-01-01T00:00:35.000Z",
+        "watermark": "1970-01-01T00:01:00.000Z"
+       },
+       "late": [
+        2
+       ],
+       "rows": 3
+      },
+      {
+       "batch": 5,
+       "eventTime": {
+        "avg": "1970-01-01T00:03:42.500Z",
+        "max": "1970-01-01T00:06:40.000Z",
+        "min": "1970-01-01T00:00:45.000Z",
+        "watermark": "1970-01-01T00:01:00.000Z"
+       },
+       "late": [
+        1
+       ],
+       "rows": 2
+      }
+     ],
+     "rows": {
+      "4": [],
+      "5": []
+     }
+    }
+   ]
+  }
+ },
+ "spark": "4.2.0"
+}
