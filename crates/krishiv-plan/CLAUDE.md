@@ -39,6 +39,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/reads.rs` `column_reads`: the columns each table read reads, walked over the final resolved plan per scan appearance
 - `src/analyzer/table_change.rs` `CatalogCapabilities`, `TableChange` / `NamespaceChange`, and `apply_changes`
 - `src/analyzer/catalog_write.rs` `CatalogWrite`, `TableInfo`, `NamespaceInfo`, `CreateMode`
+- `src/analyzer/catalog_views.rs` `CatalogViews`, the metric views a catalog keeps
 - `src/analyzer/contract.rs` the tests every catalog shares
 - `src/analyzer/input_file.rs` `input_file_name()` / `input_file_block_start()` / `input_file_block_length()`
 - `src/analyzer/metric_view.rs` `PlanNode::MetricViewRead` and Spark's `ResolveMetricView` as `Resolver::aggregate_node`

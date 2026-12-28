@@ -856,6 +856,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         output_comments: Vec::new(),
         pins: BTreeMap::new(),
         securables: Vec::new(),
+        found: std::collections::BTreeSet::new(),
         input_key: plan.structural_hash(),
         context: crate::analyzer::ContextFingerprint {
             principal: principal.to_owned(),

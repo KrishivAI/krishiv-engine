@@ -202,7 +202,7 @@ impl Forgotten {
     }
 
     fn table(name: &str) -> Self {
-        Self::new(name.to_lowercase(), false)
+        Self::new(krishiv_types::fold_name(name), false)
     }
 
     fn view(name: &str, case_sensitive: bool) -> Self {
@@ -214,7 +214,7 @@ impl Forgotten {
         let table = if self.exact {
             Cow::Borrowed(table)
         } else {
-            Cow::Owned(table.to_lowercase())
+            Cow::Owned(krishiv_types::fold_name(table))
         };
         *table == self.full || *table == self.short
     }
@@ -309,6 +309,8 @@ pub(crate) struct CacheEntry {
     /// The versions of the tables it was filled from: a query matches it only
     /// when its own pins of those tables are the same.
     pins: BTreeMap<PinKey, Pin>,
+    /// Which version of which table its rows came from, for the events of the queries that read it.
+    reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 impl CacheEntry {
@@ -341,7 +343,11 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
         analyzed
             .pins
             .iter()
-            .filter(|(key, _)| tables.binary_search(&key.table.name.to_lowercase()).is_ok())
+            .filter(|(key, _)| {
+                tables
+                    .binary_search(&krishiv_types::fold_name(&key.table.name))
+                    .is_ok()
+            })
             .map(|(id, v)| (id.clone(), *v))
             .collect()
     };
@@ -412,6 +418,8 @@ pub(crate) struct Snapshot {
     pub(crate) reads_files: bool,
     /// The table names (lower-case last parts) the cached plan reads.
     pub(crate) tables: Vec<String>,
+    /// Which version of which table the rows came from.
+    pub(crate) reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 /// An entry about to be installed.
@@ -422,6 +430,7 @@ struct Placed {
     disk_bytes: u64,
     reads_files: bool,
     tables: Vec<String>,
+    reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 /// Bytes a running fill holds in the `relation_cache` pool consumer, so the
@@ -666,6 +675,16 @@ impl RelationCache {
         state.entries.get(key).map(|e| e.tier.provider())
     }
 
+    /// What the snapshot the hidden table `name` reads was filled from; empty if it is not cached.
+    pub(crate) fn reads_of(&self, name: &str) -> Arc<[crate::events::ReadIdentity]> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .names
+            .get(name)
+            .and_then(|key| state.entries.get(key))
+            .map_or_else(|| Arc::from([]), |e| Arc::clone(&e.reads))
+    }
+
     /// Whether the hidden table `name` is a snapshot in a spill file (a driver-local file).
     pub(crate) fn is_on_disk(&self, name: &str) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -850,6 +869,7 @@ impl RelationCache {
             batches,
             reads_files,
             tables,
+            reads,
         } = snapshot;
         let mut names = std::collections::HashSet::new();
         if !schema.fields().iter().all(|f| names.insert(f.name())) {
@@ -891,6 +911,7 @@ impl RelationCache {
                     disk_bytes: 0,
                     reads_files,
                     tables,
+                    reads,
                 };
                 return Some(self.install(&mut state, &key, entry));
             }
@@ -918,6 +939,7 @@ impl RelationCache {
             bytes: 0,
             reads_files,
             tables,
+            reads,
         };
         Some(self.install(&mut state, &key, entry))
     }
@@ -958,6 +980,7 @@ impl RelationCache {
                 reads_files: entry.reads_files,
                 tables: entry.tables,
                 pins,
+                reads: entry.reads,
             }),
         );
         self.publish_spillable(state);
@@ -1027,6 +1050,7 @@ impl RelationCache {
                         reads_files: entry.reads_files,
                         tables: entry.tables.clone(),
                         pins: entry.pins.clone(),
+                        reads: Arc::clone(&entry.reads),
                     });
                     state.entries.insert(key, disk);
                 }
@@ -1105,18 +1129,21 @@ impl RelationCache {
     fn invalidate_local(&self, name: &str) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.invalidated();
-        let lowered = name.to_lowercase();
+        let lowered = krishiv_types::fold_name(name);
         let short = lowered.rsplit('.').next().unwrap_or(&lowered);
         let matches = |table: &str| table == lowered || table == short;
         let stale: Vec<CacheKey> = state
             .entries
             .iter()
             .filter(|(_, entry)| {
-                entry.tables.iter().any(|t| matches(&t.to_lowercase()))
+                entry
+                    .tables
+                    .iter()
+                    .any(|t| matches(&krishiv_types::fold_name(t)))
                     || entry
                         .pins
                         .keys()
-                        .any(|key| matches(&key.table.name.to_lowercase()))
+                        .any(|key| matches(&krishiv_types::fold_name(&key.table.name)))
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -1296,7 +1323,7 @@ impl RelationCache {
             }
         }
         let root = Arc::clone(analyzed.plan.root());
-        let mut tables: Vec<(String, Arc<dyn TableProvider>)> = Vec::new();
+        let mut tables: Vec<SubstitutedTable> = Vec::new();
         let mut scans = Vec::new();
         let out: Arc<LogicalPlan> = Arc::clone(&root)
             .transform_down(&mut |node| {
@@ -1315,7 +1342,7 @@ impl RelationCache {
                                 .registrations
                                 .get(&reg_key)
                                 .and_then(|r| r.label.clone());
-                            let held = (e.name.clone(), e.tier.provider());
+                            let held = (e.name.clone(), e.tier.provider(), Arc::clone(&e.reads));
                             (Some(held), e.level, label)
                         })
                         .or_else(|| {
@@ -1348,12 +1375,16 @@ impl RelationCache {
                     });
                     let table = tier::UnfilledTable::over(&output, rows)?;
                     let n = self.hidden.fetch_add(1, Ordering::AcqRel);
-                    Some((format!("{CACHE_PREFIX}{n}"), table))
+                    Some((format!("{CACHE_PREFIX}{n}"), table, Arc::from([])))
                 });
-                let Some((name, table)) = held else {
+                let Some((name, table, reads)) = held else {
                     return Ok::<_, Infallible>(node);
                 };
-                tables.push((name.clone(), table));
+                tables.push(SubstitutedTable {
+                    name: name.clone(),
+                    table,
+                    reads,
+                });
                 scans.push(CacheScan {
                     name: name.clone(),
                     label,
@@ -1398,8 +1429,17 @@ impl RelationCache {
 /// scans read.
 pub(crate) struct Substituted {
     pub(crate) plan: Arc<LogicalPlan>,
-    pub(crate) tables: Vec<(String, Arc<dyn TableProvider>)>,
+    pub(crate) tables: Vec<SubstitutedTable>,
     pub(crate) scans: Vec<CacheScan>,
+}
+
+/// A snapshot a substituted plan scans.
+pub(crate) struct SubstitutedTable {
+    /// The hidden name of its scans.
+    name: String,
+    table: Arc<dyn TableProvider>,
+    /// What it was filled from.
+    reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 /// One cached subplan a substitution replaced, as `EXPLAIN` shows it.
@@ -1436,7 +1476,7 @@ impl SnapshotLease {
     pub(crate) fn pin(
         catalog: &Arc<crate::catalog::QueryCatalog>,
         cache: &Arc<RelationCache>,
-        tables: Vec<(String, Arc<dyn TableProvider>)>,
+        tables: Vec<SubstitutedTable>,
     ) -> Self {
         let mut lease = Self {
             catalog: Some(Arc::clone(catalog)),
@@ -1445,8 +1485,8 @@ impl SnapshotLease {
             scans: Vec::new(),
             cache: Arc::downgrade(cache),
         };
-        for (name, table) in tables {
-            catalog.pin_cached(name.clone(), Arc::clone(&table));
+        for SubstitutedTable { name, table, reads } in tables {
+            catalog.pin_cached(name.clone(), Arc::clone(&table), reads);
             lease.names.push(name);
             lease.tables.push(table);
         }
@@ -1759,6 +1799,7 @@ mod tests {
                 batches: vec![batch],
                 reads_files: false,
                 tables: vec!["src".to_owned()],
+                reads: Arc::from([]),
             },
             FillLimits {
                 generation: cache.generation(),
@@ -1799,7 +1840,7 @@ mod tests {
                 .substitute_shown(&a.analyzed, &stats)
                 .expect("the lazy cache is substituted");
             assert_eq!(sub.tables.len(), 1);
-            sub.tables[0].1.statistics().map(|st| st.rows)
+            sub.tables[0].table.statistics().map(|st| st.rows)
         };
         assert_eq!(rows_of("with_stats"), Some(3));
         assert_eq!(rows_of("without_stats"), None);

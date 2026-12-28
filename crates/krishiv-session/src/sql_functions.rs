@@ -216,7 +216,7 @@ pub(crate) struct FunctionMap {
 impl FunctionMap {
     /// The function `name`.
     pub(crate) fn get(&self, name: &str) -> Option<&Entry> {
-        self.entries.get(&name.to_lowercase())
+        self.entries.get(&krishiv_types::fold_name(name))
     }
 
     /// The defined functions' names, sorted (lower case).
@@ -236,14 +236,17 @@ impl FunctionMap {
     /// This map without `name`, at the next version.
     fn without(&self, name: &str) -> Self {
         let mut next = self.clone();
-        next.entries.remove(&name.to_lowercase());
+        next.entries.remove(&krishiv_types::fold_name(name));
         next.version += 1;
         next
     }
 
     /// Whether the session dropped the built-in table function `name`.
     pub(crate) fn dropped_table(&self, name: &str) -> bool {
-        !self.dropped_tables.is_empty() && self.dropped_tables.contains(&name.to_lowercase())
+        !self.dropped_tables.is_empty()
+            && self
+                .dropped_tables
+                .contains(&krishiv_types::fold_name(name))
     }
 
     /// The version: how many changes the session has made.
@@ -292,7 +295,7 @@ impl SqlFunctions {
     pub(crate) fn drop_table_function(&self, name: &str) {
         let mut map = self.map.write().unwrap_or_else(PoisonError::into_inner);
         let mut next = (**map).clone();
-        next.dropped_tables.insert(name.to_lowercase());
+        next.dropped_tables.insert(krishiv_types::fold_name(name));
         next.version += 1;
         *map = Arc::new(next);
     }
@@ -880,16 +883,11 @@ impl QueryFunctions {
                     let ExprNode::Function(call) = &e.node else {
                         return Ok(e);
                     };
-                    // A call written `ns.f()` inside a stored body is the defining catalog's, whatever
-                    // catalog is current when the body is expanded.
-                    if self.outside_session
-                        && let [q] = call.qualifier.as_slice()
-                        && !q.eq_ignore_ascii_case("session")
-                        && !q.eq_ignore_ascii_case("system")
-                        && !q.eq_ignore_ascii_case("builtin")
+                    if let [q] = call.qualifier.as_slice()
+                        && let Some(catalog) = self.defining_catalog(q, rule)
                     {
                         let mut call = call.clone();
-                        call.qualifier = vec![crate::catalog::CATALOG.to_owned(), q.clone()];
+                        call.qualifier = vec![catalog.to_owned(), q.clone()];
                         let mut next = (*e).clone();
                         next.node = ExprNode::Function(call);
                         return Ok(Arc::new(next));
@@ -930,10 +928,27 @@ impl QueryFunctions {
 }
 
 impl QueryFunctions {
+    /// The catalog a call written `schema.f()` in an expanded text belongs to: the one its text was
+    /// written in, whatever catalog is current when it is expanded. `None` when the call stays as
+    /// written: `schema` is one of the `system` schemas, or the reader's catalog is that one.
+    fn defining_catalog<'r>(&self, schema: &str, rule: CallRule<'r>) -> Option<&'r str> {
+        if ["session", "system", "builtin"]
+            .iter()
+            .any(|s| schema.eq_ignore_ascii_case(s))
+        {
+            return None;
+        }
+        match rule {
+            CallRule::Source(created) => Some(&created.catalog),
+            _ => self.outside_session.then_some(crate::catalog::CATALOG),
+        }
+    }
+
     /// The qualifier [`Self::qualify_calls`] gives a bare call of `name` that no built-in answers:
     /// the first catalog schema of `path` holding a stored function of that name; for a view, else
     /// the path's first catalog schema, else (a view stored with no path) its own `namespace`; for
-    /// a body, else `namespace`; for a definer view, where it was bound ([`CallRule::Bound`]).
+    /// a body, else `namespace`; for a definer view, where it was bound ([`CallRule::Bound`]); for
+    /// the source of a declared catalog's view, else where that view was created.
     /// `None`: a view whose path holds no catalog schema, or a definer view that bound no function
     /// of the name, keeps the call bare (the analyzer refuses it in a stored view's text, never the
     /// reader's).
@@ -947,7 +962,7 @@ impl QueryFunctions {
         let in_view = match rule {
             CallRule::Bound(bound) => return bound.names.get(name).cloned(),
             CallRule::View | CallRule::TempView(_) => true,
-            CallRule::Body => false,
+            CallRule::Body | CallRule::Source(_) => false,
         };
         let name = fold(name, self.case_sensitive);
         let from_path = path.iter().find_map(|entry| match entry.as_slice() {
@@ -957,6 +972,14 @@ impl QueryFunctions {
             }
             _ => None,
         });
+        if let CallRule::Source(created) = rule {
+            // Never the reader's: a name the path does not hold is an unresolved routine of the
+            // namespace the view was created in.
+            return from_path.or_else(|| {
+                let catalog = std::slice::from_ref(&created.catalog);
+                Some([catalog, created.namespace.as_slice()].concat())
+            });
+        }
         // A routine gone from the frozen path stays unresolved: it is looked up in the path's first
         // schema, never the namespace outside the path.
         let first = path.iter().find_map(|entry| match entry.as_slice() {
@@ -997,15 +1020,21 @@ impl QueryFunctions {
         profile: SparkProfile,
         rule: CallRule<'_>,
     ) -> Option<String> {
-        if name.contains(krishiv_plan::TABLE_FUNCTION_NAME_SEP)
-            || self.builtin_table(name, profile)
+        let sep = krishiv_plan::TABLE_FUNCTION_NAME_SEP;
+        if let Some((schema, function)) = name.split_once(sep) {
+            let catalog = (!function.contains(sep))
+                .then(|| self.defining_catalog(schema, rule))
+                .flatten()?;
+            return Some(format!("{catalog}{sep}{name}"));
+        }
+        if self.builtin_table(name, profile)
             || matches!(rule, CallRule::TempView(called) if self.still_temporary(called, name, profile))
         {
             return None;
         }
         let mut parts = self.stored_qualifier(name, namespace, path, rule)?;
         parts.push(name.to_owned());
-        Some(parts.join(&krishiv_plan::TABLE_FUNCTION_NAME_SEP.to_string()))
+        Some(parts.join(&sep.to_string()))
     }
 }
 
@@ -1023,6 +1052,10 @@ pub(crate) enum CallRule<'a> {
     /// still looked up by name; every other call resolves as [`Self::View`] does, so a temporary
     /// function created later never takes it over.
     TempView(&'a BTreeSet<String>),
+    /// The source of a declared catalog's metric view: through the path captured with the view,
+    /// else in the catalog and namespace it was created in (ADR 0008, Update 2026-12-23). No
+    /// temporary function or session UDF of the reader answers a bare call.
+    Source(&'a krishiv_plan::analyzer::ResolvedIn),
 }
 
 impl QueryFunctions {
@@ -1240,7 +1273,7 @@ impl QueryFunctions {
     ) -> BTreeSet<String> {
         self.temporary_calls(plan, profile)
             .iter()
-            .map(|name| name.to_lowercase())
+            .map(|name| krishiv_types::fold_name(name))
             .collect()
     }
 
@@ -1252,7 +1285,7 @@ impl QueryFunctions {
         name: &str,
         profile: SparkProfile,
     ) -> bool {
-        let name = name.to_lowercase();
+        let name = krishiv_types::fold_name(name);
         called.contains(&name)
             && (self.temporary_answers(&[], &name, false, profile)
                 || self.temporary_answers(&[], &name, true, profile))
@@ -1349,7 +1382,7 @@ impl FunctionRegistry for QueryFunctions {
         // `system.session.f`, as session UDFs do; stored ones under their
         // namespace (`default.f`, `spark_catalog.default.f`), and a bare
         // name after the temporary ones, in the current namespace.
-        let lower: Vec<String> = name.iter().map(|p| p.to_lowercase()).collect();
+        let lower: Vec<String> = name.iter().map(|p| krishiv_types::fold_name(p)).collect();
         let ns = |i: usize| fold(&name[i], self.case_sensitive);
         let temporary = |f: &String| {
             self.map
@@ -1490,7 +1523,7 @@ fn fold(namespace: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         namespace.to_owned()
     } else {
-        namespace.to_lowercase()
+        krishiv_types::fold_name(namespace)
     }
 }
 

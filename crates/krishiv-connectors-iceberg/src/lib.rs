@@ -18,6 +18,9 @@ pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
 pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::provider::{IcebergTableProvider, WriteBranch};
 pub use iceberg_v0::storage::StorageRegistration;
+pub use iceberg_v0::stream_source::{
+    IcebergOffset, IcebergStreamOptions, IcebergStreamSource, ScanRunner, TableLoader,
+};
 pub use iceberg_v0::table::{IcebergMetadata, IcebergRead, IcebergTable, pinned_version};
 pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
 pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};

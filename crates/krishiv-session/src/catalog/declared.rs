@@ -27,6 +27,11 @@ use crate::catalog_registry::{DeclaredKey, ScanInputs};
 const OUTSIDE: &str = "outside the allowed roots and prefixes";
 
 impl QueryCatalog {
+    /// What this query loaded from declared catalogs.
+    pub(crate) fn declared_loads(&self) -> &Arc<crate::catalog_registry::DeclaredLoads> {
+        self.system.catalogs.loads()
+    }
+
     /// Whether `scan` reads a declared catalog's table.
     pub(super) fn is_declared_scan(&self, scan: &Scan) -> bool {
         DeclaredKey::of_scan(scan)
