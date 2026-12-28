@@ -978,3 +978,57 @@ async fn a_queued_selection_of_a_dataset_a_deploy_dropped_fails_the_run() {
     let error = fails_with(queued.await.unwrap(), "has no dataset");
     assert!(error.contains("other"), "{error}");
 }
+
+/// A dataset a deploy removed and a later one adds again is new: refreshed from the start, also
+/// when its query changed under the strict rule.
+#[tokio::test]
+async fn a_dataset_removed_and_added_again_starts_over() {
+    for query in ["SELECT k, v FROM src", "SELECT k, v FROM src WHERE k > 1"] {
+        let f = Fixture::new().await;
+        let base = mv("base", "SELECT k, v FROM src");
+        let other = mv("other", "SELECT k FROM src");
+        let (key, request) = deployed_strict(&f, vec![base, other.clone()]).await;
+        let recorder = Arc::new(Recorder::default());
+        start(&f.session, everything(&key), &recorder)
+            .await
+            .unwrap();
+        recorder.take();
+
+        for members in [vec![other.clone()], vec![mv("base", query), other.clone()]] {
+            let mut next = f.request("p", members);
+            next.analysis = request.analysis.clone();
+            deploy(&f.session, next).await;
+        }
+        start(&f.session, everything(&key), &recorder)
+            .await
+            .unwrap();
+        let mut jobs = recorder.take();
+        jobs.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(jobs, [first("base"), again("other")], "{query}");
+    }
+}
+
+/// A run that is still open when a deploy removes its member records no refresh of it.
+#[tokio::test]
+async fn an_open_run_records_nothing_of_a_removed_member() {
+    let f = Fixture::new().await;
+    let other = mv("other", "SELECT k FROM src");
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let gated = Arc::new(Recorder::gated());
+    let running = spawn(&f.session, everything(&key), &gated);
+    gated.began().await;
+    deploy(&f.session, f.request("p", vec![other.clone()])).await;
+    gated.release(1);
+    running.await.unwrap().unwrap();
+
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("base", "SELECT k, v FROM src"), other]),
+    )
+    .await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    assert!(recorder.take().contains(&first("base")));
+}

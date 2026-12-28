@@ -288,6 +288,10 @@ impl MetadataCache {
 
     /// The entry for `key` if it was loaded with at least `needs`, and the
     /// needs of a stale entry otherwise (to reload with both).
+    ///
+    /// # Errors
+    /// A miss, not a failure: `Err(None)` when nothing is cached, `Err(Some(needs))`
+    /// when the entry was loaded with fewer needs.
     pub fn get(
         &self,
         key: &CacheKey,

@@ -697,9 +697,10 @@ async fn analyse_for_both(
     let request = &prepared.request;
     let caller = &session.state.principal;
     let case_sensitive = prepared.case_sensitive;
-    // A deploy that records nothing must not write the catalog through its analysis either.
+    // The analysis of a deploy never stores a view's evolved schema: the deploy may still be refused.
+    // The next ordinary query stores it.
     let mut analysing = session.clone();
-    analysing.keep_stored_views = request.dry_run || prepared.storage_less();
+    analysing.keep_stored_views = true;
     let found = analyse_graph(&analysing, request, graph, caller, added, case_sensitive)
         .await
         .map_err(|e| e.error)?;
