@@ -47,5 +47,6 @@ pub(crate) fn round_trip(
             "the decoded plan differs from the encoded one".to_owned(),
         ));
     }
-    Ok(Some(back))
+    // Their scan errors stay withheld in this mode too.
+    Ok(Some(back.with_guarded_of(plan)))
 }

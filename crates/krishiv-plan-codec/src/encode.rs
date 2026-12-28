@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::secret::OptionValue;
 use krishiv_exec::AsOfMergeDirection;
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::AggregateOutput;
@@ -31,6 +31,7 @@ use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_agg::aggregate_expr;
 use crate::encode_explain::{explain_table, post_order};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
+use crate::encode_options::{map_entry, option};
 use crate::encode_units::{day_time_field, year_month_field};
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
@@ -1217,7 +1218,7 @@ fn window_function(f: &WindowFunctionPlan, nested: &Cell<bool>) -> Result<pb::Wi
         WindowFunction::PercentRank => Function::PercentRank(pb::Empty {}),
         WindowFunction::CumeDist => Function::CumeDist(pb::Empty {}),
         WindowFunction::Ntile(buckets) => Function::Ntile(*buckets),
-        WindowFunction::Aggregate(a) => Function::Aggregate(aggregate_expr(a, nested)?),
+        WindowFunction::Aggregate(a) => Function::Aggregate(Box::new(aggregate_expr(a, nested)?)),
         WindowFunction::Offset {
             input,
             offset,
@@ -1421,47 +1422,6 @@ fn write_plan(write: &WritePlan, nested: &Cell<bool>) -> Result<pb::WritePlan> {
             sort_by: indexes(&b.sort_by),
         }),
     })
-}
-
-/// One entry of an options map literal. Its entries are a call's options,
-/// classified as a source's are: an inline secret or a URL with credentials
-/// is refused (ADR 0038), and a literal cannot hold a secret reference.
-fn map_entry(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
-    match OptionValue::from_user(key, value) {
-        OptionValue::Plain(value) => Ok(pb::MapLiteralEntry {
-            key: key.to_owned(),
-            value,
-        }),
-        OptionValue::Secret(_) => Err(CodecError::Unsupported(format!(
-            "the option `{key}` is an inline secret (use a secret reference)"
-        ))),
-        OptionValue::Url(_) => Err(CodecError::Unsupported(format!(
-            "the option `{key}` is a URL with credentials (use a secret reference)"
-        ))),
-    }
-}
-
-/// A plan carries plain text and `secret(scope, key)` references only.
-fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
-    use pb::option_value::Kind;
-    let kind = match value {
-        OptionValue::Plain(s) => Kind::Plain(s.clone()),
-        OptionValue::Secret(SecretValue::Reference { scope, key }) => Kind::Secret(pb::SecretRef {
-            scope: scope.clone(),
-            key: key.clone(),
-        }),
-        OptionValue::Secret(SecretValue::Inline(_)) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is an inline secret (use a secret reference)"
-            )));
-        }
-        OptionValue::Url(_) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is a URL with credentials (use a secret reference)"
-            )));
-        }
-    };
-    Ok(pb::OptionValue { kind: Some(kind) })
 }
 
 /// The IPC bytes of the Arrow type `t`; `nested` is set when it is or holds an

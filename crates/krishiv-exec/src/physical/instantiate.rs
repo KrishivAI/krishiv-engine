@@ -543,6 +543,7 @@ fn instantiate_with_schemas(
             stages: HashMap::new(),
             partition_ordered: HashSet::new(),
             sorted_scans: HashMap::new(),
+            guarded: Arc::from(plan.guarded()),
         };
         let mut declared = HashSet::new();
         for root in plan.roots() {
@@ -647,6 +648,8 @@ struct Instantiation<'a> {
     partition_ordered: HashSet<ScanId>,
     /// Key-bounds cells sorted-runs aggregates hand the scans below them.
     sorted_scans: HashMap<ScanId, crate::operators::SortedBoundsTarget>,
+    /// The scans below a security barrier: an error of reading one is withheld from the reader.
+    guarded: Arc<[ScanId]>,
 }
 
 /// A shared plan's body and the sink that keeps its rows; every reader's pipeline depends on this one.
@@ -1162,6 +1165,7 @@ impl Instantiation<'_> {
                     shared_plans: Arc::clone(&self.shared_plans),
                     loops: self.loops.clone(),
                     salts: self.salts.clone(),
+                    guarded: Arc::clone(&self.guarded),
                 });
                 let source = UnionLoopSource::new(
                     *id,
@@ -1497,6 +1501,23 @@ impl Instantiation<'_> {
     }
 
     fn scan(&mut self, s: &ScanNode) -> Result<Built> {
+        let guarded = self.guarded.contains(&s.id);
+        let source: Arc<dyn Source> = match self.scan_source(s) {
+            Ok(source) if guarded => Arc::new(eval::WithheldSource::new(
+                source,
+                Arc::clone(&self.env.user),
+            )),
+            Err(error) if guarded => return Err(eval::withhold(&self.env.user, error)),
+            other => other?,
+        };
+        Ok(Built {
+            schema: source.schema(),
+            node: Arc::new(SourceNode(source)),
+        })
+    }
+
+    /// The source of a scan, with its pushdowns.
+    fn scan_source(&mut self, s: &ScanNode) -> Result<Arc<dyn Source>> {
         let factory = self.scan_factory(s)?;
         let factory = self.splits(s.id, factory)?;
         if s.row_id && !factory.supports_take() {
@@ -1543,10 +1564,7 @@ impl Instantiation<'_> {
             variant_requests: s.scan.variant_requests.clone(),
             ..ScanPushdowns::default()
         })?;
-        Ok(Built {
-            schema: source.schema(),
-            node: Arc::new(SourceNode(source)),
-        })
+        Ok(source)
     }
 
     /// The scan factory with this task's splits applied: the listed files
@@ -1747,7 +1765,10 @@ impl Instantiation<'_> {
         let input = self.node(below)?;
         let spec = aggregate_spec(&input.schema, fused, &self.env, self.spill.clone());
         let schema = spec.output_schema()?;
-        let agg = self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?;
+        let mut agg = self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?;
+        if !aggregate::constant_keys(below, &fused.group_by) {
+            agg = HashAggregate::combining_phases(agg);
+        }
         let node = Arc::new(FusedAggregateNode {
             partial: self.ids.get(&std::ptr::from_ref(partial).addr()).copied(),
             input: input.node,

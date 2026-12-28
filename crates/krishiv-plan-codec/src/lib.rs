@@ -80,6 +80,8 @@ mod encode;
 mod encode_agg;
 mod encode_explain;
 mod encode_filter;
+mod encode_mode;
+mod encode_options;
 mod encode_sketch;
 mod encode_stream;
 mod encode_units;

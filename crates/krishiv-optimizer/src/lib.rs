@@ -68,6 +68,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cartesian;
 mod collation_keys;
 mod constraints;
 mod cse;
@@ -127,6 +128,7 @@ use krishiv_plan::{
 };
 use krishiv_udf_sdk::UdfLibrary;
 
+pub use cartesian::check_cartesian_products;
 pub use collation_keys::key_if_collated as collation_key;
 pub use dependent_keys::dependent_group_keys;
 pub use dpp::{has_selective_predicate, is_likely_selective};
