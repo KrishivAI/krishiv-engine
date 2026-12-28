@@ -11,7 +11,9 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{ArrowError, DataType, TimeUnit};
-use rquickjs::{Array as JsArray, Ctx, Function, Object, TypedArray, Value, function::This};
+use rquickjs::{
+    Array as JsArray, Ctx, Function, Object, TypedArray, Value, function::This, object::Property,
+};
 
 use crate::to_js::DAY_MS;
 
@@ -43,6 +45,58 @@ type Result<T> = std::result::Result<T, Failure>;
 
 /// 2^53 - 1: past it a number no longer holds every integer.
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+
+/// A copy of one row's result that no later call can change: a function may return the same array, object,
+/// `Map`, `Uint8Array` or `Date` for every row. A map becomes a list of `[key, value]` arrays, a date its time.
+/// A value of the wrong kind is kept, and `array` refuses it.
+pub(crate) fn snapshot<'js>(cx: &Ctx<'js>, v: Value<'js>, to: &DataType) -> Result<Value<'js>> {
+    if is_null(&v) {
+        return Ok(v);
+    }
+    Ok(match to {
+        DataType::Binary => TypedArray::<u8>::new(cx.clone(), bytes(&v, to)?)?.into_value(),
+        DataType::Date32 | DataType::Timestamp(..) => {
+            Value::new_float(cx.clone(), millis(cx, &v, to)?)
+        }
+        DataType::List(field) => {
+            let Some(from) = v.as_array() else {
+                return Ok(v);
+            };
+            let copy = JsArray::new(cx.clone())?;
+            for i in 0..from.len() {
+                copy.set(i, snapshot(cx, from.get(i)?, field.data_type())?)?;
+            }
+            copy.into_value()
+        }
+        DataType::Struct(fields) => {
+            let from = object(&v, to)?;
+            let copy = Object::new(cx.clone())?;
+            for field in fields {
+                let item = snapshot(cx, from.get(field.name().as_str())?, field.data_type())?;
+                // Defined, not assigned: a field may be called `__proto__`.
+                copy.prop(field.name().as_str(), Property::from(item).enumerable())?;
+            }
+            copy.into_value()
+        }
+        DataType::Map(entries, _) => {
+            let DataType::Struct(kv) = entries.data_type() else {
+                return Ok(v);
+            };
+            let [key, value] = &kv[..] else {
+                return Ok(v);
+            };
+            let copy = JsArray::new(cx.clone())?;
+            for (i, pair) in pairs(cx, &v, to)?.into_iter().enumerate() {
+                let entry = JsArray::new(cx.clone())?;
+                entry.set(0, snapshot(cx, pair.get(0)?, key.data_type())?)?;
+                entry.set(1, snapshot(cx, pair.get(1)?, value.data_type())?)?;
+                copy.set(i, entry)?;
+            }
+            copy.into_value()
+        }
+        _ => v,
+    })
+}
 
 /// The values as one array of `to`; `null` and `undefined` are SQL NULL.
 pub(crate) fn array<'js>(cx: &Ctx<'js>, values: &[Value<'js>], to: &DataType) -> Result<ArrayRef> {
@@ -174,7 +228,13 @@ pub(crate) fn array<'js>(cx: &Ctx<'js>, values: &[Value<'js>], to: &DataType) ->
             let [key, item] = kv.as_ref() else {
                 return Err(Failure::Text(format!("type {to} is not supported")));
             };
-            let maps = each(values, |v| pairs(cx, v, to))?;
+            // `snapshot` made each map a list of `[key, value]` arrays.
+            let maps = each(values, |v| {
+                let list = v.as_array().ok_or_else(|| mismatch(v, to))?;
+                list.iter::<JsArray<'js>>()
+                    .collect::<rquickjs::Result<Vec<_>>>()
+                    .map_err(Failure::Js)
+            })?;
             let mut keys = Vec::new();
             let mut items = Vec::new();
             for pair in maps.iter().flatten().flatten() {

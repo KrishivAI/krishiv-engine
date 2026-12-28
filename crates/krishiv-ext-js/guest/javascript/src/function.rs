@@ -135,13 +135,20 @@ impl JsFunction {
                 let value = call_row(&cx, &function, batch, row)
                     .catch(&cx)
                     .map_err(|e| describe(&e, &self.lines))?;
+                // Before the next row: the function may change what it returned.
+                let value = from_js::snapshot(&cx, value, self.result.data_type())
+                    .map_err(|e| self.failure(&cx, e))?;
                 values.push(value);
             }
-            from_js::array(&cx, &values, self.result.data_type()).map_err(|e| match e {
-                Failure::Text(t) => t,
-                Failure::Js(e) => describe(&CaughtError::from_error(&cx, e), &self.lines),
-            })
+            from_js::array(&cx, &values, self.result.data_type()).map_err(|e| self.failure(&cx, e))
         })
+    }
+
+    fn failure(&self, cx: &Ctx<'_>, error: Failure) -> String {
+        match error {
+            Failure::Text(t) => t,
+            Failure::Js(e) => describe(&CaughtError::from_error(cx, e), &self.lines),
+        }
     }
 }
 

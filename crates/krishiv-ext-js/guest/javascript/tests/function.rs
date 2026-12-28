@@ -495,3 +495,46 @@ fn a_function_reaches_nothing_outside() {
     let e = error("() => { import('fs'); return 1n; }", DataType::Utf8);
     assert!(!e.is_empty());
 }
+
+/// A function that reuses one mutable result must still give each row its own value.
+#[test]
+fn a_reused_result_keeps_each_rows_value() {
+    let ints = DataType::List(Arc::new(Field::new("element", DataType::Int32, true)));
+    let entries = DataType::Struct(
+        vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Int32, true),
+        ]
+        .into(),
+    );
+    let reused = [
+        (
+            "(x) => { const a = globalThis.a || (globalThis.a = [0]); a[0] = x; return a; }",
+            ints.clone(),
+        ),
+        (
+            "(x) => { const m = globalThis.m || (globalThis.m = new Map()); m.set('k', x); return m; }",
+            DataType::Map(Arc::new(Field::new("entries", entries, false)), false),
+        ),
+        (
+            "(x) => { const o = globalThis.o || (globalThis.o = {a: [0]}); o.a[0] = x; return o; }",
+            DataType::Struct(vec![Field::new("a", ints, true)].into()),
+        ),
+        (
+            "(x) => { const b = globalThis.b || (globalThis.b = new Uint8Array(1)); b[0] = x; return b; }",
+            DataType::Binary,
+        ),
+        (
+            "(x) => { const d = globalThis.d || (globalThis.d = new Date(0)); d.setTime(x * 86400000); return d; }",
+            DataType::Date32,
+        ),
+    ];
+    for (source, to) in reused {
+        let rows = |values: Vec<i32>| {
+            run(source, to.clone(), vec![Arc::new(Int32Array::from(values))]).unwrap()
+        };
+        let both = rows(vec![1, 2]);
+        assert_eq!(&both.slice(0, 1), &rows(vec![1]), "{source}");
+        assert_eq!(&both.slice(1, 1), &rows(vec![2]), "{source}");
+    }
+}
