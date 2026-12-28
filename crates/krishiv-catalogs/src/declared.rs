@@ -486,6 +486,8 @@ mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
+mod commit_events_tests;
+#[cfg(test)]
 mod compute_table_stats_tests;
 #[cfg(test)]
 mod conflict_tests;
