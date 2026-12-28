@@ -1459,6 +1459,7 @@ impl Session {
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
             .err();
         let mut inlined = std::mem::take(&mut expansion.views);
+        let metrics = std::mem::take(&mut expansion.metrics);
         // What a definer view being created pins (review r10 M10).
         env.sql_functions.note_views(&expansion.reached);
         let mut keeps = std::mem::take(&mut expansion.keeps);
@@ -1627,21 +1628,8 @@ impl Session {
             }
         }
         // The view side table: where each view the query and its functions' bodies inlined landed.
-        inlined.extend(env.sql_functions.body_views());
+        view_table::record_views(&mut analyzed, env, inlined, metrics, views);
         keeps.extend(env.sql_functions.body_keeps());
-        analyzed.views = krishiv_plan::analyzer::views::locate_views(analyzed.plan.root(), inlined);
-        for view in views {
-            let securable = krishiv_plan::analyzer::Securable::View(view);
-            if !analyzed.securables.iter().any(|s| s.securable == securable) {
-                analyzed
-                    .securables
-                    .push(krishiv_plan::analyzer::SecurableUse {
-                        securable,
-                        privilege: env.analysis.mode.read_privilege(),
-                        columns: std::collections::BTreeSet::new(),
-                    });
-            }
-        }
         Ok(Some((analyzed, keeps)))
     }
 
@@ -1947,6 +1935,7 @@ mod cache_commands;
 mod ran;
 mod search_path;
 mod tagging;
+mod view_table;
 pub(crate) use ran::{
     Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement,
     command_statement, evaluation_failed,

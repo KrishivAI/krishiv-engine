@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::sql_functions::CallRule;
-use krishiv_plan::analyzer::views::{ViewExpansion, ViewSecurity};
+use krishiv_plan::analyzer::views::{MetricSource, ViewExpansion, ViewSecurity};
 use krishiv_plan::{CastMode, Expr, ExprNode};
 
 mod declared_views;
@@ -37,6 +37,8 @@ pub(super) struct Expander<'a> {
     pub(super) stored_reads: Vec<crate::view_schema::StoredRead>,
     /// The views inlined so far, for [`Expansion::views`] (the lineage side table).
     pub(super) views: Vec<ViewExpansion>,
+    /// The metric views inlined so far, for [`Expansion::metrics`].
+    pub(super) metrics: Vec<MetricSource>,
     /// The definer views inlined so far, for [`Expansion::definers`].
     pub(super) definers: Vec<DefinerRead>,
     /// The definer views whose text the expansion is inside, innermost last (indexes of
@@ -108,6 +110,7 @@ impl<'a> Expander<'a> {
             deferred_in_definer: false,
             stored_reads: Vec::new(),
             views: Vec::new(),
+            metrics: Vec::new(),
             definers: Vec::new(),
             in_definer: Vec::new(),
             in_stored_view: 0,
@@ -136,6 +139,7 @@ impl<'a> Expander<'a> {
             deferred_in_definer: self.deferred_in_definer,
             stored_reads: self.stored_reads,
             views: self.views,
+            metrics: self.metrics,
             definers: self.definers,
             keeps: self.keeps,
             reached: self.reached.into_iter().map(|(_, v)| v).collect(),
@@ -1061,7 +1065,7 @@ impl Expander<'_> {
             }
             .into());
         }
-        let (spec, source) =
+        let (spec, source, id) =
             declared_views::metric_source(&view.sql, &def.parser, def.ansi, stored)?;
         // Its version and its own lookups, for the definer view whose text holds it (review r10 M10),
         // as a SQL view's; the side table of `analyzer/views.rs` keys by a `SubqueryAlias` this read
@@ -1097,6 +1101,7 @@ impl Expander<'_> {
             namespace.to_owned(),
             table_key.to_owned(),
         ];
+        self.metrics.push(MetricSource::new(name.clone(), id));
         declared_views::metric_read(
             &spec,
             source,
