@@ -36,6 +36,7 @@ use super::analysis::{self, Graph, folded};
 use super::diff::{OnChange, quoted};
 use super::record::{DefFp, Member, PipelineDeployment, StoredDecision, StoredKind, StoredSurface};
 use super::run_record::{MemberOutcome, RunError, RunRecord, Selections};
+use super::storage::located;
 use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
@@ -121,6 +122,26 @@ pub(super) async fn run(
     run_with(session, request, events, Arc::new(NoRefresher)).await
 }
 
+/// A run that reached its end, and what failed it when something did.
+pub(crate) struct Ran {
+    pub(crate) run: PipelineRun,
+    pub(crate) failed: Option<KrishivError>,
+}
+
+impl Ran {
+    fn into_result(self) -> Result<PipelineRun, KrishivError> {
+        self.failed.map_or(Ok(self.run), Err)
+    }
+}
+
+pub(super) async fn start_to_end(
+    session: &Session,
+    request: RunRequest,
+    events: &mut (dyn FnMut(RunEvent) + Send),
+) -> Result<Ran, KrishivError> {
+    run_to_end(session, request, events, Arc::new(NoRefresher)).await
+}
+
 /// Runs on the session's executor and hands the events to the caller as they come.
 pub(super) async fn run_with(
     session: &Session,
@@ -128,6 +149,18 @@ pub(super) async fn run_with(
     events: &mut (dyn FnMut(RunEvent) + Send),
     refresher: Arc<dyn Refresher>,
 ) -> Result<PipelineRun, KrishivError> {
+    run_to_end(session, request, events, refresher)
+        .await?
+        .into_result()
+}
+
+/// [`run_with`], keeping a run that failed apart from one that never started.
+pub(super) async fn run_to_end(
+    session: &Session,
+    request: RunRequest,
+    events: &mut (dyn FnMut(RunEvent) + Send),
+    refresher: Arc<dyn Refresher>,
+) -> Result<Ran, KrishivError> {
     let (send, mut receive) = mpsc::channel(EVENT_QUEUE);
     let this = session.clone();
     let mut work = pin!(session.on_executor(async move {
@@ -222,7 +255,7 @@ async fn execute(
     request: RunRequest,
     events: &Events,
     refresher: &dyn Refresher,
-) -> Result<PipelineRun, KrishivError> {
+) -> Result<Ran, KrishivError> {
     lifecycle::writable(session)?;
     let target = lifecycle::resolve(session, &request.key).await?;
     let store = &session.state.runtime.catalog_store;
@@ -291,8 +324,9 @@ async fn execute(
         .map_err(refused)?;
     let Some(snapshot) = begun else {
         // Another caller of the same run drove it, or a stop cancelled it while it waited.
-        return outcome(session, &target.id, run_id)
-            .ok_or_else(|| refused(LifecycleRefused::NotFound));
+        let run = outcome(session, &target.id, run_id)
+            .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
+        return Ok(Ran { run, failed: None });
     };
     waiter.driving = true;
 
@@ -313,8 +347,12 @@ async fn execute(
         }
         catalog.finish_run(&target.id, &run_id, end);
     });
-    driven?;
-    outcome(session, &target.id, run_id).ok_or_else(|| refused(LifecycleRefused::NotFound))
+    let run =
+        outcome(session, &target.id, run_id).ok_or_else(|| refused(LifecycleRefused::NotFound))?;
+    Ok(Ran {
+        run,
+        failed: driven.err(),
+    })
 }
 
 /// The run as its record tells it: a stop can win against the last member's end.
@@ -491,7 +529,7 @@ async fn drive(
     let run = &snapshot.run;
     let owner = session.deploy_session(
         Arc::clone(&state.runtime.catalog_store),
-        deploy::owner_principal(&run.run_as),
+        deploy::owner_principal(&run.run_as, &state.principal),
         Arc::clone(&state.policy),
     );
     claim_storage(&owner, snapshot).await?;
@@ -556,6 +594,7 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
     let Some(uri) = snapshot.storage.as_deref() else {
         return Ok(());
     };
+    let uri = &*located(uri);
     let path = Securable::Path(OptionValue::from_user("path", uri));
     if !deploy::holds(owner, &path, Privilege::Modify).await {
         return Err(KrishivPipelineStorageAccessDenied {}.into());
@@ -607,10 +646,16 @@ async fn plan(
         .filter(|member| is_dataset(member.kind) && !snapshot.refreshed.contains_key(&member.ident))
         .map(|member| fold_name(&member.ident, sensitive))
         .collect();
-    let principal = deploy::owner_principal(&snapshot.run.run_as);
-    let found = analysis::analyse_graph(owner, &request, &graph, &principal, &added, sensitive)
-        .await
-        .map_err(|failed| failed.error)?;
+    let found = analysis::analyse_graph(
+        owner,
+        &request,
+        &graph,
+        &owner.state.principal,
+        &added,
+        sensitive,
+    )
+    .await
+    .map_err(|failed| failed.error)?;
     let on_change = deploy::on_change(owner, &request)?;
     let chosen = run_set(snapshot, &graph, sensitive);
 

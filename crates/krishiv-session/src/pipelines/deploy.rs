@@ -34,10 +34,11 @@ use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
 use super::run::{named_member, with_readers};
-use super::storage::canonical_storage;
+use super::storage::{canonical_storage, located};
 use super::store::{DeployRefused, DeployWrite, PipelineRow, Retention, StorageClaim};
 use super::{
-    DatasetName, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey, Surface,
+    DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey,
+    Surface,
 };
 use crate::Session;
 use crate::access::GLOBAL_TEMP;
@@ -294,7 +295,7 @@ async fn attempt(
     if existing.is_none()
         && let Some(uri) = &prepared.storage
     {
-        check_location(session, uri, request.adopt).await?;
+        check_location(session, &located(uri), request.adopt).await?;
     }
 
     let owner = existing
@@ -490,7 +491,7 @@ async fn authorize_pipeline(
 ) -> Result<(), KrishivError> {
     let denied = || KrishivError::from(KrishivPipelineStorageAccessDenied {});
     if let Some(uri) = &prepared.storage {
-        let path = Securable::Path(OptionValue::from_user("path", uri));
+        let path = Securable::Path(OptionValue::from_user("path", &*located(uri)));
         if !holds(session, &path, Privilege::Modify).await {
             return Err(denied());
         }
@@ -706,7 +707,7 @@ async fn analyse_for_both(
     if is_owner && caller.groups.is_empty() && caller.delegated_by.is_none() {
         return Ok(found);
     }
-    let runs_as = owner_principal(owner);
+    let runs_as = owner_principal(owner, caller);
     let policy = &session.state.policy;
     // The table would show rows the policy hides from the caller, unless the caller owns the
     // pipeline and its runs get the same filters and masks.
@@ -744,14 +745,19 @@ async fn analyse_for_both(
         })
 }
 
-/// The principal a pipeline runs as: its owner, with no groups.
-pub(super) fn owner_principal(owner: &OwnerIdentity) -> Principal {
+/// The principal a pipeline runs as: its owner, with no groups. When `acting_for` is somebody
+/// else it is marked as acting for them, so it holds the owner's grants only and never their
+/// session's admin role.
+pub(super) fn owner_principal(owner: &OwnerIdentity, acting_for: &Principal) -> Principal {
     let kind = match owner.kind {
         OwnerKind::Service => PrincipalKind::Service,
         OwnerKind::User => PrincipalKind::User,
     };
     let mut principal = Principal::new(owner.name.clone(), kind);
     principal.tenant.clone_from(&owner.tenant);
+    if OwnerIdentity::of(acting_for).as_ref() != Some(owner) {
+        principal.definer_for = Some(acting_for.name.clone());
+    }
     principal
 }
 
@@ -928,7 +934,9 @@ fn check_force(
         .members
         .iter()
         .filter(|change| {
-            change.effect == Effect::Full
+            // Asking for the recomputation of an unchanged definition loses the same rows.
+            (change.effect == Effect::Full
+                || request.decisions.get(&change.name) == Some(&Decision::FullRefresh))
                 && progress.refreshed.contains(&change.name)
                 // One already waiting for a run was accepted by the deploy that asked for it.
                 && !progress.pending_full.contains(&change.name)

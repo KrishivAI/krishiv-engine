@@ -36,6 +36,8 @@ fn a_stream_in_a_definition_reads_its_table() {
         );
     }
     lower_definition(&query("SELECT s.id FROM STREAM(t) AS s"), SourceId(0)).unwrap();
+    // `AS` right after `STREAM` makes it the name of the table.
+    lower(&query("SELECT s.id FROM stream AS s"), SourceId(0)).unwrap();
 }
 
 #[test]

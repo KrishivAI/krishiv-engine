@@ -93,6 +93,34 @@ fn azure(authority: &str) -> Result<String, KrishivError> {
 }
 
 /// The path with one spelling per character, empty for the root.
+/// The path that canonical storage URI names: a local file system takes a `file:` URI's path as
+/// written, so its escapes are read back here. `%2F` is no separator and stays; so does a path
+/// whose bytes are no UTF-8. Other URIs are returned as they are.
+pub(super) fn located(uri: &str) -> std::borrow::Cow<'_, str> {
+    if !uri.starts_with("file:") || !uri.contains('%') {
+        return uri.into();
+    }
+    let mut pieces = uri.split('%');
+    let mut out = pieces.next().unwrap_or_default().as_bytes().to_vec();
+    for piece in pieces {
+        let byte = piece
+            .get(..2)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            .filter(|byte| *byte != b'/');
+        match byte {
+            Some(byte) => {
+                out.push(byte);
+                out.extend_from_slice(piece.get(2..).unwrap_or_default().as_bytes());
+            }
+            None => {
+                out.push(b'%');
+                out.extend_from_slice(piece.as_bytes());
+            }
+        }
+    }
+    String::from_utf8(out).map_or_else(|_| uri.into(), Into::into)
+}
+
 fn canonical_path(path: &str) -> Result<String, KrishivError> {
     let mut out = String::with_capacity(path.len());
     let mut bytes = path.bytes();

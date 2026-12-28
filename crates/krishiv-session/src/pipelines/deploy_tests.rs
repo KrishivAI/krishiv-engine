@@ -204,7 +204,7 @@ pub(in crate::pipelines) fn view(name: &str, sql: &str) -> MemberSpec {
     member
 }
 
-fn table(name: &str, sql: &str) -> MemberSpec {
+pub(in crate::pipelines) fn table(name: &str, sql: &str) -> MemberSpec {
     let mut member = MemberSpec::new(dataset(name), MemberKind::StreamingTable);
     member.flows = vec![FlowSpec::new(
         dataset(name),
