@@ -921,6 +921,23 @@ pub enum AlterTableAction {
     RecoverPartitions,
     /// `CREATE [OR REPLACE] BRANCH|TAG ..` or `REPLACE BRANCH|TAG ..` (Iceberg's extension grammar).
     CreateRef(RefDef),
+    /// `CREATE INDEX name USING method (cols) [WITH (options)]` (the Lance connector's grammar, as
+    /// are the next two).
+    CreateIndex(Box<CreateIndex>),
+    /// `DROP INDEX name`.
+    DropIndex {
+        /// The index.
+        name: Ident,
+        /// Source text.
+        span: Span,
+    },
+    /// `OPTIMIZE INDEX name`.
+    OptimizeIndex {
+        /// The index.
+        name: Ident,
+        /// Source text.
+        span: Span,
+    },
     /// `DROP BRANCH|TAG [IF EXISTS] name`.
     DropRef {
         /// A tag (else a branch).
@@ -1875,6 +1892,22 @@ pub struct Optimize {
     pub span: Span,
 }
 
+/// The `CREATE INDEX name USING method (cols) [WITH (options)]` action of an `ALTER TABLE` (the
+/// Lance connector for Spark; a Krishiv extension). An index of the same name is replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CreateIndex {
+    /// The index's name.
+    pub name: Ident,
+    /// The index method as written (`btree`, `zonemap`, `fts`, a vector method, ...).
+    pub method: Ident,
+    /// The indexed columns; a nested field is a dotted name.
+    pub columns: Vec<ObjectName>,
+    /// `WITH (key = value, ...)`.
+    pub options: Vec<TableOption>,
+    /// Source text.
+    pub span: Span,
+}
+
 /// `REORG TABLE table [WHERE predicate] APPLY (PURGE)` (Delta Lake's grammar): rewrites the files
 /// that hold soft-deleted data.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1883,6 +1916,15 @@ pub struct Reorg {
     pub table: DdlName,
     /// The partitions to rewrite.
     pub where_clause: Option<Expr>,
+    /// Source text.
+    pub span: Span,
+}
+
+/// `SHOW INDEXES { FROM | IN } table` (the Lance connector for Spark; a Krishiv extension).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShowIndexes {
+    /// The table.
+    pub table: DdlName,
     /// Source text.
     pub span: Span,
 }

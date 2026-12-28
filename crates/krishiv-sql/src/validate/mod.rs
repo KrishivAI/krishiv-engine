@@ -141,6 +141,7 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::ListResource(_)
             | Statement::Undrop(_)
             | Statement::ShowDropped(_)
+            | Statement::ShowIndexes(_)
             | Statement::AccessControl(_) => return Ok(()),
             // A procedure's name, and each argument as the expression it is.
             Statement::Call(c) => {
@@ -834,7 +835,10 @@ impl Checker<'_> {
             | AlterTableAction::RecoverPartitions
             | AlterTableAction::CreateRef(_)
             | AlterTableAction::DropRef { .. }
-            | AlterTableAction::DropConstraint { .. } => Ok(()),
+            | AlterTableAction::DropConstraint { .. }
+            | AlterTableAction::CreateIndex(_)
+            | AlterTableAction::DropIndex { .. }
+            | AlterTableAction::OptimizeIndex { .. } => Ok(()),
             AlterTableAction::AddConstraint(c) => self.table_constraint(c),
         }
     }

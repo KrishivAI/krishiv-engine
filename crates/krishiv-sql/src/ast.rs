@@ -218,6 +218,8 @@ pub enum Statement {
     Optimize(Box<Optimize>),
     /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
     Reorg(Box<Reorg>),
+    /// `SHOW INDEXES FROM|IN table` (a Krishiv extension, as the Lance connector for Spark has it).
+    ShowIndexes(ShowIndexes),
 }
 
 impl Statement {
@@ -275,6 +277,7 @@ impl Statement {
             Self::ShowDropped(s) => s.span,
             Self::Optimize(o) => o.span,
             Self::Reorg(r) => r.span,
+            Self::ShowIndexes(s) => s.span,
         }
     }
 }

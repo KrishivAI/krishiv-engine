@@ -5,21 +5,26 @@
 //! per storage base, shared by the scan's drivers, and below that by our I/O scheduler.
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use arrow_array::{RecordBatch, RecordBatchOptions};
-use arrow_schema::SchemaRef;
+use arrow_array::{ArrayRef, BinaryViewArray, Int64Array, RecordBatch, RecordBatchOptions};
+use arrow_array_59::cast::AsArray;
+use arrow_array_59::types::UInt64Type;
+use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use futures::StreamExt;
 use krishiv_arrow_bridge::{record_batch_59_to_60, schema_59_to_60};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::{
-    FilterPushdown, GlobalState, LocalState, PushedFilter, QueryContext, RuntimeFilters,
-    ScanPushdown, ScanPushdowns, Source, SourceRows, TaskContext,
+    FilterPushdown, GlobalState, LocalState, PushedFilter, QueryContext, ROW_FILE_COLUMN,
+    ROW_POSITION_COLUMN, RuntimeFilters, ScanPushdown, ScanPushdowns, Source, SourceRows,
+    TaskContext,
 };
 use krishiv_io::{ColumnPath, MetadataCols, ScanShare, project_batch, project_schema};
 use krishiv_types::batch::Batch;
+use lance_core::ROW_ADDR;
 use lance_core::datatypes::{BlobHandling, Projection, Schema as LanceSchema};
 use lance_table::utils::stream::ReadBatchFutStream;
 use lance_table_runtime::Table;
@@ -33,6 +38,7 @@ use tokio::sync::OnceCell;
 use crate::blobs::rows_within;
 use crate::error::{from_lance, internal};
 use crate::matching::FilterFirst;
+use crate::row_level::fragment_name;
 use crate::table::{Inner, ScanUnit};
 use crate::types::{engine_schema, to_engine};
 
@@ -109,21 +115,92 @@ fn field_id(stored: &LanceSchema, path: &ColumnPath) -> Option<i32> {
     Some(field.id)
 }
 
+/// `schema`, then the columns that name a row: its fragment and its offset in it.
+fn with_row_ids(schema: &SchemaRef) -> SchemaRef {
+    let fields = schema.fields().iter().cloned().chain([
+        Arc::new(Field::new(ROW_FILE_COLUMN, DataType::BinaryView, false)),
+        Arc::new(Field::new(ROW_POSITION_COLUMN, DataType::Int64, false)),
+    ]);
+    Arc::new(Schema::new_with_metadata(
+        fields.collect::<Fields>(),
+        schema.metadata().clone(),
+    ))
+}
+
+/// The values of the two columns of [`with_row_ids`], from the row addresses in `batch`.
+fn row_ids(batch: &arrow_array_59::RecordBatch) -> Result<[ArrayRef; 2], KrishivError> {
+    let addresses = batch
+        .column_by_name(ROW_ADDR)
+        .and_then(|column| column.as_primitive_opt::<UInt64Type>())
+        .ok_or_else(|| internal("a Lance read has no row addresses"))?
+        .values();
+    let fragments = addresses
+        .iter()
+        .map(|address| Some(fragment_name(address >> 32)))
+        .collect::<BinaryViewArray>();
+    let offsets = addresses
+        .iter()
+        .map(|address| i64::from(u32::try_from(address & u64::from(u32::MAX)).unwrap_or(u32::MAX)))
+        .collect::<Vec<_>>();
+    Ok([Arc::new(fragments), Arc::new(Int64Array::from(offsets))])
+}
+
+/// `batch` without the row addresses.
+fn without_addresses(
+    batch: &arrow_array_59::RecordBatch,
+) -> Result<arrow_array_59::RecordBatch, KrishivError> {
+    let schema = batch.schema();
+    let kept = (0..batch.num_columns()).filter(|i| schema.field(*i).name() != ROW_ADDR);
+    batch
+        .project(&kept.collect::<Vec<_>>())
+        .map_err(|e| internal(&e.to_string()))
+}
+
 /// The scan the planner pushes columns into.
 pub(crate) struct LanceScan {
     table: Arc<Inner>,
     schema: SchemaRef,
+    /// Rows can be asked for with their fragment and offset. Only a row-level statement's scan
+    /// offers it: an ordinary scan that did would be planned to fetch columns late.
+    row_ids: bool,
+    units: Arc<[ScanUnit]>,
 }
 
 impl LanceScan {
     pub(crate) fn new(table: Arc<Inner>, schema: SchemaRef) -> Self {
-        Self { table, schema }
+        let units = table.units.iter().cloned().collect();
+        Self {
+            table,
+            schema,
+            row_ids: false,
+            units,
+        }
+    }
+
+    /// The scan of a row-level statement: every row, or those of `fragments`, with row ids.
+    pub(crate) fn for_row_level(
+        table: Arc<Inner>,
+        schema: SchemaRef,
+        fragments: Option<&BTreeSet<u64>>,
+    ) -> Self {
+        let read = |unit: &&ScanUnit| fragments.is_none_or(|ids| ids.contains(&unit.fragment));
+        let units = table.units.iter().filter(read).cloned().collect();
+        Self {
+            table,
+            schema,
+            row_ids: true,
+            units,
+        }
     }
 }
 
 impl ScanPushdown for LanceScan {
     fn table_schema(&self) -> SchemaRef {
         Arc::clone(&self.schema)
+    }
+
+    fn supports_take(&self) -> bool {
+        self.row_ids
     }
 
     fn filter_pushdown(&self, filter: &PushedFilter) -> FilterPushdown {
@@ -136,7 +213,7 @@ impl ScanPushdown for LanceScan {
 
     fn build(&self, pushdowns: ScanPushdowns) -> krishiv_exec::Result<Arc<dyn Source>> {
         if pushdowns.selection.is_some()
-            || pushdowns.row_id
+            || (pushdowns.row_id && !self.row_ids)
             || pushdowns.metadata != MetadataCols::default()
             || !pushdowns.variant_requests.is_empty()
         {
@@ -158,7 +235,14 @@ impl ScanPushdown for LanceScan {
         Ok(Arc::new(LanceSource {
             table: Arc::clone(&self.table),
             first,
+            output: if pushdowns.row_id {
+                with_row_ids(&schemas.output)
+            } else {
+                Arc::clone(&schemas.output)
+            },
             schemas,
+            row_ids: pushdowns.row_id,
+            units: Arc::clone(&self.units),
             projection: pushdowns.projection,
             runtime: pushdowns.dynamic,
         }))
@@ -170,6 +254,10 @@ struct LanceSource {
     /// The filter whose columns are read before the others.
     first: Option<FilterFirst>,
     schemas: ReadSchemas,
+    /// The columns read, then the row's fragment and offset when `row_ids`.
+    output: SchemaRef,
+    row_ids: bool,
+    units: Arc<[ScanUnit]>,
     projection: Option<Vec<ColumnPath>>,
     runtime: RuntimeFilters,
 }
@@ -253,7 +341,7 @@ impl LanceSource {
                 return Ok(Some(batch.with_split(Some(split))));
             }
             let index = global.next.fetch_add(1, Ordering::Relaxed);
-            let Some(unit) = self.table.units.get(index) else {
+            let Some(unit) = self.units.get(index) else {
                 return Ok(None);
             };
             local.claimed += 1;
@@ -288,7 +376,9 @@ impl LanceSource {
             .ok_or_else(|| internal("a planned Lance fragment is not in its version"))?;
         let config = FragReadConfig::default()
             // Blobs are fetched by row address, and a read without columns needs one to count by.
-            .with_row_address(self.schemas.blobs || self.schemas.read.fields.is_empty())
+            .with_row_address(
+                self.row_ids || self.schemas.blobs || self.schemas.read.fields.is_empty(),
+            )
             .with_base_schedulers(global.schedulers.clone())
             .with_reader_priority(u32::try_from(index).unwrap_or(u32::MAX));
         let batch_size = self
@@ -343,15 +433,12 @@ impl LanceSource {
             },
         };
         if self.schemas.view.fields.is_empty() {
-            // Only the count matters; the row addresses end here.
+            let ids = self.row_ids.then(|| row_ids(&batch)).transpose()?;
+            let ids = ids.map_or_else(Vec::new, Vec::from);
             let rows = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
-            return RecordBatch::try_new_with_options(
-                Arc::clone(&self.schemas.output),
-                Vec::new(),
-                &rows,
-            )
-            .map(Some)
-            .map_err(|e| internal(&e.to_string()));
+            return RecordBatch::try_new_with_options(Arc::clone(&self.output), ids, &rows)
+                .map(Some)
+                .map_err(|e| internal(&e.to_string()));
         }
         if self.schemas.blobs {
             let (rows, bytes) = rows_within(&self.schemas.view, &batch, BLOB_BATCH_BYTES)
@@ -364,18 +451,31 @@ impl LanceSource {
             let blobs = usize::try_from(bytes).unwrap_or(usize::MAX);
             let held = blobs.saturating_add(batch.get_array_memory_size());
             share.resize(open.ahead.saturating_add(held)).await?;
+        }
+        // Taken here: loading the blobs ends the addresses they are found by.
+        let ids = self.row_ids.then(|| row_ids(&batch)).transpose()?;
+        if self.schemas.blobs {
             batch = materialize_blob_v2_binary_batch(table, &self.schemas.view, batch)
                 .await
                 .map_err(|e| self.lance(&e))?;
+        } else if self.row_ids {
+            batch = without_addresses(&batch)?;
         }
         // Measured here: past the bridge a slice hides the page it keeps alive.
         let held = open.ahead.saturating_add(batch.get_array_memory_size());
         share.resize(held).await?;
         let batch = to_engine(&record_batch_59_to_60(&batch)?, &self.schemas.pruned)?;
-        match &self.projection {
-            None => Ok(Some(batch)),
-            Some(columns) => project_batch(&batch, columns).map(Some),
-        }
+        let batch = match &self.projection {
+            None => batch,
+            Some(columns) => project_batch(&batch, columns)?,
+        };
+        let Some(ids) = ids else {
+            return Ok(Some(batch));
+        };
+        let columns = batch.columns().iter().cloned().chain(ids).collect();
+        RecordBatch::try_new(Arc::clone(&self.output), columns)
+            .map(Some)
+            .map_err(|e| internal(&e.to_string()))
     }
 }
 
@@ -385,7 +485,7 @@ impl Source for LanceSource {
     }
 
     fn schema(&self) -> SchemaRef {
-        Arc::clone(&self.schemas.output)
+        Arc::clone(&self.output)
     }
 
     fn global_state(&self, _: &TaskContext) -> krishiv_exec::Result<GlobalState> {
@@ -397,16 +497,14 @@ impl Source for LanceSource {
     }
 
     fn max_parallelism(&self, _: &GlobalState) -> usize {
-        self.table.units.len().max(1)
+        self.units.len().max(1)
     }
 
     fn local_state(&self, ctx: &TaskContext, _: &GlobalState) -> krishiv_exec::Result<LocalState> {
         Ok(Box::new(Local {
             query: Arc::clone(ctx.query()),
             share: ScanShare::new(ctx.query().scan_gate()),
-            rows: self
-                .runtime
-                .source_rows(&self.schemas.output, ctx.partition()),
+            rows: self.runtime.source_rows(&self.output, ctx.partition()),
             base: ctx.partition_base(),
             current: None,
             claimed: 0,

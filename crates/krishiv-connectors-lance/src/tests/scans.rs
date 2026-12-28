@@ -30,7 +30,11 @@ use object_store::{
 };
 
 use super::*;
-use crate::{LanceReadOptions, LanceRef, LanceTable};
+use crate::{LanceLocation, LanceReadOptions, LanceRef, LanceTable};
+
+mod alters;
+mod indexes;
+mod writes;
 
 struct Leaf(Arc<dyn Source>);
 
@@ -64,12 +68,14 @@ async fn plan_in(
     elsewhere: ElsewhereCheck,
 ) -> Result<LanceTable, KrishivError> {
     LanceTable::open(
-        io,
-        Arc::new(StoreRegistry::new(Arc::new(Config::default()))),
-        BTreeMap::new(),
-        LanceCaches::with_capacity(1 << 20, 1 << 20),
-        url(folder).parse().unwrap(),
-        elsewhere,
+        LanceLocation::new(
+            io,
+            Arc::new(StoreRegistry::new(Arc::new(Config::default()))),
+            BTreeMap::new(),
+            LanceCaches::with_capacity(1 << 20, 1 << 20),
+            url(folder).parse().unwrap(),
+            elsewhere,
+        ),
         &LanceReadOptions {
             at,
             batch_size: None,
