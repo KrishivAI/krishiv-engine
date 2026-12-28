@@ -461,7 +461,7 @@ fn alter_is_refused_by_the_declared_catalog() {
         block_on(write.alter_namespace(&ns, &[])).unwrap_err(),
         block_on(write.alter_table(&id, krishiv_plan::TableVersion(1), &[])).unwrap_err(),
     ];
-    let operations = ["ALTER SCHEMA", "ALTER TABLE", "ALTER TABLE .. RENAME"];
+    let operations = ["ALTER SCHEMA", "ALTER TABLE"];
     for (e, operation) in errors.into_iter().zip(operations) {
         let expected = KrishivError::from(UnsupportedFeatureCatalogOperation {
             catalog_name: "`lake`".to_owned(),

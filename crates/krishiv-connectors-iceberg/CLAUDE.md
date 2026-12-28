@@ -21,6 +21,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `types.rs` Iceberg → Spark types
 - `table.rs` `IcebergTable`
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
+- `replace.rs` `Replacement`, the requirements and updates of a REPLACE TABLE, as Iceberg's Java client sends them
+- `staged_commit.rs` `StagedTable`, a CTAS or REPLACE of a pointer catalog (SQL, Hive, Glue), committed once
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
 - `lazy.rs` `DeleteState`: the deletes of one built scan, loaded on its first batch

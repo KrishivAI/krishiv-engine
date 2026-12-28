@@ -50,3 +50,5 @@ Generator: `tests/scripts/gen_iceberg_rewrite_curve_goldens.py`; replayed by kri
 truncated keys: their order among themselves is not fixed in Spark, and the test ignores it.
 
 `rest-ddl.json`: CREATE/DROP TABLE, namespace DDL and TRUNCATE against an Iceberg REST catalog, Spark 4.1.0 (the 4.1 runtime does not load on 4.2.0). Recorded by `tests/scripts/iceberg_rest_ddl_goldens.sh`; `<out>` replaces the run folder.
+
+`rest-replace.json`: `REPLACE TABLE`, `CREATE OR REPLACE TABLE` and both `AS SELECT` against an Iceberg REST catalog, Spark 4.1.0: per statement the schema, rows or error, and every request it posted with its body (uuids and the run folder are replaced). Snapshot ids and `created-at` differ from run to run. Recorded by `tests/scripts/iceberg_rest_ddl_goldens.sh <out> gen_iceberg_rest_replace_goldens.py`.

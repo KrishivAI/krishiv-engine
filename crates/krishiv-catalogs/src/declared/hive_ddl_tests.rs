@@ -402,6 +402,8 @@ fn what_is_not_supported_is_refused_before_any_change() {
         "DROP TABLE hms.db.h",
         "ALTER TABLE hms.db.h RENAME TO db.h2",
         "CREATE TABLE hms.db.q (id BIGINT) USING csv",
+        "REPLACE TABLE hms.db.h (id BIGINT) USING iceberg",
+        "CREATE OR REPLACE TABLE hms.db.h USING iceberg AS SELECT 1L AS id",
     ] {
         assert!(run(&s, sql).is_err(), "{sql}");
     }
@@ -514,5 +516,101 @@ fn a_real_metastore_shows_what_spark_appended() {
             "SELECT id, name FROM hms.interop_ddl.new_name ORDER BY id"
         ),
         pairs(&[(3, "moved"), (9, "spark")])
+    );
+}
+
+/// CTAS, `REPLACE TABLE`, `CREATE OR REPLACE TABLE` and RTAS, with the rows each leaves.
+#[test]
+fn ctas_and_replace_write_the_table_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = metastore(dir.path());
+    let s = session(&fake);
+    ok(
+        &s,
+        "CREATE TABLE hms.db.src (id BIGINT, name STRING) USING iceberg",
+    );
+    ok(&s, "INSERT INTO hms.db.src VALUES (1, 'a'), (2, 'b')");
+    ok(
+        &s,
+        "CREATE TABLE hms.db.t USING iceberg AS SELECT id, name FROM hms.db.src",
+    );
+    assert_eq!(rows(&s, READ), pairs(&[(1, "a"), (2, "b")]));
+    ok(&s, "INSERT INTO hms.db.t VALUES (3, 'c')");
+    // The replacement may read the table it replaces.
+    ok(
+        &s,
+        "REPLACE TABLE hms.db.t USING iceberg AS SELECT id + 1 AS id, name FROM hms.db.t WHERE id > 1",
+    );
+    assert_eq!(rows(&s, READ), pairs(&[(3, "b"), (4, "c")]));
+    ok(
+        &s,
+        "CREATE OR REPLACE TABLE hms.db.t (name STRING, id BIGINT) USING iceberg",
+    );
+    assert_eq!(rows(&s, READ), pairs(&[]));
+    ok(&s, "INSERT INTO hms.db.t VALUES ('d', 5)");
+    assert_eq!(rows(&s, READ), pairs(&[(5, "d")]));
+    ok(
+        &s,
+        "CREATE OR REPLACE TABLE hms.db.fresh AS SELECT id, name FROM hms.db.t",
+    );
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM hms.db.fresh"),
+        pairs(&[(5, "d")])
+    );
+}
+
+/// A taken name, a missing table and a missing schema; none changes the catalog.
+#[test]
+fn a_ctas_or_replace_that_cannot_be_done_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = metastore(dir.path());
+    let s = session(&fake);
+    ok(&s, CREATE);
+    ok(&s, "INSERT INTO hms.db.t VALUES (1, 'a')");
+    let as_select = "USING iceberg AS SELECT 2L AS id, 'b' AS name";
+    for (statement, expected) in [
+        ("CREATE TABLE hms.db.t", "TABLE_OR_VIEW_ALREADY_EXISTS"),
+        ("REPLACE TABLE hms.db.missing", "TABLE_OR_VIEW_NOT_FOUND"),
+        ("REPLACE TABLE hms.nope.t", "TABLE_OR_VIEW_NOT_FOUND"),
+        ("CREATE TABLE hms.nope.t", "SCHEMA_NOT_FOUND"),
+        ("CREATE OR REPLACE TABLE hms.nope.t", "SCHEMA_NOT_FOUND"),
+    ] {
+        assert_eq!(
+            class(&s, &format!("{statement} {as_select}")),
+            expected,
+            "{statement}"
+        );
+    }
+    ok(
+        &s,
+        &format!("CREATE TABLE IF NOT EXISTS hms.db.t {as_select}"),
+    );
+    assert_eq!(
+        class(&s, "REPLACE TABLE hms.db.missing (id BIGINT) USING iceberg"),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    assert_eq!(rows(&s, READ), pairs(&[(1, "a")]));
+    assert_eq!(tables(&fake), [("db".to_owned(), "t".to_owned())]);
+}
+
+/// The metastore's entry stays the same table: same location, the old metadata file named as the previous one.
+#[test]
+fn a_replace_keeps_the_entry_and_its_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = metastore(dir.path());
+    let s = session(&fake);
+    ok(&s, CREATE);
+    ok(&s, "INSERT INTO hms.db.t VALUES (1, 'a')");
+    let before = parameter(&fake, ("db", "t"), "metadata_location").unwrap();
+    ok(&s, "REPLACE TABLE hms.db.t (id BIGINT) USING iceberg");
+    let after = parameter(&fake, ("db", "t"), "metadata_location").unwrap();
+    assert_ne!(after, before);
+    assert_eq!(
+        after.rsplit_once('/').unwrap().0,
+        before.rsplit_once('/').unwrap().0
+    );
+    assert_eq!(
+        parameter(&fake, ("db", "t"), "previous_metadata_location"),
+        Some(before)
     );
 }

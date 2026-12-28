@@ -589,9 +589,12 @@ struct Relinking {
 }
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-impl Relinking {
-    /// The file `location` names while `link` points at `during`; `link` points at `after` on return.
-    fn resolve_relinked(&self, location: &str) -> std::path::PathBuf {
+impl crate::location::LocationPolicy for Relinking {
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a failed step is the test's failure"
+    )]
+    fn check(&self, location: &str) -> Result<(), crate::location::LocationRule> {
         let point_at = |target: &std::path::Path| {
             std::fs::remove_file(&self.link).unwrap();
             std::os::unix::fs::symlink(target, &self.link).unwrap();
@@ -600,14 +603,7 @@ impl Relinking {
         let path = location.strip_prefix("file://").unwrap();
         let real = std::fs::canonicalize(path).unwrap();
         point_at(&self.after);
-        real
-    }
-}
-
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
-impl crate::location::LocationPolicy for Relinking {
-    fn check(&self, location: &str) -> Result<(), crate::location::LocationRule> {
-        if self.resolve_relinked(location).starts_with(&self.allowed) {
+        if real.starts_with(&self.allowed) {
             Ok(())
         } else {
             Err(crate::location::LocationRule::OutsideAllowedRoots)

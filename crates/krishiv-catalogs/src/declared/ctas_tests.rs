@@ -111,9 +111,17 @@ fn a_ctas_stages_the_table_writes_and_creates_it_in_one_commit() {
     let dir = tempfile::tempdir().unwrap();
     let server = catalog(dir.path(), false);
     let s = session(&server);
-    run(
+    // `name` has a comment, which a declared catalog cannot store yet: refused rather than dropped.
+    let e = run(
         &s,
         "CREATE TABLE lake.db.c USING iceberg AS SELECT id, name FROM lake.db.t",
+    )
+    .unwrap_err();
+    assert!(e.contains("column DEFAULT and COMMENT"), "{e}");
+    assert_eq!(posts(&server, TARGET), 0);
+    run(
+        &s,
+        "CREATE TABLE lake.db.c USING iceberg AS SELECT id, concat(name, '') AS name FROM lake.db.t",
     )
     .unwrap();
     assert_eq!(posts(&server, TABLES), 1);

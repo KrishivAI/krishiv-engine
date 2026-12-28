@@ -33,6 +33,7 @@ pub(crate) mod new_table;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
+pub(crate) mod replace;
 pub(crate) mod rest_commit;
 pub(crate) mod rewrite_batch;
 pub(crate) mod rolling;
@@ -40,6 +41,7 @@ pub(crate) mod row_delta;
 pub(crate) mod row_level;
 pub(crate) mod scan;
 pub(crate) mod sink;
+pub(crate) mod staged_commit;
 pub(crate) mod statistics_file;
 pub(crate) mod stats;
 pub(crate) mod storage;
@@ -131,6 +133,8 @@ mod puffin_stats_tests;
 #[cfg(test)]
 mod refs_tests;
 #[cfg(test)]
+mod replace_tests;
+#[cfg(test)]
 mod rest_commit_tests;
 #[cfg(test)]
 mod rewrite_deletes_tests;
@@ -146,6 +150,8 @@ mod roundtrip_tests;
 mod scan_tests;
 #[cfg(test)]
 mod sink_tests;
+#[cfg(test)]
+mod staged_commit_tests;
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]

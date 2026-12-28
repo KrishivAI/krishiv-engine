@@ -18,6 +18,7 @@ use super::commit::{CommitClock, CommitTable};
 use super::metastore_commit::MetastoreCommit;
 use super::rest_commit::RestCommitTable;
 use super::scan;
+use super::staged_commit::{StagedCommit, StagedTable};
 use super::storage::{Registered, StorageRegistration, from_iceberg};
 use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
@@ -37,7 +38,7 @@ const DEFAULT_MANIFEST_CACHE_BYTES: u64 = 64 << 20;
 use krishiv_io::PushdownExpr;
 
 /// `krishiv.catalog.maxMetadataBytes` of `config`, else its default.
-fn max_metadata_bytes(config: &Config) -> u64 {
+pub(super) fn max_metadata_bytes(config: &Config) -> u64 {
     config
         .get(&CATALOG_MAX_METADATA_BYTES)
         .and_then(ConfigValue::as_size)
@@ -80,6 +81,14 @@ fn refuse_newer_format(doc: &serde_json::Value) -> Result<(), KrishivError> {
 }
 
 impl IcebergMetadata {
+    pub(super) fn from_inner(metadata: TableMetadata) -> Self {
+        Self(Arc::new(metadata))
+    }
+
+    pub(super) fn inner(&self) -> &TableMetadata {
+        &self.0
+    }
+
     /// The metadata document `value` (Iceberg's table metadata JSON, format 1 to 3).
     ///
     /// # Errors
@@ -383,6 +392,19 @@ impl IcebergTable {
     pub fn with_pointer_store(self, store: Arc<dyn PointerStore>) -> Self {
         let commit = MetastoreCommit::new(
             store,
+            self.table.file_io().clone(),
+            self.registered.clone(),
+            self.max_metadata_bytes,
+        );
+        self.with_committer(Arc::new(commit))
+    }
+
+    /// The table with its single commit going through `staged`: the write's snapshot and the table's new definition
+    /// reach the catalog together, and a conflict ends the statement.
+    #[must_use]
+    pub fn with_staged(self, staged: Arc<StagedTable>) -> Self {
+        let commit = StagedCommit::new(
+            staged,
             self.table.file_io().clone(),
             self.registered.clone(),
             self.max_metadata_bytes,

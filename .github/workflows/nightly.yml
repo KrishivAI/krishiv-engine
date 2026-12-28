@@ -659,7 +659,7 @@ jobs:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       RUSTC_WRAPPER: "" # sccache is not installed in this job
     steps:
@@ -682,12 +682,20 @@ jobs:
         run: |
           mkdir -p "$OUT"
           tests/scripts/iceberg_write_conformance.sh
+      - name: Spark and Krishiv write one Hadoop-catalog warehouse in turn
+        env:
+          OUT: ${{ runner.temp }}/iceberg-hadoop-catalog
+        run: |
+          mkdir -p "$OUT"
+          tests/scripts/iceberg_hadoop_catalog.sh
       - name: Keep the tables and both JSON files of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iceberg-write-conformance
-          path: ${{ runner.temp }}/iceberg-write-conformance
+          path: |
+            ${{ runner.temp }}/iceberg-write-conformance
+            ${{ runner.temp }}/iceberg-hadoop-catalog
           retention-days: 7
 
   # Iceberg round trip (P3-T028b, PR-53b): Spark 4.1.0 + Iceberg 1.12.0 makes tables with position deletes, a DV and an
@@ -1299,7 +1307,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, clippy-all-features, all-features, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, binaries, docker, js-packages]
+    needs: [guard, clippy-all-features, all-features, differential, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, metastore-interop, binaries, docker, js-packages]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

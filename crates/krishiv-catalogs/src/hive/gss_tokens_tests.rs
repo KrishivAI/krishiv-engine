@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #![expect(
-    clippy::unwrap_used,
     clippy::indexing_slicing,
-    reason = "a failed step or a missing byte is the test's failure"
+    reason = "a missing byte is the test's failure"
 )]
 
 use super::*;

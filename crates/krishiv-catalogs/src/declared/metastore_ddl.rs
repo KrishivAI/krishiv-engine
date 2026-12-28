@@ -14,11 +14,11 @@ use std::sync::Arc;
 use krishiv_common::error::{
     KrishivError, SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
 };
-use krishiv_connectors_iceberg::{CreateOutcome, TableCreator};
+use krishiv_connectors_iceberg::TableCreator;
 use krishiv_plan::analyzer::{BoxFuture, CreateMode, NamespaceInfo, TableIdent, TableInfo};
-use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, ScanInputs};
+use krishiv_session::catalog_registry::{CallerWrite, CatalogCaller, LoadedDeclared, ScanInputs};
 
-use super::iceberg_ddl::{NewIceberg, create_iceberg, refused, table_properties};
+use super::iceberg_ddl::{NameState, TableStatement, refused, table_properties, written};
 use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, drop_answers};
 use super::quoted;
 
@@ -147,62 +147,88 @@ impl<M: MetastoreDdl> MetastoreDeclared<M> {
         Some((database, table, relation))
     }
 
-    async fn create(
+    /// Asks the catalog about the table of `info`, and the lower-case `(database, table)` it is kept as.
+    async fn statement(
         &self,
         info: TableInfo,
         mode: CreateMode,
-        inputs: Option<ScanInputs>,
-    ) -> Result<bool, KrishivError> {
+    ) -> Result<(TableStatement, (String, String)), KrishivError> {
+        let written = written(&info.ident);
         let Some((database, table, relation)) = self.names(&info.ident) else {
             return Err(refused(
                 &krishiv_common::names::quote_parts(&info.ident.namespace),
                 "CREATE TABLE in a schema of more than one level",
             ));
         };
-        let exists = |relation: String| match mode {
-            CreateMode::IgnoreIfExists => Ok(false),
-            _ => Err(TableOrViewAlreadyExists {
-                relation_name: relation,
-            }
-            .into()),
-        };
-        let Some(inputs) = inputs else {
-            return Err(refused(&relation, "CREATE TABLE outside a session"));
-        };
         let properties = table_properties(&relation, info.comment, info.properties)?;
-        let given = info.location;
+        let given = info.location.clone();
         let names = (database.clone(), table.clone(), relation.clone());
-        let location = self
+        let state = self
             .blocking(relation.clone(), move |store| {
                 let (database, table, relation) = names;
                 // A missing schema is reported before anything about the table.
-                store.database_location(&database)?;
+                match store.database_location(&database) {
+                    Err(e) if mode == CreateMode::Replace && is_no_schema(&e) => {
+                        return Ok(NameState::NoSchema);
+                    }
+                    known => known?,
+                };
+                if let Some(found) = store.load(&database, &table)? {
+                    if mode.replaces() && !matches!(found.format, MetastoreFormat::Iceberg) {
+                        return Err(refused(
+                            &relation,
+                            "REPLACE TABLE of a table that is not Iceberg",
+                        ));
+                    }
+                    return Ok(NameState::Taken);
+                }
                 let location = match given {
                     Some(l) => l,
+                    // Nothing is created, so a missing warehouse does not matter.
+                    None if mode == CreateMode::Replace => String::new(),
                     None => default_location(&store, &database, &table, &relation)?,
                 };
-                Ok(store.load(&database, &table)?.is_none().then_some(location))
+                Ok(NameState::Free { location })
             })
             .await?;
-        let Some(location) = location else {
-            return exists(relation);
-        };
-        let forget = self.forget(&database, &table);
-        let Some(creator) = self.store.creator(&database, &table, &relation, forget) else {
-            return Err(refused(&relation, "CREATE TABLE in a read-only catalog"));
-        };
-        let new = NewIceberg {
-            location,
+        let forget = || self.forget(&database, &table);
+        let statement = TableStatement {
+            creator: self.store.creator(&database, &table, &relation, forget()),
+            pointer: self
+                .store
+                .pointer_store(&database, &table, &relation, forget()),
+            relation,
+            written,
+            state,
+            location: info.location,
             columns: info.columns,
             partition_columns: info.partition_columns,
             properties,
         };
-        let outcome = create_iceberg(&inputs, creator, new).await?;
-        match outcome {
-            CreateOutcome::Created => Ok(true),
-            _ => exists(relation),
-        }
+        Ok((statement, (database, table)))
     }
+
+    async fn create(
+        &self,
+        info: TableInfo,
+        mode: CreateMode,
+        inputs: Option<ScanInputs>,
+    ) -> Result<bool, KrishivError> {
+        let Some(inputs) = inputs else {
+            let mut name = info.ident.namespace;
+            name.push(info.ident.name);
+            return Err(refused(
+                &krishiv_common::names::quote_parts(&name),
+                "CREATE TABLE outside a session",
+            ));
+        };
+        let (statement, _) = self.statement(info, mode).await?;
+        statement.run(mode, &inputs).await
+    }
+}
+
+fn is_no_schema(e: &KrishivError) -> bool {
+    e.error_class().name() == "SCHEMA_NOT_FOUND"
 }
 
 impl<M: MetastoreDdl> CallerWrite for MetastoreDeclared<M> {
@@ -282,6 +308,30 @@ impl<M: MetastoreDdl> CallerWrite for MetastoreDeclared<M> {
         inputs: Option<ScanInputs>,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
         Box::pin(self.create(info, mode, inputs))
+    }
+
+    fn replaces_tables(&self) -> bool {
+        true
+    }
+
+    fn stage_create_table<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+        inputs: ScanInputs,
+    ) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> {
+        Some(Box::pin(async move {
+            let catalog = info.ident.catalog.clone();
+            let (statement, (database, name)) = self.statement(info, mode).await?;
+            let id = TableIdent {
+                catalog,
+                namespace: vec![database],
+                name,
+            };
+            let loaded = (self.name.as_str(), &id, M::SOURCE);
+            statement.stage(mode, &inputs, loaded).await
+        }))
     }
 
     fn drop_table<'a>(

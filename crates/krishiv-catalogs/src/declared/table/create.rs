@@ -99,7 +99,7 @@ pub(super) fn staged_request(info: &TableInfo) -> Result<Value, KrishivError> {
 }
 
 /// The table properties: `provider` is Spark's `USING`, which Iceberg reads as the file format.
-fn properties(info: &TableInfo) -> Result<BTreeMap<String, String>, KrishivError> {
+pub(super) fn properties(info: &TableInfo) -> Result<BTreeMap<String, String>, KrishivError> {
     let mut properties = info.properties.clone();
     if let Some(provider) = properties.remove("provider") {
         if provider.eq_ignore_ascii_case("parquet") {

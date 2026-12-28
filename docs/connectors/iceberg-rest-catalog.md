@@ -80,3 +80,13 @@ sent again: after an error, check the catalog before running the statement again
 
 **Limits.** Every location a catalog returns is checked against the allowed prefixes before anything is read; a table outside them fails with
 `KRISHIV_CATALOG_LOCATION_REFUSED`.
+
+## Tested catalogs
+
+| Catalog | How Krishiv reaches it | What tests it | Status |
+|---|---|---|---|
+| Apache Polaris | `type = iceberg-rest` | `tests/iceberg-interop/test_polaris.py` (read, append) | tested |
+| Lakekeeper | `type = iceberg-rest` | `tests/iceberg-interop/test_lakekeeper.py` (read, append, vended credentials) | tested; remote signing is refused |
+| Nessie | `type = iceberg-rest` | `tests/iceberg-interop/test_nessie.py` (read, append) | test added; no recorded run with Krishiv yet |
+| Unity Catalog | [`type = unity`](unity-catalog.md) | `tests/scripts/unity_catalog_fixture.sh` (nightly, open-source Unity Catalog 0.7.0: list, load, its Iceberg REST endpoint) | read only; that server version cannot create native Iceberg tables |
+| Amazon S3 Tables, AWS Glue REST endpoint | none | none | not supported: these endpoints need SigV4 request signing. For Glue tables, use [`type = glue`](aws-glue.md) |

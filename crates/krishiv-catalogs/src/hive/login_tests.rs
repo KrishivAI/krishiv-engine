@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#![expect(clippy::unwrap_used, reason = "a failed step is the test's failure")]
 
 use super::*;
 

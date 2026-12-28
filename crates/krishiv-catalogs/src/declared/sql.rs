@@ -62,6 +62,9 @@ fn invalid(decl: &CatalogDecl, field: &str, value: &str, reason: &str) -> Krishi
     .into()
 }
 
+/// What an error calls a table of this catalog.
+pub(super) const SQL_TABLE: &str = "the Iceberg SQL catalog table";
+
 impl IcebergSqlFactory {
     fn target(decl: &CatalogDecl, deps: &CatalogDeps) -> Result<Target, KrishivError> {
         if !matches!(decl.auth, CatalogAuth::None) {
@@ -387,7 +390,7 @@ impl CallerCatalog for SqlCatalog {
                 version,
                 found,
                 relation,
-                "the Iceberg SQL catalog table",
+                SQL_TABLE,
                 committer,
             )
             .map(Some)
