@@ -1955,9 +1955,9 @@ Krishiv raises.
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
 | [`KRISHIV_STREAM_DELIVERY_UNSUPPORTED`](krishiv.md#krishiv_stream_delivery_unsupported) | `0A000` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
+| [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_QUERY_ID_ACTIVE`](krishiv.md#krishiv_stream_query_id_active) | `42710` |
 | [`KRISHIV_STREAM_QUERY_NAME_ACTIVE`](krishiv.md#krishiv_stream_query_name_active) | `42710` |
-| [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_STREAM_STOP_TIMEOUT`](krishiv.md#krishiv_stream_stop_timeout) | `57014` |

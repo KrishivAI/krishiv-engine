@@ -76,6 +76,7 @@ mod decode_stream;
 mod decode_tail;
 mod decode_udt;
 mod decode_variant;
+mod decode_window;
 mod encode;
 mod encode_agg;
 mod encode_filter;
