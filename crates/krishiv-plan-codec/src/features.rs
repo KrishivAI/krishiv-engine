@@ -42,7 +42,7 @@ use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, is_moment};
 use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
-    StreamExchangePlan, TableWriteRequest,
+    TableWriteRequest,
 };
 use krishiv_exec::planner::{DELETE_WHERE_OPTION, TableBase, TableVersion, WriteMode};
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
@@ -159,6 +159,7 @@ registry! {
     (join_full_outer, JoinFullOuter, POST_MIGRATION_READER_VERSION, Semantic, "The `FULL_OUTER` hash join: both sides preserved, with no equivalent plan without it."),
     (join_single_match, JoinSingleMatch, POST_MIGRATION_READER_VERSION, Semantic, "The single-match flag of a `LeftOuter` hash join (a scalar subquery: more than one match per probe row is an error)."),
     (key_group_hash, KeyGroupHash, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges that route by key-group ranges of the routing hash `H_kg` version 1 (XXH64, seed 0, of the normalized key bytes, folded over several columns)."),
+    (key_group_hash_v2, KeyGroupHashV2, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges and stream exchanges with a key only version 2 of the routing hash `H_kg` covers (`time`, array, map, struct): version 1, bit for bit, on every other key."),
     (kll_sketch_aggregates, KllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches KLL quantile aggregates (`kll_sketch_agg_bigint`, `_float`, `_double` with their folded k; `kll_merge_agg_*` with their folded k, if any): a sketch per group."),
     (lambda_functions, LambdaFunctions, POST_MIGRATION_READER_VERSION, Semantic, "Lambda expressions (`x -> body`) and variables: the bound bodies of higher-order function arguments (`transform`, `filter`, `exists`, `forall`)."),
     (late_fetch, LateFetch, POST_MIGRATION_READER_VERSION, Optimization, "The `LateFetch` node and a scan's row id: a top-N that ranks a narrow scan and reads the other columns of its rows afterwards."),
@@ -169,16 +170,20 @@ registry! {
     (limit_offset, LimitOffset, 3, Semantic, "A `Limit` that skips leading rows (a nonzero offset)."),
     (local_relation_source, LocalRelationSource, POST_MIGRATION_READER_VERSION, Semantic, "A read of Arrow data held in the session's relation store (`ReadSource::Local`, Spark's `LocalRelation`), named by content hash; the data is not in the plan. A reader without it has no way to read the relation."),
     (map_key_dedup_policy, MapKeyDedupPolicy, POST_MIGRATION_READER_VERSION, Semantic, "The session's map-key dedup policy (`LAST_WIN`); without it a worker keeps the first value on duplicate map keys."),
+    (mode_built_values, ModeBuiltValues, POST_MIGRATION_READER_VERSION, Semantic, "`mode` of a struct or an array that the call itself makes (`mode(struct(a, b))`), with how it is made: Spark hashes it otherwise than one it reads, so another of the most frequent values can win a tie."),
     (mode_regr_bit_listagg_aggs, ModeRegrBitListaggAggs, POST_MIGRATION_READER_VERSION, Semantic, "The `mode`, regression (`regr_*`), bitwise (`bit_and`, `bit_or`, `bit_xor`), `listagg`/`string_agg` and `try_sum`/`try_avg` aggregates."),
     (moment_aggregates, MomentAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The moment aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, `skewness`, `kurtosis`, `corr`, `covar_samp`, `covar_pop`)."),
     (nested_literals, NestedLiterals, POST_MIGRATION_READER_VERSION, Semantic, "An array, map or struct literal value (`Literal::{Array, KeyValueMap, Struct}`). The literal's type is a nested type, so a plan with one lists `nested_types` too."),
+    (nested_loop_split, NestedLoopSplit, POST_MIGRATION_READER_VERSION, Semantic, "A nested-loop join that returns build rows split across tasks (distributed stages): its local half publishes a build-match bitmap (`NestedLoopJoinNode.marks`) and the `UnmatchedBuild` node emits the build rows from the OR of every task's bitmap."),
     (nested_types, NestedTypes, POST_MIGRATION_READER_VERSION, Semantic, "Array, map and struct types (`DataType.KIND_NESTED`, written as Spark's JSON form of the type)."),
     (observe, Observe, POST_MIGRATION_READER_VERSION, Semantic, "The `CollectMetrics` node (`Dataset.observe`): rows pass through while the metrics of a named observation are folded; a worker without it cannot report them."),
     (options_map_literals, OptionsMapLiterals, POST_MIGRATION_READER_VERSION, Semantic, "A `MAP<STRING, STRING>` literal: the options of one call (`from_json`, `from_csv`, `from_xml`). Entries are classified as source options are: a sensitive key or a URL with credentials does not encode (ADR 0038)."),
     (partial_aggregate, PartialAggregate, POST_MIGRATION_READER_VERSION, Optimization, "Partial aggregates below a join, whose states a later aggregate merges (eager aggregation)."),
     (partitioned_writes, PartitionedWrites, POST_MIGRATION_READER_VERSION, Semantic, "A `WritePlan` laid out by partition columns (Spark's directory layout)."),
     (percentile_aggregates, PercentileAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The percentile family and `approx_count_distinct` aggregates (`percentile`, `percentile_approx`, `percentile_disc`, `approx_count_distinct` with their folded parameters)."),
+    (product_aggregate, ProductAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The DataFrame `product` aggregate (`F.product`)."),
     (python_udf, PythonUdf, POST_MIGRATION_READER_VERSION, Semantic, "Python UDF calls (`PythonUdfFunction`, by name and registration version) and the `PythonEval` node evaluating them; a worker without a UDF runtime refuses the plan."),
+    (python_udf_named_args, PythonUdfNamedArgs, POST_MIGRATION_READER_VERSION, Semantic, "A Python UDF call passing arguments by name (`f(b => 1, a => 2)`, `PythonUdfFunction.arg_names`); an older reader would pass them by position."),
     (python_udf_relations, PythonUdfRelations, POST_MIGRATION_READER_VERSION, Semantic, "The Python UDF relation kinds (design P3-T085): the `PythonMap`, `PythonGroupMap`, `PythonCoGroupMap` and `PythonAggregate` nodes, the Python UDTF generator and the eval types beyond the scalar ones (Spark's codes 201-217, 251-254, 300-302); a worker without a runtime for them refuses the plan. A `PythonEval` of the scalar iterator codes 204 and 251 runs from the reader that also has `python_udf_windows` on; an earlier reader with this feature decodes it and fails at run time with `KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH` (no such reader was released)."),
     (python_udf_windows, PythonUdfWindows, POST_MIGRATION_READER_VERSION, Semantic, "A `PythonAggregate` node in window form (design P3-T085 §3.1, Spark's `ArrowWindowPythonExec`): a window aggregate of Python UDFs (codes 203, 253), every input row with one value per call, a bounded frame's rows with their frame bounds; an older reader would run it as a grouped aggregate."),
     (python_udtf, PythonUdtf, POST_MIGRATION_READER_VERSION, Semantic, "The `PythonUdtf` node (a Python table function, eval types 300-302, design P3-T085 §3.1): one UDTF task per partition fed the call's arguments (a `TABLE` argument as one struct column per row, its `PARTITION BY` values among its fields), a `LATERAL` call's input columns carried ahead of the results, and `analyze`'s pickled result; a worker without a UDTF runtime refuses the plan."),
@@ -197,6 +202,7 @@ registry! {
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
     (table_write_base, TableWriteBase, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` request's pinned table state and read context (`WriteRequest`/`RowLevelWrite` `base` and `read`, design 0.4-commit-protocol §4): the version, ids and isolation level the write was planned against, and what the statement read of its own target, for the commit's conflict check. A reader without it would commit against the table's head with no validation; a sink must read them in the same step that has the session pin a base."),
+    (table_write_conflict, TableWriteConflict, POST_MIGRATION_READER_VERSION, Optimization, "A row-level rewrite's resolved conflict filter and the target's columns it reads (`RowLevelWrite` `conflict_filter` and `conflict_columns`, design 0.4-iceberg-merge-on-read §4): the commit's conflict check looks only at files that may hold a row the filter keeps. The equivalent plan without them has neither, and the check takes every row as read."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
     (theta_sketch_aggregates, ThetaSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Theta aggregates (`theta_sketch_agg` and `theta_union_agg` with their folded lgNomEntries, `theta_intersection_agg`): a sketch per group."),
     (time_precision_nanos, TimePrecisionNanos, POST_MIGRATION_READER_VERSION, Semantic, "A `TIME(p)` type with p in 7..9 (Spark 4.3's nanosecond `TIME`), alone or inside an array, map, struct or user-defined type: a reader that knows only `time_type` (p <= 6) would refuse it as corrupt. Such a type contributes this feature alone, not `time_type`; a `TIME(p <= 6)` elsewhere in the plan still adds `time_type` beside it."),
@@ -258,6 +264,8 @@ pub enum Construct<'a> {
     AsOfLocalCheck(&'a str),
     /// An exchange's partitioning.
     Partitioning(&'a Partitioning),
+    /// The function a stream exchange routes by, which its key types decide.
+    StreamRouting(HashScheme),
     /// A window function.
     Window(&'a WindowFunction),
     /// A window function's frame.
@@ -306,6 +314,8 @@ pub enum Construct<'a> {
     TableDeleteWhere,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
+    /// A row-level write's conflict filter and its columns.
+    TableWriteConflict,
     /// A scan of a local relation (`ReadSource::Local`).
     LocalRelationSource,
     /// A declared schema's struct type, written as one nested type (so
@@ -328,6 +338,8 @@ pub enum Construct<'a> {
     VariantScanRequest,
     /// A Python UDF's eval type (of a call or a relation node's UDF).
     PythonEvalType(krishiv_plan::PythonEvalType),
+    /// A Python UDF call passing arguments by name.
+    PythonNamedArgs,
 }
 
 /// The feature a type needs on its own. The walk reports a type inside an
@@ -641,8 +653,10 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::Sort { .. }
             | PhysNode::TopN { .. }
             | PhysNode::Aggregate { .. }
-            | PhysNode::NestedLoopJoin(_)
             | PhysNode::Union { .. } => None,
+            PhysNode::NestedLoopJoin(j) if j.marks.is_some() => Some(Feature::NestedLoopSplit),
+            PhysNode::NestedLoopJoin(_) => None,
+            PhysNode::UnmatchedBuild(_) => Some(Feature::NestedLoopSplit),
             PhysNode::Exchange(e) if !e.filters.is_empty() => Some(Feature::ExchangeFilters),
             PhysNode::Exchange(_) => None,
         },
@@ -665,10 +679,16 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             }
             JoinType::FullOuter => Some(Feature::JoinFullOuter),
         },
+        // The stream nodes came with version 1, so only version 2 is news.
+        Construct::StreamRouting(scheme) => match scheme {
+            HashScheme::Unpinned | HashScheme::KeyGroupV1 => None,
+            HashScheme::KeyGroupV2 => Some(Feature::KeyGroupHashV2),
+        },
         Construct::Partitioning(p) => match p {
             Partitioning::Hash { scheme, .. } => match scheme {
                 HashScheme::Unpinned => None,
                 HashScheme::KeyGroupV1 => Some(Feature::KeyGroupHash),
+                HashScheme::KeyGroupV2 => Some(Feature::KeyGroupHashV2),
             },
             Partitioning::Single
             | Partitioning::Broadcast
@@ -700,12 +720,14 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
+        Construct::TableWriteConflict => Some(Feature::TableWriteConflict),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
         Construct::DistinctMapOrder => Some(Feature::DistinctMapOrder),
         Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
         Construct::VariantScanRequest => Some(Feature::VariantScanRequest),
+        Construct::PythonNamedArgs => Some(Feature::PythonUdfNamedArgs),
         // The scalar kinds came with `python_udf`; every other kind is newer.
         Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
         Construct::Generator(kind) => match kind {
@@ -817,6 +839,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | AggregateFunction::Corr
             | AggregateFunction::CovarSamp
             | AggregateFunction::CovarPop => Some(Feature::MomentAggregates),
+            AggregateFunction::Product => Some(Feature::ProductAggregate),
             AggregateFunction::AnyValue { .. }
             | AggregateFunction::MaxBy
             | AggregateFunction::MinBy => Some(Feature::AnyValueByAggregates),
@@ -845,6 +868,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | AggregateFunction::ListAgg { .. }
             | AggregateFunction::TrySum
             | AggregateFunction::TryAvg => Some(Feature::ModeRegrBitListaggAggs),
+            AggregateFunction::ModeBuilt { .. } => Some(Feature::ModeBuiltValues),
             AggregateFunction::Percentile { .. }
             | AggregateFunction::PercentileApprox { .. }
             | AggregateFunction::PercentileDisc { .. }
@@ -964,7 +988,24 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 });
             }
         }
-        PhysNode::NestedLoopJoin(j) => f(Construct::Join(j.join_type)),
+        PhysNode::NestedLoopJoin(j) => {
+            f(Construct::Join(j.join_type));
+            if let Some(schema) = &j.probe_schema {
+                schema
+                    .fields()
+                    .iter()
+                    .for_each(|field| visit_arrow_field(field, f));
+            }
+        }
+        PhysNode::UnmatchedBuild(u) => {
+            f(Construct::Join(u.join_type));
+            for schema in [&u.probe_schema, &u.build_schema] {
+                schema
+                    .fields()
+                    .iter()
+                    .for_each(|field| visit_arrow_field(field, f));
+            }
+        }
         PhysNode::Generate { kind, .. } => f(Construct::Generator(*kind)),
         // The planner's schema is classified by field, as an exchange
         // source's is.
@@ -990,6 +1031,11 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             {
                 f(Construct::TableDeleteWhere);
             }
+            if let TableWriteRequest::RowLevel(r) = request
+                && (r.conflict_filter.is_some() || !r.conflict_columns.is_empty())
+            {
+                f(Construct::TableWriteConflict);
+            }
             request
                 .input_schema()
                 .fields()
@@ -1011,8 +1057,14 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .for_each(|field| visit_arrow_field(field, f));
         }
         // A stream exchange writes its schema, as an exchange source does.
-        PhysNode::StreamExchange(StreamExchangePlan { schema, .. })
-        | PhysNode::StreamExchangeSource { schema, .. } => schema
+        PhysNode::StreamExchange(x) => {
+            f(Construct::StreamRouting(x.scheme()));
+            x.schema
+                .fields()
+                .iter()
+                .for_each(|field| visit_arrow_field(field, f));
+        }
+        PhysNode::StreamExchangeSource { schema, .. } => schema
             .fields()
             .iter()
             .for_each(|field| visit_arrow_field(field, f)),
@@ -1185,8 +1237,11 @@ fn types_of<'a>(node: &'a PhysNode) -> Vec<&'a DataType> {
     if let PhysNode::StreamDeltaScan(s) = node {
         out.extend(s.scan.scan.output.iter().map(|c| &c.data_type));
     }
-    if let PhysNode::TableWrite { table, .. } = node {
+    if let PhysNode::TableWrite { table, request, .. } = node {
         out.extend(table.output.iter().map(|c| &c.data_type));
+        if let TableWriteRequest::RowLevel(r) = request {
+            out.extend(r.conflict_columns.iter().map(|c| &c.data_type));
+        }
     }
     if let PhysNode::WriteFiles { write: Some(w), .. } = node {
         out.extend(w.column_types.values());
@@ -1293,7 +1348,9 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
                         roots.push(filter);
                     }
                 }
-                TableWriteRequest::RowLevel(r) => roots.extend(r.read_filter.iter()),
+                TableWriteRequest::RowLevel(r) => {
+                    roots.extend(r.read_filter.iter().chain(&r.conflict_filter));
+                }
             }
             roots.extend(request.read().and_then(|r| r.filter.as_ref()));
         }
@@ -1315,6 +1372,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::Union { .. }
         | PhysNode::WriteFiles { .. }
         | PhysNode::Exchange(_)
+        | PhysNode::UnmatchedBuild(_)
         | PhysNode::ExchangeSource { .. }
         | PhysNode::StreamExchange(_)
         | PhysNode::StreamExchangeSource { .. }
@@ -1353,6 +1411,9 @@ fn functions_in<'a>(e: &'a Arc<Expr>, f: &mut impl FnMut(Construct<'a>)) {
         f(Construct::Function(&c.id));
         if let FunctionId::PythonUdf { eval_type, .. } = &c.id {
             f(Construct::PythonEvalType(*eval_type));
+            if !c.id.arg_names().is_empty() {
+                f(Construct::PythonNamedArgs);
+            }
         }
     }
 }

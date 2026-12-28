@@ -52,6 +52,8 @@ pub(crate) enum DeltaTarget {
         properties: BTreeMap<String, String>,
         /// The table's comment, the log's `description`.
         description: Option<String>,
+        /// The `CLUSTER BY` columns, each as its name parts.
+        cluster_by: Vec<Vec<String>>,
     },
     /// A table that replaces the Delta table `source` reads (`CREATE OR REPLACE TABLE`,
     /// `REPLACE TABLE`, `createOrReplace`): one commit at the read version + 1, as delta-spark
@@ -63,6 +65,8 @@ pub(crate) enum DeltaTarget {
         properties: BTreeMap<String, String>,
         /// The table's comment, the log's `description`.
         description: Option<String>,
+        /// The `CLUSTER BY` columns, each as its name parts.
+        cluster_by: Vec<Vec<String>>,
         /// `CREATE OR REPLACE` (the commit's operation name).
         or_create: bool,
         /// A managed catalog table (`operationParameters.isManaged`).
@@ -153,6 +157,7 @@ impl Session {
                 partition_by,
                 properties,
                 description,
+                cluster_by,
             } => {
                 create_local_root(&source).await?;
                 Box::pin(self.write_new_delta(
@@ -162,6 +167,7 @@ impl Session {
                     partition_by,
                     properties,
                     description,
+                    &cluster_by,
                     None,
                 ))
                 .await?
@@ -172,6 +178,7 @@ impl Session {
                 partition_by,
                 properties,
                 description,
+                cluster_by,
                 or_create,
                 managed,
             } => {
@@ -183,6 +190,7 @@ impl Session {
                     partition_by,
                     properties,
                     description,
+                    &cluster_by,
                     Some(replacing),
                 ))
                 .await?
@@ -192,9 +200,10 @@ impl Session {
             Some(a) => a,
             None => df.action_analysis().await?,
         };
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, quoted, Arc::clone(physical.schema()));
-        request.options = super::row_level::with_conf_user_metadata(options, &analysis.env.config);
+        request.options = super::row_level::with_conf_write_options(options, &analysis.env.config);
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
@@ -222,9 +231,11 @@ impl Session {
         partition_by: Vec<String>,
         properties: BTreeMap<String, String>,
         description: Option<String>,
+        cluster_by: &[Vec<String>],
         replacing: Option<Replacing>,
     ) -> Result<(Scan, DataFrame, Option<Arc<crate::dataframe::Analysis>>), KrishivError> {
         let a = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &a.analyzed)?;
         let columns: Vec<TableColumn> = a
             .analyzed
             .output
@@ -246,6 +257,9 @@ impl Session {
             .delta
             .new_table(&source, &schema, partition_by, properties, name.clone())?
             .with_description(description);
+        if !cluster_by.is_empty() {
+            new = new.with_clustering(cluster_by)?;
+        }
         if let Some(r) = replacing {
             // The table replaced is read in the query's own analysis, so a query that
             // reads it (`AS SELECT .. FROM t`) and the replace see one snapshot.
@@ -333,6 +347,19 @@ impl Session {
         let qualified = self.qualify_path(path)?;
         let source = delta_source(&qualified);
         let env = self.query_env();
+        // A save needs both privileges, as a directory write does (`authorize_write_path`): they are
+        // checked before the store is opened.
+        self.authorize_write_options(options, &BTreeMap::new())
+            .await?;
+        self.authorize_qualified_root(
+            &qualified,
+            &[
+                krishiv_plan::analyzer::Privilege::Modify,
+                krishiv_plan::analyzer::Privilege::Create,
+            ],
+            krishiv_sql::StatementClass::Write,
+        )
+        .await?;
         let plain = plain_options(options)?;
         let exists = env.catalog.delta.exists(&source).await?;
         let opened = if exists {
@@ -359,13 +386,6 @@ impl Session {
         {
             return Err(replace_refused(quoted, "overwriteSchema"));
         }
-        let privileges: &[krishiv_plan::analyzer::Privilege] = if exists {
-            &[krishiv_plan::analyzer::Privilege::Modify]
-        } else {
-            &[krishiv_plan::analyzer::Privilege::Create]
-        };
-        self.authorize_qualified_root(&qualified, privileges, krishiv_sql::StatementClass::Write)
-            .await?;
         // Every save mode creates a table where there is none.
         if !exists {
             return self
@@ -377,6 +397,7 @@ impl Session {
                         partition_by: partition_by.to_vec(),
                         properties: BTreeMap::new(),
                         description: None,
+                        cluster_by: Vec::new(),
                     },
                     WriteMode::Append,
                     passed,
@@ -718,6 +739,7 @@ impl Session {
             },
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,

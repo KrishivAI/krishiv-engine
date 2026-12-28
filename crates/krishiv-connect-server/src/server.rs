@@ -26,12 +26,13 @@ use std::time::Duration;
 use krishiv_common::config::{
     CONNECT_HANDSHAKE_TIMEOUT, CONNECT_HTTP2_MAX_CONCURRENT_STREAMS,
     CONNECT_HTTP2_MAX_HEADER_LIST_BYTES, CONNECT_HTTP2_MAX_PENDING_ACCEPT_RESETS,
-    CONNECT_KEEPALIVE_ENABLED, CONNECT_KEEPALIVE_TIME, CONNECT_KEEPALIVE_TIMEOUT,
+    CONNECT_INFLIGHT_DECODE_BYTES, CONNECT_KEEPALIVE_ENABLED, CONNECT_KEEPALIVE_TIME,
+    CONNECT_KEEPALIVE_TIMEOUT, CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
     CONNECT_MAX_CONNECTIONS, CONNECT_MAX_INBOUND_MESSAGE_SIZE,
     CONNECT_SESSION_MAINTENANCE_INTERVAL, Config, ConfigValue, SERVER_SHUTDOWN_TIMEOUT,
 };
 use krishiv_common::error::KrishivError;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
@@ -43,6 +44,7 @@ use tonic::transport::server::Connected;
 
 use crate::artifacts::ArtifactLimits;
 use crate::auth::{AuthLayer, ConnectAuth};
+use crate::decode_budget::DecodeBudgetLayer;
 use crate::execute::ResponseBudget;
 use crate::manager::SessionManager;
 use crate::operation::ExecuteLimits;
@@ -76,7 +78,14 @@ pub struct ConnectServerConfig {
     /// Open connections (`krishiv.connect.maxConnections`, 1024); past it
     /// the accept loop waits for one to close.
     pub max_connections: usize,
-    /// A new connection that sends no first byte for this long is closed
+    /// `AnalyzePlan` requests of one principal that run at once
+    /// (`krishiv.connect.maxConcurrentAnalysesPerPrincipal`, 8); further ones wait.
+    pub max_concurrent_analyses_per_principal: usize,
+    /// Bytes of request messages decoded or being handled at once, over all
+    /// requests (`krishiv.connect.inflightDecodeBytes`, 1 GiB).
+    pub inflight_decode_bytes: usize,
+    /// A new connection that has not finished its handshake (TLS, if any,
+    /// then the first 24 bytes, the length of the HTTP/2 client preface) within this long is closed
     /// (`krishiv.connect.handshakeTimeout`, 10 s; zero: no deadline).
     pub handshake_timeout: Duration,
     /// How often idle sessions are swept
@@ -101,6 +110,8 @@ impl Default for ConnectServerConfig {
             max_pending_accept_resets: 20,
             max_local_error_resets: 1024,
             max_connections: 1024,
+            max_concurrent_analyses_per_principal: 8,
+            inflight_decode_bytes: 1024 * 1024 * 1024,
             handshake_timeout: Duration::from_secs(10),
             maintenance_interval: Duration::from_secs(30),
             shutdown_timeout: Duration::from_secs(30),
@@ -152,6 +163,15 @@ impl ConnectServerConfig {
                 .unwrap_or(d.max_pending_accept_resets),
             max_local_error_resets: d.max_local_error_resets,
             max_connections: count(&CONNECT_MAX_CONNECTIONS).unwrap_or(d.max_connections),
+            max_concurrent_analyses_per_principal: count(
+                &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
+            )
+            .unwrap_or(d.max_concurrent_analyses_per_principal),
+            inflight_decode_bytes: config
+                .get(&CONNECT_INFLIGHT_DECODE_BYTES)
+                .and_then(ConfigValue::as_size)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(d.inflight_decode_bytes),
             handshake_timeout: duration(&CONNECT_HANDSHAKE_TIMEOUT).unwrap_or(d.handshake_timeout),
             maintenance_interval: duration(&CONNECT_SESSION_MAINTENANCE_INTERVAL)
                 .unwrap_or(d.maintenance_interval),
@@ -327,6 +347,7 @@ impl ConnectServer {
         let service = ConnectService::new(Arc::clone(&manager), Arc::clone(&draining))
             .with_auth(Arc::clone(&auth))
             .with_limits(config.execute.clone())
+            .with_analysis_limit(config.max_concurrent_analyses_per_principal)
             .with_budget(budget)
             .with_artifacts(config.artifacts.clone());
         let artifacts = Arc::clone(service.artifacts());
@@ -348,6 +369,7 @@ impl ConnectServer {
             .accept_http1(http1)
             // Authentication runs on the headers, before the body is decoded.
             .layer(AuthLayer::new(Arc::clone(&auth)))
+            .layer(DecodeBudgetLayer::new(config.inflight_decode_bytes))
             .add_routes(routes.unwrap_or_default().add_service(service));
 
         // Aborted on drop, so a caller that cancels `serve` leaves no task
@@ -442,7 +464,7 @@ impl ConnectServer {
         // The artifact root goes before `serve` returns: a removal queued on
         // the blocking pool may never run once the runtime is dropped.
         artifacts.shutdown().await;
-        result.map_err(|e| transport_error(&e))
+        result.map_err(|e| listener_error("serve connections", &e))
     }
 }
 
@@ -451,12 +473,23 @@ impl ConnectServer {
 /// # Errors
 /// When the socket has no local address.
 pub fn local_addr(listener: &TcpListener) -> Result<SocketAddr, KrishivError> {
-    listener.local_addr().map_err(|e| transport_error(&e))
+    listener
+        .local_addr()
+        .map_err(|e| listener_error("read its address", &e))
 }
 
-fn transport_error(e: &dyn std::fmt::Display) -> KrishivError {
-    krishiv_common::error::InternalError {
-        message: format!("Spark Connect listener: {e}"),
+/// `KRISHIV_LISTENER_IO_ERROR` for what the listener could not do, with `e` and its sources as the
+/// reason (tonic's own text is only "transport error").
+pub(crate) fn listener_error(
+    operation: &str,
+    e: &(dyn std::error::Error + 'static),
+) -> KrishivError {
+    let chain: Vec<String> = std::iter::successors(Some(e), |e| e.source())
+        .map(ToString::to_string)
+        .collect();
+    krishiv_common::error::KrishivListenerIoError {
+        operation: operation.to_owned(),
+        reason: chain.join(": "),
     }
     .into()
 }
@@ -497,15 +530,22 @@ async fn abandon_loop(manager: Arc<SessionManager>, every: Duration, timeout: Du
     }
 }
 
+/// The length of the HTTP/2 client connection preface (RFC 9113 §3.4),
+/// which every client sends before it waits for anything.
+const PREFACE_LEN: usize = 24;
+
 /// The accepted connections of `listener`, at most `max` open at once. A
-/// connection that sends nothing within `handshake` (zero: no deadline) is
-/// closed before it is handed to the server, so a silent socket holds a
-/// slot for at most that long (threat model T-D6). The deadline covers the
-/// first byte only: a client that sends one byte and stalls keeps its slot
-/// until the established-connection idle timeout exists (T011a). Accepting runs on a task of its own, aborted when the
-/// stream is dropped; each new connection waits for its first byte on a
-/// task of its own, so one slow client delays no other. With `tls`, the
-/// whole TLS handshake must also finish within `handshake`.
+/// connection is handed to the server only once it has sent
+/// [`PREFACE_LEN`] bytes (the length of the HTTP/2 client preface; a
+/// shorter HTTP/1.x request is not answered), after the TLS handshake with
+/// `tls`. All of that must finish within `handshake` (zero: no deadline), or
+/// the connection is closed, so a socket that sends nothing or stalls part
+/// way holds a slot for at most that long (threat model T-D6). The server
+/// checks the bytes themselves; from there on its keepalive, when on, covers
+/// an HTTP/2 connection and its header read timeout (30 s) an HTTP/1.1 request.
+/// Accepting runs on a task of its own, aborted when the stream is dropped;
+/// each new connection does its handshake on a task of its own, so one slow
+/// client delays no other.
 fn capped(
     listener: TcpListener,
     max: usize,
@@ -556,13 +596,7 @@ async fn accept_loop(
         let lingering = lingering.clone();
         tokio::spawn(async move {
             let opened = async {
-                let mut first = [0_u8; 1];
-                match stream.peek(&mut first).await {
-                    Ok(n) if n > 0 => {}
-                    // Closed or failed.
-                    _ => return None,
-                }
-                Some(match tls {
+                let (mut inner, leaf) = match tls {
                     None => (Conn::Plain(stream), None),
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(tls) => {
@@ -579,7 +613,17 @@ async fn accept_loop(
                             return None;
                         }
                     },
-                })
+                };
+                let mut preface = [0_u8; PREFACE_LEN];
+                match &mut inner {
+                    Conn::Plain(s) => s.read_exact(&mut preface).await,
+                    Conn::Tls(s) => s.read_exact(&mut preface).await,
+                    // Only a dropped stream is `Gone`.
+                    Conn::Gone => return None,
+                }
+                // Closed or failed.
+                .ok()?;
+                Some((inner, leaf, preface))
             };
             // A zero deadline means none (as `0s` for the session idle
             // timeout).
@@ -588,11 +632,13 @@ async fn accept_loop(
             } else {
                 tokio::time::timeout(handshake, opened).await
             };
-            // Silent, closed, failed or a failed handshake: drop it and its permit.
-            if let Ok(Some((inner, leaf))) = opened {
+            // Stalled, closed, failed or a failed handshake: drop it and its permit.
+            if let Ok(Some((inner, leaf, preface))) = opened {
                 let _ = sender
                     .send(Ok(CappedStream {
                         inner,
+                        preface,
+                        replayed: 0,
                         info: PeerInfo {
                             remote: Some(remote),
                             leaf,
@@ -654,6 +700,10 @@ enum Conn {
 #[derive(Debug)]
 pub struct CappedStream {
     inner: Conn,
+    /// The bytes read to finish the handshake; reads return them first.
+    preface: [u8; PREFACE_LEN],
+    /// How many of `preface` reads have returned.
+    replayed: usize,
     info: PeerInfo,
     /// Taken by the lingering close.
     held: Option<Held>,
@@ -792,6 +842,13 @@ impl AsyncRead for CappedStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        let rest = self.preface.get(self.replayed..).unwrap_or_default();
+        if !rest.is_empty() {
+            let n = rest.len().min(buf.remaining());
+            buf.put_slice(rest.get(..n).unwrap_or_default());
+            self.replayed += n;
+            return Poll::Ready(Ok(()));
+        }
         conn!(self, s => s.poll_read(cx, buf))
     }
 }

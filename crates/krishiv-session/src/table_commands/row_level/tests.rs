@@ -26,9 +26,9 @@ use krishiv_types::batch::Batch;
 use super::Assignment;
 use crate::session::Session;
 
-/// Each rewrite's target and whether its request kept a `read_filter` (the partitions read), in
-/// order: the end-to-end side of the re-read rule (review 681c2e038 nit 1).
-pub(crate) static READ_FILTERS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+/// Each rewrite's target and whether its request kept a `read_filter` (the partitions read) and a
+/// `conflict_filter`, in order: the end-to-end side of the re-read rule (review 681c2e038 nit 1).
+pub(crate) static READ_FILTERS: Mutex<Vec<(String, bool, bool)>> = Mutex::new(Vec::new());
 
 /// The table's files: name and rows (`id BIGINT, s STRING`).
 #[derive(Debug)]
@@ -345,6 +345,7 @@ fn put_table(
     session.state.catalog.put(
         "t",
         crate::catalog::TempTable::Provider {
+            user_code: false,
             columns,
             table: Arc::new(Table {
                 files: Arc::clone(files),
@@ -721,8 +722,7 @@ fn merge_on_read_delete_records_positions_and_rewrites_nothing() {
         Some("t.id IN (2, 5, 6)"),
         vec![],
     );
-    // The hit count is not known before the commit.
-    assert_eq!(affected(&out), 0);
+    assert_eq!(affected(&out), 3);
     assert_eq!(files.ids(), [1, 3, 4, 7, 8, 9]);
     // The files keep their names: no copy-on-write swap.
     assert_eq!(files.names(), ["f0", "f1", "f2"]);
@@ -1057,8 +1057,12 @@ fn a_delta_update_reads_the_whole_table_only_when_a_subquery_reads_the_target() 
         let seen = READ_FILTERS.lock().unwrap_or_else(PoisonError::into_inner);
         seen[before..]
             .iter()
-            .filter(|(name, _)| name.contains(target))
-            .map(|(_, kept)| *kept)
+            .filter(|(name, ..)| name.contains(target))
+            .map(|(name, read, conflict)| {
+                // These conditions hold no subquery: the check's filter follows the same rule.
+                assert_eq!(read, conflict, "{name}: {update}");
+                *read
+            })
             .collect::<Vec<_>>()
     };
     let filters = |update: &str| filters_of(update, &t);
@@ -1735,6 +1739,32 @@ mod merge {
         assert_eq!(files.commits.load(Ordering::Relaxed), 0);
     }
 
+    /// E34: a table whose commit records a key gets the session's key in a MERGE's request.
+    #[test]
+    fn a_session_idempotency_key_reaches_a_merge_of_a_keyed_table() {
+        let files = Files::new();
+        files.idempotent.store(true, Ordering::Relaxed);
+        let (session, _) = session(&files);
+        session
+            .conf()
+            .set("krishiv.write.idempotencyKey", "job-1")
+            .unwrap();
+        try_merge(
+            &session,
+            statement(
+                SOURCE,
+                vec![clause(
+                    ClauseKind::Matched,
+                    None,
+                    ClauseAction::Update(vec![set("s", "src.s")]),
+                )],
+            ),
+        )
+        .unwrap();
+        let keys = files.keys.lock().unwrap().clone();
+        assert_eq!(keys, vec![Some("job-1".to_owned())]);
+    }
+
     /// The class of the refusal of `clauses` over the test table (no table classes of its own,
     /// so the session's own ones), with nothing committed.
     fn refused_class(clauses: Vec<MergeClause>) -> krishiv_common::error::ErrorClass {
@@ -1860,6 +1890,7 @@ mod merge {
         session.state.catalog.put(
             "src_table",
             crate::catalog::TempTable::Provider {
+                user_code: false,
                 columns: vec![
                     TableColumn {
                         name: "id".to_owned(),

@@ -113,6 +113,7 @@ impl Instantiation<'_> {
                     version,
                     eval_type,
                     thread_safe,
+                    ..
                 } => (
                     &self.worker.python,
                     name,
@@ -160,6 +161,7 @@ impl Instantiation<'_> {
                 thread_safe,
                 digest,
                 arg_types,
+                arg_names: f.id.arg_names().to_vec(),
                 return_type: f.data_type.clone(),
                 return_arrow: client.clone(),
             })?;

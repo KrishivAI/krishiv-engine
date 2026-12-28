@@ -54,8 +54,10 @@
 //!   where delta-spark prints its expression tree.
 
 mod checkpoint;
+mod committer;
 pub mod dml;
 pub(crate) mod dv;
+pub(crate) mod exact;
 pub(crate) mod files;
 pub mod filter;
 pub mod merge;

@@ -120,15 +120,22 @@ fn put_field(
         .or_else(|| message.get_field_by_json_name(name))
         .ok_or_else(|| AdminError::invalid_argument(format!("unknown parameter {name}")))?;
     let key = field.json_name().to_owned();
+    // A query string has only text, and the JSON form of a boolean is not text. Anything else stays
+    // as it is, so the decoder refuses it.
+    let value = match (field.kind(), value.as_str()) {
+        (prost_reflect::Kind::Bool, "true") => serde_json::Value::Bool(true),
+        (prost_reflect::Kind::Bool, "false") => serde_json::Value::Bool(false),
+        _ => serde_json::Value::String(value),
+    };
     if field.is_list() {
         let entry = into
             .entry(key)
             .or_insert_with(|| serde_json::Value::Array(Vec::new()));
         if let Some(list) = entry.as_array_mut() {
-            list.push(serde_json::Value::String(value));
+            list.push(value);
         }
     } else {
-        into.insert(key, serde_json::Value::String(value));
+        into.insert(key, value);
     }
     Ok(())
 }
@@ -289,7 +296,7 @@ fn method_of(rpc: &str) -> AdminResult<MethodDescriptor> {
 
 /// The bearer token of a request and whether an `Authorization` header was there but unusable.
 /// A cookie authenticates nothing here (design §3).
-pub(super) fn bearer(headers: &axum::http::HeaderMap) -> (Option<String>, bool) {
+pub(crate) fn bearer(headers: &axum::http::HeaderMap) -> (Option<String>, bool) {
     let value = headers.get(header::AUTHORIZATION);
     let token = value
         .and_then(|v| v.to_str().ok())
@@ -306,7 +313,7 @@ pub(super) fn bearer(headers: &axum::http::HeaderMap) -> (Option<String>, bool) 
 }
 
 /// What a guard refusal is on the admin API.
-pub(super) fn refusal_error(refusal: Refusal) -> AdminError {
+pub(crate) fn refusal_error(refusal: Refusal) -> AdminError {
     match refusal {
         Refusal::Unauthenticated => AdminError::new(
             ErrorKind::Unauthenticated,
@@ -348,7 +355,7 @@ pub(super) fn http_status(kind: ErrorKind) -> StatusCode {
 
 /// The request id a response and its error carry: the caller's `x-request-id` when sane, else a
 /// fresh one.
-pub(super) fn request_id_of(req: &Request) -> String {
+pub(crate) fn request_id_of(req: &Request) -> String {
     let given = req
         .headers()
         .get("x-request-id")
@@ -369,7 +376,7 @@ pub(super) fn fresh_request_id() -> String {
     raw.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn json_response(status: StatusCode, body: String) -> Response {
+pub(crate) fn json_response(status: StatusCode, body: String) -> Response {
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
     response.headers_mut().insert(
@@ -380,7 +387,7 @@ fn json_response(status: StatusCode, body: String) -> Response {
 }
 
 /// The REST error envelope of design §6.4.
-pub(super) fn error_response(error: &AdminError, request_id: &str) -> Response {
+pub(crate) fn error_response(error: &AdminError, request_id: &str) -> Response {
     let body = serde_json::json!({
         "error": {
             "errorClass": error.error_class,

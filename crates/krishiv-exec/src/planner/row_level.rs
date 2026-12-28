@@ -94,6 +94,12 @@ impl RowLevelCapabilities {
 /// [`RowLevelTable::merge_on_read`]).
 pub const MERGE_ON_READ_OPTION: &str = "__krishiv_row_level_merge_on_read";
 
+/// The rewrite option that marks a `MERGE` with only `WHEN NOT MATCHED` clauses that the table
+/// commits as an append, with no conflict check (value `true`), as Spark plans it. A table that
+/// does not read the option runs its checked rewrite, which is correct but conflicts with more
+/// commits.
+pub const INSERT_ONLY_OPTION: &str = "__krishiv_row_level_insert_only";
+
 /// The last column of a merge-on-read rewrite's rows (`BOOLEAN`, never NULL): whether the row's
 /// table columns are written as a new row. It follows [`ROW_FILE_COLUMN`] and
 /// [`ROW_POSITION_COLUMN`], which name the target row the statement deletes or replaces (both
@@ -150,6 +156,14 @@ pub struct RowLevelWrite {
     /// What the statement read from its own target at the base; `None`: no scan of the
     /// target, so no conflict validation.
     pub read: Option<ReadContext>,
+    /// The statement's condition as its analysis resolved it, for a table that validates a
+    /// commit against concurrent ones by it (Iceberg): the condition itself, not the
+    /// `coalesce((condition), false)` a rewrite filters by. `None`: the statement may have read
+    /// any row.
+    pub conflict_filter: Option<Arc<Expr>>,
+    /// The target's columns as [`Self::conflict_filter`] reads them, matched by id, each under
+    /// the table's own name for it at planning (never the statement's spelling).
+    pub conflict_columns: Vec<krishiv_plan::BoundColumn>,
 }
 
 impl RowLevelWrite {
@@ -173,7 +187,24 @@ impl RowLevelWrite {
             write_id: None,
             base: TableBase::new(TableVersion::Absent),
             read: None,
+            conflict_filter: None,
+            conflict_columns: Vec::new(),
         }
+    }
+
+    /// This rewrite with its resolved condition and the target's columns it reads
+    /// ([`Self::conflict_filter`], [`Self::conflict_columns`]); without either, neither.
+    #[must_use]
+    pub fn with_conflict_filter(
+        mut self,
+        filter: Option<Arc<Expr>>,
+        columns: Vec<krishiv_plan::BoundColumn>,
+    ) -> Self {
+        (self.conflict_filter, self.conflict_columns) = match filter {
+            Some(filter) if !columns.is_empty() => (Some(filter), columns),
+            _ => (None, Vec::new()),
+        };
+        self
     }
 
     /// This rewrite against `base`.
@@ -261,6 +292,15 @@ impl RowLevelWrite {
         super::pushdown::translate(filter, &columns)
     }
 
+    /// [`Self::conflict_filter`] as a typed predicate over the table's columns: a superset of
+    /// the rows the condition holds for. A conjunct reading any other column (a `MERGE`'s
+    /// source) or not understood (`a > rand()`) is left out, and under an `OR` or a `NOT` makes
+    /// the whole of it untranslatable. `None`: every row may have been read.
+    #[must_use]
+    pub fn conflict_filter_pushdown(&self) -> Option<krishiv_io::PushdownExpr> {
+        super::pushdown::translate(self.conflict_filter.as_ref()?, &self.conflict_columns)
+    }
+
     /// [`Self::read_filter`] as the typed predicate a metadata-only `DELETE`
     /// ([`RowLevelTable::delete_where`], marked by [`DELETE_WHERE_OPTION`]) removes by, keeping
     /// **exactly** the rows it keeps: `None` when any part of it does not translate (the
@@ -313,25 +353,28 @@ pub const REWRITE_GROUP_OPTION: &str = "__krishiv_rewrite_group";
 /// come sorted by (absent or `0`: no order of the table).
 pub const REWRITE_SORT_ORDER_OPTION: &str = "__krishiv_rewrite_sort_order_id";
 
-/// A table's own transform of a column, sorted by (Iceberg's `bucket(4, id)`): the rewrite adds
-/// its values to the rows it reads, sorts by them and drops them before the write.
+/// A table's own transform of one or more columns, sorted by (Iceberg's `bucket(4, id)` and
+/// `zorder(a, b)`): the rewrite adds its values to the rows it reads, sorts by them and drops
+/// them before the write.
 pub trait RewriteTransform: Send + Sync + fmt::Debug {
     /// The type of the values.
     fn data_type(&self) -> krishiv_types::DataType;
 
-    /// The values for the rows of `column`, the key's top-level column; null for a null source.
+    /// The values for the rows of `columns`, the top-level columns of the key's sources in
+    /// [`RewriteKey::columns`]' order.
     ///
     /// # Errors
     /// A value the transform cannot take.
-    fn apply(&self, column: &arrow_array::ArrayRef) -> Result<arrow_array::ArrayRef>;
+    fn apply(&self, columns: &[arrow_array::ArrayRef]) -> Result<arrow_array::ArrayRef>;
 }
 
 /// One key of a rewrite's sort.
 #[derive(Debug, Clone)]
 pub struct RewriteKey {
-    /// The source column, by its names from the top-level column down.
-    pub column: Vec<String>,
-    /// The transform of it, `None` for the column itself.
+    /// The source columns, each by its names from the top-level column down. One, unless the
+    /// transform takes more.
+    pub columns: Vec<Vec<String>>,
+    /// The transform of them, `None` for the column itself.
     pub transform: Option<Arc<dyn RewriteTransform>>,
     /// Whether the key is sorted downwards.
     pub descending: bool,
@@ -339,11 +382,41 @@ pub struct RewriteKey {
     pub nulls_first: bool,
 }
 
+/// How a `rewrite_data_files` call lays out the rows it writes; each has options of its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RewriteStrategy {
+    /// Rows are written as they are read.
+    #[default]
+    BinPack,
+    /// Rows are sorted by columns and transforms of them.
+    Sort,
+    /// Rows are sorted by their place on a Z-order curve.
+    ZOrder,
+    /// Rows are sorted by their place on a Hilbert curve.
+    Hilbert,
+}
+
+/// The arguments of a `rewrite_data_files` call that decide its [`RewriteOrder`].
+#[derive(Debug, Clone, Copy)]
+pub struct RewriteOrderRequest<'a> {
+    /// The table's full name, for messages.
+    pub table: &'a str,
+    /// The `strategy` argument.
+    pub strategy: Option<&'a str>,
+    /// The `sort_order` argument.
+    pub sort_order: Option<&'a str>,
+    /// The `options` argument. [`RowLevelTable::plan_rewrite`] checks it, after the call's other
+    /// arguments; an order that needs an option reads a bad value as the default.
+    pub options: &'a std::collections::BTreeMap<String, String>,
+    /// The session's `spark.sql.caseSensitive`.
+    pub case_sensitive: bool,
+}
+
 /// How a `rewrite_data_files` call orders the rows it writes.
 #[derive(Debug, Clone, Default)]
 pub struct RewriteOrder {
-    /// Whether the call's strategy is `sort` (its options differ from bin-packing's).
-    pub sort: bool,
+    /// The strategy, which decides the options the call takes.
+    pub strategy: RewriteStrategy,
     /// The id of the table sort order the keys are, `0` when they are none of the table's.
     pub sort_order_id: i32,
     /// The keys, first to last; empty for rows written as they are read.
@@ -358,6 +431,10 @@ pub fn exact_pushdown(filter: &Expr) -> Option<krishiv_io::PushdownExpr> {
     bound_columns(filter, &mut columns);
     super::pushdown::translate_exact(filter, &columns)
 }
+
+/// The `RowLevelWrite` option carrying the text of the call's `use-starting-sequence-number`
+/// option, when it gives one.
+pub const REWRITE_STARTING_SEQUENCE_OPTION: &str = "__krishiv_rewrite_use_starting_sequence_number";
 
 /// One file group of a `rewrite_data_files` plan.
 #[derive(Debug, Clone)]
@@ -422,19 +499,13 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         .into())
     }
 
-    /// The order a `rewrite_data_files` call with these `strategy` and `sort_order` arguments
-    /// writes in; `table` is the table's full name, for messages.
+    /// The order a `rewrite_data_files` call with these arguments writes in.
     ///
     /// # Errors
     /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for an argument the table refuses;
     /// `UNSUPPORTED_FEATURE` unless the table overrides it.
-    fn rewrite_order(
-        &self,
-        table: &str,
-        strategy: Option<&str>,
-        sort_order: Option<&str>,
-    ) -> Result<RewriteOrder> {
-        let _ = (table, strategy, sort_order);
+    fn rewrite_order(&self, request: &RewriteOrderRequest<'_>) -> Result<RewriteOrder> {
+        let _ = request;
         Err(krishiv_common::error::KrishivUnsupportedFeature {
             feature: "rewriting data files of this table".to_owned(),
         }
@@ -459,6 +530,45 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
             feature: "rewriting data files of this table".to_owned(),
         }
         .into())
+    }
+
+    /// The batch a `rewrite_data_files` call with `options` stages and commits its planned groups
+    /// through, over the snapshot [`plan_rewrite`](Self::plan_rewrite) planned.
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a bad option; `UNSUPPORTED_FEATURE` unless the
+    /// table overrides it.
+    fn rewrite_batch(
+        &self,
+        options: &BTreeMap<String, String>,
+    ) -> Result<Arc<dyn super::RewriteBatch>> {
+        let _ = options;
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "rewriting data files of this table".to_owned(),
+        }
+        .into())
+    }
+
+    /// The statistics a `compute_table_stats` call computes for `snapshot_id` (`None`: the
+    /// table's current snapshot) and `columns` (`None`: every column it can), with the arguments
+    /// checked; `None` when the table has no snapshot. `memory` is charged for what it collects.
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for an unknown snapshot or column or one without a
+    /// primitive type; `UNSUPPORTED_FEATURE` unless the table overrides it.
+    fn table_stats(
+        &self,
+        snapshot_id: Option<i64>,
+        columns: Option<&[String]>,
+        memory: krishiv_memory::Reservation,
+    ) -> futures::future::BoxFuture<'static, Result<Option<Box<dyn super::TableStats>>>> {
+        let _ = (snapshot_id, columns, memory);
+        Box::pin(async {
+            Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "computing statistics of this table".to_owned(),
+            }
+            .into())
+        })
     }
 
     /// How many live data files the table holds now (what a `rewrite_data_files` result's added
@@ -531,6 +641,17 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
             feature: "a metadata-only DELETE of this table".to_owned(),
         }
         .into())
+    }
+
+    /// Whether the statement's snapshot already records the write key `key`
+    /// (`krishiv.write.idempotencyKey`), so a retry can stop before it reads its source. The
+    /// commit checks the key again, for a write that lands in between.
+    ///
+    /// # Errors
+    /// Errors reading the table's log.
+    fn has_idempotency_key<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>> {
+        let _ = key;
+        Box::pin(std::future::ready(Ok(false)))
     }
 
     /// The statement's result rows from its counts; `None` gives an empty result, as Spark does
@@ -987,61 +1108,134 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_read_filter_translates_over_the_input_columns() {
+    fn bound(name: &str, id: u64) -> krishiv_plan::BoundColumn {
+        krishiv_plan::BoundColumn {
+            id: krishiv_plan::AttrId(id),
+            name: name.to_owned(),
+            data_type: krishiv_types::DataType::Integer,
+            nullable: true,
+        }
+    }
+
+    fn column(name: &str, id: u64) -> Arc<Expr> {
+        use krishiv_plan::{ExprNode, ResolvedExpr};
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(bound(
+            name, id,
+        )))))
+    }
+
+    fn call(id: krishiv_plan::FunctionId, args: Vec<Arc<Expr>>, deterministic: bool) -> Arc<Expr> {
+        use krishiv_plan::{ExprNode, FunctionKind, ResolvedExpr, ResolvedFunction};
+        Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+            ResolvedFunction {
+                id,
+                kind: FunctionKind::Scalar,
+                args,
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type: krishiv_types::DataType::Boolean,
+                nullable: true,
+                deterministic,
+            },
+        ))))
+    }
+
+    fn op(b: krishiv_plan::Builtin, l: Arc<Expr>, r: Arc<Expr>) -> Arc<Expr> {
+        call(krishiv_plan::FunctionId::Builtin(b), vec![l, r], true)
+    }
+
+    /// `c = 1`.
+    fn eq(c: Arc<Expr>) -> Arc<Expr> {
+        use krishiv_plan::{Builtin, ExprNode, Literal};
+        let one = Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))));
+        op(Builtin::Eq, c, one)
+    }
+
+    /// `name = 1`, pushed down.
+    fn is_one(name: &str) -> Option<krishiv_io::PushdownExpr> {
         use krishiv_io::{CmpOp, PushdownExpr, ScalarValue};
-        use krishiv_plan::{
-            AttrId, BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, Literal,
-            ResolvedExpr, ResolvedFunction,
-        };
-        let column = |name: &str, id| {
-            Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
-                BoundColumn {
-                    id: AttrId(id),
-                    name: name.to_owned(),
-                    data_type: krishiv_types::DataType::Integer,
-                    nullable: true,
-                },
-            ))))
-        };
-        let eq = |c: Arc<Expr>| {
-            Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
-                ResolvedFunction {
-                    id: FunctionId::Builtin(Builtin::Eq),
-                    kind: FunctionKind::Scalar,
-                    args: vec![
-                        c,
-                        Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1)))),
-                    ],
-                    distinct: false,
-                    filter: None,
-                    within_group: Vec::new(),
-                    data_type: krishiv_types::DataType::Boolean,
-                    nullable: true,
-                    deterministic: true,
-                },
-            ))))
-        };
-        let mut w = RowLevelWrite::new(
+        let one = ScalarValue::Int32(1);
+        Some(PushdownExpr::cmp(ColumnPath::new(name), CmpOp::Eq, one))
+    }
+
+    fn delete(read_filter: Option<Arc<Expr>>) -> RowLevelWrite {
+        RowLevelWrite::new(
             RowLevelOperation::Delete,
             "t",
             table_schema(),
             Vec::new(),
-            Some(eq(column("a", 1))),
-        );
-        assert_eq!(
-            w.read_filter_pushdown(),
-            Some(PushdownExpr::cmp(
-                ColumnPath::new("a"),
-                CmpOp::Eq,
-                ScalarValue::Int32(1)
-            ))
-        );
+            read_filter,
+        )
+    }
+
+    #[test]
+    fn the_read_filter_translates_over_the_input_columns() {
+        let mut w = delete(Some(eq(column("a", 1))));
+        assert_eq!(w.read_filter_pushdown(), is_one("a"));
         // A column the input lacks, or no filter: every row.
         w.read_filter = Some(eq(column("b", 2)));
         assert_eq!(w.read_filter_pushdown(), None);
         w.read_filter = None;
         assert_eq!(w.read_filter_pushdown(), None);
+    }
+
+    /// The columns are the target's by id: the table's own spelling is used whatever the
+    /// statement's, and another relation's column is no target column whatever its name.
+    #[test]
+    fn the_conflict_filter_translates_over_the_target_columns_by_id() {
+        use krishiv_plan::Builtin::{And, Or};
+        let pushed = |filter: Arc<Expr>| {
+            delete(None)
+                .with_conflict_filter(Some(filter), vec![bound("a", 1), bound("b", 2)])
+                .conflict_filter_pushdown()
+        };
+        assert_eq!(pushed(eq(column("a", 1))), is_one("a"));
+        assert_eq!(pushed(eq(column("A", 1))), is_one("a"));
+        // `a` of a `MERGE`'s source.
+        let source = eq(column("a", 9));
+        assert_eq!(pushed(Arc::clone(&source)), None);
+        assert_eq!(
+            pushed(op(And, Arc::clone(&source), eq(column("b", 2)))),
+            is_one("b")
+        );
+        assert_eq!(pushed(op(Or, source, eq(column("b", 2)))), None);
+    }
+
+    /// A conjunct that differs from one evaluation to the next never narrows the check.
+    #[test]
+    fn a_non_deterministic_conjunct_never_narrows_the_conflict_filter() {
+        use krishiv_plan::Builtin::{And, Gt, Or};
+        let pushed = |filter: Arc<Expr>| {
+            delete(None)
+                .with_conflict_filter(Some(filter), vec![bound("a", 1), bound("b", 2)])
+                .conflict_filter_pushdown()
+        };
+        let rand = krishiv_plan::FunctionId::Registry {
+            name: "rand".to_owned(),
+            id: 0,
+        };
+        let random = op(Gt, column("a", 1), call(rand, Vec::new(), false));
+        assert_eq!(pushed(Arc::clone(&random)), None);
+        assert_eq!(
+            pushed(op(And, eq(column("b", 2)), Arc::clone(&random))),
+            is_one("b")
+        );
+        assert_eq!(pushed(op(Or, eq(column("b", 2)), random)), None);
+    }
+
+    /// The condition and its columns travel together or not at all.
+    #[test]
+    fn a_conflict_filter_without_columns_is_dropped() {
+        for (filter, columns) in [
+            (Some(eq(column("a", 1))), Vec::new()),
+            (None, vec![bound("a", 1)]),
+        ] {
+            let w = delete(None).with_conflict_filter(filter, columns);
+            assert!(w.conflict_filter.is_none());
+            assert!(w.conflict_columns.is_empty());
+            assert_eq!(w.conflict_filter_pushdown(), None);
+        }
     }
 
     #[test]
@@ -1082,6 +1276,7 @@ mod tests {
         // The rewrite's marker column follows the row id columns.
         assert_ne!(ROW_WRITE_COLUMN, ROW_FILE_COLUMN);
         assert!(MERGE_ON_READ_OPTION.starts_with("__krishiv_"));
+        assert!(INSERT_ONLY_OPTION.starts_with("__krishiv_"));
     }
 
     #[test]

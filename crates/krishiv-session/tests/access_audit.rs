@@ -388,3 +388,79 @@ impl krishiv_session::AggregateUdf for Count {
         Err(krishiv_session::UdfError::new("never called"))
     }
 }
+
+/// A local read refused after the policy allowed its path as written (a link that leaves the
+/// allowed roots) is denied as the policy denies, and leaves one record: met by a listing or by
+/// the scan of a frame already analysed.
+#[cfg(unix)]
+#[test]
+fn a_read_refused_by_the_store_leaves_one_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let tmp = tempfile::tempdir().unwrap();
+    let (allowed, outside) = (tmp.path().join("allowed"), tmp.path().join("outside"));
+    std::fs::create_dir_all(allowed.join("t")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(allowed.join("t/a.csv"), "1\n").unwrap();
+    std::fs::write(outside.join("a.csv"), "2\n").unwrap();
+    let s = Session::builder()
+        .config("krishiv.io.local.allowedRoots", allowed.to_str().unwrap())
+        .principal(Principal::new("lin", PrincipalKind::User))
+        .build()
+        .unwrap();
+    let take = || {
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|r: &String| r.contains("principal=lin "));
+        *all = rest;
+        own
+    };
+    let read = format!("SELECT * FROM csv.`{}`", allowed.join("t").display());
+    let df = block_on(s.sql(&read)).unwrap();
+    assert!(take().is_empty());
+
+    std::fs::remove_file(allowed.join("t/a.csv")).unwrap();
+    std::os::unix::fs::symlink(outside.join("a.csv"), allowed.join("t/a.csv")).unwrap();
+    let scanned = block_on(df.collect()).unwrap_err();
+    let by_scan = take();
+    let listed = block_on(async { s.sql(&read).await?.collect().await }).unwrap_err();
+    let by_listing = take();
+    for (e, records) in [(scanned, by_scan), (listed, by_listing)] {
+        assert_eq!(e.sql_state(), Some("42501"), "{e}");
+        assert_eq!(records.len(), 1, "{e}: {records:?}");
+        let r = &records[0];
+        assert!(r.contains("statement_class=READ"), "{r}");
+        assert!(r.contains("SELECT") && r.contains("path 'file:/"), "{r}");
+        assert!(!r.contains("outside"), "the link's target stays out: {r}");
+    }
+}
+
+/// A session limited to built-in functions: `EXPLAIN` analyzes twice, first as a trial, and still
+/// leaves one record.
+#[test]
+fn each_refused_user_function_leaves_one_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = krishiv_session::EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let base = Session::builder().runtime(rt).build().unwrap();
+    let run = |s: &Session, sql: &str| block_on(async { s.sql(sql).await?.collect().await });
+    run(&base, "CREATE FUNCTION g(x INT) RETURNS INT RETURN x").unwrap();
+    let s = base.new_built_ins_only_session_as_with_profile(
+        Principal::new("nia", PrincipalKind::User),
+        Arc::new(krishiv_session::AllowAll),
+        base.spark_profile(),
+    );
+    for sql in ["SELECT g(1)", "EXPLAIN SELECT g(1)"] {
+        let e = run(&s, sql).expect_err(sql);
+        let class = e.error_class().name();
+        assert_eq!(class, "KRISHIV_MCP_STATEMENT_NOT_ALLOWED", "{sql}: {e}");
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest): (Vec<_>, Vec<_>) = (std::mem::take(&mut *all).into_iter())
+            .partition(|r: &String| r.contains("principal=nia "));
+        *all = rest;
+        assert_eq!(own.len(), 1, "{sql}: {own:?}");
+    }
+}

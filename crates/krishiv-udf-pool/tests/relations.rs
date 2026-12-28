@@ -876,6 +876,7 @@ fn a_scalar_call_beside_an_open_task_runs_on_the_reserved_worker() {
             thread_safe: true,
             digest: None,
             arg_types: vec![DataType::Long],
+            arg_names: Vec::new(),
             return_type: DataType::Long,
             return_arrow: ArrowType::Int64,
         })?;
@@ -910,6 +911,7 @@ fn with_one_worker_a_scalar_call_beside_an_open_task_fails_fast() {
             thread_safe: true,
             digest: None,
             arg_types: vec![DataType::Long],
+            arg_names: Vec::new(),
             return_type: DataType::Long,
             return_arrow: ArrowType::Int64,
         })?;
@@ -1080,6 +1082,7 @@ fn a_scalar_call_right_after_a_task_s_results_end_runs() {
                 thread_safe: true,
                 digest: None,
                 arg_types: vec![DataType::Long],
+                arg_names: Vec::new(),
                 return_type: DataType::Long,
                 return_arrow: ArrowType::Int64,
             })
