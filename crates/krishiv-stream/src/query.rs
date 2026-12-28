@@ -3,7 +3,7 @@
 //! `run_query` is the only entry the session calls.
 //!
 //! The order is S0 §5.4's: the metadata file, the generation and the checks of
-//! [`recovery::start`], the sink's staged leftovers, the tasks, the open group of the restored
+//! [`recovery::start`](crate::recovery::start), the sink's staged leftovers, the tasks, the open group of the restored
 //! manifest, the epochs that have a record but no manifest, then new epochs as the trigger says.
 //! Whatever ends the run after its generation began, `generations/<g>.end` records it.
 
