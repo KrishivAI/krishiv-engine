@@ -33,6 +33,8 @@ mod advisor;
 mod connect_client;
 mod io;
 mod lakehouse;
+mod lineage;
+mod mcp;
 mod optimizer;
 mod result_cache;
 mod runtime_filter;
@@ -60,8 +62,10 @@ pub use advisor::{
 };
 pub use connect_client::{
     ARROW_PYSPARK_SELF_DESTRUCT_ENABLED, ARROW_USE_LARGE_VAR_TYPES,
-    LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES, LOCAL_RELATION_CACHE_THRESHOLD,
-    LOCAL_RELATION_CHUNK_SIZE_BYTES, LOCAL_RELATION_CHUNK_SIZE_ROWS, LOCAL_RELATION_SIZE_LIMIT,
+    CONNECT_PLAN_COMPRESSION_ALGORITHM, CONNECT_PLAN_COMPRESSION_THRESHOLD,
+    CONNECT_SERVER_STACKTRACE_ENABLED, LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
+    LOCAL_RELATION_CACHE_THRESHOLD, LOCAL_RELATION_CHUNK_SIZE_BYTES,
+    LOCAL_RELATION_CHUNK_SIZE_ROWS, LOCAL_RELATION_SIZE_LIMIT,
     PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY, PANDAS_INFER_DICT_AS_MAP, PANDAS_STRUCT_HANDLING_MODE,
     PYSPARK_INFER_NESTED_DICT_AS_STRUCT, PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
     PYSPARK_LEGACY_INFER_MAP_FROM_FIRST, PYSPARK_PLOTTING_MAX_ROWS, REPL_EAGER_EVAL_ENABLED,
@@ -84,6 +88,13 @@ pub use lakehouse::{
     DELTA_LOG_THREADS, DELTA_MAX_COMMIT_ATTEMPTS, DELTA_SNAPSHOT_CACHE_MAX_BYTES,
     ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_MANIFEST_CACHE_BYTES, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED, WRITE_COMMIT_RETRY_TIMEOUT, WRITE_IDEMPOTENCY_KEY,
+};
+pub use lineage::LINEAGE_COLUMNS_ENABLED;
+pub use mcp::{
+    MCP_AUDIENCE, MCP_HTTP_ENABLED, MCP_HTTP_WRITE_TOOLS, MCP_ISSUER_ENABLED, MCP_ISSUER_KEY_FILE,
+    MCP_ISSUER_PREVIOUS_KEY_FILE, MCP_ISSUER_URL, MCP_LIMITS_CONCURRENT, MCP_LIMITS_MAX_BYTES,
+    MCP_LIMITS_MAX_COST, MCP_LIMITS_MAX_ROWS, MCP_LIMITS_PER_MINUTE, MCP_LIMITS_PER_TOKEN,
+    MCP_LIMITS_TIMEOUT, MCP_REVOCATION_FILE,
 };
 pub use optimizer::{
     DERIVED_KEYS_ABOVE, DISCOVER_KEYS, DISCOVER_KEYS_TIMEOUT, EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
@@ -119,7 +130,7 @@ pub use state::*;
 pub use statement::{
     STATEMENT_CHUNK_BYTES, STATEMENT_ENABLED, STATEMENT_MAX_ACTIVE_PER_CALLER,
     STATEMENT_MAX_RESULT_BYTES, STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR,
-    STATEMENT_RESULT_TTL, STATEMENT_STREAM_IDLE_TIMEOUT,
+    STATEMENT_RESULT_TTL, STATEMENT_RESULT_URL, STATEMENT_STREAM_IDLE_TIMEOUT,
 };
 pub use stream::*;
 pub use stream_joins::{EXPERIMENTAL_LOOKUP_JOIN, EXPERIMENTAL_TEMPORAL_JOIN};
@@ -140,6 +151,9 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &PYSPARK_PLOTTING_MAX_ROWS,
     &LOCAL_RELATION_CACHE_THRESHOLD,
     &LOCAL_RELATION_SIZE_LIMIT,
+    &CONNECT_PLAN_COMPRESSION_THRESHOLD,
+    &CONNECT_PLAN_COMPRESSION_ALGORITHM,
+    &CONNECT_SERVER_STACKTRACE_ENABLED,
     &LOCAL_RELATION_CHUNK_SIZE_ROWS,
     &LOCAL_RELATION_CHUNK_SIZE_BYTES,
     &LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
@@ -221,6 +235,16 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EVENTS_FILE_MAX_FILES,
     &EVENTS_TEXT_MAX_BYTES,
     &EVENTS_QUEUE_CAPACITY,
+    &EVENTS_PROGRESS_INTERVAL,
+    &EXPERIMENTAL_EVENTS_HTTP,
+    &EVENTS_HTTP_ENDPOINT,
+    &EVENTS_HTTP_TOKEN_FILE,
+    &EVENTS_HTTP_CA_FILE,
+    &EVENTS_HTTP_KINDS,
+    &OPENLINEAGE_URL,
+    &OPENLINEAGE_FILE_PATH,
+    &OPENLINEAGE_NAMESPACE,
+    &OPENLINEAGE_AUTH_HEADER_FILE,
     &ADVISOR_ENABLED,
     &ADVISOR_SPILL_MIN_PERCENT,
     &ADVISOR_SPILL_MIN_BYTES,
@@ -236,6 +260,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &ADVISOR_MAX_HINTS,
     &HISTORY_LITERALS,
     &HISTORY_MAX_BYTES,
+    &LINEAGE_COLUMNS_ENABLED,
     &UI_ENABLED,
     &UI_ALLOWED_HOSTS,
     &UI_ALLOWED_ORIGINS,
@@ -248,6 +273,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STATEMENT_MAX_STORE_BYTES,
     &STATEMENT_RESULT_DIR,
     &STATEMENT_RESULT_TTL,
+    &STATEMENT_RESULT_URL,
     &STATEMENT_STREAM_IDLE_TIMEOUT,
     &SYSTEM_QUERY_TEXT_MAX_BYTES,
     &SYSTEM_QUERY_TEXT_LITERALS,
@@ -261,6 +287,21 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &RESULT_CACHE_ENABLED,
     &RESULT_CACHE_TTL,
     &RESULT_CACHE_MAX_BYTES,
+    &MCP_HTTP_ENABLED,
+    &MCP_HTTP_WRITE_TOOLS,
+    &MCP_AUDIENCE,
+    &MCP_ISSUER_ENABLED,
+    &MCP_ISSUER_URL,
+    &MCP_ISSUER_KEY_FILE,
+    &MCP_ISSUER_PREVIOUS_KEY_FILE,
+    &MCP_REVOCATION_FILE,
+    &MCP_LIMITS_MAX_ROWS,
+    &MCP_LIMITS_MAX_BYTES,
+    &MCP_LIMITS_MAX_COST,
+    &MCP_LIMITS_TIMEOUT,
+    &MCP_LIMITS_CONCURRENT,
+    &MCP_LIMITS_PER_MINUTE,
+    &MCP_LIMITS_PER_TOKEN,
     &SUBQUERY_AS_WINDOW,
     &LATE_PAYLOAD_JOIN,
     &PAYLOAD_ABOVE_AGGREGATE,
@@ -297,6 +338,8 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_RECOVERY_MAX_FAILED_STARTS,
     &STREAM_RECOVERY_MAX_ANCESTORS,
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    &STREAM_STATE_TTL,
+    &STREAM_STATE_TTL_CLOCK,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_CONNECTOR_SDK,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
@@ -306,6 +349,12 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_RECEIVER_BYTES,
     &STREAM_MAX_FRAME_BYTES,
     &STREAM_MAX_EPOCH_INTERVAL,
+    &STREAM_EPOCH_INTERVAL,
+    &STREAM_CHECKPOINT_INTERVAL,
+    &STREAM_COMMIT_EVERY_CHECKPOINTS,
+    &STREAM_MAX_IN_FLIGHT_CHECKPOINTS,
+    &STREAM_MAX_EPOCH_ATTEMPTS,
+    &STREAM_CANCEL_GRACE_PERIOD,
     &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
@@ -350,6 +399,8 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_LATE_MATERIALIZATION,
     &IVM_DRIFT_CHECK_INTERVAL,
     &IVM_LATE_RETRACTION,
+    &STREAM_LATE_ROWS,
+    &STREAM_DELIVERY,
     &IO_PARQUET_PAGE_INDEX_ENABLED,
     &IO_PARQUET_BLOOM_FILTER_ENABLED,
     &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
@@ -431,6 +482,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &CONNECT_PORT,
     &CONNECT_ADDRESS,
     &CONNECT_MAX_INBOUND_MESSAGE_SIZE,
+    &CONNECT_INFLIGHT_DECODE_BYTES,
     &CONNECT_KEEPALIVE_ENABLED,
     &CONNECT_KEEPALIVE_TIME,
     &CONNECT_KEEPALIVE_TIMEOUT,
@@ -453,6 +505,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &CONNECT_ARTIFACTS_MAX_ARTIFACT_BYTES,
     &CONNECT_ARTIFACTS_MAX_TOTAL_BYTES,
     &CONNECT_MAX_CONNECTIONS,
+    &CONNECT_MAX_CONCURRENT_ANALYSES_PER_PRINCIPAL,
     &CONNECT_HANDSHAKE_TIMEOUT,
     &CONNECT_HTTP2_MAX_CONCURRENT_STREAMS,
     &CONNECT_HTTP2_MAX_HEADER_LIST_BYTES,
@@ -463,6 +516,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SERVER_READINESS_TIMEOUT,
     &SERVER_READINESS_FAILURE_THRESHOLD,
     &SERVER_READINESS_REQUIRED,
+    &SERVER_MEMBER_ID,
     &SERVER_ALLOW_CORE_DUMPS,
     &SERVER_METRICS_PUBLIC,
     &SERVER_ALLOWED_HOSTS,
@@ -839,6 +893,54 @@ pub static EVENTS_FILE_PATH: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Where OpenLineage events are posted (B2).
+pub static OPENLINEAGE_URL: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.url",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The full URL OpenLineage run events are posted to, for example `https://lineage.example.com/api/v1/lineage`. `https` only, except to this machine; no credentials in it, and redirects are not followed. The names of tables, buckets and paths leave the machine. When unset, nothing is sent.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Where OpenLineage events are written (B2).
+pub static OPENLINEAGE_FILE_PATH: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.file.path",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A path prefix for a file of OpenLineage run events, one JSON document per line, rotated at `krishiv.events.file.maxBytes` and kept to `krishiv.events.file.maxFiles` segments. When unset, no file is written.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The namespace of OpenLineage jobs (B2).
+pub static OPENLINEAGE_NAMESPACE: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.namespace",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The job namespace of the OpenLineage events. When unset, it is `krishiv`.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The credential for the OpenLineage receiver (B2).
+pub static OPENLINEAGE_AUTH_HEADER_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.openlineage.authHeaderFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A file with the value of the `Authorization` header sent to `krishiv.openlineage.url`, for example `Bearer <token>`. It is read again for each event, so a rotated token needs no restart.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Rotation size of the event file (P3 E9).
 pub static EVENTS_FILE_MAX_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.events.file.maxBytes",
@@ -872,6 +974,78 @@ pub static EVENTS_TEXT_MAX_BYTES: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// How often a running query reports its usage so far (EN-B2).
+pub static EVENTS_PROGRESS_INTERVAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.progressInterval",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(10))),
+    doc: "How often each running query sends a `progress` event with its usage so far to the query event sinks. `0` sends none; other values below `1s` are refused. Without an event sink nothing is sampled.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Experimental: the HTTP sender of usage records (EN-B1). The settings are `krishiv.events.http.*`.
+pub static EXPERIMENTAL_EVENTS_HTTP: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.events.http",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: post the query events of the event file to the HTTP endpoint `krishiv.events.http.endpoint`. Needs `krishiv.events.file.path` and the `events-http` feature. The wire contract may change before this key is promoted.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Endpoint of the HTTP sender (EN-B1).
+pub static EVENTS_HTTP_ENDPOINT: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.http.endpoint",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Experimental (needs `krishiv.experimental.events.http`): the full URL the event file's lines are posted to. `https` only, except `http` to a loopback address; a URL with user-info is refused.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Token file of the HTTP sender (EN-B1).
+pub static EVENTS_HTTP_TOKEN_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.http.tokenFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Experimental: a file holding the bearer token of the HTTP sender; read again for each request. Required with the endpoint.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// CA roots of the HTTP sender (EN-B1).
+pub static EVENTS_HTTP_CA_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.http.caFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Experimental: a PEM file of root certificates. When set, only these are trusted by the HTTP sender.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// Which events the HTTP sender posts (EN-B1).
+pub static EVENTS_HTTP_KINDS: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.http.kinds",
+    value_type: ValueType::String,
+    default: Some(ConfigValue::String(Cow::Borrowed("usage"))),
+    doc: "Experimental: `usage` posts the `finished`, `cancelled` and `progress` events; `all` posts every event.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

@@ -640,6 +640,7 @@ impl Encoder {
                 version,
                 eval_type,
                 thread_safe,
+                arg_names,
                 ..
             } => {
                 self.num(u64::from(self.python_version(*version)));
@@ -649,6 +650,16 @@ impl Encoder {
                     self.inum(i64::from(eval_type.code()));
                     self.flag(*thread_safe);
                     self.flag(f.deterministic);
+                }
+                // `f(a => k, b => v)` and `f(b => k, a => v)` are different calls.
+                // A positional call keeps the key it had.
+                if !arg_names.is_empty() {
+                    self.num(u64::MAX);
+                    self.num(arg_names.len() as u64);
+                    for name in arg_names {
+                        self.flag(name.is_some());
+                        self.text(name.as_deref().unwrap_or_default());
+                    }
                 }
             }
             // A native UDF's version is the implementation's own: part of its definition.

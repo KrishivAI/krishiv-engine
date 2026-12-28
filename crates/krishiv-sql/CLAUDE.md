@@ -21,19 +21,24 @@ Paths are relative to this crate.
 - `src/lexer.rs` lossless tokenizer; `src/keywords.rs` keyword classes
 - `src/parser.rs` statement parser (recursive descent); `src/parser/expr.rs` precedence climbing
 - `src/parser/types.rs` type strings (`parse_data_type`, `parse_table_schema`, `parse_ddl_type`)
+- `src/check.rs` `check_text`: every statement's first error with its place in bytes, UTF-16 units, line and column, `statement_ranges` and `deepest_nesting`; what `krishiv-sql-wasm` serves
 - `src/ast.rs` spanned AST; `src/error.rs` parser errors with Spark classes
-- `src/validate/mod.rs` checks Spark's `AstBuilder` makes after parsing (`literal.rs`, `types.rs`, `interval.rs`; `pipe.rs`, `sample.rs`, `relation.rs`, `transform.rs` for the query-syntax tail; `analyze.rs` the `ANALYZE` option)
+- `src/validate/mod.rs` checks Spark's `AstBuilder` makes after parsing (`literal.rs`, `types.rs`, `interval.rs`; `pipe.rs`, `sample.rs`, `relation.rs`, `transform.rs` for the query-syntax tail; `analyze.rs` the `ANALYZE` option; `constraints.rs` table constraints: `ENFORCED` / `NOT ENFORCED`, more than one primary key, a constraint in a CTAS)
+- `src/validate/named_args.rs` the arguments of a call, and `NAMED_PARAMETER_SUPPORT_DISABLED` when `ParserOptions::named_function_arguments` is off
 - `src/lower.rs` AST to unresolved `krishiv_plan::Plan` (`lower/pipe.rs`: pipe operators; `DISTRIBUTE BY`/`CLUSTER BY` lower to `PlanNode::Repartition`, `CLUSTER BY` adds a local ascending sort); `src/redact.rs` `redact_sql` to `RedactedSql`
 - `src/lower/identified.rs` `lower_identified`: the session's substituted `IDENTIFIER(..)` names (by span) mark their columns `ColumnRef::by_identifier`, so a select item of one is named as Spark names the clause
 - `src/summary.rs` `sanitize_query_text` (every literal `?`, comments dropped) and `query_summary` (`SELECT orders customers`): the telemetry forms of query text, from lexer tokens
-- `src/parser/access.rs` (P3-T062 G1, a Krishiv extension: open Spark has no such grammar) `GRANT`, `REVOKE [GRANT OPTION FOR]`, `SHOW GRANTS [ON ..] [TO ..]`, `CREATE ROLE`, `DROP ROLE`, `GRANT ROLE .. TO`, `REVOKE ROLE .. FROM` into `Statement::AccessControl` holding `krishiv_plan::analyzer::access_control::AccessCommand`; taken only at a statement start no Spark statement has (`SHOW GRANTS` only before the end, `ON` or `TO`), never under `EXPLAIN`; classified `ADMIN`, `SHOW GRANTS` `READ`; `tests/access_control.rs`
+- `src/parser/access.rs` (P3-T062 G1, a Krishiv extension: open Spark has no such grammar) `GRANT`, `REVOKE [GRANT OPTION FOR]`, `SHOW GRANTS [ON ..] [TO ..]`, `CREATE ROLE`, `DROP ROLE`, `GRANT ROLE .. TO`, `REVOKE ROLE .. FROM` into `Statement::AccessControl` holding `krishiv_common::access_control::AccessCommand`; taken only at a statement start no Spark statement has (`SHOW GRANTS` only before the end, `ON` or `TO`), never under `EXPLAIN`; classified `ADMIN`, `SHOW GRANTS` `READ`; `tests/access_control.rs`
 - `src/parser/metric_view.rs` (P3 4.2-MV) `CREATE VIEW ... WITH METRICS LANGUAGE YAML AS $$...$$` into `Statement::CreateMetricView` (clauses as written, the body text); `create_full_view_command` tries `createView` first and keeps whichever reading gets further (ANTLR's prediction); `validate/metric_view.rs` the duplicate / `OR REPLACE` + `IF NOT EXISTS` / language checks. A missing `WITH METRICS` or `LANGUAGE` is left to the session (the error is keyed by Spark release); YAML expressions are parsed by the session; goldens `tests/fixtures/spark-{4.2.1,4.3.0}/metric-views/` (`src/tests/metric_view.rs`)
+- `src/parser/optimize.rs` (ice-d3, delta-spark's `DeltaSqlBase.g4`) `OPTIMIZE` and `REORG TABLE .. APPLY (PURGE)`; tests `tests/optimize.rs`
+- `src/parser/ddl/data.rs` `INSERT`: the target's alias before `REPLACE` and the alias of a parenthesised query are Spark 4.2's (`ParserOptions::spark_4_1_grammar` is the older grammar: `REPLACE WHERE` only, no aliases, no `WITH SCHEMA EVOLUTION`); Spark drops the query's alias from the plan and refuses column aliases of `REPLACE ON` (`validate/`); goldens `tests/fixtures/spark-{4.1.0,4.2.0,4.3.0}/insert-query-alias.json` (`src/tests/insert_query_alias.rs`)
 - `src/classify.rs` statement classifier (`classify` → `StatementClass`, `explain_kind`, `statement_queries`, `statement_targets`: the privileges a statement needs on what it writes, creates or drops); goldens `tests/fixtures/statement-classes.tsv` (`tests/classify.rs`), corpus goldens in `krishiv-testkit` `tests/statement_classes.rs`
 - `src/explain_incremental.rs` (P4-T046 shell) the five fixed sections of `EXPLAIN INCREMENTAL` (`SECTIONS`, `IncrementalExplain::render`: empty sections say "not available", lints `None` say "not evaluated", `Some(empty)` "(none)") and the two lints as functions over facts M1 will supply (`lint_all_columns_key`, `lint_implicit_cast_join_keys`); `tests/explain_incremental.rs`
 
 ## Extension points
 - New construct: token in `keywords.rs` or `lexer.rs`, grammar in `parser.rs` or `parser/expr.rs`, checks in `validate/`, lowering in `lower.rs`.
 - A construct without an IR node fails with `KRISHIV_UNSUPPORTED_FEATURE` naming it; recursive rules stay inside `nested`.
+- The `lower` feature (default) holds the lowering into `krishiv_plan`. Without it the crate is the parser alone and builds for `wasm32-unknown-unknown`: gate code and tests that name the plan crate.
 
 ## Invariants
 - Own parser (no sqlparser-rs): hand-written lexer + recursive descent.
@@ -66,7 +71,9 @@ Paths are relative to this crate.
 - `OVER w` resolves as Spark's `WindowsSubstitution`: the innermost `WINDOW` clause around decides (derived
   tables in its `FROM` see it, subquery expressions do not); a name it lacks is `MISSING_WINDOW_SPECIFICATION`
   at lowering; with no clause around, the name stays in the IR for the analyzer. `n PRECEDING` is `-(n)`.
-- Lowering mirrors Spark's `AstBuilder` shapes (comma joins fold left into inner joins, balanced `AND`/`OR`,
+- Lowering mirrors Spark's `AstBuilder` shapes (comma joins fold left into inner joins, and what follows a comma
+  item applies to all before it: `a, b JOIN c` is `(a, b) JOIN c` unless `ParserOptions::ansi_relation_precedence`;
+  balanced `AND`/`OR`,
   `<>` as `not(==)`, `HAVING` as a filter over the aggregate); the TPC-H oracle is `krishiv-plan`'s hand-built
   plans. Constructs the IR lacks fail with `KRISHIV_UNSUPPORTED_FEATURE` naming the construct, never silently.
   Recursion follows the tree (bounded by the parser) and hops to a fresh stack every `STEP` levels; join lists
@@ -80,7 +87,8 @@ Paths are relative to this crate.
 
 - `CREATE [OR REPLACE] [TEMPORARY] FUNCTION` / `DROP FUNCTION` (`parser/function.rs`): the parameters are `CREATE TABLE`
   column definitions, the body keeps its span, `name => value` lowers to the call's `arg_names`
-  (the analyzer uses them for SQL functions and the built-ins with a named signature, and refuses them elsewhere).
+  (the analyzer uses them for SQL functions and the built-ins with a named signature, passes them on to Python UDFs
+  from Spark 4.0, and refuses them elsewhere).
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0003, 0008, 0012, 0038

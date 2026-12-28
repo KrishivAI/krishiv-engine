@@ -67,7 +67,14 @@ impl Side {
         encoder: &KeyEncoder,
         mut visit: impl FnMut(RecordBatch, Vec<Vec<u8>>) -> Result<(), KrishivError>,
     ) -> Result<(), KrishivError> {
-        let mut stream = self.frame.clone().internal().execute_stream().await?;
+        // Never cached rows: a stale relation would read as drift and be written by the repair.
+        let mut stream = self
+            .frame
+            .clone()
+            .uncached()
+            .internal()
+            .execute_stream()
+            .await?;
         while let Some(batch) = stream.next().await {
             let batch = as_view_rows(&batch?, &self.schema)?;
             let keys = encoder.encode_batch(&batch)?;
@@ -288,7 +295,7 @@ impl Session {
         }
         let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
         let tables = &self.query_env().catalog.delta;
-        let sink = sink_state(&entry, tables).await?;
+        let sink = sink_state(&entry, tables, &location).await?;
         if sink != SinkState::AsRecorded {
             return not_checked(sink.reason().unwrap_or("commit_not_recorded"));
         }

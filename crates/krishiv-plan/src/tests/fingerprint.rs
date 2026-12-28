@@ -182,6 +182,8 @@ fn fingerprint_changes_on_each_result_affecting_conf_flag() {
         prioritize_ordinal_in_sort,
         optimize_one_row_subquery,
         insert_map_sort_in_distinct,
+        elt_output_as_string,
+        json_ignore_null_fields,
     );
     // One analyzed plan under every conf: only what the fingerprint writes differs.
     let ctx = context(catalog(ab(), None), ResolutionConf::default());
@@ -352,10 +354,10 @@ fn a_with_query_ignores_an_unreferenced_source_column() {
     }
 }
 
-/// What version 1 writes, pinned. These values are stored by deploys and compared by later
+/// What version 2 writes, pinned. These values are stored by deploys and compared by later
 /// releases.
 #[test]
-fn version_1_fingerprints_are_pinned() {
+fn version_3_fingerprints_are_pinned() {
     let project = || t().project(vec![c("a")]);
     let window = Expr::new(ExprNode::Window(WindowExpr {
         function: Arc::new(f("count", vec![c("a")])),
@@ -415,19 +417,19 @@ fn version_1_fingerprints_are_pinned() {
         })
         .collect();
     let pinned: [(&str, &str); 7] = [
-        ("scan, filter, project", "6eddaca83191cad043c7bf546375b688"),
-        ("join", "6ded2b293b1c0a192f81b1884db8d959"),
-        ("aggregate", "5ce2915f96386d332a6770ab567f7f31"),
-        ("window", "84f102b844100d349bdfc118c85086fe"),
-        ("union", "7a1af2e18d185f01ad6115f2b97782b3"),
-        ("subquery", "15bd67cc902ce23122894f1b37d7c4a9"),
-        ("with", "f6a530b11b778a3e33859a8408ef81e4"),
+        ("scan, filter, project", "b08dfadb512497ade900420dedf8af3b"),
+        ("join", "701a2acde0aba46af694e62b7431e432"),
+        ("aggregate", "8614d3ab3f672d690a95647a1f015bb0"),
+        ("window", "420eac3f9a1769279e574ceea51c3c94"),
+        ("union", "d868375a4aad2d88930eaefa2198157e"),
+        ("subquery", "d5d1493645d7b331fc931b33989185c5"),
+        ("with", "2d08d18a5e6bd70d828b1349df73da6d"),
     ];
     let pinned: Vec<(&str, String)> = pinned.iter().map(|(n, v)| (*n, (*v).to_owned())).collect();
     assert_eq!(
         actual, pinned,
         "what the fingerprint writes changed: stored deployments would read every member as \
-         changed. Bump FINGERPRINT_VERSION and keep the version 1 walk."
+         changed. Bump FINGERPRINT_VERSION and keep the version 3 walk."
     );
 }
 
@@ -510,7 +512,7 @@ fn a_url_literals_credentials_are_not_in_the_fingerprint() {
 /// The spelled tags of `cache/stable.rs`, pinned: types, literals, casts, frames, join kinds and
 /// a Python UDF relation. A renamed variant must leave these equal.
 #[test]
-fn version_1_spellings_are_pinned() {
+fn version_3_spellings_are_pinned() {
     let on_ab = |plan| fp(plan, catalog(ab(), None));
     let literals = vec![
         Literal::Null(None),
@@ -616,10 +618,10 @@ fn version_1_spellings_are_pinned() {
         .into_iter()
         .map(|(name, one)| format!("{name}: {:032x}", one.as_u128()))
         .collect();
-    let pinned = include_str!("fingerprint_v1.txt");
+    let pinned = include_str!("fingerprint_v3.txt");
     assert_eq!(
         actual,
         pinned.lines().collect::<Vec<_>>(),
-        "a spelled tag changed: bump FINGERPRINT_VERSION and keep the version 1 walk"
+        "a spelled tag changed: bump FINGERPRINT_VERSION and keep the version 3 walk"
     );
 }

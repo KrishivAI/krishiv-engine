@@ -101,7 +101,7 @@ const MAX_PAGE_TOKEN_BYTES: usize = 4096;
 
 /// Refuses a namespace level or table name a path cannot carry as itself: empty, `.` or `..` (a URL parser
 /// collapses them, so the request would address another resource).
-fn check_names(levels: &[String], table: Option<&str>) -> Result<(), RestError> {
+pub(super) fn check_names(levels: &[String], table: Option<&str>) -> Result<(), RestError> {
     let bad = |n: &str| n.is_empty() || n == "." || n == "..";
     if levels.iter().any(|l| bad(l)) || table.is_some_and(bad) {
         return Err(RestError::Protocol(
@@ -240,10 +240,10 @@ struct Server {
 
 /// A read client of one Iceberg REST catalog.
 pub struct RestClient {
-    name: String,
-    config: RestConfig,
-    http: Transport,
-    tokens: Tokens,
+    pub(super) name: String,
+    pub(super) config: RestConfig,
+    pub(super) http: Transport,
+    pub(super) tokens: Tokens,
     policy: Arc<dyn LocationPolicy + Send + Sync>,
     /// `/v1/config` by who fetched it: `None` for the catalog's own identity (every mode but
     /// delegated), else the caller's principal key and claims fingerprint, so one user's answer
@@ -262,7 +262,7 @@ impl std::fmt::Debug for RestClient {
 }
 
 /// A namespace as error messages name it.
-fn relation(levels: &[String], table: Option<&str>) -> String {
+pub(super) fn relation(levels: &[String], table: Option<&str>) -> String {
     let mut parts: Vec<String> = levels.iter().map(|l| quoted(l)).collect();
     if let Some(t) = table {
         parts.push(quoted(t));
@@ -323,7 +323,11 @@ impl RestClient {
             let http = Transport::start(
                 "krishiv-iceberg-rest",
                 &config.connector(),
-                config.allow_http,
+                config.allow_http
+                    || config
+                        .metric_views
+                        .as_ref()
+                        .is_some_and(|u| u.scheme() == "http"),
                 config.limits.request_timeout,
                 config.limits.max_response_bytes,
             )?;
@@ -355,13 +359,13 @@ impl RestClient {
         &self.name
     }
 
-    fn fail(&self, relation: &str) -> impl FnOnce(RestError) -> KrishivError + '_ {
+    pub(super) fn fail(&self, relation: &str) -> impl FnOnce(RestError) -> KrishivError + '_ {
         let relation = relation.to_owned();
         move |e| e.into_error(&self.name, &relation, &self.config.limits)
     }
 
     /// The deadline of a call that starts now.
-    fn deadline(&self) -> Instant {
+    pub(super) fn deadline(&self) -> Instant {
         let now = Instant::now();
         // `validate` caps the timeout, so this never saturates in practice.
         now.checked_add(self.config.limits.request_timeout)
@@ -810,7 +814,10 @@ impl RestClient {
     /// # Errors
     /// [`RestError::NoActAsUser`] when the catalog acts for its users and `caller` names none: the call would
     /// otherwise reach the catalog as the server itself.
-    fn act_as(&self, caller: &RestCaller) -> Result<Option<(&'static str, String)>, RestError> {
+    pub(super) fn act_as(
+        &self,
+        caller: &RestCaller,
+    ) -> Result<Option<(&'static str, String)>, RestError> {
         if !self.config.act_as_user {
             return Ok(None);
         }

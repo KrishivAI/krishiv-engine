@@ -4,7 +4,7 @@
 //! [`MvStore`] is separate from the session's table catalog because every method can fail: a disk
 //! error must be reported, never read as "no such view". The in-memory implementation here serves
 //! tests and sessions without a file; a durable one is built over the same records, whose bytes
-//! are [`MvEntry::encode`] and [`RefreshRecord::encode`] (versioned, ADR 0026).
+//! are [`MvEntry::encode`] and [`RefreshRecord::encode`] (versioned).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -30,8 +30,8 @@ pub enum MvFormat {
     Iceberg,
 }
 
-/// Where a view's rows are (ADR 0018 update 2026-12-07 item 2). A later kind is a new variant and
-/// a new [`ENTRY_FORMAT_VERSION`].
+/// Where a view's rows are. A later kind is a new variant and a new [`ENTRY_FORMAT_VERSION`].
+// Decision: ADR 0018, update 2026-12-07, item 2.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]

@@ -23,6 +23,14 @@ struct Command {
     /// A statement of a script. Its queries carry the script's text (the text their error positions
     /// index), and are listed under the statement's own.
     of_script: bool,
+    /// What the statement's own checks asked (its write targets): the queries it runs under another env
+    /// (an `INSERT`'s write) list them as their `writes` (SN3).
+    used: Arc<crate::events::StatementUses>,
+}
+
+/// What the checks of the command the current task runs for asked, if it runs for one.
+pub(crate) fn command_uses() -> Option<Arc<crate::events::StatementUses>> {
+    COMMAND.try_with(|c| Arc::clone(&c.used)).ok()
 }
 
 /// The command a query is listed under.
@@ -90,6 +98,19 @@ pub(crate) fn refused_in_script_statement(id: &str) {
     });
 }
 
+/// The id of the last `system.queries` row a query of the running command began, `None` when none did.
+pub(crate) fn command_row() -> Option<String> {
+    COMMAND
+        .try_with(|c| {
+            c.row
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        })
+        .ok()
+        .flatten()
+}
+
 /// The command the calling task is running, for a query begun with no text of its own (`has_text` false),
 /// begun by a statement of a script, or run to evaluate an expression of the command.
 pub(crate) fn command_statement(has_text: bool) -> Option<Listing> {
@@ -154,6 +175,7 @@ fn script_statement(text: &str, class: &'static str) -> Arc<Command> {
         // The statement's own slot: the script's failure is told by the script's row.
         row: Arc::default(),
         of_script: true,
+        used: Arc::default(),
     })
 }
 
@@ -301,6 +323,7 @@ impl Session {
         let script = matches!(statement, Statement::Script(_));
         if !command {
             let df = self.run_statement(statement, env, query, redacted).await?;
+            let df = df.freeze_temp_reads()?;
             df.with_statement(redacted, class.name());
             return Ok(Ran::Frame(df, false));
         }
@@ -310,6 +333,7 @@ impl Session {
             listed: std::sync::atomic::AtomicBool::new(false),
             row: Arc::clone(&env.row),
             of_script: false,
+            used: Arc::clone(&env.used),
         });
         // Boxed, as `sql_here_marked`'s future is: the scope is one more nested future level.
         let run = Box::pin(self.run_statement(statement, env, query, redacted));
@@ -320,6 +344,11 @@ impl Session {
         // a read of them is listed under the script's text and class, never as a row with neither.
         if script || !running.listed.load(Ordering::Relaxed) {
             df.with_statement(redacted, class.name());
+        }
+        // A commit made outside any query (`rewrite_data_files`) is on no row yet: the read of the result
+        // reports it.
+        if running.used.has_committed() {
+            df.with_commit(redacted, class.name(), &running.used);
         }
         Ok(Ran::Frame(df, true))
     }

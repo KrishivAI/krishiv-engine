@@ -4,7 +4,10 @@
 use std::path::Path;
 
 use futures::executor::block_on;
+use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind};
+
+use crate::{AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Privilege, Securable};
 
 use super::*;
 use crate::mv::refresh::tests::{name, refresh_reasons, rows, sql, view_over_source};
@@ -164,6 +167,30 @@ fn a_check_whose_source_version_is_gone_is_recorded_as_failed() {
     assert_eq!(rows(&session, &dir.path().join("mv")), 1);
 }
 
+/// Allows everything but `MONITOR` on a `system` securable.
+struct AllButMonitor;
+
+impl AccessPolicy for AllButMonitor {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let decision = match (securable, privilege) {
+            (Securable::System(_), Privilege::Monitor) => AccessDecision::Deny {
+                reason: "monitor".to_owned(),
+            },
+            _ => AccessDecision::Allow,
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
 #[test]
 fn the_system_table_shows_a_principal_the_checks_of_its_own_views() {
     let dir = tempfile::tempdir().unwrap();
@@ -182,9 +209,10 @@ fn the_system_table_shows_a_principal_the_checks_of_its_own_views() {
     };
     assert_eq!(count(&session, query), 1);
     let eve = Principal::new("eve", PrincipalKind::User);
-    let other = session.new_session_as(eve, Arc::new(AllowAll));
-    assert_eq!(
-        count(&other, "SELECT * FROM system.materialized_view_checks"),
-        0
-    );
+    let every = "SELECT * FROM system.materialized_view_checks";
+    let other = session.new_session_as(eve.clone(), Arc::new(AllButMonitor));
+    assert_eq!(count(&other, every), 0);
+    // `AllowAll` grants `MONITOR` too: an operator sees every view's checks.
+    let operator = session.new_session_as(eve, Arc::new(AllowAll));
+    assert_eq!(count(&operator, every), 1);
 }

@@ -99,6 +99,8 @@ pub(crate) struct DeltaShape {
     pub(crate) columns: Vec<TableColumn>,
     /// The log's partition columns.
     pub(crate) partition_columns: Vec<String>,
+    /// The liquid clustering columns, `None` without the clustering feature.
+    pub(crate) clustering_columns: Option<Vec<String>>,
     /// Whether the location holds a Delta table (a commit or checkpoint under `_delta_log/`);
     /// when it does not, the other fields are empty.
     pub(crate) existing: bool,
@@ -299,7 +301,9 @@ impl DeltaReads {
         if let Some(t) = self.find(&key) {
             return Ok(t);
         }
-        let pin = self.pins.as_ref().map(|p| p.of(&root_text)).transpose()?;
+        let pin = (self.pins.as_ref())
+            .map(|p| p.of(&recorded_name(&store, &root)))
+            .transpose()?;
         let engine = self.engine(store.clone(), root)?;
         // A location under a credential scope reads through a store id with a per-registry
         // nonce (`#scope:`): its entry could never be hit again and would only push reusable
@@ -339,7 +343,8 @@ impl DeltaReads {
         Ok(table)
     }
 
-    /// The root `source` reads, and the table id and version this query reads there.
+    /// The store and root of the table `source` reads (stored with a view, so without
+    /// credentials), and the table id and version this query reads there.
     ///
     /// # Errors
     /// As [`Self::open`].
@@ -348,12 +353,12 @@ impl DeltaReads {
         source: &ReadSource,
         name: Option<String>,
     ) -> Result<(String, String), KrishivError> {
-        let (_, root) = self.root_of(source)?;
+        let (store, root) = self.root_of(source)?;
         let table = self.open(source, name).await?;
         // With the id, a table created again at the same root is a change.
         let id = table.snapshot().table_configuration().metadata().id();
         let at = format!("{id}@{}", table.version());
-        Ok((root.as_str().to_owned(), at))
+        Ok((recorded_name(&store, &root), at))
     }
 
     /// The root `source` reads, and when the version this query reads there was committed;
@@ -423,17 +428,23 @@ impl DeltaReads {
         source: &ReadSource,
         name: Option<String>,
     ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
+        self.column_metadata(source, name, "CURRENT_DEFAULT").await
+    }
+
+    /// The value of the field metadata `key` of each top-level column of the table `source`
+    /// reads, by name.
+    pub(crate) async fn column_metadata(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+        key: &str,
+    ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
         let table = self.open(source, name).await?;
         Ok(table
             .schema()
             .fields()
             .iter()
-            .map(|f| {
-                (
-                    f.name().clone(),
-                    f.metadata().get("CURRENT_DEFAULT").cloned(),
-                )
-            })
+            .map(|f| (f.name().clone(), f.metadata().get(key).cloned()))
             .collect())
     }
 
@@ -526,6 +537,7 @@ impl DeltaReads {
             return Ok(DeltaShape {
                 columns: Vec::new(),
                 partition_columns: Vec::new(),
+                clustering_columns: None,
                 existing: false,
                 path,
             });
@@ -534,6 +546,7 @@ impl DeltaReads {
         Ok(DeltaShape {
             columns: columns_of(&table)?,
             partition_columns: table.partition_columns(),
+            clustering_columns: table.clustering_columns().await?,
             existing: true,
             path,
         })
@@ -577,12 +590,13 @@ impl DeltaReads {
         ))
     }
 
-    /// The root URL of the location `source` names, as the table versions of a query name it.
+    /// The store and root `source` names, as recorded table versions name them.
     ///
     /// # Errors
     /// As [`Self::root_of`].
     pub(crate) fn root_text(&self, source: &ReadSource) -> Result<String, KrishivError> {
-        Ok(self.root_of(source)?.1.as_str().to_owned())
+        let (store, root) = self.root_of(source)?;
+        Ok(recorded_name(&store, &root))
     }
 
     /// Whether the location `source` names holds a Delta table.
@@ -728,6 +742,11 @@ fn internal(message: &str) -> KrishivError {
         message: message.to_owned(),
     }
     .into()
+}
+
+/// A table as recorded versions name it: its store, without secrets, and its root.
+fn recorded_name(store: &StoreId, root: &Url) -> String {
+    format!("{} {root}", store.redacted_key())
 }
 
 /// The query-local key of the table at `root` read through `store`: two reads of one URL with

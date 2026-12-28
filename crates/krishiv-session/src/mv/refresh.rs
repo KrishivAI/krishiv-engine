@@ -14,12 +14,14 @@ use std::time::Instant;
 
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
+use futures::StreamExt as _;
 use krishiv_common::error::{InternalError, KrishivError, TableOrViewAlreadyExists};
 use krishiv_connectors_delta::commit::RetryLimits;
 use krishiv_connectors_delta::mv::{DeltaMvTable, MvWriter};
 use krishiv_exec::mv_table::{
     MvCommit, MvTable, SinkCommit, SinkMark, TableCheck, TableVersion, commit_overwrite,
 };
+use krishiv_memory::{ConsumerId, MemoryPool};
 use krishiv_plan::analyzer::Privilege;
 use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
@@ -117,7 +119,8 @@ impl Session {
         if principal.delegated_by.is_some() {
             return Err(unsupported("a materialized view owned through delegation"));
         }
-        self.authorize_path(location, &[Privilege::Create], StatementClass::Ddl)
+        let checked = self
+            .authorize_path(location, &[Privilege::Create], StatementClass::Ddl)
             .await?;
         let entry = MvEntry {
             entry_format_version: ENTRY_FORMAT_VERSION,
@@ -131,7 +134,8 @@ impl Session {
             definition,
             storage: MvStorage::Lake {
                 format: MvFormat::Delta,
-                location: self.qualify_path(&location.display().to_string())?,
+                // The path the check resolved, so a later refresh writes where it was allowed.
+                location: self.qualify_path(&checked.path.display().to_string())?,
                 table_ident: None,
             },
             table_id: None,
@@ -299,7 +303,7 @@ impl Session {
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;
         let inputs = inputs_of(&analysis).await?;
-        let sink = sink_state(&entry, &analysis.env.catalog.delta).await?;
+        let sink = sink_state(&entry, &analysis.env.catalog.delta, &location).await?;
         if !full
             && sink == SinkState::AsRecorded
             && let Some(source_versions) = unchanged(&entry, &inputs)
@@ -314,7 +318,10 @@ impl Session {
                 data_time_us,
             });
         }
-        let (schema, rows) = mv_rows(df).await?;
+        // The rows are recorded as the sources' versions, so no cached relation may stand in. They go to
+        // the view and not to the client, so no result cap applies.
+        let (schema, rows, reservation) =
+            mv_rows(df.uncached().internal(), &self.state.memory).await?;
         let count = rows.iter().map(|b| b.num_rows() as u64).sum();
 
         let source = crate::table_commands::delta_source(&location);
@@ -332,7 +339,8 @@ impl Session {
                     .new_table(&source, &schema, Vec::new(), properties, None)?;
             crate::table_commands::create_local_root(&source).await?;
             // Refused when a table is already there: the view takes no existing table over.
-            new.create_empty(&crate::session::job_uuid(), None).await?;
+            // The id of this CREATE, so a retry after a failed first refresh finds its own table.
+            new.create_empty(&entry.id, None).await?;
             let id = env.catalog.delta.mv_table(&source)?.table_id().await?;
             entry.table_id = Some(id.clone());
             revision = self.save(entry.clone(), revision)?;
@@ -351,6 +359,7 @@ impl Session {
             .ok_or_else(|| internal("the materialized view's epochs are used up"))?;
         let commit = MvCommit::new(mark, epoch, std::collections::BTreeMap::new());
         let done = commit_overwrite(&table, &commit, &table_id, schema, rows).await?;
+        drop(reservation);
         let SinkCommit::Committed { version } = done else {
             return Err(internal(format!(
                 "the full refresh did not commit: {done:?}"
@@ -359,6 +368,8 @@ impl Session {
         let TableVersion::Delta { version } = version else {
             return Err(internal("a Delta commit reported another format's version"));
         };
+        // Right after the commit: the table changed even when a later step fails.
+        self.refresh_files();
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);
@@ -406,9 +417,11 @@ impl Session {
             .ok()
             .and_then(|u| u.to_file_path().ok())
             .ok_or_else(|| unsupported("a materialized view outside the local filesystem"))?;
-        self.authorize_path(&url, &[Privilege::Modify], StatementClass::Ddl)
+        let checked = self
+            .authorize_path(&url, &[Privilege::Modify], StatementClass::Ddl)
             .await?;
-        Ok(location.clone())
+        // Callers read and write this path, never the recorded one.
+        self.qualify_path(&checked.path.display().to_string())
     }
 
     /// The view's query as a frame of this session.
@@ -459,13 +472,13 @@ impl SinkState {
 async fn sink_state(
     entry: &MvEntry,
     tables: &crate::delta::DeltaReads,
+    location: &str,
 ) -> Result<SinkState, KrishivError> {
     let (Some(since), Some(table_id)) = (entry.state.table_version, entry.table_id.as_deref())
     else {
         return Ok(SinkState::AsRecorded);
     };
     let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
-    let MvStorage::Lake { location, .. } = &entry.storage;
     let source = crate::table_commands::delta_source(location);
     let table = tables.mv_table(&source)?;
     let mark = SinkMark::new(entry.id.clone(), "0".to_owned())?;
@@ -519,15 +532,56 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
     })
 }
 
+/// The rows of a refresh, charged to the engine's memory pool until they are written.
+struct RowsReservation {
+    pool: Arc<dyn MemoryPool>,
+    consumer: ConsumerId,
+    bytes: usize,
+}
+
+impl RowsReservation {
+    fn new(memory: &Arc<dyn MemoryPool>) -> Self {
+        let pool = memory.child("mv_refresh", None);
+        let consumer = pool.register("mv_refresh", None);
+        Self {
+            pool,
+            consumer,
+            bytes: 0,
+        }
+    }
+
+    fn reserve(&mut self, bytes: usize) -> Result<(), KrishivError> {
+        self.pool.try_reserve(self.consumer, bytes)?;
+        self.bytes = self.bytes.saturating_add(bytes);
+        Ok(())
+    }
+}
+
+impl Drop for RowsReservation {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            self.pool.release(self.consumer, self.bytes);
+        }
+        self.pool.unregister(self.consumer);
+    }
+}
+
 /// The rows of the view's query, with every field nullable as the view's table holds them.
-async fn mv_rows(df: DataFrame) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
+async fn mv_rows(
+    df: DataFrame,
+    memory: &Arc<dyn MemoryPool>,
+) -> Result<(SchemaRef, Vec<RecordBatch>, RowsReservation), KrishivError> {
     let schema = df.schema().await?;
     let schema = nullable_schema(&schema);
+    let mut reservation = RowsReservation::new(memory);
     let mut rows = Vec::new();
-    for batch in df.collect().await? {
-        rows.push(as_view_rows(&batch, &schema)?);
+    let mut stream = df.execute_stream().await?;
+    while let Some(batch) = stream.next().await {
+        let batch = as_view_rows(&batch?, &schema)?;
+        reservation.reserve(batch.get_array_memory_size())?;
+        rows.push(batch);
     }
-    Ok((schema, rows))
+    Ok((schema, rows, reservation))
 }
 
 /// `schema` as the view's table holds it: every field nullable.

@@ -18,7 +18,7 @@ tokio::task_local! {
     static CURRENT: Arc<Pins>;
 }
 
-/// The table roots a scope's queries may read, each with the table id and version it is read at.
+/// The tables (store and root) a scope's queries may read, each with the table id and version it is read at.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Pins(BTreeMap<String, Pin>);
 
@@ -31,7 +31,7 @@ pub(super) struct Pin {
 }
 
 impl Pins {
-    /// The pins of recorded source versions: `<table id>@<version>` by root URL, as
+    /// The pins of recorded source versions: `<table id>@<version>` by store and root, as
     /// [`DeltaReads::root_version`](super::DeltaReads) writes them.
     ///
     /// # Errors
