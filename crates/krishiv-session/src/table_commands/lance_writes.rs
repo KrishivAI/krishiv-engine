@@ -174,6 +174,9 @@ impl Session {
                 "partitionBy on a Lance write",
             ));
         }
+        // A store option names an endpoint or a key file: asked before the store is built.
+        self.authorize_write_options(options, &BTreeMap::new())
+            .await?;
         let qualified = self.qualify_path(path)?;
         let source = lance_source(&qualified, options);
         let env = self.query_env();

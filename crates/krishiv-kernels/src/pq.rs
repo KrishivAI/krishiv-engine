@@ -212,12 +212,16 @@ impl ProductQuantizer {
 
 /// The number of the centroid in `book` nearest to `part`.
 fn nearest(part: &[f32], book: &[f32]) -> u8 {
-    let mut best = (0_u8, f32::INFINITY);
+    // In f64: a squared distance of finite floats can pass the range of f32.
+    let mut best = (0_u8, f64::INFINITY);
     for (number, centroid) in (0..=u8::MAX).zip(book.chunks_exact(part.len())) {
         let distance = part
             .iter()
             .zip(centroid)
-            .map(|(x, c)| (x - c) * (x - c))
+            .map(|(x, c)| {
+                let d = f64::from(*x) - f64::from(*c);
+                d * d
+            })
             .sum();
         if distance < best.1 {
             best = (number, distance);
@@ -257,6 +261,12 @@ mod tests {
     use std::convert::Infallible;
 
     use super::*;
+
+    #[test]
+    fn nearest_orders_distances_past_the_range_of_f32() {
+        // Both squared distances are past `f32::MAX`; the second centroid is the nearer one.
+        assert_eq!(nearest(&[3e19], &[-3e19, -1e19]), 1);
+    }
 
     /// Two parts of two floats; three centroids each.
     fn small() -> ProductQuantizer {

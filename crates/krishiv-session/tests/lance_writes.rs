@@ -11,7 +11,10 @@ use arrow_array::types::Int32Type;
 use arrow_array::{Array, RecordBatch};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_session::Session;
+use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
+use krishiv_session::{
+    AccessDecision, AccessPolicy, Principal, PrincipalKind, Privilege, Securable, Session,
+};
 
 /// Runs `query` and saves its rows to `path`.
 fn save(
@@ -379,4 +382,72 @@ fn a_repeated_insert_with_the_same_key_writes_once() {
         ints(&s, &path, None, 0),
         [Some(1), Some(2), Some(3), Some(4)]
     );
+}
+
+/// Writes every path but holds no `Manage`.
+struct WriterWithoutManage;
+
+impl AccessPolicy for WriterWithoutManage {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        _: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        Box::pin(async move {
+            Ok(if privilege == Privilege::Manage {
+                AccessDecision::Deny {
+                    reason: "no Manage".to_owned(),
+                }
+            } else {
+                AccessDecision::Allow
+            })
+        })
+    }
+}
+
+/// A store endpoint in the write options needs `Manage`, asked before the store is used: an
+/// `append` to a missing table is refused, not answered with "no such table".
+#[test]
+fn a_store_option_is_authorized_before_the_target_is_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = table(folder.path());
+    let s = Session::builder()
+        .principal(Principal::new("w", PrincipalKind::User))
+        .access_policy(std::sync::Arc::new(WriterWithoutManage))
+        .build()
+        .unwrap();
+    let endpoint = [("fs.s3a.endpoint", "http://10.0.0.1:9000")];
+    for mode in ["append", "overwrite", "errorifexists", "ignore"] {
+        let e = save(&s, ONE, mode, &endpoint, &path).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{mode}: {e}"
+        );
+    }
+    assert!(!Path::new(&path).exists(), "nothing written");
+}
+
+/// The legacy file format cannot be read back, so asking for it is refused before anything is
+/// written.
+#[test]
+fn a_legacy_file_format_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = table(folder.path());
+    let s = Session::new().unwrap();
+    for version in ["legacy", "0.1"] {
+        let options = [("file_format_version", version)];
+        let e = save(&s, ONE, "errorifexists", &options, &path).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
+            "{version}: {e}"
+        );
+    }
+    assert!(!Path::new(&path).exists(), "nothing written");
 }
