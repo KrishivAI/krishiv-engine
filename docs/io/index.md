@@ -75,6 +75,14 @@ df.write.mode("overwrite").partitionBy("region").parquet("out/")
 spark.read.parquet("out/").filter("region = 'east'").count()
 ```
 
+## Output of a Spark streaming sink
+
+A Spark Structured Streaming file sink records the files it committed in a `_spark_metadata` directory inside its output. A batch read of that directory reads the files the log lists and no others, as Spark does, so what a failed or repeated micro-batch left behind is not read. This applies when the read names that one directory, not a glob or several paths.
+
+A missing batch of the log, or a listed file that is gone, fails the read. To read every data file in the directory instead, set `spark.sql.streaming.fileStreamSink.ignoreMetadata` to `true`.
+
+Krishiv differs from Spark in three places: a file listed twice is read once; in partitioned output, an entry that points outside the directory is skipped; and a plain file named `_spark_metadata` is ignored.
+
 ## Compression
 
 | Format | Codecs (`compression`) | Default |

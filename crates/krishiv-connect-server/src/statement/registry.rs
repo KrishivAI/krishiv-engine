@@ -55,6 +55,8 @@ pub(crate) const MAX_KEYS_PER_CALLER: usize = 100_000;
 #[derive(Debug)]
 struct Keyed {
     id: String,
+    /// Who sent the key: the slot is shared by everyone under one cap, the answer is not.
+    owner: SessionOwner,
     fingerprint: u64,
     at: Instant,
 }
@@ -243,6 +245,20 @@ pub(crate) fn new_id() -> Result<String, KrishivError> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The id of statement `id`'s query in `system.queries`: the same 32 digits, in a UUID's groups
+/// (the engine names queries by UUIDs, ADR 0067 §3 a statement by its digits alone).
+#[must_use]
+pub(crate) fn query_id(id: &str) -> String {
+    let mut out = String::with_capacity(36);
+    for (i, c) in id.chars().enumerate() {
+        if matches!(i, 8 | 12 | 16 | 20) {
+            out.push('-');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     records: HashMap<String, Arc<Record>>,
@@ -315,7 +331,9 @@ impl Registry {
         if let Some(first) = inner.keyed.get(&slot) {
             if now.saturating_duration_since(first.at) < IDEMPOTENCY_TTL {
                 let id = first.id.clone();
-                if first.fingerprint != fingerprint {
+                if first.fingerprint != fingerprint
+                    || first.owner.statement_key() != owner.statement_key()
+                {
                     return Ok(Admitted::Conflict);
                 }
                 return Ok(match inner.records.get(&id).cloned() {
@@ -332,11 +350,12 @@ impl Registry {
             }
             .into());
         }
-        let record = self.admit_locked(&mut inner, owner, format)?;
+        let record = self.admit_locked(&mut inner, owner.clone(), format)?;
         inner.keyed.insert(
             slot,
             Keyed {
                 id: record.id.clone(),
+                owner,
                 fingerprint,
                 at: now,
             },
@@ -360,7 +379,8 @@ impl Registry {
         if now.saturating_duration_since(first.at) >= IDEMPOTENCY_TTL {
             return None;
         }
-        if first.fingerprint != fingerprint {
+        if first.fingerprint != fingerprint || first.owner.statement_key() != owner.statement_key()
+        {
             return Some(Admitted::Conflict);
         }
         Some(match inner.records.get(&first.id).cloned() {
@@ -523,7 +543,8 @@ impl Registry {
             return None;
         }
         if let Some(there) = inner.records.get(id) {
-            return Some((Arc::clone(there), false, Vec::new()));
+            return (there.owner.statement_key() == owner.statement_key())
+                .then(|| (Arc::clone(there), false, Vec::new()));
         }
         let now = Instant::now();
         let format = stored.manifest.format;
@@ -565,7 +586,7 @@ impl Registry {
         inner
             .records
             .get(id)
-            .filter(|r| r.owner.cap_key() == owner.cap_key())
+            .filter(|r| r.owner.statement_key() == owner.statement_key())
             .cloned()
     }
 
@@ -658,6 +679,36 @@ mod tests {
     }
 
     #[test]
+    fn a_statement_belongs_to_the_full_caller_not_to_its_cap() {
+        let r = Registry::new(5);
+        let writable = owner("alice");
+        let mut reading = Authenticated::new(
+            Principal::new("alice", PrincipalKind::User),
+            Some(Role::Operator),
+            Method::Token,
+        );
+        reading.read_only = true;
+        let read_only = SessionOwner::of(&reading);
+        assert_eq!(writable.cap_key(), read_only.cap_key());
+        let now = Instant::now();
+        let Ok(Admitted::New(a)) =
+            r.admit_keyed(writable.clone(), Format::ArrowStream, "k", 1, now)
+        else {
+            panic!("a new key admits");
+        };
+        assert!(r.get(&a.id, &writable).is_some());
+        assert!(r.get(&a.id, &read_only).is_none());
+        assert!(matches!(
+            r.peek_keyed(&read_only, "k", 1, now),
+            Some(Admitted::Conflict)
+        ));
+        assert!(matches!(
+            r.admit_keyed(read_only, Format::ArrowStream, "k", 1, now),
+            Ok(Admitted::Conflict)
+        ));
+    }
+
+    #[test]
     fn ids_are_32_hex_digits_and_differ() {
         let a = new_id().unwrap();
         let b = new_id().unwrap();
@@ -667,6 +718,14 @@ mod tests {
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         );
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_query_id_is_the_statement_id_in_uuid_groups() {
+        assert_eq!(
+            query_id("00112233445566778899aabbccddeeff"),
+            "00112233-4455-6677-8899-aabbccddeeff"
+        );
     }
 
     #[test]

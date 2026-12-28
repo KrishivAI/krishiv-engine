@@ -282,6 +282,8 @@ pub enum Denial {
     /// Plain act-as metadata beside a signed assertion that names someone else, other groups
     /// or another tenant (the transport's check, design P3-T061 §4.1).
     MetadataMismatch,
+    /// The end user, or the signed assertion, is on the revocation list.
+    Revoked,
 }
 
 impl Denial {
@@ -301,6 +303,7 @@ impl Denial {
             Self::ActorMismatch => "actor_mismatch",
             Self::Expired => "expired",
             Self::MetadataMismatch => "metadata_mismatch",
+            Self::Revoked => "revoked",
         }
     }
 
