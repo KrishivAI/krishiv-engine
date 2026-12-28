@@ -173,6 +173,7 @@ impl FileSourceOptions {
                 ));
             }
         };
+        check_cache_options(get("maxCachedFiles"), get("discardCachedInputRatio"))?;
         Ok(Self {
             max_files,
             max_bytes,
@@ -182,6 +183,38 @@ impl FileSourceOptions {
             clean_source,
         })
     }
+}
+
+/// Spark 4's two options for its cache of listed, unread files (`FileStreamOptions.scala`). The
+/// source lists the input for every batch and keeps no such cache, so a valid value changes
+/// nothing; an invalid one is refused as in Spark.
+fn check_cache_options(max_cached: Option<&str>, ratio: Option<&str>) -> Result<()> {
+    if let Some(text) = max_cached
+        && !text.parse::<i32>().is_ok_and(|n| n >= 0)
+    {
+        return Err(invalid(
+            "maxCachedFiles",
+            text,
+            &format!(
+                "Invalid value '{text}' for option 'maxCachedFiles', must be an integer greater than or equal to 0"
+            ),
+        ));
+    }
+    if let Some(text) = ratio
+        && !text
+            .trim()
+            .parse::<f32>()
+            .is_ok_and(|x| (0.0..=1.0).contains(&x))
+    {
+        return Err(invalid(
+            "discardCachedInputRatio",
+            text,
+            &format!(
+                "Invalid value '{text}' for option 'discardCachedInputRatio', must be a positive float between 0 and 1"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 impl FileSourceOptions {
