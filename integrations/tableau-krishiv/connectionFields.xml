@@ -14,7 +14,7 @@
   </field>
   <field name="username" label="Principal" category="authentication" value-type="string"/>
   <field name="password" label="Token" category="authentication" value-type="string" secure="true"/>
-  <field name="sslmode" label="Require SSL" value-type="boolean" category="general" default-value="">
+  <field name="sslmode" label="Require SSL" value-type="boolean" category="general" default-value="require">
     <boolean-options>
       <false-value value=""/>
       <true-value value="require"/>

@@ -155,7 +155,7 @@ Tableau with:
 tableau -DConnectPluginsPath=<directory holding tableau-krishiv> -DDisableVerifyConnectorPluginSignature=true
 ```
 
-Then choose **Krishiv** in the connector list. Leave **Require SSL** unchecked only for a local server without TLS.
+Then choose **Krishiv** in the connector list. **Require SSL** is checked by default; uncheck it only for a local server without TLS.
 
 ## Power BI and ODBC
 

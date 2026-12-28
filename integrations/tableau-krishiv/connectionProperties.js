@@ -3,8 +3,8 @@
     var props = {};
     props["user"] = attr[connectionHelper.attributeUsername];
     props["password"] = attr[connectionHelper.attributePassword];
-    // The driver encrypts unless told otherwise.
+    // Plaintext only when "Require SSL" is unchecked (an empty value); a missing value encrypts.
     props["useEncryption"] =
-        attr[connectionHelper.attributeSSLMode] == "require" ? "true" : "false";
+        attr[connectionHelper.attributeSSLMode] === "" ? "false" : "true";
     return props;
 })
