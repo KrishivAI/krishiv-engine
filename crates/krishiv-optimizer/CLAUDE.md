@@ -19,6 +19,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/empty.rs` empty relations: `PruneObservedEmpty`, and `DropEmptyUnionInputs`
 - `src/fold.rs` constant folding; `src/pushdown.rs` predicate pushdown
 - `src/project.rs` projection rules; `src/repartition.rs` Spark's `CollapseRepartition`
+- `src/cartesian.rs` `check_cartesian_products`: Spark's `CheckCartesianProducts`, run by the session
 - `src/restrict.rs` subquery restriction rules
 - `src/inline_cte.rs` CTE inlining; `src/share_cte.rs` `ShareCte`
 - `src/share_scan.rs` `ShareFilteredScan`: a table or file scan read only by filters, two or more with at least two distinct predicates

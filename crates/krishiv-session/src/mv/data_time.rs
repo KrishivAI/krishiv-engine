@@ -108,6 +108,21 @@ mod tests {
     }
 
     #[test]
+    fn each_refresh_moves_the_time_to_its_clock() {
+        let source = |at| [("file:///t".to_owned(), Some(at))];
+        let mut state = MvState {
+            refreshed_def: Some("q".to_owned()),
+            ..MvState::default()
+        };
+        // First refresh, an idle one, then one after a new commit: (clock, commit) of each.
+        for (now_us, commit) in [(50, 7), (80, 7), (95, 90)] {
+            before(now_us, &[]).record(&mut state, "q", &source(commit));
+            assert_eq!(state.data_time_us, Some(now_us));
+            assert_eq!(state.source_commit_time_us, Some(commit));
+        }
+    }
+
+    #[test]
     fn the_time_goes_back_only_with_another_definition() {
         let state = MvState {
             refreshed_def: Some("q".to_owned()),

@@ -3,10 +3,53 @@
 //! `percentile_disc`, `approx_count_distinct`, `histogram_numeric`) and of an aggregate UDF's call, checked on decode
 //! (moved out of `decode.rs` to keep it under 2,000 lines).
 
-use krishiv_exec::aggregate::{AggregateFunction, UdafCall};
+use krishiv_exec::aggregate::{AggregateFunction, BuiltValue, UdafCall};
 
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
+
+/// The `mode` of a value that its call makes.
+pub(crate) fn mode_built_function(a: &pb::AggregateExpr) -> Result<AggregateFunction> {
+    match built_value(&a.mode_value)? {
+        BuiltValue::Read => Err(corrupt("a built mode of a value that is read")),
+        value => Ok(AggregateFunction::ModeBuilt { value }),
+    }
+}
+
+/// The value of a `ModeBuilt` from its preorder list.
+fn built_value(nodes: &[pb::ModeValue]) -> Result<BuiltValue> {
+    if nodes.is_empty() {
+        return Err(corrupt("a built mode without its value"));
+    }
+    let mut rest = nodes.iter();
+    let value = built_node(&mut rest, BuiltValue::MAX_DEPTH)?;
+    if rest.next().is_some() {
+        return Err(corrupt("a built mode value with entries left over"));
+    }
+    Ok(value)
+}
+
+/// The next value of `rest`, which may nest `levels` more times.
+fn built_node(rest: &mut std::slice::Iter<'_, pb::ModeValue>, levels: usize) -> Result<BuiltValue> {
+    use pb::ModeValueKind as Kind;
+    let Some(v) = rest.next() else {
+        return Err(corrupt("a built mode value that ends early"));
+    };
+    match Kind::try_from(v.kind).unwrap_or(Kind::Unspecified) {
+        Kind::Parts => {
+            let Some(below) = levels.checked_sub(1) else {
+                return Err(corrupt("a built mode value that nests too deeply"));
+            };
+            let parts = (0..v.parts).map(|_| built_node(rest, below));
+            Ok(BuiltValue::Parts(parts.collect::<Result<_>>()?))
+        }
+        Kind::Read if v.parts == 0 => Ok(BuiltValue::Read),
+        Kind::Literal if v.parts == 0 => Ok(BuiltValue::Literal),
+        _ => Err(corrupt(
+            "a built mode value of an unknown kind or with parts",
+        )),
+    }
+}
 
 /// A `percentile` function from its wire form: the percentages must be
 /// present, finite and in `[0.0, 1.0]` (the analyzer folds them), and no
