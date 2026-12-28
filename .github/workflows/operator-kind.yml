@@ -1,0 +1,91 @@
+name: Kubernetes operator on kind
+
+# Builds the operator image and a debug `krishiv`, and runs tests/kind/run.sh on a kind cluster made for the run:
+# create, query, stop, start and delete one KrishivCluster, with a change of operator and a bad image in between.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/krishiv-cluster-operator/**
+      - charts/**
+      - crates/krishiv-cli/src/container.rs
+      - docker/**
+      - .dockerignore
+      - tests/kind/**
+      - .github/workflows/operator-kind.yml
+
+concurrency:
+  group: operator-kind-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "false"
+  CARGO_TERM_COLOR: always
+  KIND_VERSION: v0.33.0
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+  KUBECTL_VERSION: v1.37.4
+  KUBECTL_SHA256: dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
+  NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+
+jobs:
+  kind:
+    if: github.repository == 'KrishivAI/krishiv-engine'
+    # tests/kind/server.Dockerfile has the same release, so the binary built here finds its C library there.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind and kubectl
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 -o "$bin/kind" \
+            "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          curl -fsSL --retry 3 -o "$bin/kubectl" "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+          printf '%s  %s\n' "$KIND_SHA256" "$bin/kind" "$KUBECTL_SHA256" "$bin/kubectl" | sha256sum --check --strict
+          chmod +x "$bin/kind" "$bin/kubectl"
+          echo "$bin" >> "$GITHUB_PATH"
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: $/.github/actions/setup-mold
+      - name: Build the server and its test image
+        run: |
+          cargo build -p krishiv-cli --features server --locked
+          mkdir "$RUNNER_TEMP/server"
+          cp target/debug/krishiv "$RUNNER_TEMP/server/"
+          docker build -q -t krishiv:kind -f tests/kind/server.Dockerfile "$RUNNER_TEMP/server"
+      - name: Build the operator image
+        run: docker buildx build --load -t krishiv-cluster-operator:kind -f docker/operator.Dockerfile .
+      - name: Image size
+        run: |
+          unpacked=$(docker image inspect -f '{{.Size}}' krishiv-cluster-operator:kind)
+          compressed=$(docker save krishiv-cluster-operator:kind | gzip | wc -c)
+          echo "operator image size linux/amd64: unpacked $unpacked bytes, compressed $compressed bytes"
+          echo "operator image size (linux/amd64): unpacked $((unpacked / 1000000)) MB, compressed $((compressed / 1000000)) MB" >> "$GITHUB_STEP_SUMMARY"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Create the kind cluster
+        run: |
+          kind create cluster --name operator --image "$NODE_IMAGE" --wait 120s
+          kind load docker-image --name operator krishiv:kind krishiv-cluster-operator:kind
+      - name: Run the test
+        run: tests/kind/run.sh kind-operator
+      - name: Collect the cluster's logs
+        if: failure()
+        run: kind export logs "$RUNNER_TEMP/kind-logs" --name operator
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: operator-kind-logs
+          path: ${{ runner.temp }}/kind-logs
+          if-no-files-found: warn

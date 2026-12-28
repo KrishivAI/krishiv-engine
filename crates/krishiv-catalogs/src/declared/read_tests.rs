@@ -699,7 +699,7 @@ fn declared_streaming_on_delegated_refused() {
     for (sql, class) in [
         (
             "SELECT * FROM STREAM(lake.db.t)",
-            "UNRESOLVABLE_TABLE_VALUED_FUNCTION",
+            "KRISHIV_UNSUPPORTED_FEATURE",
         ),
         (
             "CREATE STREAMING TABLE st AS SELECT * FROM STREAM(lake.db.t)",

@@ -35,6 +35,7 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
             expected: deployment.parent_version,
             deployment: Arc::new(deployment),
             name: None,
+            alias: None,
             storage: None,
             retention: Retention {
                 keep: 1,

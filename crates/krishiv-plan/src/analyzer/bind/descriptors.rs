@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The descriptor files of `from_protobuf` / `to_protobuf` (P3-T087): a string literal third argument names a file, which is a read
 //! by path like any other. Bind qualifies it, asks the policy for `Select` on it before anything touches the file system (a denied
-//! principal learns nothing about the file, not even whether it exists), then reads it once; Resolve hands the bytes to the
+//! principal learns nothing about the file, not even whether it exists), then has the resolver read it once; Resolve hands the bytes to the
 //! function's result rule and writes them into the plan as a binary literal, so the call is bound from those bytes and no file is
 //! read again. A failed read is kept and raised by the result rule, after its argument checks, where Spark reads the file.
 
-use krishiv_common::error::{
-    KrishivError, KrishivUnsupportedFeature, ProtobufDescriptorFileNotFound,
-};
+use krishiv_common::error::KrishivUnsupportedFeature;
 use krishiv_common::secret::OptionValue;
-use krishiv_io::protobuf::DescriptorSet;
 
 use super::{Bindings, authorize_as, is_builtin_qualifier};
 use crate::analyzer::{AnalysisContext, AnalysisError, Privilege, Securable};
@@ -61,24 +58,16 @@ pub(super) async fn bind_descriptor(
             Ok(qualified) => {
                 let securable = Securable::Path(qualified.clone());
                 authorize_as(ctx, b, checked, securable, Privilege::Select, origin).await?;
-                read(path, &qualified)
+                match files.read_descriptor(path, &qualified).await {
+                    // The store refused the file it would have opened: a denial, like the policy's.
+                    Err(e) if e.error_class().name() == "KRISHIV_INSUFFICIENT_PERMISSIONS" => {
+                        return Err(AnalysisError::new(e, origin));
+                    }
+                    read => read,
+                }
             }
         },
     };
     b.descriptors.insert(path.to_owned(), read);
     Ok(())
-}
-
-/// The bytes of the local file `qualified` names (Spark reads a descriptor with `java.io.File`: anything but a local path is not
-/// found). `path` is the path as written, for the error.
-fn read(path: &str, qualified: &OptionValue) -> Result<Vec<u8>, KrishivError> {
-    match qualified.as_plain() {
-        Some(text) if text.starts_with("file:") || !text.contains("://") => {
-            DescriptorSet::read_file(path, text)
-        }
-        _ => Err(ProtobufDescriptorFileNotFound {
-            file_path: path.to_owned(),
-        }
-        .into()),
-    }
 }

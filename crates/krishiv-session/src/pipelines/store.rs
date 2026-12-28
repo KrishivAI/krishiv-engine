@@ -95,6 +95,9 @@ pub(crate) struct DeployWrite {
     pub(crate) deployment: Arc<PipelineDeployment>,
     /// The explicit name, for a first deploy of a pipeline keyed by one.
     pub(crate) name: Option<String>,
+    /// The name a pipeline keyed by storage was defined with: it finds the pipeline unless another
+    /// one has it already, and never refuses the deploy.
+    pub(crate) alias: Option<String>,
     /// Set by the first deploy only: a location never changes.
     pub(crate) storage: Option<StorageClaim>,
     pub(crate) retention: Retention,
@@ -122,6 +125,9 @@ pub(crate) struct PipelineCatalog {
     rows: BTreeMap<String, PipelineRow>,
     deployments: BTreeMap<String, BTreeMap<u64, Arc<PipelineDeployment>>>,
     names: BTreeMap<String, String>,
+    /// The display names of storage-keyed pipelines: found by the lifecycle and status calls, never by a
+    /// deploy, so a name-keyed deploy cannot take such a pipeline over.
+    aliases: BTreeMap<String, String>,
     storage: BTreeMap<String, StorageMapping>,
     storage_version: u64,
     owners: BTreeMap<DatasetName, String>,
@@ -201,6 +207,20 @@ impl PipelineCatalog {
             .flat_map(|versions| versions.keys().copied())
     }
 
+    /// The display name of a storage-keyed pipeline.
+    pub(crate) fn alias_of(&self, pipeline_id: &str) -> Option<&str> {
+        self.aliases
+            .iter()
+            .find(|(_, id)| *id == pipeline_id)
+            .map(|(alias, _)| alias.as_str())
+    }
+
+    /// The pipeline of an explicit name, else of a display name.
+    pub(crate) fn id_of_name_or_alias(&self, name: &str) -> Option<&str> {
+        self.id_of_name(name)
+            .or_else(|| self.aliases.get(name).map(String::as_str))
+    }
+
     /// The pipeline of an explicit name.
     pub(crate) fn id_of_name(&self, name: &str) -> Option<&str> {
         self.names.get(name).map(String::as_str)
@@ -271,6 +291,7 @@ impl PipelineCatalog {
             expected: _,
             deployment,
             name,
+            alias,
             storage,
             mut retention,
         } = write;
@@ -279,6 +300,7 @@ impl PipelineCatalog {
         retention.held.extend(self.versions_in_use(&id));
         let version = deployment.version;
 
+        let unnamed = name.is_none() && self.name_of(&id).is_none();
         let row = self.rows.entry(id.clone()).or_insert_with(|| PipelineRow {
             current_version: version,
             owner: deployment.owner.clone(),
@@ -291,6 +313,11 @@ impl PipelineCatalog {
         row.current_version = version;
         if let Some(name) = name {
             self.names.insert(name, id.clone());
+        }
+        if let Some(alias) = alias
+            && unnamed
+        {
+            self.aliases.entry(alias).or_insert_with(|| id.clone());
         }
         if let Some(claim) = storage {
             self.storage.insert(

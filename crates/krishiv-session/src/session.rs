@@ -815,7 +815,7 @@ impl Session {
         ) {
             Ok(id) => {
                 let parts = id.parts.into_iter().map(|p| p.value);
-                DataFrame::new(self.clone(), read(parts.collect()))
+                DataFrame::over_temp_views(self.clone(), read(parts.collect()))
             }
             Err(e) => DataFrame::invalid(self.clone(), read(vec![name.to_owned()]), e.error),
         }
@@ -1181,7 +1181,8 @@ impl Session {
                 Arc::clone(&paths),
                 Arc::clone(&config),
             )
-            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3),
+            .with_nanos_types_known(self.state.profile >= SparkProfile::V4_3)
+            .with_confined_local(cfg!(unix) && !self.state.runtime.local_roots.is_empty()),
         );
         let declared_paths = Arc::clone(&paths);
         let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
@@ -1295,7 +1296,7 @@ impl Session {
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),
         );
-        let refused = (self.state.mode == SessionMode::ReadOnlyBuiltins).then(Arc::default);
+        let refused = self.state.mode.builtins_only().then(Arc::default);
         let functions = builtins_only::functions(refused.as_ref(), Arc::clone(&sql_functions) as _);
         let functions_version = functions.version();
         let udtfs = self.table_functions_over(defined);
@@ -1810,6 +1811,7 @@ impl Session {
                 start: QueryStart::capture(&self.state, &env.io, &env.planning),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
+                _running: self.state.runtime.work.run(query.class()),
                 log_id,
                 _permit: permit,
                 _operation: self.operation.clone(),
@@ -1901,23 +1903,6 @@ impl Session {
                 Ok((stream, query, row_id))
             }
         }
-    }
-
-    /// The engine's metrics snapshot: the folded series of ended queries
-    /// plus the gauges read now. Query series appear only when
-    /// `krishiv.metrics.enabled` was true as the queries ran. Only queries
-    /// that reached execution are counted: statements that fail in parsing,
-    /// analysis or an access check are not.
-    ///
-    /// ```
-    /// let session = krishiv_session::Session::new()?;
-    /// let snapshot = session.metrics();
-    /// assert!(snapshot.gauges.iter().any(|g| g.name == "krishiv.build.info"));
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn metrics(&self) -> MetricsSnapshot {
-        self.state.runtime.metrics.snapshot()
     }
 }
 

@@ -47,6 +47,7 @@ use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::command::CommandType;
 use krishiv_connect::proto::v4_3::ml_command::Command as MlCommandType;
+use krishiv_connect::proto::v4_3::pipeline_command::CommandType as PipelineCommandType;
 use krishiv_plan::analyzer::{SparkProfile, insufficient_permissions};
 use krishiv_session::auth::{
     AuthFailure, Authenticated, Authenticator, BasicHeader, Credentials, DeniedCounts, Method,
@@ -435,6 +436,7 @@ pub fn role_sessions(
 /// A provider that joins the role matrix in each caller's policy (ADR 0049 §1): `policy` builds
 /// one session's member, and `roles_decide_data` says whether the role matrix still decides data
 /// securables (`roles` is listed) or only the server's own objects ([`SystemOnlyPolicy`]).
+#[derive(Clone)]
 pub struct ExtraProvider {
     /// One session's member.
     pub policy: Arc<dyn Fn() -> Arc<dyn AccessPolicy> + Send + Sync>,
@@ -492,12 +494,49 @@ pub fn mcp_sessions(
     denials: Arc<DeniedCounts>,
     extra: Option<ExtraProvider>,
 ) -> Result<Box<McpSessionFactory>, KrishivError> {
+    mcp_factory(
+        base,
+        config,
+        denials,
+        extra,
+        Session::new_built_ins_only_session_as_with_profile,
+    )
+}
+
+/// The session factory of the MCP write tool: a session of [`mcp_sessions`] that may also write,
+/// where the same policy allows it. It reads and writes no file path a statement names. A
+/// read-only `base` gives read-only sessions.
+///
+/// # Errors
+/// As [`role_sessions`].
+pub fn mcp_write_sessions(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+) -> Result<Box<McpSessionFactory>, KrishivError> {
+    mcp_factory(
+        base,
+        config,
+        denials,
+        extra,
+        Session::new_built_ins_only_no_paths_session_as_with_profile,
+    )
+}
+
+/// The factory over `open`, the constructor that sets what the session may do.
+fn mcp_factory(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+    open: fn(&Session, Principal, Arc<dyn AccessPolicy>, SparkProfile) -> Session,
+) -> Result<Box<McpSessionFactory>, KrishivError> {
     let policy = caller_policy(config, extra);
     policy(None)?;
     Ok(Box::new(move |principal: Principal, role: Role| {
         let policy: Arc<dyn AccessPolicy> = Arc::new(policy(Some(role))?);
-        let profile = base.spark_profile();
-        let session = base.new_built_ins_only_session_as_with_profile(principal, policy, profile);
+        let session = open(&base, principal, policy, base.spark_profile());
         session.count_denials(Arc::clone(&denials), Surface::Admin);
         Ok(session)
     }))
@@ -788,7 +827,19 @@ pub fn check_command(command: &pb::Command) -> Check {
             Check::Unsupported("create_resource_profile_command")
         }
         CommandType::ExecuteExternalCommand(_) => Check::Unsupported("execute_external_command"),
-        CommandType::PipelineCommand(_) => Check::Unsupported("pipeline_command"),
+        // Defining a graph only changes the session; running one writes its datasets, whose own
+        // privileges the deploy and the run check.
+        CommandType::PipelineCommand(c) => match &c.command_type {
+            Some(
+                PipelineCommandType::CreateDataflowGraph(_)
+                | PipelineCommandType::DropDataflowGraph(_)
+                | PipelineCommandType::DefineOutput(_)
+                | PipelineCommandType::DefineFlow(_)
+                | PipelineCommandType::DefineSqlGraphElements(_),
+            ) => Check::OwnSession,
+            Some(PipelineCommandType::StartRun(_)) => Check::SideEffect,
+            _ => Check::Unsupported("pipeline_command"),
+        },
         CommandType::WriteStreamOperationStart(_)
         | CommandType::StreamingQueryCommand(_)
         | CommandType::StreamingQueryManagerCommand(_)

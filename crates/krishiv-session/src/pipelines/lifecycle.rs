@@ -39,7 +39,8 @@ pub enum LifecycleState {
 }
 
 impl LifecycleState {
-    fn as_str(self) -> &'static str {
+    /// The state in lower case: `active`, `paused` or `stopped`.
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Active => "active",
             Self::Paused => "paused",
@@ -134,6 +135,9 @@ pub struct MemberRun {
     pub refresh_id: Option<String>,
     /// The error class of a failed refresh.
     pub error_class: Option<String>,
+    /// Whether the run was asked for other datasets only, and refreshed this one because it reads
+    /// one of them or was left out of step by an earlier run.
+    pub downstream: bool,
 }
 
 impl From<&StoredRun> for RunRecord {
@@ -159,6 +163,7 @@ impl From<&StoredRun> for RunRecord {
                     status: member.status,
                     refresh_id: member.refresh_id.clone(),
                     error_class: member.error.as_ref().map(|e| e.class.clone()),
+                    downstream: run.selections.adds(&member.member),
                 })
                 .collect(),
         }
@@ -184,7 +189,7 @@ pub(super) async fn resolve(session: &Session, key: &PipelineKey) -> Result<Targ
     };
     let found = session.state.runtime.catalog_store.pipelines(|catalog| {
         let id = match (key, &storage) {
-            (PipelineKey::Name(name), _) => catalog.id_of_name(name).map(str::to_owned),
+            (PipelineKey::Name(name), _) => catalog.id_of_name_or_alias(name).map(str::to_owned),
             (PipelineKey::Id(id), _) => Some(id.clone()),
             (PipelineKey::Storage(_), uri) => uri
                 .as_ref()
@@ -345,6 +350,7 @@ fn status_of(catalog: &PipelineCatalog, id: &str) -> Option<PipelineStatus> {
     let runs = catalog.runs_of(id);
     let name = catalog
         .name_of(id)
+        .or_else(|| catalog.alias_of(id))
         .map(str::to_owned)
         .or_else(|| row.storage.as_deref().map(last_segment))
         .unwrap_or_else(|| id.to_owned());
