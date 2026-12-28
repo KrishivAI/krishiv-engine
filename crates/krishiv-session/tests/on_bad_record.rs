@@ -65,6 +65,13 @@ fn skip_leaves_out_the_rows_an_expression_fails_on() {
 }
 
 #[test]
+fn a_padded_action_reaches_the_expressions_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path(), ", onBadRecord ' skip '");
+    assert_eq!(longs(&s, CAST).unwrap(), [0, 5, 10]);
+}
+
+#[test]
 fn fail_and_no_option_fail_on_the_expression() {
     for options in ["", ", onBadRecord 'fail'"] {
         let dir = tempfile::tempdir().unwrap();

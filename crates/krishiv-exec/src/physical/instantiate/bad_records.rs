@@ -7,10 +7,11 @@ use std::collections::BTreeMap;
 
 use krishiv_common::secret::OptionValue;
 use krishiv_io::ON_BAD_RECORD;
-use krishiv_plan::{Expr, ReadSource, is_deterministic};
+use krishiv_plan::{Expr, ReadSource, Scan, is_deterministic};
 
 use crate::operators::BadRows;
 use crate::physical::{PhysNode, ProjectItemPlan};
+use crate::planner::TableProviderResolver;
 
 /// The skipped-row count for an operator over `input` that evaluates
 /// `exprs`, or `None` when a failing row must fail the query: a scan below
@@ -19,6 +20,7 @@ use crate::physical::{PhysNode, ProjectItemPlan};
 /// not deterministic, or the node reads a subquery). The rows are kept as
 /// `operator`'s when any scan below says `dead_letter`.
 pub(super) fn bad_rows<'a>(
+    tables: &dyn TableProviderResolver,
     operator: &'static str,
     input: &PhysNode,
     exprs: impl IntoIterator<Item = &'a Expr>,
@@ -32,8 +34,18 @@ pub(super) fn bad_rows<'a>(
         return None;
     }
     let mut keeps = false;
-    for (_, options) in &scans {
-        keeps |= match on_bad_record(options) {
+    for (_, options, scan) in &scans {
+        // The options of this read first, then those the table was declared
+        // with (a view or table `USING` a format keeps them on its provider).
+        let declared;
+        let action = match on_bad_record(options) {
+            Some(v) => Some(v),
+            None => {
+                declared = scan.and_then(|s| tables.provider(s).ok());
+                declared.as_ref().and_then(|t| t.on_bad_record())
+            }
+        };
+        keeps |= match action {
             Some(v) if v.eq_ignore_ascii_case("dead_letter") => true,
             Some(v) if v.eq_ignore_ascii_case("skip") => false,
             _ => return None,
@@ -43,7 +55,7 @@ pub(super) fn bad_rows<'a>(
         return Some(BadRows::default());
     }
     let source = match scans.as_slice() {
-        [(source, _)] => Some(source.clone()),
+        [(source, ..)] => Some(source.clone()),
         _ => None,
     };
     Some(BadRows::keeping(operator, source))
@@ -59,20 +71,23 @@ pub(super) fn item_exprs(items: &[ProjectItemPlan]) -> impl Iterator<Item = &Exp
 
 type Options = BTreeMap<String, OptionValue>;
 
+/// A scan's name, the options of its read and, for a table, the scan itself.
+type Read<'a> = (String, &'a Options, Option<&'a Scan>);
+
 /// Adds the scans `node`'s rows come from to `scans`, each with its name (the
 /// table's, or the paths read); `false` when a row may come from anything
 /// else than a scan of a table or of files through stateless operators.
-fn scans_of<'a>(node: &'a PhysNode, scans: &mut Vec<(String, &'a Options)>) -> bool {
+fn scans_of<'a>(node: &'a PhysNode, scans: &mut Vec<Read<'a>>) -> bool {
     match node {
         PhysNode::Scan(s) => match &s.scan.source {
             ReadSource::Table { name, options, .. } => {
-                scans.push((name.join("."), options));
+                scans.push((name.join("."), options, Some(&s.scan)));
                 true
             }
             ReadSource::Files { paths, options, .. } => {
                 // `Display` leaves out the secret parts of a path.
                 let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
-                scans.push((paths.join(","), options));
+                scans.push((paths.join(","), options, None));
                 true
             }
             _ => false,
@@ -92,4 +107,5 @@ fn on_bad_record(options: &Options) -> Option<&str> {
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(ON_BAD_RECORD))
         .and_then(|(_, v)| v.as_plain())
+        .map(str::trim)
 }

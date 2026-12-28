@@ -1178,7 +1178,13 @@ impl Instantiation<'_> {
                 subqueries,
             } => {
                 self.note_output_filter(input, layout, predicate, subqueries);
-                let bad = bad_rows("Filter", input, [&**predicate], !subqueries.is_empty());
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Filter",
+                    input,
+                    [&**predicate],
+                    !subqueries.is_empty(),
+                );
                 self.with_subqueries(input, subqueries, |input, v| {
                     let op = filter_op(input, layout, predicate, v)?;
                     Ok(match bad {
@@ -1194,7 +1200,13 @@ impl Instantiation<'_> {
                 nullable,
                 subqueries,
             } => {
-                let bad = bad_rows("Project", input, item_exprs(items), !subqueries.is_empty());
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Project",
+                    input,
+                    item_exprs(items),
+                    !subqueries.is_empty(),
+                );
                 self.with_subqueries(input, subqueries, |input, v| {
                     project_node_op(input, layout, items, nullable.as_deref(), bad, v)
                 })
@@ -1224,7 +1236,13 @@ impl Instantiation<'_> {
                 arg,
                 subqueries,
             } => {
-                let bad = bad_rows("Generate", input, [&**arg], !subqueries.is_empty());
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Generate",
+                    input,
+                    [&**arg],
+                    !subqueries.is_empty(),
+                );
                 self.with_subqueries(input, subqueries, |input, v| {
                     let op = generate_op(input, layout, *kind, *outer, arg, v)?;
                     Ok(match bad {
