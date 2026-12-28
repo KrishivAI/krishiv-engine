@@ -200,7 +200,10 @@ impl CommitTable for Memory {
             }
         }
         if requirements.iter().any(|r| r.check(Some(&meta)).is_err()) {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         *meta = updated(&meta, updates);
         CommitOutcome::Committed(Box::new(meta.clone()))

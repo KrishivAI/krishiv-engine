@@ -1832,6 +1832,7 @@ Krishiv raises.
 | [`KRISHIV_ICEBERG_ALTER_UNSUPPORTED`](krishiv.md#krishiv_iceberg_alter_unsupported) | `0A000` |
 | [`KRISHIV_ICEBERG_COMMIT_CONFLICT`](krishiv.md#krishiv_iceberg_commit_conflict) | `40001` |
 | [`KRISHIV_ICEBERG_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_commit_failed) | `40001` |
+| [`KRISHIV_ICEBERG_COMMIT_REFUSED`](krishiv.md#krishiv_iceberg_commit_refused) | `40000` |
 | [`KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_commit_state_unknown) | `40003` |
 | [`KRISHIV_ICEBERG_EXPIRE_FAILED`](krishiv.md#krishiv_iceberg_expire_failed) | `40001` |
 | [`KRISHIV_ICEBERG_EXPIRE_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_expire_state_unknown) | `40003` |

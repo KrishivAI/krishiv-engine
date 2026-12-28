@@ -22,7 +22,7 @@ use krishiv_common::error::{
 };
 use krishiv_plan::analyzer::TableChange;
 
-use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable};
+use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, refused_error};
 use columns::Columns;
 
 /// Table properties that name a column at the end of their key.
@@ -84,6 +84,9 @@ pub(crate) async fn alter_table(
                     reason,
                 }
                 .into());
+            }
+            CommitOutcome::Refused { class, status } => {
+                return Err(refused_error(name, class, status));
             }
             CommitOutcome::Failed(e) => return Err(e),
         }
