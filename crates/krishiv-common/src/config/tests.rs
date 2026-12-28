@@ -1997,3 +1997,14 @@ fn mcp_http_entries_parse_and_default() {
         assert!(c.set(entry.key, refused).is_err(), "{}", entry.key);
     }
 }
+
+#[test]
+fn honoured_streaming_keys_do_not_warn() {
+    let list = streaming::HONOURED_STREAMING_CONFS;
+    assert!(list.windows(2).all(|w| w[0] < w[1]));
+    let mut c = Config::new();
+    for key in list {
+        assert_eq!(c.set(key, "1").unwrap(), None, "{key}");
+        assert_eq!(c.get_unregistered(key), Some("1"), "{key}");
+    }
+}

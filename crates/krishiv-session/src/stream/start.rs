@@ -28,6 +28,7 @@ use krishiv_stream::{ReadLimit, StreamSink, StreamSource, WriterId};
 use krishiv_types::stream::{SinkId, SourceId};
 
 use super::StreamingQuery;
+use super::env::Reported;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use crate::streams::DeliveryGuarantee;
@@ -92,11 +93,11 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let mut facts = None;
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
-        let (binding, found) = source(&session, scan)?;
-        facts = Some(found);
+        let (binding, found, description) = source(&session, scan)?;
+        facts = Some((found, description));
         Ok(binding)
     })?;
-    let facts =
+    let (facts, described) =
         facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
     let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
@@ -116,6 +117,8 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     };
     // Set once: `reads` was made above and nothing else fills it.
     let _ = reads.set(uses);
+    let (sink_name, sink_counts) = described_sink(&request.target);
+    let reported = Reported::new(described, sink_name.to_owned(), sink_counts);
     let sink = sink(&session, &request, &schema, restoring)?;
     let query = run::start(
         &session.state,
@@ -130,6 +133,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             plan: plan.to_string(),
             checkpoint,
             rights,
+            reported,
         },
     )
     .await?;
@@ -218,9 +222,9 @@ fn recheck(df: &DataFrame, reads: &Arc<OnceLock<Vec<SecurableUse>>>) -> Recheck 
 fn source(
     session: &Session,
     scan: &StreamSourcePlan,
-) -> Result<(SourceBinding, SourceFacts), KrishivError> {
+) -> Result<(SourceBinding, SourceFacts, String), KrishivError> {
     let id = SourceId(0);
-    let bound = |source: Arc<dyn StreamSource>, format: &str| {
+    let bound = |source: Arc<dyn StreamSource>, format: &str, description: String| {
         (
             SourceBinding {
                 source,
@@ -232,6 +236,7 @@ fn source(
                 supports_available_now: false,
                 read_limit: None,
             },
+            description,
         )
     };
     match &scan.source {
@@ -239,13 +244,15 @@ fn source(
             format, options, ..
         } if format == "rate-micro-batch" => {
             let source = RateMicroBatchSource::try_new(id, &plain(options)?)?;
-            Ok(bound(Arc::new(source), format))
+            let description = source.description();
+            Ok(bound(Arc::new(source), format, description))
         }
         ReadSource::Files {
             format, options, ..
         } if format == "rate" => {
             let source = RateSource::try_new(id, &plain(options)?)?;
-            Ok(bound(Arc::new(source), format))
+            let description = source.description();
+            Ok(bound(Arc::new(source), format, description))
         }
         ReadSource::Files {
             format, options, ..
@@ -259,7 +266,8 @@ fn source(
                 ));
             }
             let source = SocketSource::try_new(id, &plain(options)?)?;
-            Ok(bound(Arc::new(source), format))
+            let description = source.description();
+            Ok(bound(Arc::new(source), format, description))
         }
         ReadSource::Files { format, .. } => Err(crate::streaming::unsupported(format!(
             "running a streaming query over the `{format}` source"
@@ -270,6 +278,19 @@ fn source(
         _ => Err(crate::streaming::unsupported(
             "running a streaming query over this source".into(),
         )),
+    }
+}
+
+/// Spark's name for the sink of a request, and whether progress reports count its rows.
+fn described_sink(target: &Target) -> (&'static str, bool) {
+    match target {
+        Target::Memory => ("MemorySink", true),
+        // Spark prints these two with a JVM object hash or the writer, which have no meaning here.
+        Target::Console => ("ConsoleTable", true),
+        Target::Foreach(_) => ("ForeachWriterTable", true),
+        Target::Noop => ("NoopTable", true),
+        Target::ForeachBatch(_) => ("ForeachBatchSink", false),
+        Target::Table { .. } => ("Table", true),
     }
 }
 

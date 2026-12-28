@@ -30,8 +30,8 @@ use tokio::sync::watch;
 
 use super::run::TempCheckpoint;
 use super::{
-    Hook, Inner, Phase, Signals, StopState, StreamingQuery, StreamingQueryProgress,
-    StreamingQueryStatus, WorkingFor, lock,
+    Hook, Inner, Phase, Signals, SinkProgress, SourceProgress, StopState, StreamingQuery,
+    StreamingQueryProgress, StreamingQueryStatus, WorkingFor, lock,
 };
 use crate::partitions::internal;
 use crate::session::SessionState;
@@ -197,7 +197,15 @@ impl Launch {
     }
 
     /// Epoch `batch_id` is committed, or, with no duration, nothing arrived for it.
-    pub(super) fn progress(&self, batch_id: u64, timestamp_ms: i64, duration_ms: Option<i64>) {
+    pub(super) fn progress(
+        &self,
+        batch_id: u64,
+        timestamp_ms: i64,
+        duration_ms: Option<i64>,
+        previous_timestamp_ms: Option<i64>,
+        source: SourceProgress,
+        sink: SinkProgress,
+    ) {
         self.0.report(StreamingQueryProgress {
             id: self.0.id.clone(),
             run_id: self.0.run_id.clone(),
@@ -205,6 +213,9 @@ impl Launch {
             timestamp_ms,
             batch_id,
             batch_duration_ms: duration_ms.unwrap_or(0),
+            previous_timestamp_ms,
+            sources: vec![source],
+            sink,
         });
         if let Some(took) = duration_ms {
             self.set_status("Waiting for next trigger", true, false);

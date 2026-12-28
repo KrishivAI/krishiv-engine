@@ -2,6 +2,11 @@
 //! What the streaming driver asks of its surroundings, for a query of a session: the clock, the
 //! progress reports of the query's handles and the log.
 
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use krishiv_stream::coordinator::run::EpochRows;
+
+use super::{SinkProgress, SourceProgress};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -16,6 +21,53 @@ use super::rights::Rights;
 pub(super) struct Env {
     pub(super) launch: Launch,
     pub(super) rights: Rights,
+    pub(super) reported: Reported,
+}
+
+/// What progress reports say about the query's source and sink.
+pub(super) struct Reported {
+    source: String,
+    sink: String,
+    /// Spark does not count the rows given to `foreachBatch`.
+    sink_counts: bool,
+    /// When the last report's check started; `i64::MIN` before the first.
+    previous_ms: AtomicI64,
+}
+
+impl Reported {
+    pub(super) fn new(source: String, sink: String, sink_counts: bool) -> Self {
+        Self {
+            source,
+            sink,
+            sink_counts,
+            previous_ms: AtomicI64::new(i64::MIN),
+        }
+    }
+}
+
+impl Env {
+    /// Reports one epoch, or with no duration and no rows, one check that found nothing.
+    fn report(&self, batch_id: u64, at_ms: i64, duration_ms: Option<i64>, rows: Option<EpochRows>) {
+        let reported = &self.reported;
+        let previous = reported.previous_ms.swap(at_ms, Ordering::Relaxed);
+        let written = rows
+            .filter(|_| reported.sink_counts)
+            .map_or(-1, |rows| i64::try_from(rows.rows_out).unwrap_or(i64::MAX));
+        self.launch.progress(
+            batch_id,
+            at_ms,
+            duration_ms,
+            (previous != i64::MIN).then_some(previous),
+            SourceProgress {
+                description: reported.source.clone(),
+                num_input_rows: rows.map_or(0, |rows| rows.rows_in),
+            },
+            SinkProgress {
+                description: reported.sink.clone(),
+                num_output_rows: written,
+            },
+        );
+    }
 }
 
 impl DriverEnv for Env {
@@ -55,12 +107,14 @@ impl DriverEnv for Env {
                 epoch,
                 started_ms,
                 ended_ms,
-            } => self.launch.progress(
+                rows,
+            } => self.report(
                 epoch.0,
                 started_ms,
                 Some(ended_ms.saturating_sub(started_ms)),
+                Some(rows),
             ),
-            Progress::Idle { pending, at_ms } => self.launch.progress(pending.0, at_ms, None),
+            Progress::Idle { pending, at_ms } => self.report(pending.0, at_ms, None, None),
         }
     }
 

@@ -29,6 +29,7 @@ pub struct DataStreamWriter {
     mode: String,
     query_name: Option<String>,
     partition_by: Vec<String>,
+    clustered: bool,
     options: Options,
     trigger: Trigger,
     /// The function of `foreach` or `foreach_batch`, which takes the place of the format.
@@ -43,6 +44,7 @@ impl DataStreamWriter {
             mode: "append".to_owned(),
             query_name: None,
             partition_by: Vec::new(),
+            clustered: false,
             options: Options::new(),
             trigger: Trigger::default(),
             function: None,
@@ -129,6 +131,23 @@ impl DataStreamWriter {
     /// ```
     pub fn partition_by<S: AsRef<str>>(mut self, columns: impl IntoIterator<Item = S>) -> Self {
         self.partition_by = columns.into_iter().map(|c| c.as_ref().to_owned()).collect();
+        self
+    }
+
+    /// Clusters the output by `columns` (Spark's `clusterBy`). No streaming sink clusters yet:
+    /// starting such a query is refused.
+    ///
+    /// ```
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let e = ticks.write_stream().cluster_by(["value"]).start().await.unwrap_err();
+    /// assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// # }).unwrap();
+    /// ```
+    pub fn cluster_by<S: AsRef<str>>(mut self, columns: impl IntoIterator<Item = S>) -> Self {
+        self.clustered = columns.into_iter().next().is_some();
         self
     }
 
@@ -276,6 +295,11 @@ impl DataStreamWriter {
             return Err(WriteStreamNotAllowed {}.into());
         }
         let mode = OutputMode::parse(&self.mode)?;
+        if self.clustered {
+            return Err(super::unsupported(
+                "`clusterBy` of a streaming query".to_owned(),
+            ));
+        }
         if let Some(path) = path {
             one_path(&session, &self.options, "start")?;
             set_option(&mut self.options, "path", path);
@@ -349,6 +373,13 @@ impl DataStreamWriter {
                 .is_some_and(|v| v.eq_ignore_ascii_case("avro")),
         };
         check_streaming(root, mode, rules)?;
+        for setting in [super::SOURCE_EVOLUTION, super::SINK_EVOLUTION] {
+            if flag(&session, setting) {
+                return Err(super::unsupported(format!(
+                    "running a streaming query with `{setting}`"
+                )));
+            }
+        }
         let target = match (self.function, sink.as_str()) {
             (Some(Target::Table(name)), _) => {
                 return Err(super::unsupported(format!(

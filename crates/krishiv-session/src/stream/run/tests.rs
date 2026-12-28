@@ -20,6 +20,7 @@ use krishiv_stream::sources::memory::MemorySource;
 use krishiv_types::DataType;
 use krishiv_types::stream::SourceId;
 
+use super::super::env::Reported;
 use super::*;
 use crate::session::Session;
 use crate::stream::rights::tests::Gate;
@@ -123,6 +124,7 @@ fn starting(
         plan: "the plan".to_owned(),
         checkpoint,
         rights: Arc::new(Gate::default()).rights(Duration::from_secs(3_600)),
+        reported: Reported::new("source".to_owned(), "sink".to_owned(), true),
     }
 }
 
@@ -182,7 +184,12 @@ fn an_available_now_query_writes_its_rows_and_ends() {
     assert!(q.exception().is_none());
     assert_eq!(*seen.lock().unwrap(), [(0, vec![1, 2, 3])]);
     assert_eq!(q.explain(), "the plan");
-    assert_eq!(q.last_progress().unwrap().batch_id, 0);
+    let progress = q.last_progress().unwrap();
+    assert_eq!(progress.batch_id, 0);
+    assert_eq!(progress.num_input_rows(), 3);
+    assert_eq!(progress.sources[0].description, "source");
+    assert_eq!(progress.sink.description, "sink");
+    assert_eq!(progress.sink.num_output_rows, 3);
     assert!(temporary(&s).is_empty());
 }
 

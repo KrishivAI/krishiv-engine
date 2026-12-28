@@ -49,7 +49,8 @@ pub use krishiv_common::error::{ErrorClass, ErrorQueryContext, KrishivError as E
 /// The handle of a streaming query, its reports, and the queries of a session (feature `streaming`).
 #[cfg(feature = "streaming")]
 pub use krishiv_session::stream::{
-    StreamingQuery, StreamingQueryManager, StreamingQueryProgress, StreamingQueryStatus,
+    SinkProgress, SourceProgress, StreamingQuery, StreamingQueryManager, StreamingQueryProgress,
+    StreamingQueryStatus,
 };
 pub use krishiv_session::{
     AggregateProperties, AggregateUdf, ArgField, CancelReason, Column, CounterSample, DataFrame,

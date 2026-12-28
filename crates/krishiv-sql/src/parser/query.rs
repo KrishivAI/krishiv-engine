@@ -1188,6 +1188,8 @@ impl Parser<'_> {
 
     pub(super) fn table_factor(&mut self) -> PR<TableFactor> {
         let start = self.start();
+        let first = self.pos;
+        let stream_word = self.kw_at(0, "STREAM");
         let kind = if self.kw_at(0, "VALUES") && !self.item_end_at(1) {
             let values = self.values()?;
             return Ok(TableFactor {
@@ -1311,6 +1313,13 @@ impl Parser<'_> {
         } else {
             None
         };
+        self.refuse_stream_clauses()?;
+        // `STREAM name`: Spark's streaming relation, which would otherwise read a table called
+        // `stream` under the alias `name`.
+        let bare_stream = stream_word
+            && self.pos == first + 1
+            && matches!(kind, TableFactorKind::Table { .. })
+            && !self.kw_at(0, "AS");
         // A table function takes no sample: Spark reads `TABLESAMPLE` there
         // as its alias, so `range(3) TABLESAMPLE (10 PERCENT)` fails at `10`.
         let alias = if self.kw_at(0, "TABLESAMPLE")
@@ -1328,12 +1337,54 @@ impl Parser<'_> {
         } else {
             self.table_alias()?
         };
+        if bare_stream
+            && alias.as_ref().is_some_and(|a| a.name.is_some())
+            && !self.in_pipeline_statement()
+        {
+            let span = self.span_from(start);
+            return Self::fatal(error::streaming_sql("the STREAM relation", span));
+        }
         Ok(TableFactor {
             kind,
             sample,
             alias,
             span: self.span_from(start),
         })
+    }
+
+    /// Refuses the `CHANGES FROM` and `WATERMARK .. DELAY OF` clauses of Spark's grammar after a
+    /// relation; both words stay ordinary aliases otherwise.
+    fn refuse_stream_clauses(&mut self) -> PR<()> {
+        let clause = if self.kw_at(0, "CHANGES")
+            && self.kw_at(1, "FROM")
+            && self.any_kw_at(
+                2,
+                &["VERSION", "SYSTEM_VERSION", "TIMESTAMP", "SYSTEM_TIME"],
+            ) {
+            "the CHANGES clause"
+        } else if self.kw_at(0, "WATERMARK")
+            && (1..self.toks.len().saturating_sub(self.pos))
+                .any(|n| self.kw_at(n, "DELAY") && self.kw_at(n + 1, "OF"))
+        {
+            "the WATERMARK clause"
+        } else {
+            return Ok(());
+        };
+        if self.in_pipeline_statement() {
+            return Ok(());
+        }
+        let span = self.tok(0).map_or_else(|| self.span_from(0), |t| t.span);
+        Self::fatal(error::streaming_sql(clause, span))
+    }
+
+    /// Whether the statement defines a pipeline dataset or flow, whose own refusal Spark reports
+    /// whatever its query reads.
+    fn in_pipeline_statement(&mut self) -> bool {
+        let at = std::mem::replace(&mut self.pos, 0);
+        let pipeline = self.kw_at(0, "CREATE")
+            && (1..5).any(|n| self.any_kw_at(n, &["STREAMING", "MATERIALIZED", "FLOW"]));
+        self.pos = at;
+        pipeline
     }
 
     /// `TABLESAMPLE [SYSTEM | BERNOULLI] ([method]) [REPEATABLE (seed)]`.

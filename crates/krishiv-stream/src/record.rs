@@ -33,7 +33,8 @@ const CUT_KIND: &str = "epoch_cut";
 /// `OffsetSeqMetadata.relevantSQLConfs`): a start takes them from the newest record, never from the
 /// session (S0 §2.1). A key the session's Spark line does not register is left out, as Spark's
 /// offset log of that release leaves it out.
-pub const PINNED_SPARK_CONFS: [&str; 15] = [
+pub const PINNED_SPARK_CONFS: [&str; 17] = [
+    "spark.sql.dropDuplicates.deterministicKeyOrder.enabled",
     "spark.sql.function.protobufExtensions.enabled",
     "spark.sql.optimizer.pruneFiltersCanPruneStreamingSubplan",
     "spark.sql.shuffle.partitions",
@@ -48,6 +49,7 @@ pub const PINNED_SPARK_CONFS: [&str; 15] = [
     "spark.sql.streaming.stateStore.rocksdb.formatVersion",
     "spark.sql.streaming.stateStore.rocksdb.mergeOperatorVersion",
     "spark.sql.streaming.stateStore.rowChecksum.enabled",
+    "spark.sql.streaming.statefulOperator.alwaysNullableOutput.enabled",
     "spark.sql.streaming.statefulOperator.useStrictDistribution",
 ];
 

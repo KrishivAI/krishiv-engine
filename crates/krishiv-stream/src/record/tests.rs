@@ -186,7 +186,7 @@ fn pinned_conf_follows_the_spark_line() {
     let old = pinned_conf("3.5", |_| None);
     assert!(!old.contains_key(new_in_42));
     assert!(old.contains_key("spark.sql.streaming.multipleWatermarkPolicy"));
-    let set = pinned_conf("4.2", |k| {
+    let set = pinned_conf("4.3", |k| {
         matches!(
             k,
             "spark.sql.streaming.multipleWatermarkPolicy" | "spark.sql.ansi.enabled"
@@ -196,6 +196,67 @@ fn pinned_conf_follows_the_spark_line() {
     assert_eq!(set.len(), PINNED_SPARK_CONFS.len());
     assert_eq!(set["spark.sql.streaming.multipleWatermarkPolicy"], "max");
     assert!(!set.contains_key("spark.sql.ansi.enabled"));
+}
+
+/// The table rows of `heading` in the streaming support page, split into cells.
+fn support_rows(heading: &str) -> Vec<Vec<&'static str>> {
+    let page: &str = include_str!("../../../../docs/reference/streaming/support.md");
+    let section = page.split(&format!("\n### {heading}\n")).nth(1).unwrap();
+    section
+        .split("\n##")
+        .next()
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("| "))
+        .skip(1)
+        .map(|l| l.trim_matches('|').split('|').map(str::trim).collect())
+        .collect()
+}
+
+/// F-11: the page's pinned settings are the pinned list, each on the lines it is pinned on.
+#[test]
+fn support_page_lists_the_pinned_settings() {
+    const LINES: [&str; 5] = ["3.5", "4.0", "4.1", "4.2", "4.3"];
+    let rows = support_rows("Pinned settings");
+    let keys: Vec<&str> = rows.iter().map(|r| r[0].trim_matches('`')).collect();
+    let mut expected = PINNED_SPARK_CONFS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(keys, expected);
+    for (key, row) in keys.iter().zip(&rows) {
+        let pinned: Vec<&str> = LINES
+            .into_iter()
+            .filter(|line| pinned_conf(line, |_| Some("x".to_owned())).contains_key(*key))
+            .collect();
+        let listed = match row[1].split_once('-') {
+            Some((from, to)) => LINES
+                .into_iter()
+                .filter(|l| (from..=to).contains(l))
+                .collect(),
+            None => vec![row[1]],
+        };
+        assert_eq!(pinned, listed, "{key}");
+    }
+}
+
+/// F-11: a documented change that Krishiv refuses names a test, and that test exists.
+#[test]
+fn support_page_restart_changes_name_their_tests() {
+    let rows = support_rows("Changes to a query");
+    for row in &rows {
+        assert_eq!(
+            row[2].starts_with("refused"),
+            !row[3].is_empty(),
+            "{}",
+            row[0]
+        );
+        if row[3].is_empty() {
+            continue;
+        }
+        let (file, name) = row[3].trim_matches('`').split_once("::").unwrap();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/");
+        let source = std::fs::read_to_string(format!("{path}{file}")).unwrap();
+        assert!(source.contains(&format!("fn {name}()")), "{file}::{name}");
+    }
 }
 
 /// S2 T18: every offset log entry of the Spark 4.2.0 run (`gen_stream_offset_log.py` in

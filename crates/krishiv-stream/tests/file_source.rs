@@ -318,6 +318,49 @@ fn option_errors_carry_spark_messages() -> TestResult {
     Ok(())
 }
 
+/// Spark 4.2.0 `FileStreamOptions.scala`: the accepted values and the two messages.
+#[test]
+fn the_cache_options_are_checked_and_change_nothing() -> TestResult {
+    for (name, value) in [
+        ("maxCachedFiles", "0"),
+        ("MAXCACHEDFILES", "10000"),
+        ("discardCachedInputRatio", "0"),
+        ("discardCachedInputRatio", "1.0"),
+    ] {
+        FileSourceOptions::parse(&options(&[(name, value)]))?;
+    }
+    for (name, value, rule) in [
+        (
+            "maxCachedFiles",
+            "-1",
+            "an integer greater than or equal to 0",
+        ),
+        (
+            "maxCachedFiles",
+            "many",
+            "an integer greater than or equal to 0",
+        ),
+        (
+            "discardCachedInputRatio",
+            "1.5",
+            "a positive float between 0 and 1",
+        ),
+        (
+            "discardCachedInputRatio",
+            "NaN",
+            "a positive float between 0 and 1",
+        ),
+    ] {
+        let err = FileSourceOptions::parse(&options(&[(name, value)]))
+            .err()
+            .ok_or(value)?
+            .to_string();
+        let message = format!("Invalid value '{value}' for option '{name}', must be {rule}");
+        assert!(err.contains(&message), "{err}");
+    }
+    Ok(())
+}
+
 #[test]
 fn max_file_age_is_open_on_the_first_batch_and_follows_the_newest_file_later() -> TestResult {
     let hour = 3_600_000;
