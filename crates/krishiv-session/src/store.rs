@@ -1025,7 +1025,8 @@ fn configured_dir(configured: Option<&str>) -> Option<PathBuf> {
 }
 
 /// Makes `dir`, which must not exist yet, for this user alone (mode 0700 on Unix), and its
-/// parents when missing.
+/// parents when missing. A directory that is already there is refused with its path: another user
+/// of the temporary directory could have made it.
 fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1034,7 +1035,19 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    builder.create(dir).map_err(|e| {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return e;
+        }
+        std::io::Error::new(
+            e.kind(),
+            format!(
+                "the warehouse directory {} already exists and is not used; remove it or set \
+                 spark.sql.warehouse.dir",
+                dir.display()
+            ),
+        )
+    })
 }
 
 impl OwnDir {
@@ -1390,5 +1403,14 @@ mod warehouse_tests {
         let dir = warehouse.root(None).unwrap();
         let mode = std::fs::metadata(dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn a_directory_already_there_is_refused_with_its_path() {
+        let warehouse = Warehouse::default();
+        let dir = warehouse.root(None).unwrap();
+        let error = super::make_private_dir(&dir).unwrap_err().to_string();
+        assert!(error.contains(&dir.display().to_string()), "{error}");
+        assert!(error.contains("spark.sql.warehouse.dir"), "{error}");
     }
 }

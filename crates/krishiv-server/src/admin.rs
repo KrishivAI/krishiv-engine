@@ -130,12 +130,14 @@ pub async fn serve_capped(
         )),
     };
     // The peer address rides on every request for the authentication throttle.
-    axum::serve(
+    crate::serve::serve(
         listener,
-        app.into_make_service_with_connect_info::<crate::guard::PeerAddr>(),
+        app,
+        |_, addr| crate::guard::PeerAddr::new(addr),
+        shutdown,
     )
-    .with_graceful_shutdown(shutdown)
-    .await
+    .await;
+    Ok(())
 }
 
 /// A listener whose connections each hold a permit until they close.

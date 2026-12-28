@@ -62,9 +62,11 @@ pub static CONNECT_INFLIGHT_DECODE_BYTES: ConfigEntry = startup(
     "krishiv.connect.inflightDecodeBytes",
     ValueType::Size,
     ConfigValue::Size(1024 * MIB),
-    "Bytes of request messages over 64 KiB that are decoded or being handled at once, \
-     over all requests; a request past it is refused as unavailable, which clients retry. \
-     One message larger than the whole limit is still admitted alone.",
+    "Bytes of request messages over 64 KiB that are being decoded or in a handler call at \
+     once, over all requests (a running execution is not counted); a request past it is refused \
+     as unavailable, which clients retry. One message larger than the whole limit is still \
+     admitted alone, so size memory for the larger of this limit and \
+     `spark.connect.grpc.maxInboundMessageSize`.",
     None,
 );
 

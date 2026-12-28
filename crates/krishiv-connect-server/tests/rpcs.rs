@@ -1580,3 +1580,78 @@ async fn a_sql_commands_tags_reach_the_engine_queries() {
         "the request tag is on the sql_command's query row"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_sql_statement_is_recorded_under_the_requests_operation_id() {
+    use arrow_array::cast::AsArray;
+    let run = start().await;
+    let cases = [
+        (
+            "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0001",
+            "SELECT missing_column",
+            false,
+        ),
+        (
+            "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0002",
+            "SELECT 1 AS a",
+            true,
+        ),
+        (
+            "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0003",
+            "CREATE TEMPORARY VIEW ot1_v AS SELECT 1 AS a",
+            true,
+        ),
+    ];
+    for (id, statement, succeeds) in cases {
+        let request = pb::ExecutePlanRequest {
+            session_id: SESSION.to_owned(),
+            operation_id: Some(id.to_owned()),
+            plan: Some(sql(statement)),
+            ..Default::default()
+        };
+        let mut live = stream(&run.channel, request).await;
+        let mut failed = false;
+        loop {
+            match live.message().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        assert_eq!(failed, !succeeds, "{statement}");
+    }
+    let count = |predicate: String| {
+        let session = run.entry().session().clone();
+        async move {
+            let batches = session
+                .sql(&format!(
+                    "select count(*) from system.queries where {predicate}"
+                ))
+                .await
+                .expect("sql")
+                .collect()
+                .await
+                .expect("collect");
+            batches[0]
+                .column(0)
+                .as_primitive::<arrow_array::types::Int64Type>()
+                .value(0)
+        }
+    };
+    for (id, statement, _) in cases {
+        assert_eq!(count(format!("query_id = '{id}'")).await, 1, "{statement}");
+    }
+    for text in ["missing_column", "ot1_v"] {
+        assert_eq!(
+            count(format!(
+                "query_text like '%{text}%' and query_text not like '%system.queries%'"
+            ))
+            .await,
+            1,
+            "one row for the statement with {text}"
+        );
+    }
+}

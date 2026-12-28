@@ -1409,15 +1409,24 @@ both forms, so a sketch written by one engine can be estimated or unioned by the
 
 ## Several grouped-aggregate pandas UDFs in one `agg`
 
-Spark runs every grouped-aggregate pandas UDF of one `agg` in a single Python worker. Krishiv gives each UDF
-its own Python UDF worker, because each is a task that holds its worker until its partition ends. On the
-default (`krishiv.python.udf.threads` = 0, which is one worker on a GIL build, or when the value is set to 1),
-`df.groupBy(k).agg(udf1(x), udf2(y))` with two such UDFs therefore fails with
-`KRISHIV_PYTHON_WORKER_LIMIT` (SQLSTATE 54000), which names the setting. On a free-threaded build the default is the
-executor thread count, so with two or more executor threads two grouped-aggregate UDFs can run without that error.
-Raise `krishiv.python.udf.threads` to the number of grouped-aggregate UDFs in the `agg` plus one (one thread stays
-free for scalar UDFs that feed them) and the query runs. The setting is startup-only: an existing session rejects a
-runtime change with `CANNOT_MODIFY_STATIC_CONFIG`. The pool is made when the first Python UDF query starts and is not
+Spark runs every grouped-aggregate pandas UDF of one `agg` in a single Python worker. The embedded runtime does the
+same for `df.groupBy(k).agg(udf1(x), udf2(y))`: the grouped-aggregate pandas and Arrow UDFs of one `agg` share one
+Python UDF worker, so they run on a one-worker pool.
+
+Some calls still take one Python UDF worker each, because each is a task that holds its worker until its partition
+ends: the UDFs over a window, and the UDFs of one `agg` on the server's worker pool. In the embedded runtime, on the default
+(`krishiv.python.udf.threads` = 0, which is one worker on a GIL build, or when the value is set to 1), two such UDFs
+fail with `KRISHIV_PYTHON_WORKER_LIMIT` (SQLSTATE 54000), which names the setting. On a free-threaded build the
+default is the executor thread count, so with two or more executor threads they can run without that error. Raise
+`krishiv.python.udf.threads` to the number of such UDFs plus one (one thread stays free for scalar UDFs that feed
+them) and the query runs. That setting does not size the server's worker pool: see
+[Python UDF workers per session](#python-udf-workers-per-session-server-mode) for the limits there.
+
+The embedded runtime does not run a grouped-aggregate UDF that is locked to one call at a time
+(`thread_safe=False`): the query fails with `KRISHIV_UNSUPPORTED_FEATURE` at any thread count.
+
+The setting is startup-only: an existing session rejects a runtime
+change with `CANNOT_MODIFY_STATIC_CONFIG`. The pool is made when the first Python UDF query starts and is not
 resized, so put the value in the configuration passed when the session is created (or set it at engine startup, or
 start a fresh interpreter with the higher value).
 A single-thread pool starts one spare thread for scalar UDF calls (which still run one at a time), so a scalar UDF

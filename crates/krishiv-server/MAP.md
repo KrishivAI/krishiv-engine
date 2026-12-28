@@ -36,6 +36,8 @@ Paths are relative to this crate.
   A denied mint or revoke logs its own audit record; `McpRoutes::running()` counts the running calls, which a drain waits for.
   Tests: `tests/mcp_http.rs`.
 - `src/tls.rs` (feature `tls`, P3-T002 design §3.5) `serve_capped_tls`: the admin listener over rustls (`tokio-rustls`), ALPN `http/1.1` (and `h2` with feature `admin-api`, for gRPC), each handshake on a task of its own within `HANDSHAKE_TIMEOUT` (10 s) holding a connection slot, the verified client leaf on `TlsCappedStream::peer_leaf`; `tests/tls.rs` (features `session` + `metrics-prometheus` + `tls`)
+- `src/serve.rs` the accept loop behind `admin::serve_capped` and `serve_capped_tls` (design P3-T001 §5): a connection that sends no first request within 10 s is shut down (silent, partial HTTP/1 head, half HTTP/2 preface), an HTTP/1 head has 10 s, HTTP/2 allows 64 streams and 16 KiB of headers and is pinged every 30 s (10 s to answer). Limit: a live HTTP/2 peer that answers pings and has sent one request can hold a permit while idle.
+- `tests/http_limits.rs` stalled connections filling the cap are closed and a later client is answered.
 - `tests/serve.rs` server tests
 - `tests/auth.rs` (features `session` + `metrics-prometheus`) the admin listener with configured tokens: per-role access, 401 / throttle 503, open probes
 - `tests/metrics.rs` `/metrics` exposition tests (feature `metrics-prometheus` only)

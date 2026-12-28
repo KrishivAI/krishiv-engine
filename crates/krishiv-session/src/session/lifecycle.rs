@@ -1006,6 +1006,19 @@ impl Session {
         })
     }
 
+    /// A handle for one host request: it holds the operation id of `options` (when there is one)
+    /// for as long as it or a frame made through it lives, and every statement run through it is
+    /// recorded under that id. A host that runs a statement and then makes its frame uses one
+    /// handle for both, because an id can be taken only once.
+    ///
+    /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` when the session is closed, and the `INVALID_HANDLE` errors
+    /// of an operation id that is malformed or already used.
+    #[doc(hidden)]
+    pub fn for_request(&self, options: crate::QueryOptions) -> Result<Session, KrishivError> {
+        self.with_options(options)
+    }
+
     /// A handle of this session whose queries carry the request tags `tags` (Spark Connect's
     /// `addTag`: [`crate::QueryOptions::tags`], cancelled together by [`Session::interrupt_tag`]).
     /// Every frame made through the handle keeps them for its actions.
@@ -1091,7 +1104,7 @@ impl Session {
     ) -> Result<Session, KrishivError> {
         self.check_open()?;
         let operation = match options.operation_id {
-            None => None,
+            None => self.operation.clone(),
             Some(text) => {
                 let id = crate::QueryId::parse(&text)?;
                 let taken = self
