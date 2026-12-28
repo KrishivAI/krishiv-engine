@@ -115,8 +115,8 @@ pub(crate) const fn projection(mode: Option<ViewSchemaMode>) -> ReadProjection {
 /// ([`repeats_names`]), so the stored types and comments still apply; once the query is analyzed, [`check_read`]
 /// finds each stored column by name and ordinal (Spark's `GetViewColumnByNameAndOrdinal`) and [`apply_renames_keeping`]
 /// replaces that rename by one of the query's current width, so a base table whose columns changed order or count
-/// reads as Spark reads it. Not yet for the views a SQL function's body reads (`sql_functions.rs` inlines them
-/// without the checks): those are still read by position (open item in `ops/queue-opus-b2.md`).
+/// reads as Spark reads it. The views a SQL function's body reads get the same
+/// checks through `Session::prepare_function_bodies`.
 pub(crate) fn read_names(
     input: Arc<LogicalPlan>,
     query: &[String],

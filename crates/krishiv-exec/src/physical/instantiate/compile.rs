@@ -41,7 +41,7 @@ pub(crate) fn compile_all(
         env: v.env,
         subqueries: v.subqueries,
     };
-    exprs.iter().map(|e| eval::compile(e, input)).collect()
+    exprs.iter().map(|e| eval::compile_root(e, input)).collect()
 }
 
 pub(super) fn compile_one(

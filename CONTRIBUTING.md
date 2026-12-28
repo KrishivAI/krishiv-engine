@@ -237,11 +237,13 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   other `bench/` paths run no Rust job. The Miri jobs run on a change under `crates/krishiv-kernels/`,
   `crates/krishiv-python/` or `crates/krishiv-arrow-bridge/`, or to `crates/krishiv-common/src/cpu.rs` or
   `rust-toolchain.toml` (the AVX2 UTF-8 job: `crates/krishiv-kernels/` or the toolchain file); the fuzz build needs
-  such a change too. No other crate has a Miri job, so a pull request elsewhere gets no Miri run even if it changes
+  such a change too, and `miri-bridges` also runs on one under
+  `crates/krishiv-sql-wasm/`. No other crate has a Miri job, so a pull request elsewhere gets no Miri run even if it changes
   `unsafe` code. No wheel is built on a pull request, and the dbt, Prefect and Iceberg interop suites and the release
   dry run do not run there; a pull request labelled `perf` runs CodSpeed on the benchmarked paths. The UI job runs only for `ui/` and
   the committed UI assets, the proto checks only for the protos, their generators and the crates holding the
-  generated code, and the npm package's job only for `js/` or a Rust change that reaches `crates/krishiv-node`.
+  generated code, the npm package's job only for `js/` or a Rust change that reaches `crates/krishiv-node`, and the
+  WebAssembly parser's job (`sql-wasm`) only for a Rust change that reaches `crates/krishiv-sql-wasm`.
   The feature-gated test runs and doctests (`test-extra`) run in the merge queue, not on the pull request: there the
   required `test` check covers the shards only. Diff coverage and the build-time and size budgets run only on a pull
   request labelled `run-full-ci` (add the label and re-run CI); otherwise `diff-coverage` and `budgets` pass at once,

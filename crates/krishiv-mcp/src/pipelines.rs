@@ -3,13 +3,15 @@
 //! streaming queries and materialized views (`system.streams`, `system.materialized_views`).
 //!
 //! Stdio builds a fresh session per call and holds no runtime, so both answer an empty list with
-//! the reason `no_runtime` until [`McpConfig::with_runtime`](crate::McpConfig::with_runtime) hands
-//! the server a runtime's registry.
+//! the reason `no_runtime`. [`McpConfig::with_runtime`](crate::McpConfig::with_runtime) or
+//! [`Tools::with_streams`] hands the tools a runtime's registry and the one caller they answer as.
+
+use std::sync::Arc;
 
 use krishiv_session::{Principal, StreamInfo, StreamRegistry};
 use serde_json::{Value, json};
 
-use crate::tools::Answer;
+use crate::tools::{Answer, Tools};
 
 /// `status` of an answer built from a runtime.
 const OK: &str = "ok";
@@ -25,6 +27,16 @@ const LIST_ROWS: usize = 200;
 pub(crate) struct Address<'a> {
     pub(crate) dataset: Option<&'a str>,
     pub(crate) pipeline: Option<&'a str>,
+}
+
+impl Tools {
+    /// Lets the status tools report the streams in `streams` that `caller` owns. These tools then
+    /// serve that caller only.
+    #[must_use]
+    pub fn with_streams(mut self, streams: Arc<StreamRegistry>, caller: Principal) -> Self {
+        self.config.streams = Some((streams, caller));
+        self
+    }
 }
 
 fn opt<T: Into<Value>>(v: Option<T>) -> Value {
