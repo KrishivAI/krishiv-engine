@@ -507,10 +507,11 @@ async fn results_equal_the_wave_runners() {
 async fn a_querys_tasks_hold_what_the_caller_keeps() {
     let runner = runner();
     let root = root();
-    let (plan, gate, _, _) = chain(8);
+    let (plan, gate, _, _) = chain(0);
     let q = query(&root, 1, true);
     let keep: krishiv_exec::Kept = Arc::new(());
-    let stream = krishiv_exec::keeping(Arc::clone(&keep), runner.execute(plan, q))
+    // `execute` starts the query when it is called, so the call itself is made inside the scope.
+    let stream = krishiv_exec::keeping(Arc::clone(&keep), async { runner.execute(plan, q).await })
         .await
         .unwrap();
     assert!(

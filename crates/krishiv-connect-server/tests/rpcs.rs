@@ -107,6 +107,14 @@ async fn stream(
     channel: &Channel,
     request: pb::ExecutePlanRequest,
 ) -> tonic::Streaming<pb::ExecutePlanResponse> {
+    try_stream(channel, request).await.expect("execute")
+}
+
+/// [`stream`], or the status of a request refused before its first response.
+async fn try_stream(
+    channel: &Channel,
+    request: pb::ExecutePlanRequest,
+) -> Result<tonic::Streaming<pb::ExecutePlanResponse>, tonic::Status> {
     let mut grpc = tonic::client::Grpc::new(channel.clone());
     grpc.ready().await.expect("ready");
     grpc.server_streaming(
@@ -115,8 +123,7 @@ async fn stream(
         tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
     )
     .await
-    .expect("execute")
-    .into_inner()
+    .map(tonic::Response::into_inner)
 }
 
 fn relation(rel: RelType) -> pb::Relation {
@@ -1609,19 +1616,17 @@ async fn a_root_sql_statement_is_recorded_under_the_requests_operation_id() {
             plan: Some(sql(statement)),
             ..Default::default()
         };
-        let mut live = stream(&run.channel, request).await;
-        let mut failed = false;
-        loop {
-            match live.message().await {
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(_) => {
-                    failed = true;
-                    break;
+        let outcome = match try_stream(&run.channel, request).await {
+            Ok(mut live) => loop {
+                match live.message().await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break Ok(()),
+                    Err(status) => break Err(status),
                 }
-            }
-        }
-        assert_eq!(failed, !succeeds, "{statement}");
+            },
+            Err(status) => Err(status),
+        };
+        assert_eq!(outcome.is_ok(), succeeds, "{statement}: {outcome:?}");
     }
     let count = |predicate: String| {
         let session = run.entry().session().clone();
