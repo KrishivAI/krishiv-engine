@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `vector_*` functions against Spark 4.2.0 and 4.3.0, bit for bit
+//! The `vector_*` functions against Spark 4.2.1 and 4.3.0, bit for bit
 //! (`tests/fixtures/spark-<version>/vector-goldens.json`, made by
 //! `tests/scripts/gen_vector_goldens.py` from a real Spark run). Spark sums in blocks of 8 in `float`
 //! (`VectorFunctionImplUtils`; 4.3 in `double`); a plain fold differs from it from 8 dimensions up, which the
@@ -105,7 +105,7 @@ fn check(name: &str, cell: &str, got: &Got, want: &Value, bad: &mut Vec<String>)
 #[test]
 fn every_vector_function_matches_spark_4_2_bit_for_bit() {
     compare(
-        "4.2.0",
+        "4.2.1",
         &Session::builder()
             .profile(SparkProfile::V4_2)
             .build()
