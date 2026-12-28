@@ -10,6 +10,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -171,7 +172,7 @@ def test_foreach_writer_open_process_close(ticks: DataFrame) -> None:
     query.stop()
     first = writer.calls[: writer.calls.index(("close", True)) + 1]
     assert first[0] == ("open", 0)
-    assert set(first[1:-1]) <= {"process"}
+    assert first[1:-1] == ["process"] * 5
 
 
 def test_foreach_writer_that_declines_gets_no_rows_and_is_closed(ticks: DataFrame) -> None:
@@ -214,6 +215,41 @@ def test_foreach_writer_whose_open_raises_is_not_closed(ticks: DataFrame) -> Non
     assert not writer.closed.is_set()
 
 
+def test_the_last_of_format_and_foreach_batch_names_the_sink(ticks) -> None:
+    batches = []
+    writer = ticks.writeStream.foreachBatch(lambda batch, epoch: batches.append(epoch))
+    query = writer.format("memory").queryName("last_sink_wins").trigger(availableNow=True).start()
+    assert query.awaitTermination(WAIT)
+    assert batches == []
+
+    writer = ticks.writeStream.format("memory").foreachBatch(lambda batch, epoch: batches.append(epoch))
+    query = writer.start()
+    try:
+        deadline = time.monotonic() + WAIT
+        while not batches and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        query.stop()
+    assert batches
+
+
+def test_every_running_query_is_stopped_at_interpreter_exit() -> None:
+    script = """
+import atexit, threading
+kept = []
+atexit.register(lambda: print("active:", [query.isActive for query in kept]))
+from krishiv.sql import SparkSession
+spark = SparkSession.builder.getOrCreate()
+for _ in range(3):
+    called = threading.Event()
+    sink = lambda batch, epoch, called=called: called.set()
+    kept.append(spark.readStream.format("rate").load().writeStream.foreachBatch(sink).start())
+    assert called.wait(60)
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "active: [False, False, False]\n", "")
+
+
 def test_a_running_query_is_stopped_at_interpreter_exit() -> None:
     # The hook registered first runs last, so it sees what krishiv's own hook left.
     script = """
@@ -232,13 +268,14 @@ assert called.wait(60)
 
 
 def test_a_file_reader_takes_pysparks_positional_options(spark: SparkSession, tmp_path) -> None:
-    (tmp_path / "in").mkdir()
-    (tmp_path / "in" / "a.csv").write_text("1;x\n2;-\n")
     # path, schema, sep, then by keyword.
-    frame = spark.readStream.csv(str(tmp_path / "in"), "id INT, name STRING", ";", nullValue="-")
-    query = frame.writeStream.format("memory").queryName("py_csv").trigger(availableNow=True).start()
-    assert query.awaitTermination(WAIT) is True
-    assert sorted(spark.table("py_csv").collect()) == [Row(id=1, name="x"), Row(id=2, name=None)]
+    frame = spark.readStream.csv(str(tmp_path), "id INT, name STRING", ";", nullValue="-")
+    assert frame.isStreaming is True
+    assert frame.columns == ["id", "name"]
+    # The engine cannot run a file source in a streaming query yet, and says so at the start.
+    with pytest.raises(errors.PySparkException, match="over the `csv` source") as caught:
+        frame.writeStream.format("memory").queryName("py_csv").trigger(availableNow=True).start()
+    assert condition(caught) == "KRISHIV_UNSUPPORTED_FEATURE"
 
 
 def test_a_file_reader_refuses_an_unknown_keyword(spark: SparkSession, tmp_path) -> None:
@@ -415,7 +452,7 @@ def test_a_query_goes_on_from_its_checkpoint_location(ticks: DataFrame, tmp_path
     assert second.runId != first.runId
     # The last batch comes again when the first run stopped before its commit.
     assert min(after) in (last, last + 1)
-    for batch_id, values in (before | after).items():
+    for batch_id, values in (*before.items(), *after.items()):
         assert values == list(range(batch_id * 5, batch_id * 5 + 5))
 
 

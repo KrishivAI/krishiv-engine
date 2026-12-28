@@ -50,6 +50,14 @@ fn long_schema(name: &str) -> StructType {
     StructType::new([StructField::new(name, DataType::Long, true)])
 }
 
+/// The same row as the protocol answers it: as Spark's converter pickles a row of the schema.
+fn answered(name: &str, value: i64) -> Vec<u8> {
+    let codec = RowCodec::new(&long_schema(name), false).unwrap();
+    let rows = codec.decode(&[&one(value)]).unwrap();
+    let rows: Vec<&[u8]> = rows.iter().map(|row| &row[..]).collect();
+    codec.encode(&rows).unwrap().remove(0)
+}
+
 fn json(name: &str) -> String {
     DataType::Struct(long_schema(name)).json()
 }
@@ -273,18 +281,20 @@ impl ProcessorCaller for Scripted {
 
     fn start(&mut self, call: Call) -> Result<()> {
         let spec = self.spec.as_ref().unwrap();
-        let (columns, expiry) = match &call {
+        let (columns, rows, expiry) = match &call {
             Call::InitialState(rows) | Call::Data(rows) => (
                 spec.key_columns(rows.keys.iter().map(|span| &span.key))?,
+                rows.keys.len(),
                 vec![],
             ),
             Call::Timers(timers) | Call::TimedOut(timers) => (
                 spec.key_columns(timers.iter().map(|timer| &timer.key))?,
+                timers.len(),
                 timers.iter().map(|timer| timer.expiry_ms).collect(),
             ),
-            Call::Complete => (vec![], vec![]),
+            Call::Complete => (vec![], 0, vec![]),
         };
-        self.protocol.start_call(&columns, &expiry)?;
+        self.protocol.start_call(&columns, rows, &expiry)?;
         self.call = Some(call);
         Ok(())
     }
@@ -375,6 +385,7 @@ impl Run {
             generation: 0,
             conf: Arc::new(BTreeMap::new()),
             key_groups: 0..KEY_GROUPS,
+            released: krishiv_stream::ReleasedThrough::default(),
             exec: krishiv_exec::testing::standalone_task_context().unwrap(),
         };
         let local = operator.local_state(&context).await.unwrap();
@@ -439,6 +450,18 @@ async fn run(script: Script) {
     assert_eq!(run.calls(), 1);
 }
 
+/// `groupBy()` without columns has one group, whose key is a row of no columns.
+#[test]
+fn a_call_without_grouping_columns_has_one_key() {
+    let mut protocol = StateProtocol::new(&StructType::new(vec![]), true, parser()).unwrap();
+    protocol.start_call(&[], 1, &[]).unwrap();
+    assert_eq!(protocol.keys.len(), 1);
+    protocol.start_call(&[], 1, &[5]).unwrap();
+    assert_eq!((protocol.keys.len(), protocol.expired.len()), (1, 1));
+    protocol.start_call(&[], 0, &[]).unwrap();
+    assert!(protocol.keys.is_empty());
+}
+
 #[tokio::test]
 async fn value_state_round_trips_for_each_key() {
     run(|mut c, _| {
@@ -467,7 +490,7 @@ async fn value_state_round_trips_for_each_key() {
             c.key(1).await;
             assert_eq!(
                 c.plain(value("v", Value::Get(wire::Get {}))).await.value,
-                one(41)
+                answered("a", 41)
             );
             c.ok(value("v", Value::Clear(wire::Clear {}))).await;
             assert_eq!(
@@ -505,7 +528,10 @@ async fn a_long_list_comes_in_pages() {
                 more.push(page.require_next_fetch);
                 all.extend(page.value);
             }
-            assert_eq!(all, (0..2_500).map(one).collect::<Vec<_>>());
+            assert_eq!(
+                all,
+                (0..2_500).map(|v| answered("a", v)).collect::<Vec<_>>()
+            );
             assert!(more.len() > 1);
             assert!(
                 more.iter().rev().skip(1).all(|m| *m) && more.last() == Some(&false),
@@ -516,7 +542,7 @@ async fn a_long_list_comes_in_pages() {
                 fetch_with_arrow: false,
             };
             c.ok(list("l", List::ListStatePut(put))).await;
-            assert_eq!(c.list("again").await.value, vec![one(5)]);
+            assert_eq!(c.list("again").await.value, vec![answered("a", 5)]);
             c.ok(list("l", List::Clear(wire::Clear {}))).await;
             let gone = c.status(list("l", List::Exists(wire::Exists {}))).await;
             assert_eq!(gone, (2, "state l doesn't exist".to_owned()));
@@ -535,7 +561,7 @@ async fn an_iterator_ends_with_its_key() {
             c.key(2).await;
             c.ok(append([9])).await;
             // The same id is a new iterator over the new key's list, not the rest of the other key's.
-            assert_eq!(c.list("it").await.value, vec![one(9)]);
+            assert_eq!(c.list("it").await.value, vec![answered("a", 9)]);
         })
     })
     .await;
@@ -566,7 +592,7 @@ async fn map_state_round_trips() {
                 .await;
             }
             c.ok(map("m", Map::Exists(wire::Exists {}))).await;
-            assert_eq!(c.plain(get(2)).await.value, one(20));
+            assert_eq!(c.plain(get(2)).await.value, answered("b", 20));
             assert_eq!(c.plain(get(3)).await.value, Vec::<u8>::new());
             c.ok(has(1)).await;
             assert_eq!(c.status(has(3)).await.0, 2);
@@ -585,7 +611,7 @@ async fn map_state_round_trips() {
             keys.value.sort();
             assert_eq!(
                 (keys.value, keys.require_next_fetch),
-                (vec![one(1), one(2)], false)
+                (vec![answered("a", 1), answered("a", 2)], false)
             );
             let answer = c
                 .send(map(
@@ -599,7 +625,7 @@ async fn map_state_round_trips() {
             let mut values =
                 wire::StateResponseWithMapKeysOrValues::decode(answer.as_slice()).unwrap();
             values.value.sort();
-            assert_eq!(values.value, vec![one(10), one(20)]);
+            assert_eq!(values.value, vec![answered("b", 10), answered("b", 20)]);
             let answer = c
                 .send(map(
                     "m",
@@ -617,7 +643,13 @@ async fn map_state_round_trips() {
                 .map(|pair| (pair.key, pair.value))
                 .collect();
             pairs.sort();
-            assert_eq!(pairs, vec![(one(1), one(10)), (one(2), one(20))]);
+            assert_eq!(
+                pairs,
+                vec![
+                    (answered("a", 1), answered("b", 10)),
+                    (answered("a", 2), answered("b", 20))
+                ]
+            );
 
             c.ok(map(
                 "m",
@@ -650,7 +682,17 @@ async fn timers_register_and_expire() {
                 assert_eq!((page.status_code, page.require_next_fetch), (0, false));
                 let sent: Vec<_> = page.timer.iter().map(|t| t.timestamp_ms).collect();
                 assert_eq!(sent, due.iter().map(|t| t.expiry_ms).collect::<Vec<_>>());
-                assert!(page.timer.iter().all(|t| t.key == Some(one(1))));
+                // Each timer of the key fires alone, in time order, and one that fired is no longer listed.
+                c.key(1).await;
+                let listed = c.timers(list_timers("t")).await;
+                let mut listed: Vec<_> = listed.timer.iter().map(|t| t.timestamp_ms).collect();
+                listed.sort_unstable();
+                match sent[..] {
+                    [150] => assert_eq!(listed, [150, 170, 900]),
+                    [170] => assert_eq!(listed, [170, 900]),
+                    _ => panic!("fired {sent:?}"),
+                }
+                assert!(page.timer.iter().all(|t| t.key == Some(answered("k", 1))));
                 assert_eq!(c.timers(expired("e")).await.status_code, 2);
                 assert_eq!(
                     c.long(Clock::GetProcessingTimer(wire::GetProcessingTime {}))
@@ -693,7 +735,7 @@ async fn timers_register_and_expire() {
     run.epoch(0, 100, &[1]).await;
     assert_eq!(run.calls(), 1);
     run.epoch(1, 200, &[]).await;
-    assert_eq!(run.calls(), 2);
+    assert_eq!(run.calls(), 3);
 }
 
 #[tokio::test]
@@ -797,9 +839,7 @@ async fn wrong_requests_are_refused() {
 async fn only_errors_of_the_users_code_are_answered() {
     run(|mut c, _| {
         Box::pin(async move {
-            // No key is set, as in `init`.
-            c.ok(processor(Processor::GetValueState(command("v"))))
-                .await;
+            // `v` is declared, but no key is set, as in `init`.
             let update = |pickled| {
                 let update = wire::ValueStateUpdate { value: pickled };
                 wire::StateRequest {

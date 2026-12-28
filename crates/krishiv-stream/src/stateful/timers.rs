@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Timers, and the search for what is due: expired timers and timed-out groups.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, VecDeque};
 
 use bytes::Bytes;
 use krishiv_common::error::StatefulProcessorCannotPerformOperationWithInvalidTimeMode;
@@ -46,14 +47,39 @@ impl Due {
     }
 }
 
-/// The search for the due entries of one epoch, a key group after the other.
+/// The fewest entries read at a time from one key group.
+const MIN_GROUP_ROWS: usize = 16;
+
+/// The search for the due entries of one epoch: the key groups' entries merged by time.
 #[derive(Debug)]
 pub(super) struct Firing {
     index: TimeIndex,
-    end: Option<i64>,
-    groups: VecDeque<u16>,
-    /// The group being served and where its next page starts.
-    serving: Option<(KeyGroup, Option<Bytes>)>,
+    /// The key groups with something due.
+    groups: Vec<GroupEntries>,
+    /// The next entry of every group that has one; `None` before the first read.
+    heads: Option<BinaryHeap<Reverse<Head>>>,
+}
+
+/// The due entries of one key group that are not handed out yet.
+#[derive(Debug)]
+struct GroupEntries {
+    group: KeyGroup,
+    /// Where the next page starts; `None` when all are read.
+    from: Option<Bytes>,
+    to: Bytes,
+    /// What was read and is not among the heads yet.
+    page: VecDeque<(Bytes, Bytes)>,
+}
+
+/// The next due entry of a key group. The order is by time, then by key.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Head {
+    expiry_ms: i64,
+    user: Bytes,
+    /// The place of the key group in [`Firing::groups`].
+    at: usize,
+    entry: Bytes,
+    row: Bytes,
 }
 
 impl KeyedStateServer {
@@ -127,8 +153,8 @@ impl KeyedStateServer {
         Ok(())
     }
 
-    /// Deletes a timer of the current key. One that does not exist is no error, as in Spark. A handler of the
-    /// same page of expired timers still sees it.
+    /// Deletes a timer of the current key. One that does not exist is no error, as in Spark. An
+    /// expired one that the search of this epoch has read already still fires.
     ///
     /// # Errors
     /// As [`register_timer`](Self::register_timer).
@@ -191,21 +217,36 @@ impl KeyedStateServer {
     }
 
     /// Starts the search for what is due in this epoch.
-    pub(super) fn start_firing(&mut self) -> Option<Firing> {
-        let index = self.time_index()?;
+    pub(super) fn start_firing(&mut self) -> Result<Option<Firing>> {
+        let Some(index) = self.time_index() else {
+            return Ok(None);
+        };
         let end = self.due_end();
-        let due = self.due.earliest.iter();
-        let groups = due
-            .filter(|(_, ms)| end.is_none_or(|end| **ms < end))
-            .map(|(group, _)| *group)
-            .collect();
+        let mut groups = Vec::new();
+        for (group, ms) in &self.due.earliest {
+            if end.is_some_and(|end| *ms >= end) {
+                continue;
+            }
+            let group =
+                KeyGroup::new(u32::from(*group)).ok_or_else(|| internal("no such key group"))?;
+            let from = self.layout.time_prefix(index, group)?;
+            let to = match end {
+                Some(end) => self.layout.time_start(index, group, end)?,
+                None => prefix_end(&from)?,
+            };
+            groups.push(GroupEntries {
+                group,
+                from: Some(from),
+                to,
+                page: VecDeque::new(),
+            });
+        }
         self.due.firing = Some(end);
-        Some(Firing {
+        Ok(Some(Firing {
             index,
-            end,
             groups,
-            serving: None,
-        })
+            heads: None,
+        }))
     }
 
     pub(super) fn end_firing(&mut self) {
@@ -213,45 +254,92 @@ impl KeyedStateServer {
         self.due.fresh.clear();
     }
 
-    /// The next due entries, all of one key group and in time order; none at the end. The search
+    /// The next due entries of the task in time order, over all its key groups; none at the end. The search
     /// goes forward only, so an entry that stays (the timeout of a group whose call changed nothing) is
     /// returned once in an epoch and again in the next.
+    ///
+    /// A key is in a page once: a timer is removed after its call, and the handler of the key's next timer must not
+    /// find it in the list of timers any more.
     pub(super) async fn next_due(&mut self, firing: &mut Firing) -> Result<Vec<ExpiredKey>> {
-        loop {
-            let (group, from) = match firing.serving.take() {
-                Some((group, Some(from))) => (group, from),
-                served => {
-                    if let Some((group, _)) = served {
-                        self.reload_group(firing.index, group).await?;
-                    }
-                    let Some(group) = firing.groups.pop_front() else {
-                        return Ok(Vec::new());
-                    };
-                    let group = KeyGroup::new(u32::from(group))
-                        .ok_or_else(|| internal("no such key group"))?;
-                    (group, self.layout.time_prefix(firing.index, group)?)
+        let rows = (PAGE_ROWS / firing.groups.len().max(1)).max(MIN_GROUP_ROWS);
+        let mut heads = match firing.heads.take() {
+            Some(heads) => heads,
+            None => {
+                let mut heads = BinaryHeap::with_capacity(firing.groups.len());
+                for (at, entries) in firing.groups.iter_mut().enumerate() {
+                    let head = self.next_head(firing.index, at, entries, rows).await?;
+                    heads.extend(head.map(Reverse));
                 }
+                heads
+            }
+        };
+        let mut due = Vec::new();
+        let mut keys = HashSet::new();
+        while due.len() < PAGE_ROWS {
+            if heads
+                .peek()
+                .is_some_and(|Reverse(head)| keys.contains(&head.user))
+            {
+                break;
+            }
+            let Some(Reverse(head)) = heads.pop() else {
+                break;
             };
-            let to = match firing.end {
-                Some(end) => self.layout.time_start(firing.index, group, end)?,
-                None => prefix_end(&self.layout.time_prefix(firing.index, group)?)?,
-            };
-            let page = self.store.scan(&from, &to, PAGE_ROWS).await?;
-            firing.serving = Some((group, page.next));
-            let mut due = Vec::with_capacity(page.entries.len());
-            for (key, row) in page.entries {
-                if self.due.fresh.contains(&key) {
-                    continue;
-                }
-                let (expiry_ms, user) = firing.index.split(&key)?;
+            let entries = firing
+                .groups
+                .get_mut(head.at)
+                .ok_or_else(|| internal("no such key group"))?;
+            let group = entries.group;
+            let next = self.next_head(firing.index, head.at, entries, rows);
+            heads.extend(next.await?.map(Reverse));
+            // Looked up now: a handler may have set it after its page was read.
+            if !self.due.fresh.contains(&head.entry) {
+                keys.insert(head.user.clone());
                 due.push(ExpiredKey {
-                    key: StateKey { group, user, row },
-                    expiry_ms,
+                    key: StateKey {
+                        group,
+                        user: head.user,
+                        row: head.row,
+                    },
+                    expiry_ms: head.expiry_ms,
                 });
             }
-            if !due.is_empty() {
-                return Ok(due);
+        }
+        firing.heads = Some(heads);
+        if due.is_empty() {
+            // Every call is done, so what is left of the groups is what stays.
+            for entries in &firing.groups {
+                self.reload_group(firing.index, entries.group).await?;
             }
+        }
+        Ok(due)
+    }
+
+    /// Takes the next entry of the key group at `at`, and reads its next page of `rows` when it needs one.
+    async fn next_head(
+        &mut self,
+        index: TimeIndex,
+        at: usize,
+        entries: &mut GroupEntries,
+        rows: usize,
+    ) -> Result<Option<Head>> {
+        loop {
+            if let Some((entry, row)) = entries.page.pop_front() {
+                let (expiry_ms, user) = index.split(&entry)?;
+                return Ok(Some(Head {
+                    expiry_ms,
+                    user,
+                    at,
+                    entry,
+                    row,
+                }));
+            }
+            let Some(from) = entries.from.take() else {
+                return Ok(None);
+            };
+            let page = self.store.scan(&from, &entries.to, rows).await?;
+            entries.from = page.next;
+            entries.page = page.entries.into();
         }
     }
 }

@@ -236,8 +236,9 @@ def _spark_rows(batch: Any, conf: RunnerConf) -> Iterator[Any]:
 
     batch = _spark_batch(batch, conf.timezone)
     row = Row(*batch.schema.names)
-    for values in zip(*(column.to_pylist() for column in batch.columns), strict=True):
-        yield row(*values)
+    # Cell by cell, as PySpark does: the user's code may read only the first rows of a large batch.
+    for values in zip(*batch.columns, strict=True):
+        yield row(*(value.as_py() for value in values))
 
 
 class _Processor:

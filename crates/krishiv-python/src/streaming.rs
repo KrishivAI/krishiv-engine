@@ -8,7 +8,7 @@
 //! releases the GIL.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::{RecordBatch, RecordBatchIterator};
 use krishiv_common::error::{InvalidSchemaNonStructType, KrishivError, PythonException};
@@ -20,7 +20,7 @@ use crate::dataframe::{OwnedTable, PyDataFrame};
 use crate::errors::{block_on, to_py, wait_on};
 use crate::session::PySession;
 use crate::stream::ArrowStream;
-use crate::udf::runtime::python_error;
+use crate::udf::runtime::{python_error, refuse_inside_udf};
 
 /// `(id, run_id, name, timestamp_ms, batch_id, batch_duration_ms)`.
 type Progress = (String, String, Option<String>, i64, u64, i64);
@@ -394,5 +394,34 @@ fn handle(inner: StreamingQuery) -> PyStreamingQuery {
     PyStreamingQuery {
         inner,
         _owned: Vec::new(),
+    }
+}
+
+/// Asks every query to stop at once and waits until all have ended, for `timeout_ms` at most: the interpreter's exit
+/// must not hang on a query that does not end. A query's failed stop is not reported, as its program is over.
+#[pyfunction]
+#[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts an owned Vec")]
+pub(crate) fn _stream_stop_all(
+    py: Python<'_>,
+    queries: Vec<Py<PyStreamingQuery>>,
+    timeout_ms: u64,
+) -> PyResult<()> {
+    refuse_inside_udf(py)?;
+    let queries: Vec<StreamingQuery> = queries
+        .iter()
+        .map(|query| query.get().inner.clone())
+        .collect();
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut waiter = crate::stream::Waiter::new();
+    // The first poll reaches every query's `stop`, so each is asked even when the wait runs out.
+    let mut work = std::pin::pin!(futures::future::join_all(
+        queries.iter().map(StreamingQuery::stop)
+    ));
+    loop {
+        let done = py.detach(|| waiter.step(work.as_mut(), Some(crate::stream::SIGNAL_POLL)));
+        if done.is_some() || Instant::now() >= deadline {
+            return Ok(());
+        }
+        py.check_signals()?;
     }
 }

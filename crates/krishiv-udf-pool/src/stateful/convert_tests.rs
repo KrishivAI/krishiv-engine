@@ -287,6 +287,7 @@ fn a_small_pickle_of_a_huge_value_is_refused() {
     let mut out = Writer::new();
     long_list(&mut out, &[Some(1); 100]);
     let mut below = out.remember();
+    out.pop();
     for _ in 0..4 {
         out.list();
         out.mark();
@@ -295,8 +296,10 @@ fn a_small_pickle_of_a_huge_value_is_refused() {
         }
         out.append();
         below = out.remember();
+        out.pop();
     }
-    // The lists built so far stay below the row on the pickle's stack; only the top is the value.
+    // The lists are in the memo only: a value left on the stack would be refused before the cells
+    // are counted.
     out.mark();
     out.recall(below);
     out.tuple();
@@ -304,6 +307,31 @@ fn a_small_pickle_of_a_huge_value_is_refused() {
     assert!(pickled.len() < 4096, "{}", pickled.len());
     let error = codec.arrays(&[&pickled]).unwrap_err().to_string();
     assert!(error.contains("16777216 cells"), "{error}");
+}
+
+/// One string of 1 MiB, named 300 times: far fewer cells than the limit, but 300 MiB of copies.
+#[test]
+fn a_small_pickle_of_many_copies_of_a_string_is_refused() {
+    let strings = DataType::Array(Arc::new(ArrayType::new(DataType::String, true)));
+    let codec = codec([strings]);
+    let pickled = |copies: usize| {
+        let mut out = Writer::new();
+        out.str(&"x".repeat(1 << 20)).unwrap();
+        let text = out.remember();
+        out.pop();
+        out.mark();
+        out.list();
+        out.mark();
+        for _ in 0..copies {
+            out.recall(text);
+        }
+        out.append();
+        out.tuple();
+        out.finish()
+    };
+    let error = codec.arrays(&[&pickled(300)]).unwrap_err().to_string();
+    assert!(error.contains("268435456 bytes"), "{error}");
+    codec.arrays(&[&pickled(2)]).unwrap();
 }
 
 #[test]

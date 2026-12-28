@@ -48,6 +48,7 @@ __all__ = [
     "_stream_read",
     "_stream_read_table",
     "_stream_start",
+    "_stream_stop_all",
     "_streams",
     "_udf_pool_shutdown",
     "_udf_runner_conf",
@@ -389,6 +390,7 @@ def _stream_read_table(
     schema_json: str | None = None,
     schema_ddl: str | None = None,
 ) -> DataFrame: ...
+def _stream_stop_all(queries: list[StreamingQuery], timeout_ms: int) -> None: ...
 def _stream_start(
     df: DataFrame,
     options: list[tuple[str, str]],

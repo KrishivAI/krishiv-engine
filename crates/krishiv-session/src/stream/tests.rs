@@ -476,9 +476,22 @@ fn a_query_keeps_one_progress_fewer_than_the_limit() {
         let s = session(&[("spark.sql.streaming.numRecentProgressUpdates", limit)]);
         let q = block_on(launch(&s.state, query(&unique(), None), |l: Launch| {
             for batch in 0..3 {
-                l.progress(batch, 1_000, Some(7));
+                l.progress(
+                    batch,
+                    1_000,
+                    Some(7),
+                    None,
+                    super::SourceProgress {
+                        description: "source".to_owned(),
+                        num_input_rows: 3,
+                    },
+                    super::SinkProgress {
+                        description: "sink".to_owned(),
+                        num_output_rows: 3,
+                    },
+                );
             }
-            until_stopped(l)
+            until_stopped(&l)
         }))
         .unwrap();
         let batches: Vec<u64> = q.recent_progress().iter().map(|p| p.batch_id).collect();

@@ -295,6 +295,7 @@ fn context(key_groups: std::ops::Range<u32>) -> StreamTaskContext {
         generation: 0,
         conf: Arc::new(BTreeMap::new()),
         key_groups,
+        released: crate::ReleasedThrough::default(),
         exec: krishiv_exec::testing::standalone_task_context().unwrap(),
     }
 }
@@ -415,6 +416,17 @@ impl TaskRun {
         epoch: u64,
         kind: BarrierKind,
     ) -> Result<(Vec<Row>, Vec<StateSnapshot>)> {
+        let (mut out, snapshots) = self.end_in_order(epoch, kind).await?;
+        out.sort();
+        Ok((out, snapshots))
+    }
+
+    /// Ends the epoch: its rows in the order they came, and its snapshots.
+    async fn end_in_order(
+        &mut self,
+        epoch: u64,
+        kind: BarrierKind,
+    ) -> Result<(Vec<Row>, Vec<StateSnapshot>)> {
         let barrier = EmitTrigger::Barrier(BarrierFrame {
             epoch: EpochId(epoch),
             kind,
@@ -435,7 +447,6 @@ impl TaskRun {
                 }
                 EmitStep::Continue => {}
                 EmitStep::Done(snapshots) => {
-                    out.sort();
                     assert_eq!(snapshots.is_some(), kind == BarrierKind::Checkpoint);
                     return Ok((out, snapshots.unwrap_or_default()));
                 }
@@ -562,6 +573,28 @@ async fn a_processing_time_timer_fires_at_its_time() {
     assert!(task.epoch(1, at_ms(9), &[]).await.0.is_empty());
     assert_eq!(task.epoch(2, at_ms(10), &[]).await.0, [row(1, "timer", 10)]);
     assert!(task.epoch(3, at_ms(11), &[]).await.0.is_empty());
+    assert_eq!(next_due_ms(&mut task.local).unwrap(), None);
+}
+
+/// The keys lie in many key groups; Spark fires the timers of a partition in time order, whatever the key.
+#[tokio::test]
+async fn timers_of_many_key_groups_fire_in_time_order() {
+    let mut task = Query::new(PROCESSING, TIMERS).whole(&[]).await;
+    let data: Vec<(i64, i64, Option<i64>)> = (0..200_i64)
+        .map(|key| (key, 10 + key * 37 % 200, None))
+        .collect();
+    task.epoch(0, at_ms(1), &data).await;
+    task.start(1, at_ms(109)).await;
+    let first = task.end_in_order(1, BarrierKind::Checkpoint).await;
+    task.start(2, at_ms(1_000)).await;
+    let second = task.end_in_order(2, BarrierKind::Checkpoint).await;
+    let mut expected: Vec<Row> = data
+        .iter()
+        .map(|(key, ms, _)| row(*key, "timer", *ms))
+        .collect();
+    expected.sort_by_key(|(_, _, ms)| *ms);
+    assert_eq!(first.unwrap().0, expected[..100]);
+    assert_eq!(second.unwrap().0, expected[100..]);
     assert_eq!(next_due_ms(&mut task.local).unwrap(), None);
 }
 
@@ -770,7 +803,11 @@ fn condition<T: std::fmt::Debug>(result: Result<T>) -> String {
 }
 
 /// Runs a check in `init` and one in the first data call.
-struct Checks;
+#[derive(Default)]
+struct Checks {
+    /// The call is `Call::Complete`, which has no keys.
+    complete: bool,
+}
 
 impl ProcessorCaller for Checks {
     fn open<'a>(
@@ -801,16 +838,18 @@ impl ProcessorCaller for Checks {
         })
     }
 
-    fn start(&mut self, _call: Call) -> Result<()> {
+    fn start(&mut self, call: Call) -> Result<()> {
+        self.complete = matches!(call, Call::Complete);
         Ok(())
     }
 
     fn step<'a>(&'a mut self, state: &'a mut KeyedStateServer) -> BoxFuture<'a, Result<CallStep>> {
         Box::pin(async move {
             let (list, map) = (VariableId(0), VariableId(1));
-            if state.set_key(0).is_err() {
-                return Ok(CallStep::Done); // `Complete` has no keys.
+            if self.complete {
+                return Ok(CallStep::Done);
             }
+            state.set_key(0)?;
             let late = condition(state.define(variable("late", VariableKind::Value)));
             assert!(
                 late.contains(
@@ -1044,7 +1083,7 @@ fn checks_spec(query: &Query) -> StatefulOperatorSpec {
         backend: Arc::clone(&query.backend),
         restore: vec![],
         restored_variables: vec![],
-        callers: Arc::new(|| Ok(Box::new(Checks) as Box<dyn ProcessorCaller>)),
+        callers: Arc::new(|| Ok(Box::new(Checks::default()) as Box<dyn ProcessorCaller>)),
         max_rows_per_call: 10,
     }
 }

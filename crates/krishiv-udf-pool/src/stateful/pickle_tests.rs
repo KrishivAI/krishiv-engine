@@ -175,3 +175,11 @@ fn reads_back_what_it_writes() {
          Decimal(\"-1.20\"),[1],{1:None},[])"
     );
 }
+
+/// A mark is not a value, but each takes memory until the pickle ends.
+#[test]
+fn too_many_open_marks_are_refused() {
+    let mut bytes = b"\x80\x05".to_vec();
+    bytes.resize(MAX_NODES + 3, b'(');
+    assert!(refusal(&bytes).contains("it holds too many values"));
+}

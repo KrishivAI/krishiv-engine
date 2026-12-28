@@ -394,6 +394,8 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
     let base_ms = Arc::new(Mutex::new(0));
     let (shared_log, shared_base) = (Arc::clone(&log), Arc::clone(&base_ms));
     let timeless = kind == ProcessorKind::TransformWithState(TimeMode::None);
+    // The query of the processing-time case has no watermark: Spark reports 0 in every batch.
+    let no_watermark = kind == ProcessorKind::TransformWithState(TimeMode::ProcessingTime);
     let operator = StatefulOperator::new(StatefulOperatorSpec {
         operator: StateOperatorId(3),
         processor: ProcessorSpec {
@@ -436,8 +438,8 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
             .collect();
         let times = Times {
             batch: i64::try_from(at + 1).unwrap() * 1_000_000,
-            late: if timeless { LATE_FREE } else { previous_us },
-            eviction: seen_us,
+            late: previous_us,
+            eviction: if no_watermark { 0 } else { seen_us },
         };
         run.epoch(u64::try_from(at + 1).unwrap(), times, &data)
             .await;

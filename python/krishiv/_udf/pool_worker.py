@@ -71,7 +71,7 @@ import traceback
 from typing import Any
 
 #: The wire version; the server refuses a ``hello`` with another.
-WIRE = 1
+WIRE = 2
 #: The largest control message either side sends (the server's receive buffer is larger).
 MAX_MESSAGE = 1 << 17
 #: A traceback longer than this is cut, keeping its end (the exception line).

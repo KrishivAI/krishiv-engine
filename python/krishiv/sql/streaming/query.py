@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import threading
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -23,20 +24,29 @@ if TYPE_CHECKING:
 # Queries started from Python, so the exit hook ends them while their Python callbacks can still run.
 # The handles are strong, as a program may drop its own; ended queries go at the next start.
 _STARTED: list[_native.StreamingQuery] = []
+_STARTED_LOCK = threading.Lock()
+
+# How long the exit hook waits for the queries to end, all of them together.
+_EXIT_WAIT_MS = 30_000
 
 
 def _stop_at_exit(query: _native.StreamingQuery) -> None:
     """Has ``query`` stopped at interpreter exit if it still runs then."""
-    _STARTED[:] = [started for started in _STARTED if started.is_active]
-    _STARTED.append(query)
+    with _STARTED_LOCK:
+        _STARTED[:] = [started for started in _STARTED if started.is_active]
+        _STARTED.append(query)
 
 
 def _stop_all() -> None:
-    for query in _STARTED:
-        # One failing stop must not leave the other queries running.
+    with _STARTED_LOCK:
+        queries = _STARTED[:]
+        _STARTED.clear()
+    if queries:
+        from krishiv import _native
+
+        # Asked to stop all at once, so a query that ends slowly does not keep the others running.
         with contextlib.suppress(Exception):
-            query.stop()
-    _STARTED.clear()
+            _native._stream_stop_all(queries, _EXIT_WAIT_MS)
 
 
 atexit.register(_stop_all)

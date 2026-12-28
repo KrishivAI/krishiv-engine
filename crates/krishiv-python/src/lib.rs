@@ -160,6 +160,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(streaming::_stream_is_streaming, m)?)?;
         m.add_function(wrap_pyfunction!(streaming::_stream_interval_ms, m)?)?;
         m.add_function(wrap_pyfunction!(streaming::_stream_start, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_stop_all, m)?)?;
         m.add_function(wrap_pyfunction!(streaming::_streams, m)?)?;
     }
     Ok(())

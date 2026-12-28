@@ -112,10 +112,10 @@ impl HandleState {
     }
 }
 
-/// What an iterator still has to read.
+/// What an iterator still has to read. One read to its end is not kept.
 #[derive(Debug)]
 struct Scan {
-    from: Option<Bytes>,
+    from: Bytes,
     to: Bytes,
     over: Over,
 }
@@ -153,6 +153,8 @@ pub struct KeyedStateServer {
     current: Option<usize>,
     iterators: BTreeMap<IteratorId, Scan>,
     next_iterator: u64,
+    /// The first iterator id of the current key: an older one is of an earlier key or call.
+    first_iterator: u64,
 }
 
 impl fmt::Debug for KeyedStateServer {
@@ -191,6 +193,7 @@ impl KeyedStateServer {
             current: None,
             iterators: BTreeMap::new(),
             next_iterator: 0,
+            first_iterator: 0,
         }
     }
 
@@ -238,6 +241,7 @@ impl KeyedStateServer {
     pub fn clear_key(&mut self) {
         self.current = None;
         self.iterators.clear();
+        self.first_iterator = self.next_iterator;
     }
 
     /// The current key. Without one the error is Spark's `implicitKeyNotFound`: user code causes it by reading state in
@@ -435,7 +439,9 @@ impl KeyedStateServer {
         for value in values {
             let key = self.entry(variable, VariableKind::List, TAG_LIST, &len.to_be_bytes())?;
             self.store.put(key, encode_value(value))?;
-            len += 1;
+            len = len
+                .checked_add(1)
+                .ok_or_else(|| internal("a list state holds too many values"))?;
         }
         let key = self.entry(variable, VariableKind::List, TAG_LIST_LEN, &[])?;
         self.store
@@ -575,7 +581,7 @@ impl KeyedStateServer {
         self.next_iterator += 1;
         let scan = Scan {
             to: prefix_end(&prefix)?,
-            from: Some(prefix),
+            from: prefix,
             over,
         };
         self.iterators.insert(id, scan);
@@ -588,17 +594,22 @@ impl KeyedStateServer {
     /// # Errors
     /// `INTERNAL_ERROR` for an iterator of an earlier key or call; a state error.
     pub async fn next_page(&mut self, iterator: IteratorId) -> Result<Option<StatePage>> {
-        let scan = self
-            .iterators
-            .get(&iterator)
-            .ok_or_else(|| internal("a state iterator is used after its key or call ended"))?;
-        let Some(from) = scan.from.clone() else {
-            return Ok(None);
+        let Some(scan) = self.iterators.get(&iterator) else {
+            // An iterator of this key that is no longer kept was read to its end.
+            if (self.first_iterator..self.next_iterator).contains(&iterator.0) {
+                return Ok(None);
+            }
+            return Err(internal(
+                "a state iterator is used after its key or call ended",
+            ));
         };
-        let (to, over) = (scan.to.clone(), scan.over);
+        let (from, to, over) = (scan.from.clone(), scan.to.clone(), scan.over);
         let page = self.store.scan(&from, &to, PAGE_ROWS).await?;
-        if let Some(scan) = self.iterators.get_mut(&iterator) {
-            scan.from = page.next;
+        match (page.next, self.iterators.get_mut(&iterator)) {
+            (Some(next), Some(scan)) => scan.from = next,
+            _ => {
+                self.iterators.remove(&iterator);
+            }
         }
         let entries = page.entries.into_iter();
         let page = match over {

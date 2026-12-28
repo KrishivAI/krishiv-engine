@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`StatefulOperator`]: buffers an epoch's rows and calls the user's code at the barrier.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
 use arrow_array::{ArrayRef, BooleanArray, RecordBatch};
+use arrow_data::ArrayData;
 use arrow_schema::{DataType as ArrowType, SchemaRef, TimeUnit};
 use arrow_select::filter::filter_record_batch;
 use arrow_select::interleave::interleave_record_batch;
@@ -16,6 +18,7 @@ use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
+use krishiv_memory::Reservation;
 use krishiv_state::{KeyGroup, StateBackend, StateNamespace, StateOperatorId, StateSnapshot};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
@@ -125,26 +128,35 @@ impl StatefulOperator {
             name: Arc::from(encoder.state_name(STATE_NAME)),
         };
         let groups = ctx.key_groups.clone();
-        let from = spec.restore.iter().find(|snapshot| {
-            snapshot.namespace == namespace
-                && snapshot.groups.start <= groups.start
-                && snapshot.groups.end >= groups.end
-        });
-        if from.is_none() && !spec.restore.is_empty() {
+        // A rescale restores from several snapshots; the backend checks that they cover the groups.
+        let from: Vec<StateSnapshot> = spec
+            .restore
+            .iter()
+            .filter(|snapshot| snapshot.namespace == namespace)
+            .cloned()
+            .collect();
+        if from.is_empty() && !spec.restore.is_empty() {
             return Err(internal(format!(
-                "no snapshot of the state {} covers the key groups {groups:?}",
+                "no snapshot of the state {} to restore",
                 namespace.name
             )));
         }
-        let handle = spec.backend.open(&namespace, groups.clone(), from).await?;
-        let store = Store::new(handle, ctx.exec.consumer().reservation());
+        let handle = spec
+            .backend
+            .open(&namespace, ctx.generation, groups.clone(), &from)
+            .await?;
+        let store = Store::new(
+            handle,
+            ctx.exec.consumer().reservation(),
+            ctx.released.clone(),
+        );
         let layout = Layout {
             operator: spec.operator,
         };
         let restored = spec.restored_variables.clone();
         let mut server =
             KeyedStateServer::new(store, layout, spec.processor.kind, groups, restored);
-        if from.is_some() {
+        if !from.is_empty() {
             server.load_due().await?;
         }
         let mut caller = spec.callers.caller()?;
@@ -157,7 +169,7 @@ impl StatefulOperator {
             encoder,
             input: Buffer::default(),
             initial: Buffer::default(),
-            takes_initial: from.is_none() && spec.processor.initial_state_schema.is_some(),
+            takes_initial: from.is_empty() && spec.processor.initial_state_schema.is_some(),
             epoch: None,
             phase: Phase::InitialState,
             sorted: None,
@@ -218,7 +230,7 @@ impl StatefulOperator {
                 Phase::Expired => {
                     if task.firing.is_none() {
                         task.server.handle_state = HandleState::DataProcessed;
-                        task.firing = task.server.start_firing();
+                        task.firing = task.server.start_firing()?;
                     }
                     let expired = match &mut task.firing {
                         Some(firing) => task.server.next_due(firing).await?,
@@ -266,7 +278,11 @@ impl StatefulOperator {
                 task.sorted.insert(sorted)
             }
         };
-        if let Some(rows) = sorted.next_call(key_ordinals, self.spec.max_rows_per_call)? {
+        // The rows of the call before are no longer used.
+        let memory = task.server.store.memory();
+        memory.shrink(std::mem::take(&mut sorted.call_charged));
+        let max_rows = self.spec.max_rows_per_call;
+        if let Some(rows) = sorted.next_call(key_ordinals, max_rows, memory)? {
             let keys = rows.keys.iter().map(|span| span.key.clone());
             task.server.set_keys(keys.collect());
             return Ok(Some(rows));
@@ -314,6 +330,10 @@ struct Sorted {
     entries: Vec<Entry>,
     next: usize,
     charged: usize,
+    /// The memory charged for the rows of the last call.
+    call_charged: usize,
+    /// The buffers of `batches`, which are charged already: the rows of a call can share them.
+    held: HashSet<usize>,
 }
 
 impl Sorted {
@@ -324,14 +344,15 @@ impl Sorted {
         server: &mut KeyedStateServer,
     ) -> Result<Self> {
         let rows = buffer.batches.iter().map(RecordBatch::num_rows).sum();
-        let mut charged = buffer.charged;
+        let entry_bytes = rows * size_of::<Entry>();
+        server.store.memory().try_grow(entry_bytes)?;
+        let mut charged = buffer.charged + entry_bytes;
         let mut entries = Vec::with_capacity(rows);
         for (batch, data) in buffer.batches.iter().enumerate() {
             let columns = key_columns(data, key_ordinals);
             let groups = encoder.key_groups(&columns, data.num_rows())?;
             let users = encoder.encode(&columns, data.num_rows())?;
-            let bytes = users.iter().map(|user| user.len() + size_of::<Entry>());
-            let bytes: usize = bytes.sum();
+            let bytes: usize = users.iter().map(Vec::len).sum();
             server.store.memory().try_grow(bytes)?;
             charged += bytes;
             let keys = groups.into_iter().zip(users).enumerate();
@@ -343,16 +364,27 @@ impl Sorted {
             }));
         }
         entries.sort_by(|a, b| (a.group, &a.user).cmp(&(b.group, &b.user)));
+        let mut held = HashSet::new();
+        for batch in &buffer.batches {
+            new_buffer_bytes(batch, &mut held);
+        }
         Ok(Self {
             batches: buffer.batches,
             entries,
             next: 0,
             charged,
+            call_charged: 0,
+            held,
         })
     }
 
-    /// The rows of the next keys, at least `max_rows` of them unless the buffer ends.
-    fn next_call(&mut self, key_ordinals: &[usize], max_rows: usize) -> Result<Option<KeyRows>> {
+    /// The rows of the next keys, at least `max_rows` of them unless the buffer ends. They are charged to `memory`.
+    fn next_call(
+        &mut self,
+        key_ordinals: &[usize],
+        max_rows: usize,
+        memory: &mut Reservation,
+    ) -> Result<Option<KeyRows>> {
         let start = self.next;
         let mut keys = Vec::new();
         while let Some(first) = self.entries.get(self.next) {
@@ -381,17 +413,63 @@ impl Sorted {
         if keys.is_empty() {
             return Ok(None);
         }
-        let batches: Vec<&RecordBatch> = self.batches.iter().collect();
-        let chunks = self.entries[start..self.next]
-            .chunks(CHUNK_ROWS)
-            .map(|chunk| {
-                let rows: Vec<_> = chunk.iter().map(|entry| (entry.batch, entry.row)).collect();
-                interleave_record_batch(&batches, &rows)
-                    .map_err(|error| internal(format!("rows cannot be grouped: {error}")))
-            })
-            .collect::<Result<_>>()?;
+        let mut chunks = Vec::new();
+        let mut seen = HashSet::new();
+        for entries in self.entries[start..self.next].chunks(CHUNK_ROWS) {
+            let chunk = self.chunk(entries)?;
+            let bytes = new_buffer_bytes_beside(&chunk, &self.held, &mut seen);
+            memory.try_grow(bytes)?;
+            self.call_charged += bytes;
+            chunks.push(chunk);
+        }
         Ok(Some(KeyRows { chunks, keys }))
     }
+
+    /// The rows of `entries` as one batch, made from the batches they are in and no others.
+    fn chunk(&self, entries: &[Entry]) -> Result<RecordBatch> {
+        let mut batches = Vec::new();
+        let mut places = HashMap::new();
+        let mut rows = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let place = *places.entry(entry.batch).or_insert_with(|| {
+                batches.push(&self.batches[entry.batch]);
+                batches.len() - 1
+            });
+            rows.push((place, entry.row));
+        }
+        interleave_record_batch(&batches, &rows)
+            .map_err(|error| internal(format!("rows cannot be grouped: {error}")))
+    }
+}
+
+/// The bytes of the buffers of `batch` that are not in `seen`, which gets them.
+fn new_buffer_bytes(batch: &RecordBatch, seen: &mut HashSet<usize>) -> usize {
+    new_buffer_bytes_beside(batch, &HashSet::new(), seen)
+}
+
+/// The bytes of the buffers of `batch` that are neither in `held` nor in `seen`; `seen` gets them.
+fn new_buffer_bytes_beside(
+    batch: &RecordBatch,
+    held: &HashSet<usize>,
+    seen: &mut HashSet<usize>,
+) -> usize {
+    let mut bytes = 0;
+    let mut open: Vec<ArrayData> = batch
+        .columns()
+        .iter()
+        .map(|column| column.to_data())
+        .collect();
+    while let Some(data) = open.pop() {
+        let nulls = data.nulls().map(arrow_buffer::NullBuffer::buffer);
+        for buffer in data.buffers().iter().chain(nulls) {
+            let at = buffer.data_ptr().as_ptr() as usize;
+            if !held.contains(&at) && seen.insert(at) {
+                bytes += buffer.capacity();
+            }
+        }
+        open.extend(data.child_data().iter().cloned());
+    }
+    bytes
 }
 
 fn key_columns(data: &RecordBatch, ordinals: &[usize]) -> Vec<ArrayRef> {

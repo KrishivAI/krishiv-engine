@@ -233,11 +233,16 @@ impl StateProtocol {
         self.fixed = true;
     }
 
-    /// Starts a call over the keys in `columns` (one row for each key of the call, in its order). `expiry_ms` has a
-    /// time for each key in a call for expired timers, and is empty in any other call.
-    pub(crate) fn start_call(&mut self, columns: &[ArrayRef], expiry_ms: &[i64]) -> Result<()> {
+    /// Starts a call over `rows` keys, in the call's order: `columns` has a row for each. The count is its own
+    /// argument because a query may group by no column. `expiry_ms` has a time for each key in a call for expired
+    /// timers, and is empty in any other call.
+    pub(crate) fn start_call(
+        &mut self,
+        columns: &[ArrayRef],
+        rows: usize,
+        expiry_ms: &[i64],
+    ) -> Result<()> {
         self.end_call();
-        let rows = columns.first().map_or(0, |c| c.len());
         if !expiry_ms.is_empty() && expiry_ms.len() != rows {
             return Err(InternalError {
                 message: "a call has not one expiry time for each key".to_owned(),

@@ -444,7 +444,11 @@ impl Caller {
             if std::mem::take(&mut self.completed) {
                 protocol.start_epoch();
             }
-            protocol.start_call(&prepared.columns, if expiry { &prepared.last } else { &[] })?;
+            protocol.start_call(
+                &prepared.columns,
+                prepared.last.len(),
+                if expiry { &prepared.last } else { &[] },
+            )?;
         }
         self.completed = prepared.mode == "complete";
         Ok(prepared)
@@ -762,10 +766,11 @@ fn drive(worker: &mut Worker, job: &mut Job, state: OwnedFd) -> Result<()> {
                 }
                 Some(None) => return Err(worker.broke("a request for rows after the last")),
                 Some(rows) => match rows.as_mut().and_then(Iterator::next) {
-                    Some(batch) => worker.send_frame(&Frame::Batch { side: 0, batch })?,
+                    // Only the scalar kinds take a VARIANT.
+                    Some(batch) => worker.send_frame(&Frame::Batch { side: 0, batch }, false)?,
                     None => {
                         *rows = None;
-                        worker.send_frame(&Frame::End)?;
+                        worker.send_frame(&Frame::End, false)?;
                     }
                 },
             },

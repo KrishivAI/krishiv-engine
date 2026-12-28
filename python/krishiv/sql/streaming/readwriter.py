@@ -385,7 +385,11 @@ class _RowWriter:
         return accepts
 
     def rows(self, stream: _native.ArrowStream) -> None:
-        self._rows = _convert.rows_of(pa.table(stream), self._spatial_schema)
+        try:
+            self._rows = _convert.rows_of(pa.table(stream), self._spatial_schema)
+        except BaseException as e:
+            self._error = e
+            raise
 
     def process(self, index: int) -> None:
         try:
@@ -437,6 +441,9 @@ class DataStreamWriter:
         """Sets the sink's format (``memory``, ``console``, ``noop``, ``parquet`` ...)."""
         _refuse_jdbc(source)
         self._format = source
+        # As in Spark, the last of `format`, `foreach` and `foreachBatch` names the sink.
+        self._foreach = None
+        self._foreach_batch = None
         return self
 
     def option(self, key: str, value: object) -> DataStreamWriter:

@@ -173,6 +173,14 @@ struct Task {
 
 impl Task {
     async fn new(udfs: &SessionUdfs, payload: PythonPayload, kind: ProcessorKind) -> Self {
+        Self::open(udfs, payload, kind).await.expect("task")
+    }
+
+    async fn open(
+        udfs: &SessionUdfs,
+        payload: PythonPayload,
+        kind: ProcessorKind,
+    ) -> Result<Self, KrishivError> {
         let eval_type = payload.eval_type;
         udfs.register("f".to_owned(), 1, payload);
         let groups = matches!(kind, ProcessorKind::GroupState(_));
@@ -225,14 +233,15 @@ impl Task {
             generation: 0,
             conf: Arc::new(BTreeMap::new()),
             key_groups: 0..KEY_GROUPS,
+            released: krishiv_stream::ReleasedThrough::default(),
             exec: krishiv_exec::testing::standalone_task_context().expect("context"),
         };
-        let local = operator.local_state(&context).await.expect("local state");
-        Self {
+        let local = operator.local_state(&context).await?;
+        Ok(Self {
             operator,
             local,
             epoch: 0,
-        }
+        })
     }
 
     /// One epoch at `now_ms` over `rows`; its output, sorted.
@@ -274,7 +283,7 @@ impl Task {
                     );
                 }
                 EmitStep::Done(_) => break,
-                EmitStep::Continue | EmitStep::NeedMemory => {}
+                EmitStep::Continue | EmitStep::NeedMemory { .. } => {}
             }
         }
         out.sort();
@@ -436,10 +445,11 @@ async fn a_task_without_a_free_worker_fails_at_once() {
     let mut first = Task::new(&udfs, payload.clone(), kind).await;
     first.epoch(1_000, &[(Some("a"), 1)]).await.unwrap();
     // One of the session's two workers stays for its scalar calls.
-    let mut second = Task::new(&udfs, payload, kind).await;
-    let error = second.epoch(1_000, &[(Some("a"), 1)]).await.unwrap_err();
+    let error = Task::open(&udfs, payload, kind)
+        .await
+        .err()
+        .expect("no free worker");
     assert!(error.to_string().contains("stateful"), "{error}");
-    drop(second);
     // The first is not disturbed.
     let out = first.epoch(1_100, &[(Some("a"), 1)]).await.unwrap();
     assert_eq!(out, [row("a", 2)]);

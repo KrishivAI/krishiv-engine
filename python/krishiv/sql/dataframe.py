@@ -2294,7 +2294,9 @@ class DataFrame:
     @property
     def isStreaming(self) -> bool:
         """Whether this :class:`DataFrame` reads a stream (:attr:`SparkSession.readStream`)."""
-        return _native._stream_is_streaming(self._df)
+        # A build without the `streaming` feature has no streaming DataFrames.
+        is_streaming = getattr(_native, "_stream_is_streaming", None)
+        return is_streaming is not None and is_streaming(self._df)
 
     def isEmpty(self) -> bool:
         """Whether this :class:`DataFrame` has no rows."""

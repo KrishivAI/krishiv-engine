@@ -39,6 +39,11 @@ use super::pickle::{self, Node, NodeId, Pickled, Writer};
 /// message can stand for a very large value.
 const MAX_CELLS: usize = 16 << 20;
 
+/// Bytes of strings, decimals and binaries one call may build beyond the length of its pickles.
+///
+/// A pickle can name one value many times, and each use is a copy in the column.
+const MAX_SHARED_BYTES: usize = 256 << 20;
+
 /// Where a value is: the pickle and its node, or no value because the parent is NULL.
 type Cell = Option<(usize, NodeId)>;
 
@@ -152,6 +157,9 @@ impl RowCodec {
         let mut builder = Builder {
             pickles: &pickles,
             budget: MAX_CELLS,
+            bytes: values
+                .iter()
+                .fold(MAX_SHARED_BYTES, |sum, v| sum.saturating_add(v.len())),
         };
         self.types
             .iter()
@@ -235,6 +243,7 @@ fn check_width(expected: usize, actual: usize) -> Result<(), KrishivError> {
 struct Builder<'p, 'b> {
     pickles: &'p [Pickled<'b>],
     budget: usize,
+    bytes: usize,
 }
 
 impl<'p, 'b> Builder<'p, 'b> {
@@ -313,22 +322,26 @@ impl<'p, 'b> Builder<'p, 'b> {
                 }
             }
             DataType::String | DataType::CollatedString(_) => {
+                self.take_bytes(cells)?;
                 let values = cells
                     .iter()
                     .map(|c| self.node(*c).map(text).transpose())
                     .collect::<Result<Vec<_>, _>>()?;
                 Arc::new(values.into_iter().collect::<StringViewArray>())
             }
-            DataType::Binary => Arc::new(
-                cells
-                    .iter()
-                    .map(|c| match self.node(*c) {
-                        Some(Node::Bytes(b)) => Some(*b),
-                        Some(Node::Str(s)) => Some(s.as_bytes()),
-                        _ => None,
-                    })
-                    .collect::<BinaryViewArray>(),
-            ),
+            DataType::Binary => {
+                self.take_bytes(cells)?;
+                Arc::new(
+                    cells
+                        .iter()
+                        .map(|c| match self.node(*c) {
+                            Some(Node::Bytes(b)) => Some(*b),
+                            Some(Node::Str(s)) => Some(s.as_bytes()),
+                            _ => None,
+                        })
+                        .collect::<BinaryViewArray>(),
+                )
+            }
             DataType::Array(a) => self.list(ty, a.element_type(), cells)?,
             DataType::Map(m) => self.map(ty, m.key_type(), m.value_type(), cells)?,
             DataType::Struct(s) => self.fields(ty, s, cells)?,
@@ -499,6 +512,24 @@ impl<'p, 'b> Builder<'p, 'b> {
                 "a Python state value of more than {MAX_CELLS} cells"
             )));
         }
+        Ok(())
+    }
+
+    /// Takes the bytes these cells copy into a column from the budget, before they are copied.
+    fn take_bytes(&mut self, cells: &[Cell]) -> Result<(), KrishivError> {
+        let bytes = cells
+            .iter()
+            .map(|c| match self.node(*c) {
+                Some(Node::Str(s) | Node::Decimal(s)) => s.len(),
+                Some(Node::Bytes(b)) => b.len(),
+                _ => 0,
+            })
+            .fold(0, usize::saturating_add);
+        self.bytes = self.bytes.checked_sub(bytes).ok_or_else(|| {
+            unsupported(format!(
+                "Python state that repeats its values to more than {MAX_SHARED_BYTES} bytes"
+            ))
+        })?;
         Ok(())
     }
 }

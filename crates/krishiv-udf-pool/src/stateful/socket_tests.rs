@@ -96,3 +96,18 @@ fn an_operator_that_is_gone_ends_the_connection() {
     worker.write_all(&request(0, b"x")).unwrap();
     assert!(matches!(serve(server, sender), Err(Stopped::Closed)));
 }
+
+#[test]
+fn a_worker_that_is_gone_before_its_answer_closed_the_connection() {
+    let (server, worker) = pair().unwrap();
+    let mut worker = UnixStream::from(worker);
+    let (sender, mut requests) = mpsc::channel::<super::Request>(0);
+    worker.write_all(&request(0, b"x")).unwrap();
+    let operator = std::thread::spawn(move || {
+        let request = block_on(requests.next()).unwrap();
+        drop(worker);
+        request.answer.send(b"answer".to_vec()).unwrap();
+    });
+    assert!(matches!(serve(server, sender), Err(Stopped::Closed)));
+    operator.join().unwrap();
+}

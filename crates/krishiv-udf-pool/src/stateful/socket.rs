@@ -44,7 +44,7 @@ pub(super) fn pair() -> std::io::Result<(UnixStream, OwnedFd)> {
 pub(super) enum Stopped {
     /// The worker sent bytes that are not a request.
     Malformed(String),
-    /// The operator no longer takes requests: the task is over or failed.
+    /// The operator no longer takes requests (the task is over or failed), or the worker is gone.
     Closed,
     /// The socket failed.
     Io(std::io::Error),
@@ -83,7 +83,7 @@ pub(super) fn serve(
             .write_all(&length.to_be_bytes())
             .and_then(|()| stream.write_all(&answer))
             .and_then(|()| stream.flush())
-            .map_err(Stopped::Io)?;
+            .map_err(failed)?;
     }
 }
 
@@ -100,7 +100,7 @@ fn read_int(stream: &mut impl Read, may_end: bool) -> Result<Option<i32>, Stoppe
             Err(e) if e.kind() == ErrorKind::ConnectionReset && read == 0 && may_end => {
                 return Ok(None);
             }
-            Err(e) => return Err(Stopped::Io(e)),
+            Err(e) => return Err(failed(e)),
         }
     }
     Ok(Some(i32::from_be_bytes(bytes)))
@@ -111,11 +111,19 @@ fn read_message(stream: &mut impl Read, length: usize) -> Result<Vec<u8>, Stoppe
     let read = stream
         .take(length as u64)
         .read_to_end(&mut message)
-        .map_err(Stopped::Io)?;
+        .map_err(failed)?;
     if read == length {
         Ok(message)
     } else {
         Err(cut_short())
+    }
+}
+
+/// The end for an I/O error: a worker that is gone is not a fault of the socket.
+fn failed(e: std::io::Error) -> Stopped {
+    match e.kind() {
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset => Stopped::Closed,
+        _ => Stopped::Io(e),
     }
 }
 

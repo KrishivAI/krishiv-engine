@@ -2004,7 +2004,11 @@ fn honoured_streaming_keys_do_not_warn() {
     assert!(list.windows(2).all(|w| w[0] < w[1]));
     let mut c = Config::new();
     for key in list {
-        assert_eq!(c.set(key, "1").unwrap(), None, "{key}");
-        assert_eq!(c.get_unregistered(key), Some("1"), "{key}");
+        let value = match *key {
+            "spark.sql.streaming.multipleWatermarkPolicy" => "min",
+            _ => "1",
+        };
+        assert_eq!(c.set(key, value).unwrap(), None, "{key}");
+        assert_eq!(c.get_unregistered(key), Some(value), "{key}");
     }
 }

@@ -10,7 +10,7 @@
 //! Containers are memoized before they are filled, so a pickle may hold cycles and shared parts. [`read`] keeps
 //! them as node ids ([`Pickled`]); who walks them bounds the walk (`convert.rs`).
 
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{KrishivError, KrishivPythonWorkerExited, KrishivUnsupportedFeature};
 
 /// The most nodes one pickle may hold.
 const MAX_NODES: usize = 8 << 20;
@@ -69,10 +69,12 @@ impl<'a> Pickled<'a> {
     }
 }
 
-/// A pickle that is damaged or outside what a state row holds.
+/// A pickle that is damaged or outside what a state row holds: the worker broke the protocol.
 fn refused(what: &str) -> KrishivError {
-    InternalError {
-        message: format!("the Python worker sent a state value that is not a row: {what}"),
+    KrishivPythonWorkerExited {
+        reason: format!(
+            "it broke the worker protocol: it sent a state value that is not a row: {what}"
+        ),
     }
     .into()
 }
@@ -88,7 +90,7 @@ fn unsupported(what: &str) -> KrishivError {
 /// Reads one pickle; it must end with its `STOP`.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` for a truncated pickle, an opcode outside the closed list, or too many nodes;
+/// `KRISHIV_PYTHON_WORKER_EXITED` for a truncated pickle, an opcode outside the closed list, or too many nodes;
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a value that no state row holds, such as an object of another class.
 pub(crate) fn read(bytes: &[u8]) -> Result<Pickled<'_>, KrishivError> {
     let mut reader = Reader {
@@ -401,7 +403,13 @@ impl<'a> Reader<'a> {
                 let items = self.pop_mark()?;
                 self.set_items(&items)?;
             }
-            b'(' => self.marks.push(self.stack.len()),
+            b'(' => {
+                // A mark makes no node, so the limit of the nodes does not hold for it.
+                if self.marks.len() >= MAX_NODES {
+                    return Err(refused("it holds too many values"));
+                }
+                self.marks.push(self.stack.len());
+            }
             b'0' => {
                 self.pop()?;
             }
@@ -626,6 +634,12 @@ impl Writer {
     pub(crate) fn recall(&mut self, id: u32) {
         self.out.push(b'j');
         self.out.extend(id.to_le_bytes());
+    }
+
+    /// Drops the value on top of the pickle's stack; it stays in the memo.
+    #[cfg(test)]
+    pub(crate) fn pop(&mut self) {
+        self.out.push(b'0');
     }
 }
 

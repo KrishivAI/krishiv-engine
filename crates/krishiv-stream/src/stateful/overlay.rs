@@ -15,6 +15,8 @@ use krishiv_memory::Reservation;
 use krishiv_state::{KeyRef, StateHandle, StateSnapshot};
 use krishiv_types::stream::EpochId;
 
+use crate::ReleasedThrough;
+
 /// What an entry of the overlay costs besides its bytes.
 const ENTRY_OVERHEAD: usize = 96;
 /// Reads see everything the handle committed.
@@ -42,6 +44,8 @@ pub(super) struct Store {
     held: usize,
     /// What the task holds: the writes here and the buffered input.
     memory: Reservation,
+    /// The epoch through which the query's checkpoints are gone.
+    released: ReleasedThrough,
 }
 
 fn cost(key: &Bytes, value: Option<&Bytes>) -> usize {
@@ -57,12 +61,17 @@ fn after(key: &Bytes) -> Bytes {
 }
 
 impl Store {
-    pub(super) fn new(handle: Box<dyn StateHandle>, memory: Reservation) -> Self {
+    pub(super) fn new(
+        handle: Box<dyn StateHandle>,
+        memory: Reservation,
+        released: ReleasedThrough,
+    ) -> Self {
         Self {
             handle,
             writes: BTreeMap::new(),
             held: 0,
             memory,
+            released,
         }
     }
 
@@ -174,7 +183,7 @@ impl Store {
         Ok(page)
     }
 
-    /// Writes everything to the handle and commits `epoch`.
+    /// Writes everything to the handle, commits `epoch` and releases the snapshots of departed epochs.
     pub(super) async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
         for (key, value) in std::mem::take(&mut self.writes) {
             match value {
@@ -182,8 +191,7 @@ impl Store {
                 None => self.handle.delete(key),
             }
         }
-        let commit = self.handle.commit_epoch(epoch);
-        let snapshot = commit.await?;
+        let snapshot = self.released.commit(self.handle.as_mut(), epoch).await?;
         self.memory.shrink(std::mem::take(&mut self.held));
         Ok(snapshot)
     }

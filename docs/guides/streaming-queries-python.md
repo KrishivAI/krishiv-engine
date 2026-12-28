@@ -58,6 +58,9 @@ A query that Spark also refuses gives Spark's error. One that only Krishiv canno
 `foreachBatch` calls a function with the rows of each batch, as a batch `DataFrame`, and the batch's number:
 
 ```python
+ticks = spark.readStream.format("rate-micro-batch").option("rowsPerBatch", 5).load()
+
+
 def save(batch, batch_id):
     batch.write.mode("overwrite").parquet(f"out/batch={batch_id}")
 

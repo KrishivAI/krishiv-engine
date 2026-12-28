@@ -6,7 +6,7 @@ tag v4.2.0, commit 32f7299). No other version was run, so the rules below are fo
 
 Krishiv has the operator (`crates/krishiv-stream/src/stateful/`) and the Python worker behind it
 (`crates/krishiv-udf-pool/src/stateful/`), but no query reaches them yet: the plan node and the Python API are not there.
-No test replays this file yet. `log` lists what the user's code was called with, in order,
+`crates/krishiv-stream/src/stateful/tests/golden.rs` replays part of the cases of `spark-4.2.0.json`. `log` lists what the user's code was called with, in order,
 per batch: `data <key> <values> wm=<watermark>`, `timer <key> <time> wm=<watermark>`, and what each state call returned.
 
 ## `transformWithState`: calls and timers
