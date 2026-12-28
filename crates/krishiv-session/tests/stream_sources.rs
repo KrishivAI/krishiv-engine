@@ -126,7 +126,7 @@ fn load_asks_the_factory_for_the_schema_and_ignores_the_names_case() {
     let frame = s.read_stream().format("fake").schema(user);
     assert_eq!(
         shape(&frame.load().unwrap()),
-        [("mine".to_owned(), ArrowType::Utf8)]
+        [("mine".to_owned(), ArrowType::Utf8View)]
     );
 }
 

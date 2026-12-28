@@ -111,6 +111,7 @@ impl Setup {
             let (q, e) = (Arc::clone(&query), Arc::clone(&executor));
             LocalTask {
                 ctx: StreamTaskContext {
+                    released: Default::default(),
                     query: QueryId(7),
                     task: *task,
                     generation: 1,
@@ -187,6 +188,8 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
         io,
         io,
         LoopConfig {
+            destructive_hold_back: false,
+            released: Default::default(),
             generation: 1,
             writer: WRITER,
             sources: vec![SourceEntry {

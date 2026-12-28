@@ -271,6 +271,7 @@ impl KafkaSource {
         if specs.is_empty() {
             return Ok(BTreeMap::new());
         }
+        let by_time = matches!(spec(), OffsetSpec::Timestamp(_));
         let options = ListOffsetsOptions::default().read_committed(self.options.read_committed);
         let listed: HashMap<_, _> = self
             .client()
@@ -284,6 +285,7 @@ impl KafkaSource {
             let offset = match offset {
                 Ok(o) => Some(o.offset),
                 Err(e) if unknown_partition(&e) => None,
+                Err(e) if by_time && no_offset(&e) => Some(-1),
                 Err(e) => return Err(self.options.hidden.client_error("list the offsets", &e)),
             };
             out.insert((tp.topic, tp.partition), offset);
@@ -1168,6 +1170,14 @@ fn decode_unit(unit: &ReadUnit) -> Result<(i64, i64)> {
 pub(crate) fn unknown_partition(e: &KrafkaError) -> bool {
     matches!(e, KrafkaError::UnknownTopic { .. })
         || matches!(e, KrafkaError::Broker { code, .. } if *code == ErrorCode::UnknownTopicOrPartition)
+}
+
+/// krafka's answer for a timestamp no record is at or after: the broker's offset -1, which it
+/// reports as this error. The same code sent by a broker carries no such message and stays an error.
+fn no_offset(e: &KrafkaError) -> bool {
+    matches!(e, KrafkaError::Broker { code, message }
+        if *code == ErrorCode::OffsetNotAvailable
+            && message == "the broker reported no offset for this spec")
 }
 
 pub(crate) fn internal(message: &str) -> KrishivError {

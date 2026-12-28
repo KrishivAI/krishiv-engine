@@ -137,6 +137,7 @@ fn abc() -> Arc<dyn StreamSource> {
 fn task_run() -> TaskRun {
     let (query, executor) = runtime();
     TaskRun {
+        released: Default::default(),
         query_id: QueryId(7),
         generation: 1,
         conf: Arc::new(BTreeMap::new()),

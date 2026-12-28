@@ -22,6 +22,7 @@ use krishiv_types::stream::{QueryId, TaskId};
 
 use crate::context::StreamTaskContext;
 use crate::local::LocalTask;
+use crate::released::ReleasedThrough;
 use crate::source::StreamSource;
 use crate::task::{EpochContexts, Stage};
 
@@ -56,6 +57,8 @@ impl fmt::Debug for LoweredQuery {
 /// What the tasks of one run share.
 #[derive(Clone)]
 pub struct TaskRun {
+    /// How far the run's epochs are released; every task reads this one cell.
+    pub released: ReleasedThrough,
     /// The query id of the checkpoint.
     pub query_id: QueryId,
     /// The run's restore generation.
@@ -158,6 +161,7 @@ impl LoweredQuery {
                 // No stage keeps state, so the task owns no key group.
                 key_groups: 0..0,
                 exec: Arc::new(context(0, "StreamTask")),
+                released: run.released.clone(),
             },
             stages: (self.operators.iter())
                 .map(|op| Stage::Stateless(Arc::clone(op)))

@@ -98,7 +98,7 @@ fn a_split_is_cut_into_a_bounded_number_of_units() {
     assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
     assert_eq!(
         parameter(&e, "reason"),
-        "it cuts the 1000001 records of t-0 into 1000001 parts, and Krishiv plans at most 1000000; \
+        "it cuts the records to read into 1000001 parts, and Krishiv plans at most 1000000; \
          set a higher value, or read less at a time with maxOffsetsPerTrigger"
     );
     // A read without an end is one unit.

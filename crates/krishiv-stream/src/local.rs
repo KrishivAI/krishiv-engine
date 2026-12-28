@@ -198,7 +198,6 @@ impl LocalQuery {
         Ok(LocalIo {
             writer: LocalWriter {
                 facts: self.manifest,
-                source: Arc::clone(&self.source),
                 sink: self.sink,
                 sink_id: self.sink_id,
                 restored: self.start.restored,
@@ -414,6 +413,24 @@ impl LocalIo {
 }
 
 impl CoordinatorIo for LocalIo {
+    fn source_committed<'a>(
+        &'a self,
+        source: SourceId,
+        _epoch: EpochId,
+        offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            self.check_source(source)?;
+            let by_split = self.by_split(offsets)?;
+            self.source.committed(&by_split).await?;
+            Ok(())
+        })
+    }
+
+    fn committed_is_destructive(&self, source: SourceId) -> bool {
+        source == self.source.id() && self.source.committed_is_destructive()
+    }
+
     fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
         let sent = match self.controls.get(&task) {
             // A task that ended has dropped its queue; its `TaskLost` or `Closed` says why, and
@@ -654,7 +671,6 @@ impl LocalIo {
 #[derive(Debug, Clone, Default)]
 struct OpenEpoch {
     txns: Vec<PreparedTxn>,
-    offsets: BTreeMap<SplitId, SourceOffset>,
 }
 
 #[derive(Debug)]
@@ -674,7 +690,6 @@ struct WriterState {
 #[derive(Debug)]
 struct LocalWriter {
     facts: ManifestFacts,
-    source: Arc<dyn StreamSource>,
     sink: Arc<dyn StreamSink>,
     sink_id: SinkId,
     /// The epoch of the manifest this run restored.
@@ -799,11 +814,6 @@ impl CheckpointWriter for LocalWriter {
                 .filter(|t| t.epoch == epoch)
                 .cloned()
                 .collect(),
-            offsets: state
-                .offsets
-                .iter()
-                .map(|(split, offset)| (split.split.clone(), offset.clone()))
-                .collect(),
         };
         state.open.insert(epoch, open);
         Ok(bytes)
@@ -811,13 +821,12 @@ impl CheckpointWriter for LocalWriter {
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
-            let (committed_through, txns, offsets) = {
+            let (committed_through, txns) = {
                 let state = lock(&self.state);
                 let group = state.open.range(..=epoch);
                 (
                     state.committed_through,
                     group.flat_map(|(_, e)| e.txns.iter().cloned()).collect(),
-                    state.open.get(&epoch).map(|e| e.offsets.clone()),
                 )
             };
             // The function of a batch-scoped sink ran before the manifest (`BatchSinkHook::call`).
@@ -832,9 +841,6 @@ impl CheckpointWriter for LocalWriter {
                 if advances {
                     state.committed_through = Some(epoch);
                 }
-            }
-            if let Some(offsets) = offsets {
-                self.source.committed(&offsets).await?;
             }
             Ok(())
         })

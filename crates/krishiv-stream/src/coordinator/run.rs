@@ -51,6 +51,7 @@ use super::epoch::EpochPhase;
 use super::io::{CoordinatorIo, Offsets};
 use super::loop_core::{Generation, LoopCore, internal, raced};
 use super::retention::{DEFAULT_MIN_EPOCHS_TO_RETAIN, Retention};
+use super::source_commit::SourceCommits;
 use super::store::CheckpointStore;
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteKind};
@@ -58,6 +59,7 @@ use crate::checkpoint_file::WriterId;
 use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{encode_record, record_path};
+use crate::released::ReleasedThrough;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::{AckKind, SourceControl};
 
@@ -87,7 +89,7 @@ pub struct LoopConfig {
     pub tasks: Vec<TaskId>,
     /// The tasks past the sources (operators and sinks, R4): every epoch waits for their acks
     /// too, and the close waits for their `Closed` (R16 (a)). They get no control message: their
-    /// barriers come in band. `Release` to the tasks that hold state is DS-0's.
+    /// barriers come in band, and those that hold state read `released`.
     pub aligned_tasks: Vec<TaskId>,
     /// The sources' read limit (`maxOffsetsPerTrigger` and the like).
     pub limit: ReadLimit,
@@ -103,6 +105,12 @@ pub struct LoopConfig {
     /// `krishiv.stream.cancelGracePeriod`: after a failure cancels the `foreachBatch` call, the
     /// call is waited for twice this long before the query fails instead of retrying (S0 §2.7).
     pub cancel_grace_period: Duration,
+    /// Whether a restart may fall back to the manifest before the newest one: a source whose
+    /// committed call is destructive is then told the positions of the newest manifest below
+    /// the committed epoch, not that epoch's own (S0 §5.4 step 3a (iv)).
+    pub destructive_hold_back: bool,
+    /// The cell this query's stateful tasks read: raised where `Release` is sent (R16 (b)).
+    pub released: ReleasedThrough,
 }
 
 /// The generation before this one, as far as the close wait needs it (R16 (a)).
@@ -141,8 +149,13 @@ pub struct Resume {
     pub cuts: Vec<crate::record::EpochCut>,
     /// The newest commit marker's epoch (S0 §5.3 step 4); `None` when no group was committed.
     /// The durable epochs after it are the open lake-commit group, which
-    /// [`EpochBatchedLoop::close_group`] commits (S0 §5.4 step 4 at a restart).
+    /// [`EpochBatchedLoop::close_group`] commits (S0 §5.4 step 4 at a restart). The sources
+    /// are told of this epoch again (S0 §6.1), as the attempt before may have ended before it
+    /// told them; one past `durable` is not repeated.
     pub committed: Option<EpochId>,
+    /// The positions each retained usable manifest holds; the caller leaves unreadable ones
+    /// out, and those past `durable` are ignored.
+    pub manifests: BTreeMap<EpochId, Offsets>,
 }
 
 /// What bounds each cut (S4 §2, §3).
@@ -177,7 +190,7 @@ pub struct EpochBatchedLoop<'a> {
     /// A restart's record of the next epoch, replayed as it is.
     replay: Option<EpochRecord>,
     last_eviction_us: i64,
-    /// The durable epochs of the open lake-commit group (S0 §2.5), and the newest of them.
+    /// The durable epochs of the open lake-commit group (S0 §2.5).
     open_in_group: u32,
     /// The newest durable epoch.
     last_durable: Option<EpochId>,
@@ -268,15 +281,28 @@ impl<'a> EpochBatchedLoop<'a> {
     /// available (Spark's wrapper prefetch). The starts of new splits are resolved here once and
     /// kept for the record that first assigns them (R2).
     ///
+    /// `None` on a `Cancel` read while a source call ran.
+    ///
     /// # Errors
-    /// A source's error.
+    /// A source's error, or the loop already failed (R12).
     pub async fn available_now_targets(
         &mut self,
         wrapped: &BTreeSet<SourceId>,
-    ) -> Result<Offsets, KrishivError> {
+    ) -> Result<Option<Offsets>, KrishivError> {
+        self.enter()?;
+        let outcome = self.targets(wrapped).await;
+        self.leave(outcome, Option::is_none).await
+    }
+
+    async fn targets(
+        &mut self,
+        wrapped: &BTreeSet<SourceId>,
+    ) -> Result<Option<Offsets>, KrishivError> {
+        let io = self.core.io;
+        let sources = self.core.config.sources.clone();
         let mut listed = Vec::new();
-        for source in &self.core.config.sources {
-            listed.extend(self.core.io.splits(source.id).await?);
+        for source in &sources {
+            listed.extend(raced!(self.core, io.splits(source.id), Ok(None)));
         }
         let mut known = self.resolved.clone();
         if let Some(record) = &self.replay {
@@ -294,7 +320,7 @@ impl<'a> EpochBatchedLoop<'a> {
         );
         let at_start = self.previous_end.is_none() && self.replay.is_none();
         for split in first_seen(&known, &self.core.ended_splits, listed) {
-            let start = self.core.io.initial_offset(&split, at_start).await?;
+            let start = raced!(self.core, io.initial_offset(&split, at_start), Ok(None));
             known.insert(split.clone(), start.clone());
             self.pending_starts.insert(split, start);
         }
@@ -304,20 +330,20 @@ impl<'a> EpochBatchedLoop<'a> {
         };
         let starts = read_starts(&from_end, &known, &self.core.ended_splits);
         let mut targets = Offsets::new();
-        for source in &self.core.config.sources {
+        for source in &sources {
             let from: Offsets = starts
                 .iter()
                 .filter(|(s, _)| s.source == source.id)
                 .map(|(s, o)| (s.clone(), o.clone()))
                 .collect();
-            let io = self.core.io;
-            targets.extend(if wrapped.contains(&source.id) {
-                io.latest_offset(source.id, &from, &ReadLimit::All).await?
+            let call = if wrapped.contains(&source.id) {
+                io.latest_offset(source.id, &from, &ReadLimit::All)
             } else {
-                io.prepare_available_now(source.id, &from).await?
-            });
+                io.prepare_available_now(source.id, &from)
+            };
+            targets.extend(raced!(self.core, call, Ok(None)));
         }
-        Ok(targets)
+        Ok(Some(targets))
     }
 
     /// Resumes after a failure (a retry in place or a new process): the next epoch follows
@@ -379,6 +405,8 @@ impl<'a> EpochBatchedLoop<'a> {
             self.core.assignment.retire(split);
         }
         self.core.ended_splits = resume.ended_splits;
+        self.core.source_commits =
+            SourceCommits::resume(resume.durable, resume.committed, resume.manifests);
         self.resolved = resolved;
         self.previous_end = previous_end;
         self.replay = replay;
@@ -399,7 +427,7 @@ impl<'a> EpochBatchedLoop<'a> {
     /// knows none from before the run.
     #[must_use]
     pub fn with_retention(mut self, retention: Retention) -> Self {
-        self.core.retention = retention;
+        self.core.set_retention(retention);
         self
     }
 
@@ -465,13 +493,14 @@ impl<'a> EpochBatchedLoop<'a> {
         let outcome = self
             .close_open_group()
             .await
-            .map(|o| (o != EpochOutcome::Cancelled).then_some(()));
+            .map(|end| (end != EpochOutcome::Cancelled).then_some(()));
         self.leave(outcome, Option::is_none).await
     }
 
     /// Waits for `sleep` (the driver's idle or interval wait) while the coordinator's events
-    /// are read, so a `Cancel` or a task's loss ends the wait (S4 §2): `Some(())` when `sleep`
-    /// finished, `None` on `Cancel`.
+    /// are read, so a `Cancel`, a `Stop` or a task's loss ends the wait (S4 §2): `Some(())` when
+    /// `sleep` finished or a `Stop` was read ([`EpochBatchedLoop::stop_requested`]), `None` on
+    /// `Cancel`.
     ///
     /// # Errors
     /// A task of this generation was lost, or the loop already failed (R12).
@@ -599,7 +628,7 @@ impl<'a> EpochBatchedLoop<'a> {
         if self.core.tracker.tracks(epoch) {
             self.core.tracker.committed(epoch)?;
         }
-        Ok(Some(()))
+        self.core.source_committed(epoch).await
     }
 
     async fn epoch(
@@ -608,6 +637,9 @@ impl<'a> EpochBatchedLoop<'a> {
         operators: &[OperatorNoData],
     ) -> Result<EpochOutcome, KrishivError> {
         let epoch = self.next;
+        if self.core.repeat_source_committed().await?.is_none() {
+            return Ok(EpochOutcome::Cancelled);
+        }
         // A restart's pending record is replayed as it is (R2: no start asked again, no new cut,
         // its batch timestamp and watermark kept); otherwise the epoch is cut now.
         let (record, written) = match self.replay.take() {
@@ -727,6 +759,7 @@ impl<'a> EpochBatchedLoop<'a> {
             self.core.assignment.retire(split);
         }
         self.last_eviction_us = view.for_eviction_us;
+        self.core.source_commits.note(epoch, ends.clone());
         self.previous_end = Some(ends);
         // R16 (a): the first manifest create of the generation waits for the tasks' close, and
         // is "tried" from before it is sent.
@@ -882,6 +915,5 @@ async fn source_cut(
         }
     }
 }
-
 #[cfg(test)]
 mod tests;

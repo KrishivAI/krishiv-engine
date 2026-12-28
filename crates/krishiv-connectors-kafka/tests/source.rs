@@ -1459,7 +1459,11 @@ async fn starting_timestamps_find_the_first_record_at_or_after_them() {
 
     let late = ("startingTimestamp", "4000");
     let e = start(global(&[late]), "t-0").await.expect_err("no match");
-    assert_eq!(class(&e), ErrorClass::KrishivInvalidFormatOptionValue);
+    assert_eq!(
+        class(&e),
+        ErrorClass::KrishivInvalidFormatOptionValue,
+        "{e}"
+    );
     let expected = "No offset matched from request of topic-partition t-0 and timestamp 4000.";
     assert!(e.message().contains(expected), "{e}");
     let latest = ("startingOffsetsByTimestampStrategy", "latest");

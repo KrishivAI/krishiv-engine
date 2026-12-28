@@ -22,6 +22,7 @@ use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::{DriveEnd, DriverConf, DriverEnv, SourceFacts, drive};
+use crate::coordinator::io::Offsets;
 use crate::coordinator::retention::{ManifestState, Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
@@ -35,6 +36,7 @@ use crate::metadata::CheckpointMetadata;
 use crate::plan_check::{Matching, check_manifest_operators};
 use crate::record::{decode_record, pinned_conf};
 use crate::recovery::{StartChecks, StartConfig, Started, VerifyError, start};
+use crate::released::ReleasedThrough;
 use crate::sink::StreamSink;
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
@@ -235,8 +237,10 @@ async fn run_generation(
         )
         .await?;
 
+    let released = ReleasedThrough::default();
     let tasks = run.lowered.tasks(
         &TaskRun {
+            released: released.clone(),
             query_id: metadata.query_id,
             generation: started.generation,
             conf: Arc::new(settings.clone()),
@@ -291,7 +295,10 @@ async fn run_generation(
         aligned_tasks: Vec::new(),
         previous: None,
         cancel_grace_period: cadence.cancel_grace_period,
+        destructive_hold_back: run.start.destructive_hold_back,
+        released,
     };
+    let (retained, manifests) = retention(run, writer, &settings).await?;
     let mut epochs = EpochBatchedLoop::new(
         &io,
         &io,
@@ -304,8 +311,8 @@ async fn run_generation(
         EpochId::FIRST,
     )
     .with_profile(profile.kind())
-    .with_retention(retention(run, writer, &settings).await?)
-    .resume(stored.resume(&io, restored)?)?;
+    .with_retention(retained)
+    .resume(stored.resume(&io, restored, manifests)?)?;
 
     let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
     // A cancelled `foreachBatch` call still running keeps the query active, so a new start of it
@@ -409,7 +416,12 @@ impl Stored {
 
     /// What the loop continues from. The records past the manifest are replayed, not written
     /// again, so `io` is told their end offsets here.
-    fn resume(self, io: &LocalIo, restored: Option<&Manifest>) -> Result<Resume, KrishivError> {
+    fn resume(
+        self,
+        io: &LocalIo,
+        restored: Option<&Manifest>,
+        manifests: BTreeMap<EpochId, Offsets>,
+    ) -> Result<Resume, KrishivError> {
         let durable = restored.map(|m| m.epoch);
         for group in &self.damaged {
             io.keep_damaged_marker(&marker_path(*group));
@@ -426,6 +438,7 @@ impl Stored {
             ended_splits: restored.map(ended_splits).unwrap_or_default(),
             cuts: Vec::new(),
             committed: self.committed,
+            manifests,
         })
     }
 }
@@ -510,23 +523,31 @@ fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
 }
 
-/// The retained manifests, from the ones found in the checkpoint.
+/// The retained manifests, from the ones found in the checkpoint, and the source positions of the
+/// usable ones.
 async fn retention(
     run: &QueryRun,
     writer: WriterId,
     settings: &BTreeMap<String, String>,
-) -> Result<Retention, KrishivError> {
+) -> Result<(Retention, BTreeMap<EpochId, Offsets>), KrishivError> {
     let log = CheckpointLog::new(run.root.clone(), writer);
     let mut found = Vec::new();
+    let mut manifests = BTreeMap::new();
     for epoch in log.manifest_epochs().await? {
         let state = match log.manifest(epoch).await? {
-            Some(Ok(_)) => ManifestState::Usable,
+            Some(Ok(manifest)) => {
+                manifests.insert(EpochId(epoch), manifest.source_offsets);
+                ManifestState::Usable
+            }
             Some(Err(_)) => ManifestState::Unreadable,
             None => continue,
         };
         found.push((EpochId(epoch), state));
     }
-    Ok(Retention::new(min_epochs_to_retain(settings)?, found))
+    Ok((
+        Retention::new(min_epochs_to_retain(settings)?, found),
+        manifests,
+    ))
 }
 
 /// Writes `generations/<g>.end`. A stateless query opened no state, so none is left behind.
