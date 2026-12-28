@@ -865,6 +865,10 @@ impl Splitter {
 /// The list holds non-nullable `Utf8` items under the field `item`, as
 /// Spark's `array<string>` reads here. The empty pattern follows Spark 4.1
 /// and later.
+///
+/// # Errors
+/// `limit` differs in length from the input, the pattern is invalid, or splitting
+/// hits the regex backtrack limit.
 pub fn split_regex(
     input: &StringArray,
     pattern: &str,
@@ -944,6 +948,10 @@ fn split(x: &Inputs<'_>, truncate: bool) -> Result<ArrayRef, KrishivError> {
 /// `regexp_extract_all(str, regexp[, idx])` over one row: group `idx`
 /// (default 1) of every match, `""` for groups that took no part (as in
 /// Spark). The index is validated once the pattern matched at least once.
+///
+/// # Errors
+/// The pattern is invalid, `idx` is not one of its groups, or matching hits the
+/// regex backtrack limit.
 pub fn extract_all_pieces(
     pattern: &str,
     source: &str,
