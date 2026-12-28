@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the marks a sink records in Delta and Iceberg commits.
+
 use std::collections::BTreeMap;
 
 use super::*;

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the count-min sketch accumulator.
+
 use arrow_array::{Float64Array, Int32Array, LargeBinaryArray, LargeStringArray, StringArray};
 
 use super::*;

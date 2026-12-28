@@ -121,6 +121,10 @@ fn convert_overflow(ansi: bool, row: Option<usize>) -> Result<u64, KernelError> 
 }
 
 /// `conv` over one batch: `num` trimmed per row, bases per row.
+///
+/// # Errors
+/// An internal error if the columns differ in length, or an overflow under
+/// ANSI mode.
 pub fn conv(
     nums: &StringArray,
     from: &arrow_array::PrimitiveArray<Int32Type>,
