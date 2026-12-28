@@ -2371,6 +2371,7 @@ dependencies = [
  "regex-lite",
  "rustix",
  "saphyr-parser",
+ "serde",
  "serde_json",
  "sha2",
  "tokio",
