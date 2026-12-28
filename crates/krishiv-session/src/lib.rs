@@ -114,6 +114,7 @@ mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
+mod records;
 mod recursion;
 pub mod resource_groups;
 mod result_cache;

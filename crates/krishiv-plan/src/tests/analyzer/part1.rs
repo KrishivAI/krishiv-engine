@@ -444,11 +444,13 @@ fn the_policy_is_asked_once_per_table_and_fails_closed() {
         ErrorClass::KrishivInsufficientPermissions
     );
     assert!(!e.to_string().contains("Canary"));
-    // Row filters and column masks are rejected until they can be applied.
+    // Row filters and column masks are applied: an empty policy reads through a barrier.
     let (ctx, _) = with_policy(Ok(AccessDecision::AllowWith(RowColumnPolicy::default())));
-    assert_eq!(
-        class(&run(QUERIES[0](), &ctx)),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+    let analyzed = run(QUERIES[0](), &ctx).unwrap();
+    assert!(
+        format!("{:?}", analyzed.plan).contains("SecurityBarrier"),
+        "{:?}",
+        analyzed.plan
     );
 }
 
@@ -764,6 +766,49 @@ fn already_resolved_plans_are_checked_too() {
         ErrorClass::KrishivInsufficientPermissions
     );
     assert_eq!(policy.calls.lock().unwrap().len(), 1);
+}
+
+/// The reads a barrier cannot guard are refused under a row or column policy (E14): a scan
+/// resolved before the policy, a name whose spellings get different answers, and the change feed.
+#[test]
+fn reads_a_barrier_cannot_guard_are_refused_under_a_policy() {
+    use krishiv_common::secret::OptionValue;
+    let refused = "KRISHIV_INSUFFICIENT_PERMISSIONS";
+    let guarded = || with_policy(Ok(AccessDecision::AllowWith(RowColumnPolicy::default()))).0;
+    let open = ctx();
+
+    let resolved = run(QUERIES[5](), &open).unwrap().plan;
+    let analyze = |ctx: &AnalysisContext| block_on(DefaultAnalyzer.analyze(&resolved, ctx));
+    assert_eq!(class(&analyze(&guarded())), refused);
+    assert!(analyze(&open).is_ok());
+
+    let mut one = ctx();
+    one.policy = Arc::new(GuardOne(
+        "table `spark_catalog`.`default`.`lineitem`".to_owned(),
+    ));
+    assert!(run(LogicalPlan::table(["lineitem"]), &one).is_ok());
+    assert_eq!(class(&run(LogicalPlan::table(["LINEITEM"]), &one)), refused);
+    assert!(run(LogicalPlan::table(["LINEITEM"]), &open).is_ok());
+
+    let feed = |key: &str, value: &str| {
+        LogicalPlan::new(PlanNode::Read(ReadSource::table(
+            vec!["lineitem".to_owned()],
+            [(key.to_owned(), OptionValue::from_user(key, value))].into(),
+        )))
+    };
+    for (key, value) in [
+        ("readChangeFeed", "true"),
+        ("READCHANGEDATA", "TRUE"),
+        ("readChangeFeed", "maybe"),
+    ] {
+        assert_eq!(
+            class(&run(feed(key, value), &guarded())),
+            refused,
+            "{key}={value}"
+        );
+        assert!(run(feed(key, value), &open).is_ok(), "{key}={value}");
+    }
+    assert!(run(feed("readChangeFeed", "false"), &guarded()).is_ok());
 }
 
 #[test]
