@@ -586,6 +586,14 @@ class VariantType(AtomicType)
 
 Semi-structured values (`parse_json`); `pyspark.sql.types.VariantType`.
 
+### `toInternal`
+
+```python
+def toInternal(self, variant: VariantVal) -> dict[str, bytes]
+```
+
+`variant` as the two binaries the engine stores.
+
 ## `YearMonthIntervalType`
 
 ```python
