@@ -173,6 +173,15 @@ impl ReadSource {
         self
     }
 
+    /// This connector read with `options`; any other source is returned unchanged.
+    #[must_use]
+    pub fn with_connector_options(mut self, options: BTreeMap<String, OptionValue>) -> Self {
+        if let Self::Connector { options: o, .. } = &mut self {
+            *o = options;
+        }
+        self
+    }
+
     /// This read with the user-declared `schema`; a table read is returned
     /// unchanged (Spark's `NamedTable` has no schema).
     #[must_use]

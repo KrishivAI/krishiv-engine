@@ -33,7 +33,10 @@ use crate::operator::Sink;
 use crate::operator::{GlobalState, LocalState, Source};
 use crate::operators::{
     BoundScan, FilterPushdown, OfferedConjunct, PushedFilter, ScanDecision, ScanPushdown,
-    ScanPushdowns, global_ref, local_mut,
+    ScanPushdowns, global_ref, local_mut, named_projection,
+};
+use crate::physical::{
+    ConnectorPartition, ConnectorSplits, PlannedConnectorScan, PushdownDecision,
 };
 use crate::planner::{TableCapabilities, TableProvider, WriteMode, WriteRequest};
 use krishiv_common::error::UnsupportedFeatureTableOperation;
@@ -103,6 +106,7 @@ impl TableProvider for ConnectorTable {
                 table: Arc::clone(&self.table),
             }),
             decided: None,
+            given: None,
         }))
     }
 
@@ -146,6 +150,20 @@ impl Shared {
     pub(super) fn error(&self, e: &ConnectorError) -> krishiv_common::error::KrishivError {
         krishiv_error(&self.name, &self.options, e)
     }
+
+    /// The error of a commit whose outcome the connector could not learn.
+    pub(super) fn commit_state_unknown(
+        &self,
+        write_id: &str,
+        e: &ConnectorError,
+    ) -> krishiv_common::error::KrishivError {
+        krishiv_common::error::KrishivWriteCommitStateUnknown {
+            write_id: write_id.to_owned(),
+            connector: self.name.clone(),
+            message: self.error(e).to_string(),
+        }
+        .into()
+    }
 }
 
 /// The scan factory of a connector's table.
@@ -153,14 +171,54 @@ struct ConnectorScan {
     shared: Arc<Shared>,
     /// The planner's decision, once it made one (a scan with a filter over it).
     decided: Option<Decided>,
+    /// The partitions a distributed task reads, planned by the driver; `None` when this process
+    /// plans the scan itself.
+    given: Option<Arc<ConnectorSplits>>,
 }
 
 /// What `push_filters` answered: its state, and whether a row limit may reach the connector (every
 /// conjunct over the scan was taken exactly, so no filter stays above it).
 #[derive(Clone)]
 struct Decided {
+    pushed: Vec<bool>,
     state: Vec<u8>,
     limit_ok: bool,
+}
+
+impl ConnectorScan {
+    /// What the connector is asked for under `pushdowns`.
+    fn request(&self, pushdowns: &ScanPushdowns) -> ScanRequest {
+        ScanRequest::new(
+            pushdowns
+                .projection
+                .as_ref()
+                .map(|p| p.iter().map(|c| c.0.clone()).collect()),
+            // A filter left above the scan would make the connector's limit wrong.
+            pushdowns.limit.filter(|_| match &self.decided {
+                Some(d) => d.limit_ok,
+                None => pushdowns.filters.is_empty(),
+            }),
+            self.decided
+                .as_ref()
+                .map(|d| d.state.clone())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The columns a scan of `projection` reads, in order (all of the table's for `None`).
+    fn columns(&self, projection: Option<&[ColumnPath]>) -> Vec<String> {
+        match projection {
+            Some(paths) => paths.iter().map(|p| p.0.join(".")).collect(),
+            None => self
+                .shared
+                .table
+                .schema()
+                .fields()
+                .iter()
+                .map(|f| f.name().clone())
+                .collect(),
+        }
+    }
 }
 
 impl ScanPushdown for ConnectorScan {
@@ -212,7 +270,12 @@ impl ScanPushdown for ConnectorScan {
         let limit_ok = pushed.iter().all(|p| *p);
         let scan = Self {
             shared: Arc::clone(&self.shared),
-            decided: Some(Decided { state, limit_ok }),
+            decided: Some(Decided {
+                pushed: pushed.clone(),
+                state,
+                limit_ok,
+            }),
+            given: None,
         };
         Ok(ScanDecision {
             pushed,
@@ -235,27 +298,75 @@ impl ScanPushdown for ConnectorScan {
             Some(paths) => krishiv_io::project_schema(&table_schema, paths)?,
             None => Arc::clone(&table_schema),
         };
-        let request = ScanRequest::new(
-            pushdowns
-                .projection
-                .as_ref()
-                .map(|p| p.iter().map(|c| c.0.clone()).collect()),
-            // A filter left above the scan would make the connector's limit wrong.
-            pushdowns.limit.filter(|_| match &self.decided {
-                Some(d) => d.limit_ok,
-                None => pushdowns.filters.is_empty(),
-            }),
-            self.decided
-                .as_ref()
-                .map(|d| d.state.clone())
-                .unwrap_or_default(),
-        );
+        if let Some(given) = &self.given {
+            let columns = self.columns(pushdowns.projection.as_deref());
+            given.check_columns(columns.iter().map(String::as_str))?;
+        }
+        let request = self.request(&pushdowns);
         Ok(Arc::new(ConnectorSource {
             shared: Arc::clone(&self.shared),
             output,
             projection: pushdowns.projection,
             request,
+            given: self.given.clone(),
         }))
+    }
+
+    fn with_connector_splits(
+        &self,
+        splits: &Arc<ConnectorSplits>,
+    ) -> Result<Arc<dyn ScanPushdown>> {
+        Ok(Arc::new(Self {
+            shared: Arc::clone(&self.shared),
+            decided: splits.decision().map(|d| Decided {
+                pushed: d.pushed.clone(),
+                state: d.state.as_slice().to_vec(),
+                limit_ok: d.limit_ok,
+            }),
+            given: Some(Arc::clone(splits)),
+        }))
+    }
+
+    fn plan_splits<'a>(
+        &'a self,
+        host: PlanHost,
+        projection: &'a [ColumnPath],
+    ) -> BoxFuture<'a, Result<PlannedConnectorScan>> {
+        Box::pin(async move {
+            let pushdowns = ScanPushdowns {
+                projection: named_projection(&self.shared.table.schema(), projection),
+                ..ScanPushdowns::default()
+            };
+            let request = self.request(&pushdowns);
+            let query = Arc::clone(&host.0.query);
+            let cx = PlanContext::new(host.0 as Arc<dyn ContextHost>);
+            let planning = std::pin::pin!(self.shared.table.plan_scan(&request, cx));
+            let cancelled = std::pin::pin!(query.cancelled());
+            let plan = match futures::future::select(planning, cancelled).await {
+                futures::future::Either::Left((plan, _)) => {
+                    plan.map_err(|e| self.shared.error(&e))?
+                }
+                futures::future::Either::Right(((), _)) => return Err(query.cancellation()),
+            };
+            Ok(PlannedConnectorScan {
+                decision: self.decided.as_ref().map(|d| PushdownDecision {
+                    pushed: d.pushed.clone(),
+                    state: d.state.clone().into(),
+                    limit_ok: d.limit_ok,
+                }),
+                columns: self.columns(pushdowns.projection.as_deref()),
+                shared: plan.shared.into(),
+                partitions: plan
+                    .partitions
+                    .into_iter()
+                    .map(|p| ConnectorPartition {
+                        bytes: p.bytes.into(),
+                        estimated_rows: p.estimated_rows,
+                    })
+                    .collect(),
+                deterministic: plan.deterministic,
+            })
+        })
     }
 }
 
@@ -285,11 +396,40 @@ impl BoundScan for BoundConnectorScan {
 
 /// What a connector may ask of a running task: cancellation of the query, the blocking pool and
 /// memory charged to the driver's consumer.
+///
+/// On the driver, [`PlanHost`] is the same for a scan planned before its tasks start.
 pub(super) struct ReadHost {
     pub(super) query: Arc<QueryContext>,
     pub(super) executor: Arc<dyn Executor>,
     pub(super) consumer: Arc<krishiv_memory::ConsumerHandle>,
     pub(super) rows: Arc<AtomicU64>,
+}
+
+/// What a connector may ask of the driver while it plans a scan for the query's tasks.
+pub struct PlanHost(Arc<ReadHost>);
+
+impl std::fmt::Debug for PlanHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanHost").finish_non_exhaustive()
+    }
+}
+
+impl PlanHost {
+    /// A host for one scan of `query`; blocking work runs on `executor`, memory is charged to the
+    /// query's pool.
+    #[must_use]
+    pub fn new(query: &Arc<QueryContext>, executor: &Arc<dyn Executor>) -> Self {
+        Self(Arc::new(ReadHost {
+            query: Arc::clone(query),
+            executor: Arc::clone(executor),
+            consumer: krishiv_memory::ConsumerHandle::register(
+                Arc::clone(query.pool()),
+                "connector scan planning",
+                None,
+            ),
+            rows: Arc::new(AtomicU64::new(0)),
+        }))
+    }
 }
 
 impl ContextHost for ReadHost {
@@ -359,6 +499,8 @@ struct ConnectorSource {
     output: SchemaRef,
     projection: Option<Vec<ColumnPath>>,
     request: ScanRequest,
+    /// See [`ConnectorScan::given`].
+    given: Option<Arc<ConnectorSplits>>,
 }
 
 impl ConnectorSource {
@@ -380,7 +522,8 @@ impl Source for ConnectorSource {
 
     fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
         Ok(Arc::new(ConnectorGlobal {
-            plan: tokio::sync::OnceCell::new(),
+            // A task's partitions are ready: the connector is not asked to plan again.
+            plan: tokio::sync::OnceCell::new_with(self.given.as_deref().map(given_plan)),
             next: AtomicUsize::new(0),
             returned: AtomicU64::new(0),
         }))
@@ -556,6 +699,21 @@ impl ConnectorSource {
         }
         Ok(())
     }
+}
+
+/// The driver's partitions as the connector's own plan.
+fn given_plan(splits: &ConnectorSplits) -> ScanPlan {
+    let partitions = splits
+        .partitions()
+        .iter()
+        .map(|p| {
+            let mut partition = Partition::new(p.bytes.as_slice().to_vec());
+            partition.estimated_rows = p.estimated_rows;
+            partition
+        })
+        .collect();
+    ScanPlan::new(partitions, splits.deterministic())
+        .with_shared(splits.shared().as_slice().to_vec())
 }
 
 /// Whether two Arrow types are the same type of column: nested field names and nullability are a

@@ -15,7 +15,7 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::ExecConfig;
 use krishiv_exec::physical::MarksId;
 use krishiv_exec::physical::{
-    ExchangeId, ExchangeInput, ScanId, ScanSplits, SplitFileRef, TaskSpec,
+    ExchangeId, ExchangeInput, ScanId, ScanSplits, SplitFileRef, TaskSecrets, TaskSpec,
 };
 use krishiv_exec::values::BuildMarks;
 use krishiv_io::split::{FilePartition, FileSplit};
@@ -471,8 +471,13 @@ fn internal(message: String) -> KrishivError {
 ///
 /// # Errors
 /// `INTERNAL_ERROR` for a task reading relation batches (they live in one
-/// process).
+/// process), a connector's splits or secret values (neither has a wire form yet).
 pub fn encode_task(task: &TaskSpec, settings: &ExecConfig) -> Result<Vec<u8>, KrishivError> {
+    if !task.secrets.is_empty() {
+        return Err(internal(
+            "the secrets of a task have no wire form".to_owned(),
+        ));
+    }
     let scans = task
         .scans
         .iter()
@@ -588,6 +593,7 @@ pub fn decode_task(bytes: &[u8]) -> Result<(TaskSpec, ExecConfig), KrishivError>
         output: message.output,
         filters,
         marks,
+        secrets: TaskSecrets::default(),
     };
     Ok((task, settings))
 }
@@ -646,6 +652,7 @@ mod tests {
                 MarksId(1),
                 BuildMarks::new(3, vec![0b101]).unwrap().encode(),
             )]),
+            secrets: TaskSecrets::default(),
         };
         let settings = ExecConfig {
             batch_size: 77,

@@ -14,12 +14,12 @@ use krishiv_common::error::{
     KrishivConnectorInvalidOption, KrishivConnectorIo, KrishivConnectorNotFound, KrishivError,
     KrishivExperimentalFeatureDisabled, KrishivUnsupportedFeature,
 };
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connector_sdk::{
     Connector, ConnectorError, ConnectorErrorKind, OpenRequest, OptionValue as SdkValue, Options,
     Secret,
 };
-use krishiv_plan::analyzer::{BoxFuture, ConnectorResolver, TableColumn};
+use krishiv_plan::analyzer::{BoxFuture, ConnectorResolver, ConnectorSchema, TableColumn};
 use krishiv_types::{DataType, StructType};
 
 /// The config key that turns the connector SDK on.
@@ -144,6 +144,64 @@ pub fn sdk_options(
         out.insert(key, v);
     }
     Ok(out)
+}
+
+/// Whether the option table of `connector` names `key`, and as a secret.
+fn declared(connector: &dyn Connector, key: &str) -> Option<bool> {
+    let table = connector.options()?;
+    let spec = table.iter().find(|s| s.name.eq_ignore_ascii_case(key))?;
+    Some(spec.sensitive)
+}
+
+/// Whether `key` is an engine option, which no connector's table describes: the paths of a read
+/// and the `krishiv.internal.*` keys.
+fn is_engine_option(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key == "path" || key == "paths" || key.starts_with("krishiv.internal.")
+}
+
+/// `options` as a plan carries them: every value that `connector`'s option table does not declare
+/// harmless is an inline secret, so `EXPLAIN`, the plan's bytes and messages never show it. A
+/// connector without a table has every value treated so. An engine option (`path`, `paths`,
+/// `krishiv.internal.*`) keeps its own class, and a secret reference stays one.
+#[must_use]
+pub fn mark_sensitive(
+    connector: &dyn Connector,
+    options: &BTreeMap<String, OptionValue>,
+) -> BTreeMap<String, OptionValue> {
+    let mark = |(key, value): (&String, &OptionValue)| {
+        let harmless = is_engine_option(key) || declared(connector, key) == Some(false);
+        let value = match value {
+            OptionValue::Plain(s) if !harmless => {
+                OptionValue::Secret(SecretValue::Inline(SecretString::new(s.clone())))
+            }
+            other => other.clone(),
+        };
+        (key.clone(), value)
+    };
+    options.iter().map(mark).collect()
+}
+
+/// Marked `options` as `connector` is given them: a value is a secret when the option table says
+/// so, or when its key or its text does. A value that [`mark_sensitive`] hid only because no table
+/// describes it arrives as plain text, which is how a connector reads an ordinary option.
+#[must_use]
+pub fn handed_options(
+    connector: &dyn Connector,
+    options: &BTreeMap<String, OptionValue>,
+) -> BTreeMap<String, OptionValue> {
+    let hand = |(key, value): (&String, &OptionValue)| {
+        let value = match value {
+            OptionValue::Secret(SecretValue::Inline(s))
+                if declared(connector, key) != Some(true) =>
+            {
+                OptionValue::from_user(key, s.expose_secret())
+            }
+            other => other.clone(),
+        };
+        (key.clone(), value)
+    };
+    options.iter().map(hand).collect()
 }
 
 /// The options and paths of an `open` request. The `path` and `paths` options, which is how a read's
@@ -292,7 +350,7 @@ impl ConnectorResolver for ConnectorSchemas {
         name: &'a str,
         options: &'a BTreeMap<String, OptionValue>,
         schema: Option<&'a StructType>,
-    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
+    ) -> BoxFuture<'a, Result<ConnectorSchema, KrishivError>> {
         Box::pin(async move {
             if !self.enabled {
                 return Err(KrishivExperimentalFeatureDisabled {
@@ -302,7 +360,8 @@ impl ConnectorResolver for ConnectorSchemas {
                 .into());
             }
             let connector = self.registry.get(name)?;
-            let opts = sdk_options(name, options)?;
+            let marked = mark_sensitive(connector.as_ref(), options);
+            let opts = sdk_options(name, &marked)?;
             let user_schema = schema.map(|s| {
                 let fields: Vec<_> = s
                     .fields()
@@ -311,13 +370,17 @@ impl ConnectorResolver for ConnectorSchemas {
                     .collect();
                 Arc::new(arrow_schema::Schema::new(fields))
             });
-            let (request_options, paths) = open_arguments(name, options, Vec::new())?;
+            let (request_options, paths) = open_arguments(
+                name,
+                &handed_options(connector.as_ref(), &marked),
+                Vec::new(),
+            )?;
             let req = OpenRequest::analyze(request_options, paths, user_schema);
             let table = connector
                 .open(&req)
                 .await
                 .map_err(|e| krishiv_error(name, &opts, &e))?;
-            table
+            let columns = table
                 .schema()
                 .fields()
                 .iter()
@@ -328,7 +391,12 @@ impl ConnectorResolver for ConnectorSchemas {
                         f.is_nullable(),
                     ))
                 })
-                .collect()
+                .collect::<Result<_, KrishivError>>()?;
+            Ok(ConnectorSchema {
+                columns,
+                snapshot: table.snapshot(),
+                options: marked,
+            })
         })
     }
 
@@ -337,13 +405,18 @@ impl ConnectorResolver for ConnectorSchemas {
     }
 }
 
+mod plan;
 mod pushdown;
 mod scan;
 mod sink;
-pub use scan::ConnectorTable;
+pub use plan::plan_connector_scans;
+pub use scan::{ConnectorTable, PlanHost};
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod sink_tests;
+
+#[cfg(test)]
+mod splits_tests;
