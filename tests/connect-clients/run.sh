@@ -2,28 +2,32 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Smoke runs of the Apache Spark Connect Go and Scala clients against a Spark Connect server.
-# Report-only: the exit status is 0 whenever the runs happened; failures are in the report.
+# Report-only: the exit status is 0 whenever the runs happened; failures are in the report. The exception is
+# `--tpcds-answers SF`: a TPC-DS query that does not return the stored answer then fails the run.
 #
 #   tests/connect-clients/run.sh --server-bin target/debug/krishiv       # start `krishiv server`
 #   tests/connect-clients/run.sh --remote sc://localhost:15002           # an already running server
 #
 # Options: --clients go,scala,delta,tpcds (default go,scala,delta)   --out DIR (default target/connect-clients)
 #          --tpcds-data DIR   the TPC-DS Parquet files (<table>.parquet) for the `tpcds` run
+#          --tpcds-answers SF check the `tpcds` rows against DuckDB's stored answers for that scale factor
 # `delta` and `tpcds` drive the pinned pyspark client of bench/ (uv); `delta` reads the Spark-written tables of
 # tests/fixtures/delta-4.4.1 (the server needs the `delta` cargo feature).
-# The clients run in containers (golang, virtuslab/scala-cli) on the host network, so Docker is
-# the only tool needed. See README.md.
+# `go` and `scala` run in containers (golang, virtuslab/scala-cli) on the host network and need Docker;
+# `delta` and `tpcds` need uv; python3 is needed for every run. See README.md.
 set -euo pipefail
 
 # Pinned by tag and digest; Renovate moves both (renovate.json, "Connect client images").
 # renovate: datasource=docker depName=golang
-GO_IMAGE="golang:1.24@sha256:d2d2bc1c84f7e60d7d2438a3836ae7d0c847f4888464e7ec9ba3a1339a1ee804"
+GO_IMAGE="golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3"
 # renovate: datasource=docker depName=virtuslab/scala-cli
 SCALA_IMAGE="virtuslab/scala-cli:1.19.0@sha256:d1715b5c5085db2d461a293757561f240ec6da955846a4f5d2c0f5cc30ae2f9d"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 clients="go,scala,delta"
 tpcds_data=""
+tpcds_answers=""
+failed=0
 out="target/connect-clients"
 remote=""
 server_bin=""
@@ -34,6 +38,7 @@ while [ $# -gt 0 ]; do
     --clients) clients="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --tpcds-data) tpcds_data="$2"; shift 2 ;;
+    --tpcds-answers) tpcds_answers="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -44,14 +49,9 @@ fi
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 if [ -n "$tpcds_data" ]; then tpcds_data="$(cd "$tpcds_data" && pwd)"; fi
-# Reports of earlier runs must not pass for this run's: clear those of the selected clients.
-for c in ${clients//,/ }; do
-  case "$c" in
-    go|scala) rm -f "$out/$c.json" ;;
-    delta) rm -f "$out"/delta-read.json "$out"/delta-read-summary.md ;;
-    tpcds) rm -f "$out"/tpcds.json "$out"/tpcds-summary.md ;;
-  esac
-done
+# Reports of earlier runs must not pass for this run's. All are cleared, not only the selected clients':
+# report.py reads whichever of go.json and scala.json exist.
+rm -f "$out"/{go,scala,delta-read,tpcds}.json "$out"/summary.md "$out"/{delta-read,tpcds}-summary.md
 
 server_pid=""
 cleanup() {
@@ -89,16 +89,18 @@ for c in ${clients//,/ }; do
         || echo "scala client run failed" >&2
       ;;
     delta)
-      (cd "$here/../../bench" && uv run python "$here/delta_read.py" --remote "$remote" --out "$out") \
+      (cd "$here/../../bench" && uv run --frozen python "$here/delta_read.py" --remote "$remote" --out "$out") \
         || echo "delta read run failed" >&2
       ;;
     tpcds)
       [ -n "$tpcds_data" ] || { echo "tpcds needs --tpcds-data DIR" >&2; continue; }
-      (cd "$here/../../bench" && uv run python "$here/tpcds_connect.py" --remote "$remote" --data "$tpcds_data" --out "$out") \
-        || echo "tpcds run failed" >&2
+      (cd "$here/../../bench" && uv run --frozen python "$here/tpcds_connect.py" --remote "$remote" --data "$tpcds_data" --out "$out" \
+        ${tpcds_answers:+--answers "$tpcds_answers"}) \
+        || { echo "tpcds run failed" >&2; if [ -n "$tpcds_answers" ]; then failed=1; fi; }
       ;;
     *) echo "unknown client: $c" >&2 ;;
   esac
 done
 
 python3 "$here/report.py" "$out" || true
+exit "$failed"

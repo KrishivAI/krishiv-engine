@@ -36,7 +36,7 @@ A query is stored and served only when all of these hold:
 The key is the query's normalized plan, the table versions it was pinned to, the principal and the
 access-policy version, the analysis configuration (ANSI mode, session time zone, ...), the identity
 of each table read (its location and creation time, so a dropped and re-created table is a different
-one), and the settings that change rows without changing the plan (`krishiv.deterministicOrder`, the
+one), the files of each table read (names, sizes and modification times), and the settings that change rows without changing the plan (`krishiv.deterministicOrder`, the
 file and Parquet read settings, the time parser, map-key and store-assignment policies). Reads are
 authorized before an entry is served, as for any query.
 
@@ -48,9 +48,11 @@ authorized before an entry is served, as for any query.
   `saveAsTable`, `TRUNCATE`, `ALTER TABLE` (including `ADD PARTITION`), `DROP TABLE`, a rename, and a
   write by path into the table's directory.
 
-A change made **outside** the engine (files copied into a table's directory by another program) is not
-seen until the entry expires or `REFRESH TABLE` runs. That is the price of the cache and the reason it
-is off by default.
+A change made **outside** the engine (a file another program adds to, replaces in or removes from a
+table's directory) is seen by the next run: the tables' files are listed before an entry is looked up,
+and other files mean another key. So a hit costs one listing per table, and a miss reuses that listing
+for its scan. A query whose files cannot be listed first is not cached. A file rewritten in place with
+the same size and the same modification time looks unchanged; run `REFRESH TABLE` after such a change.
 
 ### Seeing it
 

@@ -367,3 +367,45 @@ fn a_new_table_with_column_defaults_needs_the_feature() {
     let bare = defaulted(&env, false).replacing(env.open().unwrap(), true, true);
     env.write(&bare, WriteMode::Append, one(3), &[]).unwrap();
 }
+
+/// The `delta.autoOptimize*` properties, which the kernel refuses, are stored by a create and by
+/// a replace beside the other properties, in delta-spark's spelling, and need no table feature.
+#[test]
+fn auto_optimize_properties_are_stored_by_a_create_and_a_replace() {
+    let env = Env::new();
+    let properties = [("delta.autooptimize.AUTOCOMPACT", "true"), ("p", "v")];
+    let create = NewDeltaTable::new(
+        env.engine.clone(),
+        &cd_schema(),
+        Vec::new(),
+        properties
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect::<BTreeMap<_, _>>(),
+        None,
+    )
+    .unwrap();
+    let stored = json!({"delta.autoOptimize.autoCompact": "true", "p": "v"});
+    env.write(&create, WriteMode::Append, cd_rows(&[1]), &[])
+        .unwrap();
+    let log = env.log(0);
+    assert_eq!(action(&log, "metaData").unwrap()["configuration"], stored);
+    let protocol = action(&log, "protocol").unwrap();
+    // A featureless table gets the table-features protocol here (the module's known differences);
+    // the property adds no feature to it.
+    let featureless = json!({"minReaderVersion": 3, "minWriterVersion": 7,
+        "readerFeatures": [], "writerFeatures": []});
+    assert_eq!(protocol, &featureless);
+
+    env.write(
+        &replacing(&env, &properties, true),
+        WriteMode::Append,
+        cd_rows(&[2]),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        action(&env.log(1), "metaData").unwrap()["configuration"],
+        stored
+    );
+}
