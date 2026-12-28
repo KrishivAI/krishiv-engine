@@ -26,7 +26,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/cdf/subscribe.rs` `Subscription`: the feed commit by commit from a resumable position (S19)
 - `src/commit/` `commit`: the commit loop over `StagedCommit`; `prepared.rs` `PreparedCommit`, one task's part of a commit
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
-- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `committer.rs` `DeltaCommitter`, the driver's side of prepare/commit/abort, `exact.rs` the exact check of an overwrite's filter on partition values, `checkpoint.rs` `.crc` and checkpoints after a commit
+- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `committer.rs` `DeltaCommitter`, the driver's side of prepare/commit/abort, `exact.rs` the exact check of an overwrite's filter on partition values; `outcome.rs` what the commit did, as the sinks' `write.outcome` metrics, `checkpoint.rs` `.crc` and checkpoints after a commit
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`

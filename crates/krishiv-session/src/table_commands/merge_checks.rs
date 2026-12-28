@@ -301,6 +301,7 @@ impl Checks<'_> {
                 ClauseKind::NotMatchedBySource => target,
             };
             let mut values: Vec<Option<String>> = vec![None; self.columns.len()];
+            let mut defaults = vec![false; self.columns.len()];
             // `*`: each target column from the source column of its name. Under schema evolution
             // a target column the source lacks keeps its value (`UPDATE`) or is `NULL`
             // (`INSERT`), and a source column the target lacks would be added: refused
@@ -388,6 +389,7 @@ impl Checks<'_> {
                             return Err(self.duplicate(insert, assignments));
                         }
                         values[i] = Some(value.clone());
+                        defaults[i] = a.declared_default;
                     }
                     (false, insert)
                 }
@@ -459,6 +461,7 @@ impl Checks<'_> {
                 delete,
                 insert,
                 exprs,
+                defaults,
             });
         }
         Ok((out, value_types))
