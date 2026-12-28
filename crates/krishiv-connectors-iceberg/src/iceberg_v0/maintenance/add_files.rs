@@ -198,9 +198,10 @@ pub(super) async fn run(
     {
         return import_files(target, &meta, request, format, path).await;
     }
-    let source = match tables.source_table(&request.source).await? {
-        Some(source) => Some(source),
-        None => session.map(SourceTable::from),
+    // The session catalog's table wins over one of the same name in the procedure's catalog.
+    let source = match session {
+        Some(source) => Some(SourceTable::from(source)),
+        None => tables.source_table(&request.source).await?,
     };
     match source {
         Some(source) => import_table(target, &meta, request, &source).await,

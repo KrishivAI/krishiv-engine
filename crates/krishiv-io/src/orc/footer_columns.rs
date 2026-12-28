@@ -76,14 +76,29 @@ type Bounds = (Option<ScalarValue>, Option<ScalarValue>);
 
 fn bounds(stats: &TypeStatistics, ty: &DataType, column: &OrcStatistics) -> Bounds {
     match stats {
+        // The footer keeps every integer as 64 bits and every float as a double: a bound takes
+        // the column's type, which the table's `int` and `float` bounds need.
         TypeStatistics::Integer { min, max, .. } => {
-            (min.map(ScalarValue::Int64), max.map(ScalarValue::Int64))
+            let value = |v: i64| match ty {
+                DataType::Byte { .. } | DataType::Short { .. } | DataType::Int { .. } => {
+                    i32::try_from(v).ok().map(ScalarValue::Int32)
+                }
+                _ => Some(ScalarValue::Int64(v)),
+            };
+            (min.and_then(value), max.and_then(value))
         }
         // ORC writers disagree on NaN: a NaN bound says nothing.
-        TypeStatistics::Double { min, max, .. } => (
-            min.map(|v| ScalarValue::Float64(if v.is_nan() { f64::NEG_INFINITY } else { v })),
-            max.map(|v| ScalarValue::Float64(if v.is_nan() { f64::INFINITY } else { v })),
-        ),
+        TypeStatistics::Double { min, max, .. } => {
+            let value = |v: f64| match ty {
+                #[expect(clippy::cast_possible_truncation, reason = "the double of a float")]
+                DataType::Float { .. } => ScalarValue::Float32(v as f32),
+                _ => ScalarValue::Float64(v),
+            };
+            (
+                min.map(|v| value(if v.is_nan() { f64::NEG_INFINITY } else { v })),
+                max.map(|v| value(if v.is_nan() { f64::INFINITY } else { v })),
+            )
+        }
         TypeStatistics::String {
             lower_bound,
             upper_bound,
@@ -214,6 +229,44 @@ mod tests {
         let s = stats(&p);
         let got = bounds(s.type_statistics().unwrap(), &ty, &s);
         assert_eq!(got, (micros(-1000), micros(2999)));
+    }
+
+    #[test]
+    fn int_and_float_bounds_take_the_columns_type() {
+        let s = stats(&proto::ColumnStatistics {
+            number_of_values: Some(2),
+            int_statistics: Some(proto::IntegerStatistics {
+                minimum: Some(-3),
+                maximum: Some(7),
+                sum: None,
+            }),
+            ..Default::default()
+        });
+        let t = s.type_statistics().unwrap();
+        let int = |v| Some(ScalarValue::Int32(v));
+        let long = |v| Some(ScalarValue::Int64(v));
+        let ty = DataType::Short { column_index: 1 };
+        assert_eq!(bounds(t, &ty, &s), (int(-3), int(7)));
+        let ty = DataType::Long { column_index: 1 };
+        assert_eq!(bounds(t, &ty, &s), (long(-3), long(7)));
+
+        let s = stats(&proto::ColumnStatistics {
+            number_of_values: Some(2),
+            double_statistics: Some(proto::DoubleStatistics {
+                minimum: Some(-1.5),
+                maximum: Some(2.5),
+                sum: None,
+            }),
+            ..Default::default()
+        });
+        let ty = DataType::Float { column_index: 1 };
+        assert_eq!(
+            bounds(s.type_statistics().unwrap(), &ty, &s),
+            (
+                Some(ScalarValue::Float32(-1.5)),
+                Some(ScalarValue::Float32(2.5))
+            )
+        );
     }
 
     #[test]
