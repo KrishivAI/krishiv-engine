@@ -17,7 +17,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_memory::{
     ConsumerHandle, ConsumerId, MemoryPool, Reservation, Seat, SpillOwner, SpillSignal, SpillStats,
 };
-use krishiv_types::bad_record::BadRecords;
+use krishiv_types::bad_record::{BadRecordMemory, BadRecords};
 
 use crate::cancel::CancellationToken;
 use crate::error::{Result, cancelled};
@@ -337,6 +337,7 @@ mod forward_observed_tests {
     use arrow_array::{Int64Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
     use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    use krishiv_types::bad_record::{BadRecord, BadRecords};
 
     use crate::aggregate::Finalizer;
     use crate::{ExecConfig, QueryContext, QueryId, WorkloadClass};
@@ -384,6 +385,33 @@ mod forward_observed_tests {
         task.forward_observed_to(&parent).unwrap();
         assert_eq!(task.pool().reserved(), 0);
         assert_eq!(parent.pool().reserved(), once);
+    }
+
+    /// Bad records waiting for their writer are pool memory, whichever context they were
+    /// given to, and a pool without room fails the add.
+    #[test]
+    fn held_bad_records_are_charged_to_the_pool() {
+        let error =
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: "boom".to_owned(),
+            });
+        let record = || BadRecord::new(*b"raw", &error);
+        // What one record takes, read from a pool without a limit.
+        let free = query(1, root().child("q", None));
+        let kept = Arc::new(BadRecords::default());
+        free.set_bad_records(Arc::clone(&kept));
+        kept.push(record()).unwrap();
+        let one = free.pool().reserved();
+        assert!(one > 0);
+        let ctx = query(1, root().child("q", Some(one)));
+        let kept = Arc::new(BadRecords::default());
+        assert!(ctx.set_bad_records(Arc::clone(&kept)));
+        kept.push(record()).unwrap();
+        assert_eq!(ctx.pool().reserved(), one);
+        let e = kept.push(record()).unwrap_err();
+        assert_eq!(e.error_class().name(), "UNABLE_TO_ACQUIRE_MEMORY", "{e}");
+        assert_eq!(kept.take().len(), 1);
+        assert_eq!(ctx.pool().reserved(), 0);
     }
 
     /// A parent that cannot hold the partials fails the forward and leaves nothing charged to
@@ -537,6 +565,7 @@ impl QueryContext {
     /// leaves out: a write sets it before its tasks start and stores what they
     /// kept. Whether it was set by this call (it is set once).
     pub fn set_bad_records(&self, kept: Arc<BadRecords>) -> bool {
+        charge_bad_records(&self.pool, &kept);
         self.bad_records.set(kept).is_ok()
     }
 
@@ -967,6 +996,28 @@ impl QueryContext {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct OperatorId(pub u32);
 
+/// The pool consumer that holds the bad records not yet written.
+#[derive(Debug)]
+struct ReservedBadRecords(Reservation);
+
+impl BadRecordMemory for ReservedBadRecords {
+    fn charge(&mut self, bytes: usize) -> std::result::Result<(), KrishivError> {
+        self.0.try_grow(bytes).map_err(KrishivError::from)
+    }
+
+    fn release(&mut self) {
+        self.0.shrink(self.0.size());
+    }
+}
+
+/// Charges what `kept` holds to `pool` until its writer takes it.
+fn charge_bad_records(pool: &Arc<dyn MemoryPool>, kept: &BadRecords) {
+    if kept.keeps() {
+        let consumer = ConsumerHandle::register(Arc::clone(pool), "bad-records", None);
+        kept.charge_to(Box::new(ReservedBadRecords(consumer.reservation())));
+    }
+}
+
 /// What one driver passes to one operator: the query, the executor (for
 /// `spawn_blocking` and the I/O runtime) and the operator's memory
 /// consumer.
@@ -1068,6 +1119,7 @@ impl TaskContext {
     /// the query's: a streaming task stores its own with each epoch.
     #[must_use]
     pub fn with_bad_records(mut self, kept: Arc<BadRecords>) -> Self {
+        charge_bad_records(&self.query.pool, &kept);
         self.bad_records = Some(kept);
         self
     }

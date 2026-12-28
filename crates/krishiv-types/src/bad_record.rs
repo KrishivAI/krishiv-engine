@@ -8,6 +8,7 @@
 //! writes them with [`bad_records_batch`]. Every dead-letter table has one
 //! schema, [`bad_records_schema`], whatever the query reads.
 
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -85,6 +86,19 @@ impl BadRecord {
 /// The most bytes of bad records one [`BadRecords`] holds.
 pub const MAX_BAD_RECORD_BYTES: usize = 256 << 20;
 
+/// The memory account of the records a [`BadRecords`] holds, given by
+/// whoever runs the task. Dropping it returns what it still holds.
+pub trait BadRecordMemory: fmt::Debug + Send {
+    /// Charges `bytes` more.
+    ///
+    /// # Errors
+    /// The budget's own error when it has no room for them.
+    fn charge(&mut self, bytes: usize) -> Result<(), KrishivError>;
+
+    /// Returns everything charged.
+    fn release(&mut self);
+}
+
 /// The bad records of one task since they were last taken, and how many the
 /// task left out: at most [`MAX_BAD_RECORD_BYTES`] of records, then the query
 /// fails rather than lose one. The count can be higher than the number of
@@ -101,6 +115,7 @@ pub struct BadRecords {
 struct Held {
     records: Vec<BadRecord>,
     bytes: usize,
+    memory: Option<Box<dyn BadRecordMemory>>,
 }
 
 impl Default for BadRecords {
@@ -137,6 +152,13 @@ impl BadRecords {
         self.keeps
     }
 
+    /// Charges the records added from now on to `memory`, until they are
+    /// taken. A collector keeps the first account it is given.
+    pub fn charge_to(&self, memory: Box<dyn BadRecordMemory>) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.memory.get_or_insert(memory);
+    }
+
     /// Counts `n` more records that were left out.
     pub fn count(&self, n: u64) {
         self.counted.fetch_add(n, Ordering::Relaxed);
@@ -151,7 +173,8 @@ impl BadRecords {
     /// Adds `record`.
     ///
     /// # Errors
-    /// `KRISHIV_BAD_RECORDS_LIMIT` when the held records pass the limit.
+    /// `KRISHIV_BAD_RECORDS_LIMIT` when the held records pass the limit, or
+    /// the error of the memory account ([`Self::charge_to`]).
     pub fn push(&self, record: BadRecord) -> Result<(), KrishivError> {
         self.extend([record])
     }
@@ -159,7 +182,7 @@ impl BadRecords {
     /// Adds `records`.
     ///
     /// # Errors
-    /// `KRISHIV_BAD_RECORDS_LIMIT` when the held records pass the limit.
+    /// As [`Self::push`].
     pub fn extend(&self, records: impl IntoIterator<Item = BadRecord>) -> Result<(), KrishivError> {
         // A panic while the lock is held leaves a valid vector.
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -171,6 +194,9 @@ impl BadRecords {
                 }
                 .into());
             }
+            if let Some(memory) = &mut held.memory {
+                memory.charge(record.size())?;
+            }
             held.bytes = bytes;
             held.records.push(record);
         }
@@ -180,7 +206,12 @@ impl BadRecords {
     /// The records added since the last call, in the order they came.
     #[must_use]
     pub fn take(&self) -> Vec<BadRecord> {
-        std::mem::take(&mut *self.held.lock().unwrap_or_else(PoisonError::into_inner)).records
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.bytes = 0;
+        if let Some(memory) = &mut held.memory {
+            memory.release();
+        }
+        std::mem::take(&mut held.records)
     }
 }
 
@@ -289,6 +320,53 @@ mod tests {
         assert_eq!(error.error_class().name(), "KRISHIV_BAD_RECORDS_LIMIT");
         assert_eq!(held.take().len(), 2);
         held.push(record(b"3")).unwrap();
+    }
+
+    #[derive(Debug)]
+    struct Budget {
+        used: Arc<AtomicU64>,
+        limit: u64,
+    }
+
+    impl BadRecordMemory for Budget {
+        fn charge(&mut self, bytes: usize) -> Result<(), KrishivError> {
+            let used = self.used.load(Ordering::Relaxed) + bytes as u64;
+            if used > self.limit {
+                return Err(InternalError {
+                    message: "no room".to_owned(),
+                }
+                .into());
+            }
+            self.used.store(used, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn release(&mut self) {
+            self.used.store(0, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn held_records_are_charged_until_taken_and_a_refusal_fails_the_add() {
+        let one = record(b"1").size() as u64;
+        let used = Arc::new(AtomicU64::new(0));
+        let held = BadRecords::default();
+        held.charge_to(Box::new(Budget {
+            used: Arc::clone(&used),
+            limit: 2 * one,
+        }));
+        // The first account stays.
+        held.charge_to(Box::new(Budget {
+            used: Arc::default(),
+            limit: 0,
+        }));
+        held.extend([record(b"1"), record(b"2")]).unwrap();
+        assert_eq!(used.load(Ordering::Relaxed), 2 * one);
+        assert!(held.push(record(b"3")).is_err());
+        assert_eq!(held.take().len(), 2);
+        assert_eq!(used.load(Ordering::Relaxed), 0);
+        held.push(record(b"3")).unwrap();
+        assert_eq!(used.load(Ordering::Relaxed), one);
     }
 
     #[test]
