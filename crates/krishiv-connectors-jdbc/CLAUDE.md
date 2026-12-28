@@ -9,6 +9,7 @@ ADR 0068 (krishiv-internal).
 - `connect.rs` (feature `postgres`): dial, TLS, the two checking streams, then the driver, under one time limit; `cancel` sends the cancel request to the address the session has.
 - `read.rs` (feature `postgres`): one read on one session: the schema probe, then the `COPY` as batches,
   with a cancel request when it stops early (design 3, 3.1).
+- `table.rs` (feature `postgres`): the engine table and its scan; the only module that names engine types.
 - `certhash.rs`: the certificate hash SCRAM-SHA-256-PLUS binds to (RFC 5929).
 - `clock.rs`: dates and times as Spark reads them through pgjdbc and Java's old calendar (design 4.1).
 - `copy.rs`: splits a binary `COPY` stream into rows, with a limit on each row (design 3).
@@ -31,7 +32,7 @@ ADR 0068 (krishiv-internal).
 - `write/connection.rs` (feature `postgres`): connection properties to the server a write dials, and the secret-free name access is granted on.
 - `clock/label.rs`: the way back, the text pgjdbc sends for a date or time.
 - `write/encode.rs` (feature `driver`): one Arrow value as a parameter of the insert, typed and written as pgjdbc does.
-- `write/sink.rs` (feature `driver`): the engine's sink over `write/transaction.rs`, one connection per driver, opened at its first row; `finalize` commits them in turn; a statement whose query is cancelled gets a cancel request. Of the write side only this module and the `server.rs` files name engine types.
+- `write/sink.rs` (feature `driver`): the engine's sink over `write/transaction.rs`, one connection per driver, opened at its first row; a partition commits when its input ends (`combine` starts it, `finalize` waits); a statement whose query is cancelled gets a cancel request. Of the write side only this module and the `server.rs` files name engine types.
 - `write/target.rs` (feature `driver`): makes the target table ready before the first row.
 - `write/session.rs` (feature `driver`): what a write asks of a signed-in session, whatever the database.
 - `write/postgres.rs` (feature `postgres`): a session of PostgreSQL. It drives its connection itself and borrows nothing outside it, so the engine's sink can hold one per driver; dropping it closes the connection. `write/scripted.rs` is the tests' fake server.

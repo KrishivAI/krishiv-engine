@@ -16,7 +16,7 @@ No release artifact has it yet: build the `krishiv` crate from source with the `
 ```rust
 df.write()
     .format("jdbc")
-    .option("url", "jdbc:postgresql://db.example.com:5432/shop?sslmode=verify-full")
+    .option("url", "jdbc:postgresql://db.example.com:5432/shop?sslmode=require")
     .option("dbtable", "public.orders")
     .option("user", "loader")
     .option("password", &password)
@@ -122,6 +122,9 @@ table and rename it on the server.
 
 Cancelling a write rolls back the transactions that are not committed. A cancel does not interrupt a `DROP`, `TRUNCATE` or
 `CREATE TABLE` that waits for a lock on the server; `queryTimeout` bounds that wait.
+
+Behind PgBouncer in transaction mode, set its `max_prepared_statements` above zero: the writer uses named prepared
+statements, and without the setting a write fails with SQLSTATE `26000` or `42P05`.
 
 ## Access and network rules
 

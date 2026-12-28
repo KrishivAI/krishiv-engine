@@ -56,6 +56,13 @@ fn text(body: &[u8]) -> (String, &[u8]) {
     )
 }
 
+/// Whether `statement` has `part` as words of its own: `COMMIT` is not in `READ COMMITTED`.
+fn names(statement: &str, part: &str) -> bool {
+    statement
+        .match_indices(part)
+        .any(|(at, _)| !statement[at + part.len()..].starts_with(char::is_alphanumeric))
+}
+
 /// Speaks just enough of the protocol; logs each statement it runs.
 async fn serve(mut stream: DuplexStream, script: Script, log: Log) {
     let length = stream.read_u32().await.unwrap() as usize;
@@ -88,7 +95,7 @@ async fn serve(mut stream: DuplexStream, script: Script, log: Log) {
             }
             b'D' => {
                 reply(&mut out, b't', &types);
-                match script.iter().find(|(part, _)| parsed.contains(part)) {
+                match script.iter().find(|(part, _)| names(&parsed, part)) {
                     Some((_, Answer::Columns(names))) => columns(&mut out, names),
                     _ => reply(&mut out, b'n', &[]),
                 }
@@ -112,7 +119,7 @@ async fn serve(mut stream: DuplexStream, script: Script, log: Log) {
             _ => return,
         };
         let Some(run) = run else { continue };
-        let answer = script.iter().find(|(part, _)| run.starts_with(part));
+        let answer = script.iter().find(|(part, _)| names(&run, part));
         log.lock().unwrap().push(run);
         match answer {
             None | Some((_, Answer::Columns(_))) => reply(&mut out, b'C', b"DONE 1\0"),

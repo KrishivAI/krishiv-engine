@@ -58,7 +58,7 @@ use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{FileFormat as _, IoContext};
 use roaring::RoaringTreemap;
 
-use super::storage::from_iceberg;
+use super::storage::{delete_or_warn, from_iceberg};
 use super::write::parquet_options;
 use crate::plan::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, PartitionValue, encode_dv};
 
@@ -304,15 +304,37 @@ pub(crate) async fn write_position_deletes(
     partition: Struct,
     positions: &RoaringTreemap,
 ) -> Result<DataFile, KrishivError> {
-    let (Some(min), Some(max)) = (positions.min(), positions.max()) else {
+    write_position_deletes_of(t, location, spec_id, partition, &[(data, positions)]).await
+}
+
+/// As [`write_position_deletes`], for several data files of one partition:
+/// `deletes` has one entry a data file, sorted by path, none of them empty.
+/// With more than one data file the entry has no bounds of the path and the
+/// position (Java's `PositionDeleteWriter`): they would claim a range of
+/// paths, where one path is what makes the file file-scoped.
+///
+/// # Errors
+/// As [`write_position_deletes`].
+pub(crate) async fn write_position_deletes_of(
+    t: &DeleteTarget<'_>,
+    location: &str,
+    spec_id: i32,
+    partition: Struct,
+    deletes: &[(&str, &RoaringTreemap)],
+) -> Result<DataFile, KrishivError> {
+    if deletes.is_empty() || deletes.iter().any(|(_, p)| p.is_empty()) {
         return Err(internal(format!(
-            "an empty position delete file for {data}"
+            "an empty position delete file {location}"
         )));
-    };
-    let pos = |p: u64| {
-        i64::try_from(p).map_err(|_| internal(format!("position {p} of {data} is not a long")))
-    };
-    let (min, max) = (pos(min)?, pos(max)?);
+    }
+    if !deletes.is_sorted_by(|a, b| a.0 < b.0) {
+        return Err(internal(format!(
+            "the data files of position delete file {location} are not sorted"
+        )));
+    }
+    let records = deletes
+        .iter()
+        .fold(0_u64, |n, (_, p)| n.saturating_add(p.len()));
     let options = parquet_options(&delete_properties(t.metadata.properties()))?;
     let schema = position_delete_schema();
     let mut encoder = ParquetFormat
@@ -324,44 +346,59 @@ pub(crate) async fn write_position_deletes(
         .await
         .map_err(|e| e.into_error(location))?;
     let mut bytes: Vec<u8> = Vec::new();
-    let mut chunk: Vec<i64> =
-        Vec::with_capacity(BATCH_ROWS.min(usize::try_from(positions.len()).unwrap_or(BATCH_ROWS)));
-    let mut iter = positions.iter().peekable();
-    while iter.peek().is_some() {
-        chunk.clear();
-        for p in iter.by_ref().take(BATCH_ROWS) {
-            chunk.push(pos(p)?);
-        }
-        let paths: ArrayRef = Arc::new(StringArray::from(vec![data; chunk.len()]));
-        let values: ArrayRef = Arc::new(Int64Array::from(chunk.clone()));
-        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![paths, values])
-            .map_err(|e| internal(format!("a position delete batch: {e}")))?;
-        encoder.write(&batch).map_err(|e| e.into_error(location))?;
-        while let Some(b) = encoder.take_bytes() {
-            bytes.extend_from_slice(&b);
+    // In a block: the iterator's borrowing closure must not live across the
+    // upload's await, or the future is not `Send` for every lifetime.
+    {
+        let mut iter = deletes
+            .iter()
+            .flat_map(|(data, positions)| positions.iter().map(move |p| (*data, p)))
+            .peekable();
+        while iter.peek().is_some() {
+            let (paths, chunk): (Vec<&str>, Vec<i64>) = iter
+                .by_ref()
+                .take(BATCH_ROWS)
+                .map(|(data, p)| Ok((data, long_position(p, data)?)))
+                .collect::<Result<_, KrishivError>>()?;
+            let paths: ArrayRef = Arc::new(StringArray::from(paths));
+            let values: ArrayRef = Arc::new(Int64Array::from(chunk));
+            let batch = RecordBatch::try_new(Arc::clone(&schema), vec![paths, values])
+                .map_err(|e| internal(format!("a position delete batch: {e}")))?;
+            encoder.write(&batch).map_err(|e| e.into_error(location))?;
+            while let Some(b) = encoder.take_bytes() {
+                bytes.extend_from_slice(&b);
+            }
         }
     }
     let done = encoder.finish().map_err(|e| e.into_error(location))?;
     bytes.extend_from_slice(&done.tail);
     let size = put(t.file_io, t.io.scheduler().runtime(), location, bytes).await?;
-    let bounds = |p: i64| {
-        HashMap::from([
-            (DELETE_FILE_PATH_ID, Datum::string(data)),
-            (DELETE_FILE_POS_ID, Datum::long(p)),
-        ])
+    let bounds = |p: Option<u64>| -> Result<HashMap<i32, Datum>, KrishivError> {
+        let ([(data, _)], Some(p)) = (deletes, p) else {
+            return Ok(HashMap::new());
+        };
+        Ok(HashMap::from([
+            (DELETE_FILE_PATH_ID, Datum::string(*data)),
+            (DELETE_FILE_POS_ID, Datum::long(long_position(p, data)?)),
+        ]))
     };
+    let first = deletes.first().map(|(_, p)| *p);
     let mut b = DataFileBuilder::default();
     b.content(DataContentType::PositionDeletes)
         .file_path(location.to_owned())
         .file_format(DataFileFormat::Parquet)
         .partition(partition)
         .partition_spec_id(spec_id)
-        .record_count(positions.len())
+        .record_count(records)
         .file_size_in_bytes(size)
-        .lower_bounds(bounds(min))
-        .upper_bounds(bounds(max));
+        .lower_bounds(bounds(first.and_then(RoaringTreemap::min))?)
+        .upper_bounds(bounds(first.and_then(RoaringTreemap::max))?);
     b.build()
         .map_err(|e| internal(format!("position delete file {location}: {e}")))
+}
+
+/// The position `p` of the data file `data` as Iceberg's long.
+fn long_position(p: u64, data: &str) -> Result<i64, KrishivError> {
+    i64::try_from(p).map_err(|_| internal(format!("position {p} of {data} is not a long")))
 }
 
 /// Writes `bytes` at `location` through the table's file access, on `io_rt`
@@ -433,7 +470,7 @@ impl Drop for Pending {
         self.rt.spawn(async move {
             // Best effort: a file left behind is in no manifest.
             let _ = task.await;
-            let _ = io.delete(&location).await;
+            delete_or_warn(&io, &location).await;
         });
     }
 }

@@ -31,6 +31,8 @@ pub mod sql;
 pub mod sqlserver;
 #[cfg(feature = "postgres")]
 pub mod stream;
+pub mod table;
+pub mod target;
 pub mod tls;
 pub mod types;
 pub mod url;
