@@ -31,7 +31,7 @@ object storage with hash directories; the deprecated path properties honoured, a
 `partition_tuple` (transformed values through `plan::bounds` to iceberg literals), `data_file` (an iceberg `DataFile`
 from size, rows and `FileMetrics`; sort order 0 unless claimed); `write_metrics.rs` `WriteMetricsConfig` (Java's
 `MetricsConfig.from`); tests `data_file_tests.rs` (Java's partition paths and hash directories, a built file through a
-manifest and back) · `append.rs` (PR-36a) an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`:
+manifest and back) · `write_outcome.rs` (FEB-4) a commit's result as the `TableWriteOutcome` both sinks report · `append.rs` (PR-36a) an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`:
 `write_new_manifests` once per write (each spec's files through `rolling.rs`, entries with the write's snapshot id and inherited
 sequence numbers; each path pushed onto the caller's `written` list before its file exists, so `sink.rs` deletes what a failed or dropped write left), `prepare_attempt` per commit attempt (the list through `merge.rs`'s
 `arrange`: new manifests reset to unassigned, then the base's data manifests, then its delete manifests;

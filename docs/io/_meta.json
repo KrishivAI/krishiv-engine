@@ -6,6 +6,7 @@
   "avro": "Avro",
   "text": "Text",
   "orc": "ORC",
+  "libsvm": "LibSVM",
   "mcap": "MCAP (preview)",
   "binaryFile": "Binary files",
   "xml": "XML",

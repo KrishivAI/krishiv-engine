@@ -2472,6 +2472,7 @@ dependencies = [
  "rustix",
  "saphyr-parser",
  "serde_json",
+ "sha1",
  "sha2",
  "tokio",
  "tracing",
