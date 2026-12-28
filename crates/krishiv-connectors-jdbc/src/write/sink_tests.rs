@@ -153,26 +153,43 @@ async fn a_failed_connection_names_the_server_and_why() {
 }
 
 #[tokio::test]
-async fn a_lost_commit_is_unknown_and_stops_the_rest() {
+async fn a_lost_commit_is_unknown() {
     let dial = Scripts::new(&[("COMMIT", Answer::HangUp)], false);
     let sink = sink_of(&dial);
-    let error = run(&sink, vec![vec![rows(&[1])], vec![rows(&[2])]])
-        .await
-        .unwrap_err();
+    let error = run(&sink, vec![vec![rows(&[1])]]).await.unwrap_err();
     assert_eq!(
         error.error_class(),
         ErrorClass::KrishivWriteCommitStateUnknown
     );
     let text = error.to_string();
     assert!(text.contains("w1") && text.contains('t'), "{text}");
-    let last = dial.last();
-    assert_eq!(last.first().map(String::as_str), Some("COMMIT"));
-    assert_ne!(last.get(1).map(String::as_str), Some("COMMIT"));
     assert_eq!(sink.committed(), 0);
 }
 
+/// Another writer may wait for a lock this one holds, so its commit cannot wait for that writer.
 #[tokio::test]
-async fn a_cancelled_query_commits_nothing() {
+async fn a_partition_commits_when_its_input_ends() {
+    let dial = Scripts::new(&[], false);
+    let sink = sink_of(&dial);
+    let ctx = standalone_task_context().unwrap();
+    let global = sink.global_state(&ctx).unwrap();
+    let mut first = sink.local_state(&ctx, &global).unwrap();
+    let mut second = sink.local_state(&ctx, &global).unwrap();
+    for (local, value) in [(&mut first, 1), (&mut second, 2)] {
+        let SinkStatus::Blocked(work) = sink.sink(rows(&[value]), local, &global).unwrap() else {
+            panic!("the first batch waits for the server");
+        };
+        work.await;
+    }
+    sink.combine(first, &global).unwrap();
+    until(|| sink.committed() == 1).await;
+    sink.combine(second, &global).unwrap();
+    sink.finalize(&global, &ctx).await.unwrap();
+    assert_eq!(sink.committed(), 2);
+}
+
+#[tokio::test]
+async fn a_query_cancelled_before_the_end_of_input_commits_nothing() {
     let dial = Scripts::new(&[], false);
     let sink = sink_of(&dial);
     let ctx = standalone_task_context().unwrap();
@@ -182,9 +199,8 @@ async fn a_cancelled_query_commits_nothing() {
         panic!("the first batch waits for the server");
     };
     work.await;
-    sink.combine(local, &global).unwrap();
     ctx.query().cancel();
-    sink.finalize(&global, &ctx).await.unwrap_err();
+    sink.combine(local, &global).unwrap_err();
     assert!(!dial.last().contains(&"COMMIT".to_owned()));
     assert_eq!(sink.committed(), 0);
 }
