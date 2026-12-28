@@ -74,6 +74,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         AggregateFunction::RegrIntercept => (pb::AggregateFunction::RegrIntercept, false),
         AggregateFunction::RegrR2 => (pb::AggregateFunction::RegrR2, false),
         AggregateFunction::Mode => (pb::AggregateFunction::Mode, false),
+        AggregateFunction::ModeBuilt { .. } => (pb::AggregateFunction::ModeBuilt, false),
         AggregateFunction::ModeMin => (pb::AggregateFunction::ModeMin, false),
         AggregateFunction::ModeMax => (pb::AggregateFunction::ModeMax, false),
         AggregateFunction::ListAgg { delimiter, orders } => {
@@ -236,6 +237,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         arg_type: arrow_bytes(&a.arg_type, nested),
         name: a.name.clone(),
         mask: a.mask.map(|m| m as u64),
+        mode_value: crate::encode_mode::mode_value(&a.function, &a.arg_type)?,
         ..Default::default()
     })
 }

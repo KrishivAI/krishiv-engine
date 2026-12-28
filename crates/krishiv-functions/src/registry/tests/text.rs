@@ -8,7 +8,7 @@ use krishiv_types::DataType;
 
 use super::{def, null_ty, result, ty};
 use crate::registry::{Execution, Lookup, builtins};
-use crate::signature::{Constant, FunctionKind, SparkProfile};
+use crate::signature::{CallTypes, Constant, FunctionKind, SparkProfile};
 
 const SINCE_3_5: &[&str] = &[
     "ascii",
@@ -265,6 +265,22 @@ fn argument_casts_follow_spark() {
         inputs("elt", &[i.clone(), b.clone()])[1],
         InputType::Exact(DataType::Binary)
     );
+    // `spark.sql.function.eltOutputAsString` makes `elt` a string for binaries too, and leaves
+    // `overlay` alone.
+    let as_string = |name: &str, args: &[_]| {
+        def(name)
+            .inputs
+            .expected(&CallTypes::new(args, &[]).with_elt_output_as_string(true))
+            .unwrap()
+    };
+    assert_eq!(
+        as_string("elt", &[ty(DataType::Integer), b.clone()])[1],
+        InputType::Exact(DataType::String)
+    );
+    assert_eq!(
+        as_string("overlay", &[b.clone(), b.clone(), i.clone()])[0],
+        InputType::Exact(DataType::Binary)
+    );
     assert_eq!(
         inputs("elt", &[i, b, s.clone()])[1],
         InputType::Exact(DataType::String)
@@ -289,6 +305,28 @@ fn to_char_of_a_binary_refuses_a_null_format() {
             ErrorClass::InvalidParameterValueNull,
             "{name}"
         );
+    }
+}
+
+#[test]
+fn to_char_formats_only_numbers_in_spark_3_5() {
+    for name in ["to_char", "to_varchar"] {
+        for (first, format) in [
+            (DataType::Date, "yyyy"),
+            (DataType::Timestamp, "yyyy"),
+            (DataType::TimestampNtz, "yyyy"),
+            (DataType::Binary, "hex"),
+        ] {
+            let args = [ty(first.clone()), ty(DataType::String)];
+            let consts = [None, Some(Constant::String(format.into()))];
+            let at = |p| (def(name).result)(&CallTypes::new(&args, &consts).with_profile(p));
+            assert_eq!(
+                at(SparkProfile::V3_5).unwrap_err().error_class(),
+                ErrorClass::DatatypeMismatchUnexpectedInputType,
+                "{name} {first:?}"
+            );
+            assert!(at(SparkProfile::V4_0).is_ok(), "{name} {first:?}");
+        }
     }
 }
 
