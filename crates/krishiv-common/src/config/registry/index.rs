@@ -55,6 +55,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.history.maxBytes", &HISTORY_MAX_BYTES),
     ("krishiv.io.cache.enabled", &IO_CACHE_ENABLED),
     ("krishiv.io.coalesceBytes", &IO_COALESCE_BYTES),
+    ("krishiv.io.json.sortKeys", &IO_JSON_SORT_KEYS),
     ("krishiv.io.prefetchBytes", &IO_PREFETCH_BYTES),
     ("krishiv.io.strictOptions", &IO_STRICT_OPTIONS),
     ("krishiv.mcp.http.enabled", &MCP_HTTP_ENABLED),

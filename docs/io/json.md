@@ -48,6 +48,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `inferenceParallelism` | string | unset | `spark.sql.leafNodeDefaultParallelism` | Sampling: the split planning conf. |
 | `inferTimestamp` | boolean | `false` | — | Inference reads timestamp-like strings as timestamps. |
 | `krishiv.io.json.exactStrings` | boolean | `true` | `krishiv.io.json.exactStrings` | The session's `krishiv.io.json.exactStrings` (`spark.sql.json.enableExactStringParsing`, off under the 3.5 profile): without an `encoding`, a string column takes an object, array or number as written. |
+| `krishiv.io.json.sortKeys` | boolean | `true` | `krishiv.io.json.sortKeys` | The session's `krishiv.io.json.sortKeys` (from its Spark profile): whether `sortKeys` takes effect (Spark 4.2 and later). |
 | `krishiv.io.json.surrogates` | boolean | `false` | `krishiv.io.json.surrogates` | The session's `krishiv.io.json.surrogates` (from its Spark profile): without an `encoding` (or `charset`), UTF-8 bytes that encode a surrogate are read; so is a field name with a lone one (Spark before 4.2). |
 | `krishiv.io.text.compressionSuffixes` | `exact`, `anyCase`, `extended` | `extended` | `krishiv.io.text.compressionSuffixes` | The session's `krishiv.io.text.compressionSuffixes` (from its Spark profile): which file suffixes name a compression codec. |
 | `krishiv.io.text.inferTime` | boolean | `true` | `krishiv.io.text.inferTime` | The session's `krishiv.io.text.inferTime` (from its Spark profile): inference may give `TIME` (Spark 4.3), never under 4.2. |
@@ -60,10 +61,10 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `multiLine` | boolean | `false` | — | Records may span lines (the file is read whole). |
 | `onBadRecord` | `fail`, `skip`, `dead_letter` | unset | — | What a read does with a malformed record: `fail` stops the query, `skip` drops the record and counts it in the scan's `scan_bad_records` metric, `dead_letter` drops and counts it too and writes it to the table `<target>__bad` with the reason (only for a query that writes a table). Not together with `mode`; unset, `mode` decides. |
 | `prefersDecimal` | boolean | `false` | — | Infer decimals instead of doubles. |
-| `pretty` | boolean | `false` | — | Write: indent records over several lines (refused when on: not implemented). |
+| `pretty` | boolean | `false` | — | Write: indent records over several lines. |
 | `primitivesAsString` | boolean | `false` | — | Read every primitive value as a string. |
 | `samplingRatio` | string | unset | — | The fraction of records inference reads (default 1.0). |
-| `sortKeys` | boolean | `false` | — | Write: sort the fields of a record by name (refused when on: not implemented). |
+| `sortKeys` | boolean | `false` | — | Write: sort columns, struct fields and map keys by name (ignored under Spark profiles before 4.2). |
 | `spark.sql.legacy.javaCharsets` | boolean | `false` | `spark.sql.legacy.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
 | `spark.sql.legacy.timeParserPolicy` | string | `CORRECTED` | `spark.sql.legacy.timeParserPolicy` | The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback. |
 | `spark.sql.timestampType` | string | `TIMESTAMP_LTZ` | `spark.sql.timestampType` | The session's `spark.sql.timestampType`: with `TIMESTAMP_NTZ`, `inferTimestamp` infers a zone-less timestamp text as `TIMESTAMP_NTZ`. |
@@ -73,6 +74,6 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `timestampNTZFormat` | string | unset | — | The pattern of TIMESTAMP_NTZ values. |
 | `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | The time zone of timestamps without an offset. |
 | `useUnsafeRow` | boolean | `false` | — | Accepted, no effect (a Spark-internal read path). |
-| `writeNonAsciiCharacterAsCodePoint` | boolean | `false` | — | Write: escape non-ASCII characters as `\uXXXX` (refused when on: not implemented). |
+| `writeNonAsciiCharacterAsCodePoint` | boolean | `false` | — | Write: escape non-ASCII characters as `\uXXXX`. |
 
 <!-- docs-io:options:end -->

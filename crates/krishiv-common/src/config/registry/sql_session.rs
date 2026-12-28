@@ -143,6 +143,20 @@ pub static IO_JSON_EXACT_STRINGS: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.json.enableExactStringParsing"),
 };
 
+/// Whether the JSON writer's `sortKeys` option takes effect.
+pub static IO_JSON_SORT_KEYS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.json.sortKeys",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether the JSON write option `sortKeys` sorts columns, struct fields and map keys \
+          (Spark 4.2 and later), or is ignored (Spark before 4.2). The session sets it from its \
+          Spark profile: `false` under profiles before 4.2.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Whether JSON reads take encoded surrogates.
 pub static IO_JSON_SURROGATES: ConfigEntry = ConfigEntry {
     key: "krishiv.io.json.surrogates",
