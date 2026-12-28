@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use krishiv_common::error::ErrorSite;
 use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, AggregateOutput};
@@ -17,8 +18,8 @@ use krishiv_exec::physical::{
     SubqueryPlan, SubqueryValueKind, WritePlan,
 };
 use krishiv_exec::physical::{
-    ExchangeFilterPlan, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage, ProbeSelect,
-    SharedId, SharedPlan, TableWriteRequest,
+    ExchangeFilterPlan, MarksId, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage,
+    ProbeSelect, SharedId, SharedPlan, TableWriteRequest, UnmatchedBuildPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest,
@@ -752,6 +753,15 @@ impl Decoder {
                 build: self.boxed(j.build)?,
                 join_type: join_type(j.join_type)?,
                 residual: self.residual(j.residual.as_ref())?,
+                marks: j.marks.map(MarksId),
+                probe_schema: j.probe_schema.as_deref().map(schema_from).transpose()?,
+            }),
+            Kind::UnmatchedBuild(u) => PhysNode::UnmatchedBuild(UnmatchedBuildPlan {
+                marks: MarksId(u.marks),
+                join_type: join_type(u.join_type)?,
+                exchange: ExchangeId(u.exchange),
+                probe_schema: schema_from(&u.probe_schema)?,
+                build_schema: schema_from(&u.build_schema)?,
             }),
             Kind::Union(u) => PhysNode::Union {
                 inputs: u
@@ -853,6 +863,11 @@ impl Decoder {
                     })?,
                     data_type: type_from(&s.data_type)?,
                     plan: self.take(s.plan, self.slots.len())?,
+                    site: s.site.map(|e| ErrorSite {
+                        source: e.source,
+                        start: e.start,
+                        end: e.end,
+                    }),
                 })
             })
             .collect()
@@ -1131,8 +1146,15 @@ impl Decoder {
                 eval_type: PythonEvalType::from_code(u.eval_type)
                     .ok_or_else(|| corrupt("an unknown Python UDF eval type"))?,
                 thread_safe: u.thread_safe,
+                arg_names: u.arg_names.iter().map(|n| n.name.clone()).collect(),
             },
         };
+        let names = id.arg_names().len();
+        if names != 0 && names != f.args.len() {
+            return Err(corrupt(
+                "a Python UDF call whose argument names do not match its arguments",
+            ));
+        }
         Ok(ResolvedFunction {
             id,
             kind: enum_map!(pb::FunctionKind, f.kind, "function kind", {
@@ -1357,6 +1379,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         RegrIntercept => AggregateFunction::RegrIntercept,
         RegrR2 => AggregateFunction::RegrR2,
         Mode => AggregateFunction::Mode,
+        ModeBuilt => crate::decode_aggregate::mode_built_function(a)?,
         ModeMin => AggregateFunction::ModeMin,
         ModeMax => AggregateFunction::ModeMax,
         TrySum => AggregateFunction::TrySum,
@@ -1370,6 +1393,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         Corr => AggregateFunction::Corr,
         CovarSamp => AggregateFunction::CovarSamp,
         CovarPop => AggregateFunction::CovarPop,
+        Product => AggregateFunction::Product,
         AnyValue => AggregateFunction::AnyValue { ignore_nulls: ignore },
         MaxBy => AggregateFunction::MaxBy,
         MinBy => AggregateFunction::MinBy,
@@ -1433,6 +1457,9 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
     {
         return Err(corrupt("a listagg payload on another function"));
     }
+    if !a.mode_value.is_empty() && !matches!(function, AggregateFunction::ModeBuilt { .. }) {
+        return Err(corrupt("a built mode value on another function"));
+    }
     let takes_ignore = matches!(
         function,
         AggregateFunction::First { .. }
@@ -1458,6 +1485,12 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
             "a listagg with another argument count than its orders",
         ));
     }
+    let arg_type = type_from(&a.arg_type)?;
+    if let AggregateFunction::ModeBuilt { value } = &function
+        && !value.fits(&arg_type)
+    {
+        return Err(corrupt("a built mode value that its type cannot have"));
+    }
     Ok(AggregateExpr {
         function,
         args,
@@ -1465,7 +1498,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
             Raw => AggInput::Raw,
             State => AggInput::State,
         })?,
-        arg_type: type_from(&a.arg_type)?,
+        arg_type,
         name: a.name.clone(),
         mask: a.mask.map(usize_of).transpose()?,
         element: if a.result_element.is_empty() {
@@ -1923,6 +1956,9 @@ fn day_time_field(v: i32) -> Result<DayTimeField> {
 /// A Python relation node's UDF, frame sides and declared result.
 fn python_relation(p: &pb::PythonRelation) -> Result<krishiv_exec::physical::PythonRelationPlan> {
     let u = required(&p.udf, "a Python relation UDF identity")?;
+    if !u.arg_names.is_empty() {
+        return Err(corrupt("a Python relation UDF with argument names"));
+    }
     let udf = krishiv_plan::PythonUdfRef {
         name: u.name.clone(),
         version: u32::try_from(u.version)

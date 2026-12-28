@@ -78,10 +78,11 @@ pub use metadata_answer::{
 };
 pub use ndv_sample::{SampleOptions, SampleOutcome, SampleResult};
 pub use row_level::{
-    CardinalityRule, DELETE_WHERE_OPTION, MERGE_ON_READ_OPTION, REWRITE_GROUP_OPTION,
-    REWRITE_SORT_ORDER_OPTION, REWRITE_WRITE_MAX_OPTION, ROW_WRITE_COLUMN, RewriteGroup,
-    RewriteKey, RewriteOrder, RewriteTransform, RowIdScan, RowLevelCapabilities, RowLevelCounts,
-    RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, exact_pushdown,
+    CardinalityRule, DELETE_WHERE_OPTION, INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION,
+    REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_WRITE_MAX_OPTION, ROW_WRITE_COLUMN,
+    RewriteGroup, RewriteKey, RewriteOrder, RewriteTransform, RowIdScan, RowLevelCapabilities,
+    RowLevelCounts, RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
+    exact_pushdown,
 };
 pub use table::{
     MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,

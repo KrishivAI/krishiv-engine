@@ -117,17 +117,40 @@ enum Privilege {
 
 message CheckResponse {
   // One decision per request item, in order. Fewer or more decisions than items, or any value but
-  // DECISION_ALLOW, deny.
+  // DECISION_ALLOW and DECISION_ALLOW_WITH, deny.
   repeated Decision decisions = 1;
   // The policy version these decisions were made under (0 or the top bit set: unknown; see
-  // `AccessPolicy.Version`).
+  // `AccessPolicy.Version`). It must change whenever a row filter, a column mask or a principal's
+  // groups change: the engine keys plans and results by it.
   uint64 policy_version = 2;
+  // One entry per DECISION_ALLOW_WITH decision, matched by `item` (added in E14; an older engine
+  // reads DECISION_ALLOW_WITH as a denial). An ALLOW_WITH without exactly one entry denies.
+  repeated RowColumnPolicy policies = 3;
 }
 
 enum Decision {
   DECISION_UNSPECIFIED = 0;
   DECISION_ALLOW = 1;
   DECISION_DENY = 2;
+  // Allowed through a row filter and column masks (`CheckResponse.policies`). Only for
+  // PRIVILEGE_SELECT on a table; for anything else it denies.
+  DECISION_ALLOW_WITH = 3;
+}
+
+// The row filter and column masks one principal reads a table under. The service combines its own
+// policies into this one answer (the rows any of its filters admits, one mask per column); the
+// engine applies it as given. Expressions are Spark SQL over the table's own columns, literals and
+// built-in functions (`current_user()`, `is_account_group_member('g')`): no subquery, aggregate,
+// window, user-defined or nondeterministic function. A filter that is not boolean, a mask that does
+// not keep its column's type, or a column the table does not have denies the read.
+message RowColumnPolicy {
+  // Index into `CheckRequest.items` of the call this answers. An index past the end denies every
+  // item of the call.
+  uint32 item = 1;
+  // A boolean expression: the rows the principal may read. Empty: every row.
+  string row_filter = 2;
+  // Column name, as the table spells it, to the expression read in its place.
+  map<string, string> column_masks = 3;
 }
 
 message VersionRequest {}

@@ -88,7 +88,11 @@ pub(crate) const USER_METADATA_CONF: &str = "spark.databricks.delta.commitInfo.u
 /// `insertInto` reaches here with no `userMetadata` option even when the writer set one: it
 /// reads no Delta write option, so its options were dropped before
 /// (`insert_into.option_and_conf_user_metadata` records the conf's value).
-pub(crate) fn with_conf_user_metadata(
+///
+/// `spark.sql.files.maxRecordsPerFile` is added as `maxRecordsPerFile` the same way: delta-spark
+/// writes its files with Spark's `FileFormatWriter`, which falls back to it for every write,
+/// `DELETE`, `UPDATE` and `MERGE` included (delta-spark 4.4.1 run).
+pub(crate) fn with_conf_write_options(
     mut options: std::collections::BTreeMap<String, String>,
     conf: &krishiv_common::config::Config,
 ) -> std::collections::BTreeMap<String, String> {
@@ -98,6 +102,13 @@ pub(crate) fn with_conf_user_metadata(
         && let Some(v) = crate::conf::get(conf, USER_METADATA_CONF)
     {
         options.insert("userMetadata".to_owned(), v);
+    }
+    if !options
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("maxRecordsPerFile"))
+        && let Some(v) = crate::conf::get(conf, crate::conf::MAX_RECORDS_PER_FILE_CONF)
+    {
+        options.insert("maxRecordsPerFile".to_owned(), v.trim().to_owned());
     }
     options
 }
@@ -506,6 +517,7 @@ impl Session {
             key_options,
         } = run;
         let analysis = rewrite.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root())
             .ok_or_else(|| internal("a row-level rewrite that reads no table".to_owned()))?;
@@ -563,7 +575,7 @@ impl Session {
             .options
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         request.options =
-            with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
+            with_conf_write_options(std::mem::take(&mut request.options), &analysis.env.config);
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
@@ -653,7 +665,7 @@ impl Session {
             .options
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         request.options =
-            with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
+            with_conf_write_options(std::mem::take(&mut request.options), &analysis.env.config);
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let mut stream = self.run(&plan, &analysis.env).await?;
@@ -731,8 +743,8 @@ impl Session {
     /// hits as `(_krishiv_row_file, _krishiv_row_index)` (`UPDATE`: after the new row, whose
     /// columns are the table's), into the table's rewriter, which records the deletes and writes
     /// the new rows in one commit. No file is read twice and none is rewritten. The result is the
-    /// table's [`output`](RowLevelTable::output); the hit count is not known before the commit
-    /// (Spark's Iceberg tables return no rows), so it is `0` for a table that wants one.
+    /// table's [`output`](RowLevelTable::output); a table that reports counts gets the hit rows counted by
+    /// a query over the same snapshot (Spark's Iceberg tables return no rows, and pay nothing).
     #[expect(clippy::too_many_arguments, reason = "the statement's parts")]
     async fn run_merge_on_read(
         &self,
@@ -775,12 +787,27 @@ impl Session {
         }
         select.push(column_of(ROW_FILE_COLUMN)?.alias(ROW_FILE_COLUMN));
         select.push(column_of(ROW_POSITION_COLUMN)?.alias(ROW_POSITION_COLUMN));
+        // The hit count only matters to a table whose `output` reports counts (Iceberg's returns
+        // no rows, as Spark's does), so only that table pays for the extra read; it reads the same
+        // pinned snapshot as the write.
+        let affected = if table.output(&RowLevelCounts::affected(0)).is_some() {
+            let counted = self
+                .hidden_frame(&whole, Arc::clone(&whole_entry), with_row_id)
+                .alias(alias)
+                .filter(crate::functions::expr_with(hit, parser)?)
+                .agg([crate::functions::expr("count(*)")?]);
+            let batches = counted.collect().await?;
+            hit_count(&batches)?
+        } else {
+            0
+        };
         let frame = self
             .hidden_frame(&whole, whole_entry, with_row_id)
             .alias(alias)
             .filter(crate::functions::expr_with(hit, parser)?)
             .select(select);
         let analysis = frame.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root())
             .ok_or_else(|| internal("a row-level change that reads no table".to_owned()))?;
@@ -799,7 +826,7 @@ impl Session {
         }
         drop(stream);
         self.refresh_files();
-        match table.output(&RowLevelCounts::affected(0)) {
+        match table.output(&RowLevelCounts::affected(affected)) {
             Some(batch) => self
                 .script_result(batch.schema(), vec![batch])
                 .await
@@ -847,6 +874,7 @@ impl Session {
             .alias(alias)
             .select_expr(&texts)?;
         let analysis = probe.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let deterministic = match &analysis.analyzed.plan.root().node {
             krishiv_plan::PlanNode::Project { exprs, .. } => exprs
                 .last()
@@ -1067,6 +1095,21 @@ fn contains_integral_or_decimal(t: &DataType) -> bool {
             .any(|f| contains_integral_or_decimal(f.data_type())),
         _ => false,
     }
+}
+
+/// The one `count(*)` row of the hit-count query.
+fn hit_count(batches: &[RecordBatch]) -> Result<u64, KrishivError> {
+    let mut hits = 0_u64;
+    for b in batches {
+        let count = b
+            .column(0)
+            .as_primitive_opt::<arrow_array::types::Int64Type>()
+            .ok_or_else(|| internal("a row-level hit count that is not a long".to_owned()))?;
+        for i in 0..b.num_rows() {
+            hits = hits.saturating_add(u64::try_from(count.value(i)).unwrap_or(0));
+        }
+    }
+    Ok(hits)
 }
 
 /// The touched files (each once) and the total hit count of the find query's rows.

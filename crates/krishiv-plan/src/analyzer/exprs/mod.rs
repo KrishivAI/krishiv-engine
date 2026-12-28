@@ -25,7 +25,7 @@ use krishiv_common::error::{
     ExceptNestedColumnInvalidType, ExceptOverlappingColumns, FailedFunctionCall,
     FailedToParseTooComplex, FieldNotFound, GroupByPosOutOfRange, InternalError,
     InvalidAggregateFilterNotBoolean, InvalidExtractBaseFieldType, InvalidExtractFieldType,
-    InvalidSqlSyntaxFunctionWithUnsupportedSyntax,
+    InvalidOptionsNonMapFunction, InvalidSqlSyntaxFunctionWithUnsupportedSyntax,
     InvalidSubqueryExpressionScalarSubqueryReturnMoreThanOneOutputColumn,
     InvalidUsageOfStarOrRegex, InvalidUsageOfStarWithTableIdentifierInCount,
     InvalidWithinGroupExpressionDistinctUnsupported,
@@ -33,10 +33,10 @@ use krishiv_common::error::{
     InvalidWithinGroupExpressionMismatchWithDistinctInputUnsafeCast,
     InvalidWithinGroupExpressionWithinGroupMissing, InvalidWithinGroupExpressionWrongNumOrderings,
     KrishivError, KrishivUnsupportedFeature, LegacyErrorTemp1104, NamedParametersNotSupported,
-    NestedAggregateFunction, NonFoldableArgument, RequiredParameterNotFound, UnexpectedInputType,
-    UnexpectedPositionalArgument, UnrecognizedParameterName, UnresolvedColumnWithSuggestion,
-    UnresolvedColumnWithoutSuggestion, UnresolvedRoutine, UnsupportedGroupingExpression,
-    WrongNumArgsWithSuggestion, WrongNumArgsWithoutSuggestion,
+    NestedAggregateFunction, NonFoldableArgument, NullMapKey, RequiredParameterNotFound,
+    UnexpectedInputType, UnexpectedPositionalArgument, UnrecognizedParameterName,
+    UnresolvedColumnWithSuggestion, UnresolvedColumnWithoutSuggestion, UnresolvedRoutine,
+    UnsupportedGroupingExpression, WrongNumArgsWithSuggestion, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_common::stack::on_big_stack;
 use krishiv_types::{ArrayType, DataType, DecimalType, StructField, StructType};
@@ -49,7 +49,7 @@ use super::catalog::quoted;
 use super::coerce::{self, Arg, BadCast, Mismatch, list_types, ordinal, quoted_type};
 use super::fold;
 use super::resolve::{Attr, Env, RESOLVE_STEP, Rel, Resolver};
-use super::suggest::closest;
+use super::suggest::{closest, strip_shared_qualifiers};
 use super::{
     AnalysisError, ArgType, CallTypes, Constant, FunctionEntry, FunctionLookup, InputType, Inputs,
 };
@@ -64,7 +64,7 @@ mod aggregates;
 mod by_k;
 mod calls;
 mod collation;
-pub(in crate::analyzer) use calls::check_argument_order;
+pub(in crate::analyzer) use calls::{check_argument_order, passes_names};
 pub(in crate::analyzer) use collation::has_key;
 mod columns;
 mod conditionals;
@@ -80,6 +80,7 @@ pub(in crate::analyzer) use pretty::outer_names;
 mod semantic;
 mod shortcircuit;
 pub(in crate::analyzer) mod star;
+mod subquery_node;
 mod time;
 
 use calls::*;

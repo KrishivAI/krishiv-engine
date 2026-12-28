@@ -139,6 +139,10 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("aggregate_mode_regr_bit_listagg").features,
         ["mode_regr_bit_listagg_aggs"]
     );
+    assert_eq!(
+        message("aggregate_mode_built").features,
+        ["mode_built_values", "nested_types"]
+    );
     // An offset of zero is the baseline `Limit`.
     let zero = plan_of(PhysNode::Limit {
         input: Box::new(PhysNode::OneRow),
@@ -198,6 +202,15 @@ fn the_header_lists_exactly_the_features_in_use() {
         Some(true)
     );
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
+    assert_eq!(
+        message("nested_loop_split").features,
+        ["exchange_source", "join_full_outer", "nested_loop_split"]
+    );
+    assert_eq!(
+        message("unmatched_build").features,
+        ["join_build_preserved", "nested_loop_split"]
+    );
+    assert_eq!(message("aggregate_product").features, ["product_aggregate"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
         message("collated_exchange_source").features,
@@ -549,6 +562,14 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             &krishiv_exec::aggregate::AggregateFunction::RegrR2
         )),
         Some(Feature::ModeRegrBitListaggAggs)
+    );
+    assert_eq!(
+        feature_of(Construct::AggregateFunction(
+            &krishiv_exec::aggregate::AggregateFunction::ModeBuilt {
+                value: krishiv_exec::aggregate::BuiltValue::Literal,
+            }
+        )),
+        Some(Feature::ModeBuiltValues)
     );
     assert_eq!(
         feature_of(Construct::AggregateFunction(
@@ -1379,6 +1400,7 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
         ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
         ("aggregate_count_min_sketch", "count_min_sketch_aggregate"),
         ("aggregate_moments", "moment_aggregates"),
+        ("aggregate_product", "product_aggregate"),
         ("aggregate_any_value", "any_value_by_aggregates"),
         ("aggregate_max_min_by", "any_value_by_aggregates"),
     ] {
@@ -2848,6 +2870,28 @@ fn a_python_udf_needs_its_feature() {
         decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
         CodecError::UnsupportedFeatures {
             missing: vec!["python_udf".to_owned()]
+        }
+    );
+}
+
+/// A Python UDF call with arguments passed by name also lists
+/// `python_udf_named_args`: a reader without it refuses the plan, which it
+/// would run with the arguments in the wrong places.
+#[test]
+fn named_arguments_of_a_python_udf_need_their_feature() {
+    let message = message("python_udf_named_args");
+    assert_eq!(message.features, ["python_udf", "python_udf_named_args"]);
+    assert_eq!(Feature::PythonUdfNamedArgs.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::PythonUdfNamedArgs),
+    );
+    assert_eq!(
+        decode_with(&message.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["python_udf_named_args".to_owned()]
         }
     );
 }

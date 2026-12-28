@@ -279,8 +279,10 @@ pub struct Estimate {
 
 impl Session {
     /// The estimate of what the SQL `query` would scan, before it runs anything (ADR 0041): for a query, the
-    /// query; for `INSERT ... SELECT`, the source query (the write itself is not planned, so nothing is written).
-    /// `None` for any other statement (DDL, commands, other writes): there is nothing to estimate.
+    /// query; for `INSERT ... SELECT` and `CREATE TABLE ... AS`, the source query (the write itself is not planned, so
+    /// nothing is written).
+    /// For `EXECUTE IMMEDIATE` of a literal text, the statement in that text. `None` for any other statement
+    /// (DDL, commands, other writes): there is nothing to estimate.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -302,34 +304,48 @@ impl Session {
 
     async fn estimate_sql_here(&self, query: &str) -> Result<Option<Estimate>, KrishivError> {
         let env = self.query_env();
-        let query = self.substituted(query)?;
-        let resolved = self.resolve_identifier_clauses(&query, &env.parser).await?;
-        let redacted = krishiv_sql::redact_sql(&resolved);
-        let statement = krishiv_sql::parse_statement(&resolved, &env.parser).map_err(|e| {
-            crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
-        })?;
-        // `EXPLAIN ANALYZE` runs its statement: what it reads is what the
-        // statement reads.
-        let mut statement = &statement;
-        while let Statement::Explain(e) = statement
-            && e.mode == krishiv_sql::ast::ExplainMode::Analyze
-        {
-            statement = &e.statement;
-        }
-        let (source, reads) = match statement {
-            Statement::Query(q) => (q, true),
-            Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
-                (&i.clauses[0].query, false)
+        let (mut session, mut text) = (self.clone(), self.substituted(query)?.into_owned());
+        // The statement, and the two levels of `EXECUTE IMMEDIATE` text that can run.
+        for _ in 0..3 {
+            let resolved = (session.resolve_identifier_clauses(&text, &env.parser)).await?;
+            let redacted = krishiv_sql::redact_sql(&resolved);
+            let statement = krishiv_sql::parse_statement(&resolved, &env.parser).map_err(|e| {
+                crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
+            })?;
+            // `EXPLAIN ANALYZE` runs its statement: what it reads is what the
+            // statement reads.
+            let mut statement = &statement;
+            while let Statement::Explain(e) = statement
+                && e.mode == krishiv_sql::ast::ExplainMode::Analyze
+            {
+                statement = &e.statement;
             }
-            _ => return Ok(None),
-        };
-        let plan = krishiv_sql::lower(source, krishiv_plan::SourceId(0)).map_err(|e| {
-            crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
-        })?;
-        DataFrame::new(self.clone(), Arc::clone(plan.root()))
-            .estimate_inner(reads)
-            .await
-            .map(Some)
+            let (source, reads) = match statement {
+                Statement::Query(q) => (q, true),
+                Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
+                    (&i.clauses[0].query, false)
+                }
+                Statement::CreateTable(t) if let Some(q) = &t.as_query => (q, false),
+                // Its text runs without variable substitution and without the script's variables.
+                Statement::ExecuteImmediate(e) if e.using.is_empty() => {
+                    let Some(inner) = krishiv_sql::immediate_text(e) else {
+                        return Ok(None);
+                    };
+                    text = inner.to_owned();
+                    session = self.with_locals(Vec::new());
+                    continue;
+                }
+                _ => return Ok(None),
+            };
+            let plan = krishiv_sql::lower(source, krishiv_plan::SourceId(0)).map_err(|e| {
+                crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
+            })?;
+            return DataFrame::new(session, Arc::clone(plan.root()))
+                .estimate_inner(reads)
+                .await
+                .map(Some);
+        }
+        Ok(None)
     }
 }
 
@@ -414,8 +430,12 @@ pub(crate) fn estimate_of(
         }
     }
     let root = optimized.root();
-    let rows = estimates
-        .has_statistics(root)
+    // Neither number for a read through a policy: both count the rows it hides (E14).
+    let guarded = root.reads_through_barrier();
+    if guarded {
+        scan_bytes = None;
+    }
+    let rows = (!guarded && estimates.has_statistics(root))
         .then(|| estimates.rows(root))
         .map(f64_to_u64);
     let plan = physical
@@ -443,7 +463,9 @@ impl DataFrame {
         let parsed = self.plan.to_string();
         let analysis = match self.analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient && !self.session.refused_user_code(&e) => {
+                return Ok(failed(mode, &parsed, None, &e));
+            }
             Err(e) => return Err(e),
         };
         // Before any section shows the analyzed plan: it holds the queries of its definer views
@@ -499,7 +521,13 @@ impl DataFrame {
         // Which estimates came from distinct-value samples and which stayed
         // the defaults (only when a table was sampled, so a query that
         // samples nothing prints Spark's text).
-        let samples = planned.analysis.env.catalog.sample_notes(false);
+        // A table read through a policy shows neither them nor the advice of other queries (E14).
+        let guarded = planned.optimized.root().reads_through_barrier();
+        let samples = if guarded {
+            Vec::new()
+        } else {
+            planned.analysis.env.catalog.sample_notes(false)
+        };
         if mode == ExplainMode::Cost && !samples.is_empty() {
             let _ = write!(
                 text,
@@ -508,12 +536,12 @@ impl DataFrame {
             );
         }
         // Only when the cache is on for the query, so the plan text stays Spark's by default.
-        if let Some(note) = self.session.result_cache_note(&planned.analysis) {
+        if let Some(note) = self.session.result_cache_note(&planned.analysis).await {
             let _ = write!(text, "\n== Result Cache ==\n{note}\n");
         }
         // Only with a history that has advice for a table the query reads (P3-T025); read here, after
         // planning, so no query's planning pays for it.
-        if let Some(section) = self.session.partition_advice_section(&scanned).await {
+        if !guarded && let Some(section) = self.session.partition_advice_section(&scanned).await {
             let _ = write!(text, "\n{section}");
         }
         Ok(text)
@@ -565,7 +593,9 @@ impl DataFrame {
         let parsed = self.plan.to_string();
         let analysis = match self.metadata_analysis().await {
             Ok(a) => a,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient && !self.session.refused_user_code(&e) => {
+                return Ok(failed(mode, &parsed, None, &e));
+            }
             Err(e) => return Err(e),
         };
         if let Err(e) = self.session.authorize_bodies(&analysis).await {
@@ -616,6 +646,15 @@ impl DataFrame {
     }
 }
 
+impl Session {
+    /// Whether `e` refuses a query of a built-ins-only session. `EXPLAIN` gives it as the error,
+    /// as running the query does, not as a line of the plan text.
+    fn refused_user_code(&self, e: &KrishivError) -> bool {
+        self.state.mode.builtins_only()
+            && matches!(e.error_class(), ErrorClass::KrishivMcpStatementNotAllowed)
+    }
+}
+
 /// The last section of a withheld explain.
 pub(crate) const WITHHELD_NOTE: &str =
     "== Note ==\nStatistics withheld: the plan is the one chosen with no table statistics.";
@@ -651,7 +690,12 @@ fn analyzed_section(parsed_analysis: &Analysis) -> String {
 /// selectivities and sizes by Spark's default column widths.
 fn costed(optimized: &Plan, stats: &ProviderStatistics) -> String {
     let estimates = PlanStats::compute(optimized.root(), stats);
-    let note = |p: &LogicalPlan| estimates.describe(p);
+    // At and above a security barrier the numbers come from the rows its policy hides (E14).
+    let note = |p: &LogicalPlan| {
+        (!p.reads_through_barrier())
+            .then(|| estimates.describe(p))
+            .flatten()
+    };
     optimized.root().display_with(&note).to_string()
 }
 

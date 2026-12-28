@@ -80,7 +80,8 @@ fn stream_recovery_entries_parse_and_refuse() {
             .is_err()
     );
     assert!(c.set("krishiv.stream.recovery.maxAncestors", "-1").is_err());
-    assert!(c.set("krishiv.stream.minEpochsToRetain", "0").is_err());
+    // Spark 4.2.0 accepts 0 when set and refuses it when the query starts (S2 R16 (b)).
+    assert!(c.set("krishiv.stream.minEpochsToRetain", "0").is_ok());
 }
 
 #[test]
@@ -97,4 +98,26 @@ fn min_batches_to_retain_is_the_spark_alias() {
             .and_then(ConfigValue::as_int),
         Some(7)
     );
+}
+
+#[test]
+fn state_ttl_is_off_and_on_the_event_clock_by_default() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_STATE_TTL), None);
+    assert_eq!(
+        c.get(&STREAM_STATE_TTL_CLOCK).and_then(ConfigValue::as_str),
+        Some("event")
+    );
+    c.set("krishiv.stream.stateTtl", "2h").unwrap();
+    c.set("krishiv.stream.stateTtl.clock", "processing")
+        .unwrap();
+    assert_eq!(
+        c.get(&STREAM_STATE_TTL).and_then(ConfigValue::as_duration),
+        Some(Duration::from_secs(7200))
+    );
+    assert_eq!(
+        c.get(&STREAM_STATE_TTL_CLOCK).and_then(ConfigValue::as_str),
+        Some("processing")
+    );
+    assert!(c.set("krishiv.stream.stateTtl.clock", "ingest").is_err());
 }
