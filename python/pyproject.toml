@@ -39,6 +39,8 @@ Source = "https://github.com/KrishivAI/krishiv-engine"
 # `toPandas` needs the `pandas` extra (pandas and numpy; not bundled in the wheel).
 pyarrow = []
 pandas = ["pandas>=2.2", "numpy>=1.26", "pyarrow>=18"]
+# `krishiv.rerun.to_rrd` writes Rerun recording files.
+rerun = ["rerun-sdk>=0.23", "numpy>=1.26", "pyarrow>=18"]
 # `krishiv.dbapi` (PEP 249). Its embedded mode needs only the package; a server connection needs the
 # Arrow Flight SQL driver.
 dbapi = ["adbc-driver-flightsql>=1.13"]
@@ -148,7 +150,7 @@ exclude = [
 [tool.ty.analysis]
 # The compiled extension only exists after `maturin develop`; when it is missing
 # (or its stub is), the import is allowed to stay unresolved.
-allowed-unresolved-imports = ["krishiv._native", "pandas"]
+allowed-unresolved-imports = ["krishiv._native", "pandas", "rerun"]
 
 # pyspark-client is optional: this test skips without it, so ty may not resolve its imports.
 [[tool.ty.overrides]]

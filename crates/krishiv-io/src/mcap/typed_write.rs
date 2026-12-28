@@ -15,9 +15,7 @@ use crate::format::{Encoder, WrittenFile};
 use crate::options::FormatOptions;
 use crate::protobuf::{self, DescriptorSet};
 
-const PACKAGE: &str = "krishiv";
-const NAME: &str = "Message";
-const FULL_NAME: &str = "krishiv.Message";
+const DEFAULT_NAME: &str = "krishiv.Message";
 const ENCODING: &str = "protobuf";
 
 const COLUMNS: &[&str] = &["topic", "log_time", "publish_time", "sequence", "message"];
@@ -27,8 +25,37 @@ pub(super) fn is_typed(schema: &Schema) -> bool {
     schema.column_with_name("message").is_some() && schema.column_with_name("payload").is_none()
 }
 
-/// The descriptor set and message writer of the `message` column.
-fn plan(schema: &Schema, o: &FormatOptions) -> FormatResult<(Vec<u8>, protobuf::Encoder)> {
+/// The message name the `schemaName` option gives, split into package and name.
+/// Foxglove picks a panel by this name (`foxglove.CompressedImage`, ...).
+fn message_name(o: &FormatOptions) -> FormatResult<(&str, &str)> {
+    let full = o.str("schemaName").unwrap_or(DEFAULT_NAME);
+    let identifier = |part: &str| {
+        let mut chars = part.chars();
+        chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    // `google.protobuf` is where the imported well-known types live.
+    full.rsplit_once('.')
+        .filter(|(package, _)| *package != "google.protobuf")
+        .filter(|_| full.split('.').all(identifier))
+        .ok_or_else(|| {
+            refuse(format!(
+                "with `schemaName` = `{full}` (a Protobuf full name such as `foxglove.Log`, outside `google.protobuf`)"
+            ))
+        })
+}
+
+/// What the `message` column is written as: the schema name, its descriptor
+/// set and the message writer.
+struct Plan {
+    name: String,
+    descriptor: Vec<u8>,
+    messages: protobuf::Encoder,
+}
+
+fn plan(schema: &Schema, o: &FormatOptions) -> FormatResult<Plan> {
     if o.str("table").is_some_and(|t| t != "messages") {
         return Err(refuse("a side table (only `table` = messages is written)"));
     }
@@ -71,11 +98,17 @@ fn plan(schema: &Schema, o: &FormatOptions) -> FormatResult<(Vec<u8>, protobuf::
     let SparkType::Struct(fields) = &spark else {
         return Err(refuse("a `message` that is not a struct"));
     };
-    let set = protobuf::descriptor_set(PACKAGE, NAME, fields, "message")
+    let (package, message) = message_name(o)?;
+    let name = format!("{package}.{message}");
+    let descriptor = protobuf::descriptor_set(package, message, fields, "message")
         .map_err(|why| refuse(format!("the column {why}")))?;
-    let parsed = DescriptorSet::parse(&set).map_err(FormatError::Other)?;
-    let encoder = protobuf::Encoder::new(&parsed, FULL_NAME, &spark).map_err(FormatError::Other)?;
-    Ok((set, encoder))
+    let parsed = DescriptorSet::parse(&descriptor).map_err(FormatError::Other)?;
+    let messages = protobuf::Encoder::new(&parsed, &name, &spark).map_err(FormatError::Other)?;
+    Ok(Plan {
+        name,
+        descriptor,
+        messages,
+    })
 }
 
 /// Checks that rows of `schema` can be written.
@@ -86,18 +119,16 @@ pub(super) fn check(schema: &Schema, o: &FormatOptions) -> FormatResult<()> {
 /// Writes one file of typed messages.
 pub(super) struct TypedEncoder {
     inner: McapEncoder,
-    messages: protobuf::Encoder,
-    descriptor: Vec<u8>,
+    plan: Plan,
     topic: Option<String>,
 }
 
 impl TypedEncoder {
     pub(super) fn new(schema: &Schema, o: &FormatOptions) -> FormatResult<Self> {
-        let (descriptor, messages) = plan(schema, o)?;
+        let plan = plan(schema, o)?;
         Ok(Self {
             inner: McapEncoder::open(o)?,
-            messages,
-            descriptor,
+            plan,
             topic: o.str("topic").map(str::to_owned),
         })
     }
@@ -110,7 +141,11 @@ impl Encoder for TypedEncoder {
         if messages.as_struct_opt().is_none() {
             return Err(refuse("a `message` that is not a struct"));
         }
-        let payloads = self.messages.encode(messages).map_err(FormatError::Other)?;
+        let payloads = self
+            .plan
+            .messages
+            .encode(messages)
+            .map_err(FormatError::Other)?;
         for (row, payload) in payloads.iter().enumerate() {
             let topic = self
                 .topic
@@ -125,7 +160,7 @@ impl Encoder for TypedEncoder {
             self.inner.put(&Message {
                 topic,
                 encoding: ENCODING,
-                schema: Some((FULL_NAME, ENCODING, &self.descriptor)),
+                schema: Some((&self.plan.name, ENCODING, &self.plan.descriptor)),
                 sequence: sequence(col("sequence"), row)?,
                 log_time,
                 publish_time: nanos(col("publish_time"), "publish_time", row)?.unwrap_or(log_time),
