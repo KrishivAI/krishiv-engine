@@ -300,6 +300,13 @@ mod limits_tests {
             parse_with(&doc(24), true, usize::MAX).err().as_deref(),
             Some("The namespace declarations in scope exceed the limit.")
         );
+        // Empty declarations are namespace nodes too, so each child holds every one of its parent's.
+        let empties: String = (0..100_000).map(|i| format!(" xmlns:p{i}=\"\"")).collect();
+        let doc = format!("<r{empties}>{}</r>", "<a xmlns:q=\"\"/>".repeat(100_000));
+        assert_eq!(
+            parse_with(&doc, true, usize::MAX).err().as_deref(),
+            Some("The namespace declarations in scope exceed the limit.")
+        );
     }
 
     #[test]

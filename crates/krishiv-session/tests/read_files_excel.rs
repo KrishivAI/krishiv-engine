@@ -61,6 +61,17 @@ fn read_files_reads_an_excel_workbook_in_queries_and_views() {
         let batches = block_on(s.from_plan(&plan).collect()).unwrap();
         let rows: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
         assert_eq!(rows, 3);
+        let limit = std::sync::Arc::new(krishiv_plan::Expr::new(krishiv_plan::ExprNode::Literal(
+            krishiv_plan::Literal::Integer(2),
+        )));
+        let plan = Plan::try_new(LogicalPlan::new(PlanNode::Sql {
+            query: format!("SELECT * FROM {call} WHERE id < :limit_id"),
+            args: SqlArgs::Named([("limit_id".to_owned(), limit)].into_iter().collect()),
+        }))
+        .unwrap();
+        let batches = block_on(s.from_plan(&plan).collect()).unwrap();
+        let rows: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
+        assert_eq!(rows, 2);
     }
     for view in ["TEMPORARY VIEW tv", "VIEW pv"] {
         run(&s, &format!("CREATE {view} AS SELECT * FROM {call}")).unwrap();
