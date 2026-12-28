@@ -11,6 +11,7 @@ use arrow_array::{
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType as ArrowType, SchemaRef};
 use bytes::Bytes;
+use krishiv_kernels::text::java_parse_double;
 
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, FileMetadata, ScanUnitMetrics, Step, UnitPlan};
@@ -42,28 +43,8 @@ fn bad_number(s: &str) -> FormatError {
     internal(format!("For input string: \"{s}\"")).into()
 }
 
-/// Java's `Double.parseDouble`: surrounding whitespace, a `d`/`f` suffix, `NaN` and `Infinity`.
 fn java_double(s: &str) -> FormatResult<f64> {
-    let t = s.trim_matches(|c: char| c <= ' ');
-    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
-    let negative = t.starts_with('-');
-    match unsigned {
-        "NaN" => return Ok(f64::NAN),
-        "Infinity" => {
-            return Ok(if negative {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            });
-        }
-        _ => {}
-    }
-    // Rust also accepts `inf` and `nan` in any case; Java does not.
-    if !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
-        return Err(bad_number(s));
-    }
-    let digits = t.strip_suffix(['d', 'D', 'f', 'F']).unwrap_or(t);
-    digits.parse().map_err(|_| bad_number(s))
+    java_parse_double(s).ok_or_else(|| bad_number(s))
 }
 
 /// Parses one line; `None` for a blank line or a `#` comment.
@@ -243,9 +224,12 @@ impl LibSvmDecoder {
             } else {
                 kinds.append_value(0);
                 sizes.append_value(self.num_features);
-                indices.values().append_slice(&p.indices);
+                // Spark's `Vector.toSparse` drops explicit zeros, `-0.0` too, and keeps NaN.
+                for (i, v) in p.indices.iter().zip(&p.values).filter(|(_, v)| **v != 0.0) {
+                    indices.values().append_value(*i);
+                    values.values().append_value(*v);
+                }
                 indices.append(true);
-                values.values().append_slice(&p.values);
                 values.append(true);
             }
         }

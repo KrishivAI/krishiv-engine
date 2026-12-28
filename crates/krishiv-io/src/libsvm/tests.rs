@@ -28,6 +28,15 @@ fn parses_one_based_indices() {
 }
 
 #[test]
+fn parses_the_numbers_java_parses() {
+    let p = point("0x1p3 1:0x1.8p1 2:-0X1P-1d 3:1f 4:+Infinity 5:.5");
+    assert!((p.label - 8.0).abs() < f64::EPSILON);
+    assert_eq!(p.values, [3.0, -0.5, 1.0, f64::INFINITY, 0.5]);
+    // A hex float needs its exponent.
+    assert!(message("0x1 1:1").contains("For input string: \"0x1\""));
+}
+
+#[test]
 fn skips_blank_lines_and_comments() {
     assert!(matches!(parse_line("   "), Ok(None)));
     assert!(matches!(parse_line(" # 1 1:1"), Ok(None)));

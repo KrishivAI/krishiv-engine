@@ -70,7 +70,10 @@ pub(super) fn dense(o: &FormatOptions) -> FormatResult<bool> {
             "libsvm",
             "vectorType",
             other,
-            "Expected types are `sparse` and `dense`.",
+            // Spark's message; the error class adds the final period.
+            &format!(
+                "Invalid value `{other}` for parameter `vectorType`. Expected types are `sparse` and `dense`"
+            ),
         )
         .into()),
     }
