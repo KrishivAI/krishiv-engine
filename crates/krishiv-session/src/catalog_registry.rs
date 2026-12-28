@@ -25,6 +25,7 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod sql_views;
 mod views;
 
 use std::collections::BTreeMap;
@@ -46,7 +47,7 @@ use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogViews, CatalogWrite,
     CreateMode, DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable,
-    SparkProfile, TableChange, TableIdent, TableInfo, TableMeta,
+    SparkProfile, TableChange, TableIdent, TableInfo, TableMeta, ViewCatalog,
 };
 use krishiv_plan::{Canonical, Pin, ReadSource, Scan, TableRead, TableVersion};
 
@@ -58,6 +59,8 @@ use crate::catalog_decl::{
     CATALOG_PREFIX, CatalogAuth, CatalogDecl, CatalogDeclarations, CatalogStorage, CatalogType,
     DeclMode, Delegation,
 };
+
+pub use sql_views::CallerSqlViews;
 
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
 /// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
@@ -419,6 +422,17 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         None
     }
 
+    /// The views half, when the catalog stores views. The default stores none.
+    fn as_sql_views(&self) -> Option<&dyn CallerSqlViews> {
+        None
+    }
+
+    /// Whether statements may change the catalog's views (a declared catalog's `option.write`). Apart from
+    /// [`Self::as_write`]: a catalog can store views and still not create tables. The default follows `as_write`.
+    fn writes_views(&self) -> bool {
+        self.as_write().is_some()
+    }
+
     /// As `Catalog::epoch`.
     fn epoch(&self) -> u64 {
         0
@@ -612,6 +626,14 @@ impl CallerSoftDelete for ServerIdentity {
 }
 
 impl CallerCatalog for ServerIdentity {
+    fn as_sql_views(&self) -> Option<&dyn CallerSqlViews> {
+        self.0.as_sql_views().map(|_| self as &dyn CallerSqlViews)
+    }
+
+    fn writes_views(&self) -> bool {
+        self.0.as_write().is_some()
+    }
+
     fn epoch(&self) -> u64 {
         self.0.epoch()
     }
@@ -1100,15 +1122,7 @@ impl Catalog for DeclaredCatalog {
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             let catalog = self.0.catalog()?;
-            let inputs = match self.2.inputs() {
-                Some(query) => {
-                    let mut name = vec![self.0.decl.name.clone()];
-                    name.extend(id.namespace.iter().cloned());
-                    name.push(id.name.clone());
-                    Some(query.scan_inputs(&name)?)
-                }
-                None => None,
-            };
+            let inputs = self.inputs_of(id)?;
             let Some(loaded) = catalog
                 .load_declared_with(&self.1, id, read, form, inputs)
                 .await?
@@ -1150,9 +1164,30 @@ impl Catalog for DeclaredCatalog {
     fn as_views(&self) -> Option<&dyn CatalogViews> {
         Some(self)
     }
+
+    fn as_sql_views(&self) -> Option<&dyn ViewCatalog> {
+        // A probe never builds: a build it failed would be dropped here and tried again by the
+        // forwarding call. Until the catalog is built, the calls answer for one without views.
+        let built = self.0.built.lock().unwrap_or_else(PoisonError::into_inner);
+        match built.as_ref() {
+            Some(c) => c.as_sql_views().is_some().then_some(self),
+            None => Some(self),
+        }
+    }
 }
 
 impl DeclaredCatalog {
+    /// What the current query reads the relation `id` with; `None` outside a query.
+    fn inputs_of(&self, id: &TableIdent) -> Result<Option<ScanInputs>, KrishivError> {
+        let Some(query) = self.2.inputs() else {
+            return Ok(None);
+        };
+        let mut name = vec![self.0.decl.name.clone()];
+        name.extend(id.namespace.iter().cloned());
+        name.push(id.name.clone());
+        query.scan_inputs(&name).map(Some)
+    }
+
     /// The built catalog when it has a write half. Building connects to nothing; a build that fails
     /// is no write half here, and the call that follows raises the failure.
     fn writer(&self) -> Option<Arc<dyn CallerCatalog>> {

@@ -192,6 +192,16 @@ impl Session {
             return Ok(());
         };
         let (id, catalog) = self.declared_view_catalog(&name)?;
+        // An SQL view of the catalog is altered by `declared_alter_view`.
+        if super::declared_sql_views::stored_views(&*catalog).is_some() {
+            let metric = match catalog.as_views() {
+                Some(views) => views.load_metric_view(&id).await?.is_some(),
+                None => false,
+            };
+            if !metric {
+                return Ok(());
+            }
+        }
         if matches!(a.action, AlterViewAction::SetQuery { .. })
             && views_of(&*catalog, &id)?
                 .load_metric_view(&id)

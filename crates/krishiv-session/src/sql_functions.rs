@@ -963,6 +963,7 @@ impl QueryFunctions {
             CallRule::Bound(bound) => return bound.names.get(name).cloned(),
             CallRule::View | CallRule::TempView(_) => true,
             CallRule::Body | CallRule::Source(_) => false,
+            CallRule::Catalog => return None,
         };
         let name = fold(name, self.case_sensitive);
         let from_path = path.iter().find_map(|entry| match entry.as_slice() {
@@ -1056,6 +1057,8 @@ pub(crate) enum CallRule<'a> {
     /// else in the catalog and namespace it was created in (ADR 0008, Update 2026-12-23). No
     /// temporary function or session UDF of the reader answers a bare call.
     Source(&'a krishiv_plan::analyzer::ResolvedIn),
+    /// A catalog view's text: no stored or temporary function answers a bare call.
+    Catalog,
 }
 
 impl QueryFunctions {

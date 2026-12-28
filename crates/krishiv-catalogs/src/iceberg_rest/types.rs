@@ -317,6 +317,36 @@ impl LoadedTable {
     }
 }
 
+/// `LoadViewResult`, as far as Krishiv reads it. Its `config` may hold a token: it is dropped here, unread.
+#[derive(Debug, Clone)]
+pub struct LoadedView {
+    /// `metadata-location`.
+    pub metadata_location: Option<String>,
+    /// `metadata.location`, the view's root, read here so it is checked before anything uses it.
+    pub location: String,
+    /// The full `metadata` document (the view metadata JSON), for the Iceberg metadata parser.
+    pub metadata: Value,
+}
+
+impl LoadedView {
+    pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
+        let mut m = object(v, "the load-view result")?;
+        let metadata = m
+            .remove("metadata")
+            .ok_or_else(|| protocol("the load-view result has no metadata"))?;
+        let location = metadata
+            .get("location")
+            .and_then(Value::as_str)
+            .ok_or_else(|| protocol("the view metadata has no location"))?
+            .to_owned();
+        Ok(Self {
+            metadata_location: take_string(&mut m, "metadata-location", "the load-view result")?,
+            location,
+            metadata,
+        })
+    }
+}
+
 /// `LoadCredentialsResponse`.
 pub(crate) fn credentials(v: Value) -> Result<Vec<StorageCredential>, RestError> {
     let mut m = object(v, "the credentials response")?;

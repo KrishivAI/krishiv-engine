@@ -252,6 +252,12 @@ pub trait Catalog: Send + Sync {
     fn as_views(&self) -> Option<&dyn super::CatalogViews> {
         None
     }
+
+    /// The view half, when the catalog stores views itself. Most do not:
+    /// creating a view in them is refused, and a name in them is a table's.
+    fn as_sql_views(&self) -> Option<&dyn super::ViewCatalog> {
+        None
+    }
     /// The table `id` (as written; the catalog applies `form`, as Spark's
     /// catalogs do) as `read` asks; `None` when it does not exist. A catalog
     /// without time travel refuses [`TableRead::Spec`] of a table it has

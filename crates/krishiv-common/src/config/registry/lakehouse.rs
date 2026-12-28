@@ -3,6 +3,7 @@
 //! catalog parse limits (P3-T021 design note section 3.2, P3 lakehouse design section 5.6) and
 //! the Iceberg manifest cache (P3-T026 design note section 2.3).
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use super::MIB;
@@ -282,10 +283,42 @@ pub static ICEBERG_WRITE_STATISTICS_ENABLED: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// `spark.sql.iceberg.view.schema-binding-mode`.
+pub static ICEBERG_VIEW_SCHEMA_BINDING_MODE: ConfigEntry = ConfigEntry {
+    key: "krishiv.iceberg.view.schemaBindingMode",
+    value_type: ValueType::Enum(&["BINDING", "COMPENSATION"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("BINDING"))),
+    doc: "How a read of an Iceberg view turns the columns of the view's query into the types stored in \
+          the view: `BINDING` allows only up-casts, and any other change of type is an error; \
+          `COMPENSATION` casts with an ANSI cast, which fails on the values that do not fit.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.iceberg.view.schema-binding-mode"),
+};
+
 #[cfg(test)]
 mod tests {
-    use super::ICEBERG_WRITE_STATISTICS_ENABLED;
+    use super::{ICEBERG_VIEW_SCHEMA_BINDING_MODE, ICEBERG_WRITE_STATISTICS_ENABLED};
     use crate::config::{Config, ConfigValue, Scope};
+
+    #[test]
+    fn iceberg_view_schema_binding_mode_ignores_case_and_refuses_other_values() {
+        let mut c = Config::new();
+        let get = |c: &Config| {
+            c.get(&ICEBERG_VIEW_SCHEMA_BINDING_MODE)
+                .and_then(ConfigValue::as_str)
+                .map(str::to_owned)
+        };
+        assert_eq!(get(&c).as_deref(), Some("BINDING"));
+        c.set("spark.sql.iceberg.view.schema-binding-mode", "compensation")
+            .unwrap();
+        assert_eq!(get(&c).as_deref(), Some("COMPENSATION"));
+        assert!(
+            c.set("spark.sql.iceberg.view.schema-binding-mode", "EVOLUTION")
+                .is_err()
+        );
+    }
 
     /// PR-54b: statistics on Iceberg writes, off by default until U3 measures the write cost.
     #[test]

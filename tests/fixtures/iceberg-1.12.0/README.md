@@ -86,3 +86,7 @@ schema, specs, snapshot summaries, files, data). `$n` is the scenario's namespac
 `$w` the warehouse. The session catalog is Iceberg's `SparkSessionCatalog` over a Hive metastore, `cat` a Hadoop
 catalog. Spark 3.5.9 refuses a call that mixes named and positional arguments. Files that Spark itself writes
 (`*_then_write`) have a new name in every run. Regenerate with `tests/scripts/gen_iceberg_snapshot_migrate_goldens.py`.
+
+`view-spark-<version>.json` (P4 ice-views): what Spark 3.5.9, 4.0.0 and 4.1.0 answer for the statements that create,
+read, show, change, rename and drop Iceberg views, and the view metadata after each change (JDBC catalog on SQLite,
+schema version 1). Regenerate with `tests/scripts/gen_iceberg_view_goldens.py` (command in its docstring).

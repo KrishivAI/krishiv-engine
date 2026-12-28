@@ -20,6 +20,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/iceberg_v0/`: `storage.rs` iceberg's `Storage`/`StorageFactory` over `krishiv-io`'s `IoContext`, the process registry of registration names
 - `types.rs` Iceberg → Spark types
 - `table.rs` `IcebergTable`
+- `view.rs` `IcebergViewMetadata`
+- `view_write.rs` `ViewDocument`, a view's next metadata document
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`

@@ -29,11 +29,36 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
 | Time travel, branches and tags (read) | yes: `VERSION AS OF`, `TIMESTAMP AS OF`, `versionAsOf`, `timestampAsOf`, the `branch` read option and names such as `t.branch_b`; see [Reading an older version of an Iceberg table](../guides/lakehouse-tables.md#reading-an-older-version-of-an-iceberg-table) |
 | Metadata tables (`t.files`, `t.snapshots`, ...) | no: refused by name |
+| Views the catalog stores: read, `SHOW VIEWS`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW TBLPROPERTIES` | yes, see "Views" below |
+| `DROP VIEW [IF EXISTS]` of a catalog view | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
+| `CREATE [OR REPLACE] VIEW`, `ALTER VIEW ... RENAME TO`, `ALTER VIEW ... SET` / `UNSET TBLPROPERTIES` in an Iceberg catalog | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
+| `ALTER VIEW ... AS`, `ALTER VIEW ... WITH SCHEMA` | no |
+| Time travel on a view | no |
 | Streaming | no |
 
 **Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
 returns (`storage = vended`).
+
+**Views.** A view another engine stored in the catalog is read from its `spark` SQL text, or from its first SQL
+text when it has none for Spark; other dialects are not translated. A view with no SQL text fails with "Cannot load SQL
+for view". Names inside the text resolve in the view's own default catalog and namespace, not in the
+session's current ones, and the session's temporary views and functions are not seen there. You need the right to read the
+view and also the tables under it. A temporary view of the same name is read first.
+
+The query's columns are matched to the view's schema by position and cast to its types.
+`spark.sql.iceberg.view.schema-binding-mode` (or `krishiv.iceberg.view.schemaBindingMode`) says which casts are allowed:
+`BINDING` (the default) allows only a cast that cannot lose data and fails with `CANNOT_UP_CAST_DATATYPE` otherwise;
+`COMPENSATION` allows any ANSI cast, so a value that does not fit fails when it is read.
+
+With `option.write = true` a REST or SQL catalog also takes `CREATE VIEW`, `CREATE OR REPLACE VIEW`, `ALTER VIEW` (rename,
+set and unset properties) and `DROP VIEW`. The view is stored with its SQL text for the `spark` dialect, and a replace
+adds a version and keeps the older ones. Not supported: `ALTER VIEW ... AS` (use `CREATE OR REPLACE VIEW`),
+`WITH SCHEMA`, `SQL SECURITY DEFINER`, `DEFAULT COLLATION`, setting the reserved properties `provider` and `location`,
+renaming a view into another catalog, and a view that reads itself. A view Krishiv cannot store fails with
+`KRISHIV_ICEBERG_VIEW_UNSUPPORTED`. When another writer changed the view first, the statement fails with
+`KRISHIV_ICEBERG_VIEW_COMMIT_FAILED` and changed nothing. With `KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN` the catalog
+did not say whether the change was made: look at the view before running the statement again.
 
 **Concurrent changes.** Under `serializable` isolation (Iceberg's default) a `DELETE` or `UPDATE` fails with a commit
 conflict when another writer added rows during the statement that its condition may select; files whose statistics rule

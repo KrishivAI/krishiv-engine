@@ -277,6 +277,8 @@ impl QueryFunctions {
                     qualify_table: Some(&qualify_table),
                     stored_body: stored_in.is_some(),
                     declared: None,
+                    // A body does not read a declared catalog's views.
+                    catalog_views: None,
                     file_format: None,
                     namespace: stored_in
                         .clone()

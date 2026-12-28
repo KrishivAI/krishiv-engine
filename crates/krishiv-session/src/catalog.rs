@@ -1593,6 +1593,8 @@ pub(crate) struct StoredViews<'a> {
     /// Whether a name is that of a file format, so that ``format.`path` `` can be a direct read of
     /// files (`None` where no declared view is expanded).
     pub(crate) file_format: Option<&'a dyn Fn(&str) -> bool>,
+    /// The views of declared catalogs loaded so far (`None`: they are not read here).
+    pub(crate) catalog_views: Option<&'a CatalogViewSource<'a>>,
 }
 
 /// See [`StoredViews::qualify`]: the expression, the namespace it was written in, the path frozen with it and
@@ -1671,8 +1673,8 @@ pub(crate) struct DefinerRead {
 pub(crate) struct ReadCandidate {
     /// The name parts as the plan spells them.
     pub(crate) written: Vec<String>,
-    /// The namespace and name the catalog stores, when the name is a permanent view.
-    pub(crate) view: Option<(String, String)>,
+    /// The view's full name, catalog first, when the name is a permanent view.
+    pub(crate) view: Option<Vec<String>>,
     /// The metric view of a declared catalog the name is.
     pub(crate) declared: Option<TableIdent>,
     /// Whether the catalog says [`Self::declared`] exists but does not show it to the caller.
@@ -1708,6 +1710,11 @@ pub(crate) struct Expansion {
     /// The inlined query of each temporary view read that has a default collation of its own,
     /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
     pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
+    /// The names that may be views of a declared catalog and were not loaded yet: the caller loads them and
+    /// expands the original plan again.
+    pub(crate) missing_views: Vec<krishiv_plan::analyzer::TableIdent>,
+    /// The catalog views inlined, inner views before the views that read them.
+    pub(crate) catalog_reads: Vec<CatalogViewRead>,
 }
 
 /// Whether `a` and `b` name the same view: exactly when `case_sensitive`,
@@ -1766,4 +1773,4 @@ mod tests;
 
 mod expand;
 use expand::*;
-pub(crate) use expand::{DeclaredViews, ReachedView};
+pub(crate) use expand::{CatalogViewRead, CatalogViewSource, DeclaredViews, ReachedView};
