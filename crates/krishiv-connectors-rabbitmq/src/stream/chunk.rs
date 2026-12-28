@@ -109,7 +109,7 @@ fn size(length: u32) -> Result<usize, RabbitError> {
 fn unpack(kind: u8, packed: Bytes, plain: usize) -> Result<Bytes, RabbitError> {
     let input = packed.as_ref();
     match kind {
-        0 => return Ok(packed),
+        0 => Ok(packed),
         1 => read(flate2::read::GzDecoder::new(input), plain),
         2 => read(snap::read::FrameDecoder::new(input), plain),
         3 => read(lz4_flex::frame::FrameDecoder::new(input), plain),

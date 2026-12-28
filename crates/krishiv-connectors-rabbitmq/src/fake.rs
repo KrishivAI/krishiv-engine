@@ -44,8 +44,6 @@ pub(crate) enum Kind {
 pub(crate) enum Fault {
     /// The connection ends and the request has no effect.
     Lost,
-    /// The request has its effect, and the connection ends before the answer.
-    Unanswered,
     /// The server refuses with this code. For a publish, 0 is a nack.
     Code(u16),
 }

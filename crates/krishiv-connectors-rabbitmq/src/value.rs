@@ -23,6 +23,19 @@ impl Value {
         Self::Bytes(Bytes::copy_from_slice(text.as_bytes()))
     }
 
+    /// About how many bytes the value takes in memory.
+    pub(crate) fn held(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Null | Self::Bool(_) | Self::Int(_) | Self::Unsigned(_) | Self::Double(_) => {
+                    0
+                }
+                Self::Bytes(v) => v.len(),
+                Self::List(items) => items.iter().map(Self::held).sum(),
+                Self::Map(entries) => entries.iter().map(|(k, v)| k.held() + v.held()).sum(),
+            }
+    }
+
     /// The bytes of the value in a row: text and bytes as they are, a number or a truth value as text, a list or a table
     /// as JSON. None for no value.
     pub(crate) fn into_bytes(self) -> Option<Bytes> {

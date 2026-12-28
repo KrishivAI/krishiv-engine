@@ -7,6 +7,9 @@ use crate::error::RabbitError;
 use crate::input::{DEEPEST, Input, text};
 use crate::value::Value;
 
+/// How many elements without bytes the arrays of one message may have together.
+const MOST_EMPTY: u32 = 1 << 16;
+
 const DAMAGED: RabbitError =
     RabbitError::Protocol("a message of the stream is not in the encoding of AMQP 1.0");
 
@@ -27,21 +30,22 @@ impl Message {
         let mut input = Input::new(bytes);
         let mut message = Self::default();
         let mut data: Vec<Bytes> = Vec::new();
+        let mut empty = MOST_EMPTY;
         while !input.is_empty() {
             if input.u8()? != 0 {
                 return Err(DAMAGED);
             }
-            let Value::Unsigned(section) = value(&mut input, 0)? else {
+            let Value::Unsigned(section) = value(&mut input, 0, &mut empty)? else {
                 return Err(DAMAGED);
             };
-            let content = value(&mut input, 0)?;
+            let content = value(&mut input, 0, &mut empty)?;
             match (section, content) {
                 (0x73, Value::List(fields)) => {
                     let mut fields = fields.into_iter();
-                    message.message_id = fields.next().and_then(word);
+                    message.message_id = fields.next().and_then(|v| word(&v));
                     // Skipped: user-id, to, subject, reply-to.
-                    message.correlation_id = fields.nth(4).and_then(word);
-                    message.content_type = fields.next().and_then(word);
+                    message.correlation_id = fields.nth(4).and_then(|v| word(&v));
+                    message.content_type = fields.next().and_then(|v| word(&v));
                 }
                 (0x74, Value::Map(entries)) => {
                     message.headers = entries
@@ -70,18 +74,18 @@ impl Message {
 }
 
 /// The text of a field; None for null.
-fn word(value: Value) -> Option<String> {
-    (value != Value::Null).then(|| value.key())
+fn word(value: &Value) -> Option<String> {
+    (*value != Value::Null).then(|| value.key())
 }
 
 /// The next value of `input`, which is `depth` values deep.
-fn value(input: &mut Input, depth: usize) -> Result<Value, RabbitError> {
+fn value(input: &mut Input, depth: usize, empty: &mut u32) -> Result<Value, RabbitError> {
     let code = input.u8()?;
-    plain(code, input, depth)
+    plain(code, input, depth, empty)
 }
 
 /// The value of the kind `code` whose bytes are next.
-fn plain(code: u8, input: &mut Input, depth: usize) -> Result<Value, RabbitError> {
+fn plain(code: u8, input: &mut Input, depth: usize, empty: &mut u32) -> Result<Value, RabbitError> {
     if depth > DEEPEST {
         return Err(RabbitError::Protocol(
             "a value in a message is nested too deep",
@@ -90,8 +94,8 @@ fn plain(code: u8, input: &mut Input, depth: usize) -> Result<Value, RabbitError
     Ok(match code {
         // A described value: what describes it is not needed.
         0x00 => {
-            value(input, depth + 1)?;
-            value(input, depth + 1)?
+            value(input, depth + 1, empty)?;
+            value(input, depth + 1, empty)?
         }
         0x40 => Value::Null,
         0x41 => Value::Bool(true),
@@ -131,7 +135,7 @@ fn plain(code: u8, input: &mut Input, depth: usize) -> Result<Value, RabbitError
             let (mut inner, count) = compound(code < 0xd0, input)?;
             let mut values = Vec::new();
             for _ in 0..count {
-                values.push(value(&mut inner, depth + 1)?);
+                values.push(value(&mut inner, depth + 1, empty)?);
             }
             if code & 1 == 0 {
                 Value::List(values)
@@ -143,16 +147,20 @@ fn plain(code: u8, input: &mut Input, depth: usize) -> Result<Value, RabbitError
             let (mut inner, count) = compound(code == 0xe0, input)?;
             let mut code = inner.u8()?;
             if code == 0 {
-                value(&mut inner, depth + 1)?;
+                value(&mut inner, depth + 1, empty)?;
                 code = inner.u8()?;
+            }
+            // Values without bytes would let a short message ask for four thousand million of them.
+            let without_bytes = (0x40..=0x45).contains(&code);
+            if without_bytes {
+                *empty = empty.checked_sub(count).ok_or(DAMAGED)?;
             }
             let mut values = Vec::new();
             for _ in 0..count {
-                // Values without bytes would let a short message ask for four thousand million of them.
-                if inner.is_empty() {
+                if !without_bytes && inner.is_empty() {
                     return Err(DAMAGED);
                 }
-                values.push(plain(code, &mut inner, depth + 1)?);
+                values.push(plain(code, &mut inner, depth + 1, empty)?);
             }
             Value::List(values)
         }

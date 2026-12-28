@@ -111,7 +111,24 @@ impl Consumer {
 }
 
 fn weight(message: &Incoming) -> usize {
-    message.body.len() + 256
+    let properties = &message.properties;
+    let texts = [
+        &properties.content_type,
+        &properties.content_encoding,
+        &properties.correlation_id,
+        &properties.message_id,
+    ];
+    let headers: usize = properties
+        .headers
+        .iter()
+        .map(|(name, value)| name.len() + value.held())
+        .sum();
+    message.body.len()
+        + message.exchange.len()
+        + message.routing_key.len()
+        + texts.into_iter().flatten().map(String::len).sum::<usize>()
+        + headers
+        + 256
 }
 
 struct Feed {

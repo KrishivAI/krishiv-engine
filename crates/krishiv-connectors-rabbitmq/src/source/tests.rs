@@ -236,6 +236,18 @@ async fn an_epoch_has_at_most_as_many_messages_as_allowed() {
     assert_eq!(of(&two, "orders"), 2);
 }
 
+#[test]
+fn a_limit_is_shared_out_among_the_splits() {
+    assert_eq!(share_out(6, &[10, 10, 10], 0), [2, 2, 2]);
+    assert_eq!(share_out(9, &[1, 10, 10], 0), [1, 4, 4]);
+    assert_eq!(share_out(1, &[5, 5, 5], 0), [1, 0, 0]);
+    assert_eq!(share_out(1, &[5, 5, 5], 4), [0, 1, 0]);
+    assert_eq!(share_out(2, &[0, 5, 5], 0), [0, 1, 1]);
+    assert_eq!(share_out(0, &[5, 5], 0), [0, 0]);
+    assert_eq!(share_out(9, &[], 3), Vec::<u64>::new());
+    assert_eq!(share_out(u64::MAX, &[3, 4], 1), [3, 4]);
+}
+
 #[tokio::test]
 async fn removed_messages_are_an_error_or_are_reported() {
     let fake = orders().await;
@@ -362,4 +374,29 @@ async fn a_damaged_chunk_is_an_error() {
     let source = source(&fake, &[ORDERS]);
     let error = batches(&source, "orders", 0, 1).await.err().unwrap();
     assert_eq!(error.error_class(), ErrorClass::KrishivRabbitmqClientError);
+}
+
+#[tokio::test]
+async fn a_limit_smaller_than_a_super_stream_reaches_every_partition() {
+    let fake = Fake::start().await;
+    let partitions = ["orders-0", "orders-1", "orders-2"];
+    fake.super_stream("orders", &partitions);
+    for name in partitions {
+        add(&fake, name, 1, &["a", "b"]);
+    }
+    let source = source(&fake, &[("superStream", "orders"), EARLIEST]);
+    let mut from = starts(&source).await.unwrap();
+    for _ in 0..6 {
+        let next = source
+            .latest_offset(&from, &ReadLimit::MaxRows(1))
+            .await
+            .unwrap();
+        let moved: u64 = partitions
+            .iter()
+            .map(|name| of(&next, name) - of(&from, name))
+            .sum();
+        assert_eq!(moved, 1);
+        from = next;
+    }
+    assert!(partitions.iter().all(|name| of(&from, name) == 2));
 }

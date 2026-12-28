@@ -5,7 +5,7 @@
 //! stream has one split for each partition.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
@@ -159,16 +159,15 @@ impl Shared {
         }))
     }
 
-    /// The end of a batch that starts at `from` and has at most `share` messages.
-    async fn cut(&self, split: &str, from: Position, share: Option<u64>) -> Result<Position> {
+    /// The end of the stream `split`, of which the query has read up to `from`.
+    async fn end(&self, split: &str, from: Position) -> Result<u64> {
         let end = self.bounds(split).await?.1;
         if end < from.0 {
             // Offsets only grow, also when the broker removes messages. So this is a new stream with the old name.
             let available = format!("the stream was created again and ends at {end}");
             self.data_loss(split, &from.0.to_string(), &available)?;
         }
-        let most = share.map_or(u64::MAX, |share| from.0.saturating_add(share));
-        Ok(Position(end.min(most)))
+        Ok(end)
     }
 }
 
@@ -186,12 +185,35 @@ fn row_limit(limit: &ReadLimit, option: Option<u64>) -> Option<u64> {
     of_trigger.into_iter().chain(option).min()
 }
 
+/// Divides `budget` messages among splits that have `waiting` messages each: equal shares, and what a split does not
+/// use goes to the others. With fewer messages than splits the turn starts at `first`, so that each split gets one.
+fn share_out(budget: u64, waiting: &[u64], first: usize) -> Vec<u64> {
+    let mut shares = vec![0; waiting.len()];
+    let mut left = budget;
+    loop {
+        let open = shares.iter().zip(waiting).filter(|(s, w)| s < w).count();
+        let open = u64::try_from(open).unwrap_or(u64::MAX);
+        if left == 0 || open == 0 {
+            return shares;
+        }
+        let share = (left / open).max(1);
+        for turn in 0..waiting.len() {
+            let i = (first % waiting.len() + turn) % waiting.len();
+            let more = share.min(left).min(waiting[i] - shares[i]);
+            shares[i] += more;
+            left -= more;
+        }
+    }
+}
+
 /// A RabbitMQ stream, or all partitions of a super stream.
 #[derive(Debug)]
 pub struct RabbitmqStreamSource {
     id: SourceId,
     schema: SchemaRef,
     shared: Arc<Shared>,
+    /// Which split is first when there are fewer messages allowed than splits.
+    turn: AtomicUsize,
 }
 
 impl RabbitmqStreamSource {
@@ -211,6 +233,7 @@ impl RabbitmqStreamSource {
             id,
             schema: schema(options.include_headers),
             shared: Arc::new(Shared::new(broker, options)),
+            turn: AtomicUsize::new(0),
         })
     }
 
@@ -245,25 +268,40 @@ impl RabbitmqStreamSource {
         start: &BTreeMap<SplitId, SourceOffset>,
         limit: &ReadLimit,
     ) -> Result<BTreeMap<SplitId, SourceOffset>> {
-        let splits = u64::try_from(start.len()).unwrap_or(u64::MAX).max(1);
-        let share =
-            row_limit(limit, self.shared.options.max_offsets).map(|rows| (rows / splits).max(1));
         let all: Vec<_> = start.iter().collect();
-        let mut ends = BTreeMap::new();
+        let mut found = Vec::with_capacity(all.len());
         for some in all.chunks(PARALLEL) {
-            let mut found: Vec<BoxFuture<'_, Result<(SplitId, SourceOffset)>>> = Vec::new();
+            let mut ends: Vec<BoxFuture<'_, Result<(SplitId, u64, u64)>>> = Vec::new();
             for &(split, from) in some {
                 let from = Position::decode(from)?;
-                found.push(
+                ends.push(
                     async move {
-                        let end = self.shared.cut(split.as_str(), from, share).await?;
-                        Ok((split.clone(), end.encode()))
+                        let end = self.shared.end(split.as_str(), from).await?;
+                        Ok((split.clone(), from.0, end))
                     }
                     .boxed(),
                 );
             }
-            ends.extend(try_join_all(found).await?);
+            found.extend(try_join_all(ends).await?);
         }
+        // The limit holds for all splits together.
+        let shares = row_limit(limit, self.shared.options.max_offsets).map(|rows| {
+            let waiting: Vec<u64> = found
+                .iter()
+                .map(|(_, from, end)| end.saturating_sub(*from))
+                .collect();
+            share_out(rows, &waiting, self.turn.fetch_add(1, Ordering::Relaxed))
+        });
+        let ends = found
+            .into_iter()
+            .enumerate()
+            .map(|(i, (split, from, end))| {
+                let most = shares
+                    .as_ref()
+                    .map_or(u64::MAX, |shares| from.saturating_add(shares[i]));
+                (split, Position(end.min(most)).encode())
+            })
+            .collect();
         Ok(ends)
     }
 }

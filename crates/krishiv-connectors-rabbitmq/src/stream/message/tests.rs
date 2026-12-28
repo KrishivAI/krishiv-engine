@@ -140,6 +140,10 @@ fn every_kind_of_value_is_read() {
             Value::List(vec![Value::Unsigned(1), Value::Unsigned(2)]),
         ),
         (
+            &[0xe0, 2, 2, 0x43],
+            Value::List(vec![Value::Unsigned(0), Value::Unsigned(0)]),
+        ),
+        (
             id.as_slice(),
             Value::text("00112233-4455-6677-8899-aabbccddeeff"),
         ),

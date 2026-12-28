@@ -229,3 +229,11 @@ fn an_incomplete_frame_waits_and_a_damaged_one_is_an_error() {
     }
     assert!(field(&mut Input::new(nested.into()), 0).is_err());
 }
+
+#[test]
+fn headers_and_properties_count_toward_the_byte_window() {
+    let header = |value: Value| vec![("h".to_owned(), value)];
+    let small = header(Value::Bytes(vec![0; 1].into()));
+    let large = header(Value::Bytes(vec![0; 1 << 20].into()));
+    assert!(large[0].1.held() - small[0].1.held() >= (1 << 20) - 1);
+}
