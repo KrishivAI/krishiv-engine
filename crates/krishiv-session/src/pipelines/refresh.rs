@@ -164,7 +164,11 @@ async fn rows(
 ) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
     let found = df.schema().await?;
     let names: Vec<&str> = match declared {
-        Some(schema) => schema.fields().iter().map(|f| f.name()).collect(),
+        Some(schema) => schema
+            .fields()
+            .iter()
+            .map(krishiv_types::StructField::name)
+            .collect(),
         None => found.fields().iter().map(|f| f.name().as_str()).collect(),
     };
     let mut columns = Vec::with_capacity(names.len());
