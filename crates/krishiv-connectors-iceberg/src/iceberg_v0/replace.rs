@@ -393,6 +393,23 @@ fn partition_fields(
     Ok(fields)
 }
 
+/// `update` as iceberg-rust can apply it here: a metastore swap builds the next metadata in
+/// this process, while a REST server gets the update as Java writes it.
+pub(super) fn locally_named(update: TableUpdate) -> TableUpdate {
+    match update {
+        TableUpdate::AddSpec { mut spec } => {
+            if let Ok(local) = unbound(
+                spec.spec_id().unwrap_or_default(),
+                local_names(spec.fields()),
+            ) {
+                spec = local;
+            }
+            TableUpdate::AddSpec { spec }
+        }
+        other => other,
+    }
+}
+
 /// The names the metadata this process builds uses: iceberg-rust refuses a `void` field named
 /// like a column, which Java writes for the dropped field of a format 1 table, so such a field
 /// gets the name Java gives one that clashes with another field.

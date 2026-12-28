@@ -22,6 +22,7 @@ use krishiv_sql::ast::{
     AlterNamespace, AlterNamespaceAction, CreateNamespace, CreateTable, DdlName, DropBehavior,
     DropNamespace, DropTable, TableElement,
 };
+use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 
 use super::assign::names_match;
 use super::{options_of, unsupported};
@@ -235,13 +236,35 @@ impl Session {
                     ids,
                 )
                 .map_err(|e| e.error)?;
-                let analysis = DataFrame::new(self.clone(), Arc::clone(plan.root()))
-                    .action_analysis()
-                    .await?;
+                let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
+                let mut analysis = df.action_analysis().await?;
                 crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
-                let described = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+                let mut described =
+                    crate::char_write::output_columns(&analysis.analyzed, Some(true));
                 let names: Vec<String> = described.iter().map(|c| c.name.clone()).collect();
                 crate::partitions::check_duplicates(&names, env.analysis.conf.case_sensitive)?;
+                // Iceberg has no byte or short: the table takes `int`, and so must the rows written.
+                if (write.creates_iceberg() || is("iceberg"))
+                    && described
+                        .iter()
+                        .any(|c| c.data_type.any_type(&is_narrow_int))
+                {
+                    let columns: Vec<_> = described
+                        .iter()
+                        .map(|c| {
+                            let column = df.col(&format!("`{}`", c.name.replace('`', "``")));
+                            if c.data_type.any_type(&is_narrow_int) {
+                                column.cast(widen_narrow_ints(&c.data_type)).alias(&c.name)
+                            } else {
+                                column
+                            }
+                        })
+                        .collect();
+                    analysis = df.select(columns).action_analysis().await?;
+                    for c in &mut described {
+                        c.data_type = widen_narrow_ints(&c.data_type);
+                    }
+                }
                 (described, Some(analysis))
             }
             None => (self.columns_of(t, original)?, None),
@@ -401,4 +424,30 @@ fn refused(catalog: &str, operation: &str) -> KrishivError {
     unsupported(&format!(
         "{operation} in the catalog `{catalog}` (it has no `option.write`)"
     ))
+}
+
+fn is_narrow_int(t: &DataType) -> bool {
+    matches!(t, DataType::Byte | DataType::Short)
+}
+
+/// `t` with every `byte` and `short`, at any depth, typed `int`.
+fn widen_narrow_ints(t: &DataType) -> DataType {
+    match t {
+        DataType::Byte | DataType::Short => DataType::Integer,
+        DataType::Array(a) => {
+            ArrayType::new(widen_narrow_ints(a.element_type()), a.contains_null()).into()
+        }
+        DataType::Map(m) => MapType::new(
+            widen_narrow_ints(m.key_type()),
+            widen_narrow_ints(m.value_type()),
+            m.value_contains_null(),
+        )
+        .into(),
+        DataType::Struct(s) => StructType::new(s.fields().iter().map(|f| {
+            StructField::new(f.name(), widen_narrow_ints(f.data_type()), f.nullable())
+                .with_metadata(f.metadata().clone())
+        }))
+        .into(),
+        other => other.clone(),
+    }
 }

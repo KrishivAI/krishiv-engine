@@ -929,14 +929,21 @@ impl HmsPointerStore {
             .catalog
             .call(|c| c.get_table_value(&self.database, &self.table));
         match (found, unclear) {
-            (Ok(Some(t)), _) => {
+            (Ok(Some(t)), unclear) => {
                 let ours = t.field(9).and_then(TValue::as_string_map).is_some_and(|p| {
                     // A writer may have committed to the new table already: then its first file is the previous one.
                     [METADATA_LOCATION, PREVIOUS_METADATA_LOCATION]
                         .iter()
                         .any(|key| p.get(*key).map(String::as_str) == Some(location))
                 });
-                if ours { Ok(()) } else { Err(Stop::Conflict) }
+                match unclear {
+                    _ if ours => Ok(()),
+                    // The request was refused for the name, so this table was not created.
+                    None => Err(Stop::Conflict),
+                    // The entry may be this table after two or more commits, which no longer names its first file, so
+                    // the file must stay.
+                    Some(why) => Err(Stop::Unknown(why)),
+                }
             }
             (Ok(None), None) => Err(Stop::Failed(
                 "a table of this name existed and was dropped meanwhile".to_owned(),

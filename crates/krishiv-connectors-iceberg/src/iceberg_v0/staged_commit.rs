@@ -18,7 +18,7 @@ use krishiv_common::error::{
 use super::commit::{CHANGED_MEANWHILE, CHECK_ONCE, CommitOutcome, CommitTable, REMOVED};
 use super::metastore_commit::MetastoreCommit;
 use super::new_table::{NewTable, new_metadata, register};
-use super::replace::Replacement;
+use super::replace::{Replacement, locally_named};
 use super::storage::{Registered, StorageRegistration};
 use super::table::{IcebergMetadata, max_metadata_bytes};
 use crate::pointer_store::{Pointer, PointerStore, SwapOutcome, TableCreator};
@@ -82,7 +82,7 @@ impl StagedBase {
             metadata: replacement.metadata,
             target: Target::Swap {
                 base: Box::new(self),
-                updates: replacement.updates,
+                updates: replacement.updates.into_iter().map(locally_named).collect(),
             },
         })
     }

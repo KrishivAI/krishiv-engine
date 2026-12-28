@@ -169,6 +169,7 @@ def test_type_names_with_lengths_and_collations() -> None:
     collated = parse_type("string collate UTF8_LCASE")
     assert isinstance(collated, sa.String)
     assert collated.collation == "UTF8_LCASE"
+    assert KrishivDialect().type_compiler.process(collated) == "STRING COLLATE UTF8_LCASE"
     not_null = parse_type("struct<a: int not null, b: string>")
     assert isinstance(not_null, STRUCT)
     assert not_null.fields[1][0] == "b"

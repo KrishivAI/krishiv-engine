@@ -25,7 +25,7 @@ fn missing() -> Reply {
     )
 }
 
-/// A catalog holding `db.t`, which stages `db.c` with `t`'s schema and creates it on an
+/// A catalog holding `db.t`, which stages `db.c` with the posted schema and creates it on an
 /// `assert-create` commit. `exists`: the create request is answered 409.
 fn catalog(dir: &std::path::Path, exists: bool) -> Server {
     let table = write_table(dir).unwrap();
@@ -45,6 +45,7 @@ fn catalog(dir: &std::path::Path, exists: bool) -> Server {
         "config": {},
     })
     .to_string();
+    let staged = Mutex::new(staged);
     let created: Arc<Mutex<Option<Value>>> = Arc::default();
     serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
         (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
@@ -54,7 +55,14 @@ fn catalog(dir: &std::path::Path, exists: bool) -> Server {
             r#"{"error": {"message": "there", "type": "AlreadyExistsException", "code": 409}}"#
                 .into(),
         ),
-        ("POST", TABLES) => Reply::Json(200, json!({"metadata": staged, "config": {}}).to_string()),
+        ("POST", TABLES) => {
+            let mut staged = staged.lock().unwrap();
+            let mut schema = serde_json::from_str::<Value>(&r.body).unwrap()["schema"].take();
+            schema["schema-id"] = staged["current-schema-id"].clone();
+            staged["schemas"] = json!([schema]);
+            staged["last-column-id"] = json!(100);
+            Reply::Json(200, json!({"metadata": *staged, "config": {}}).to_string())
+        }
         ("GET", TARGET) => created.lock().unwrap().as_ref().map_or_else(missing, |m| {
             let body = json!({
                 "metadata-location": format!("{location}/metadata/v1.metadata.json"),
@@ -69,7 +77,12 @@ fn catalog(dir: &std::path::Path, exists: bool) -> Server {
             // The helper commits onto a table, so the staged metadata stands for the new one.
             commit["requirements"] = json!([]);
             let next = format!("{location}/metadata/v1.metadata.json");
-            match apply_commit(&staged, &next, commit.to_string().as_bytes(), &next) {
+            match apply_commit(
+                &staged.lock().unwrap(),
+                &next,
+                commit.to_string().as_bytes(),
+                &next,
+            ) {
                 Ok(m) => {
                     let body = json!({"metadata-location": next, "metadata": m, "config": {}});
                     *created.lock().unwrap() = Some(m);
@@ -129,6 +142,25 @@ fn a_ctas_stages_the_table_writes_and_creates_it_in_one_commit() {
     assert_eq!(
         rows(&s, "SELECT id, name FROM lake.db.c"),
         rows(&s, "SELECT id, name FROM lake.db.t")
+    );
+}
+
+/// Iceberg has no `byte` or `short`: the new table's columns are `int`, and the rows are widened.
+#[test]
+fn a_ctas_widens_byte_and_short_columns_to_int() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = catalog(dir.path(), false);
+    let s = session(&server);
+    run(
+        &s,
+        "CREATE TABLE lake.db.c USING iceberg AS SELECT id, CAST(1 AS SHORT) AS s, \
+         CAST(2 AS TINYINT) AS b, array(CAST(3 AS SHORT)) AS a FROM lake.db.t",
+    )
+    .unwrap();
+    assert_eq!(posts(&server, TARGET), 1);
+    assert_eq!(
+        rows(&s, "SELECT id, s, b, a FROM lake.db.c"),
+        rows(&s, "SELECT id, 1, 2, array(3) FROM lake.db.t")
     );
 }
 

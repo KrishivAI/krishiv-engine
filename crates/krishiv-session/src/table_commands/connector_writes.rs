@@ -15,7 +15,7 @@ use krishiv_common::error::{
     KrishivError, KrishivExperimentalFeatureDisabled, KrishivUnsupportedFeature,
 };
 use krishiv_common::secret::OptionValue;
-use krishiv_connector_sdk::OpenRequest;
+use krishiv_connector_sdk::{OpenRequest, OptionValue as SdkValue, Secret};
 use krishiv_exec::connector::{
     ConnectorTable, SDK_KEY, krishiv_error, open_arguments, sdk_options,
 };
@@ -71,8 +71,17 @@ impl Session {
             _ => return Err(unsupported("the ignore save mode of a connector's table")),
         };
         let connector = self.state.connectors.get(format)?;
-        let opts = sdk_options(format, options)?;
+        let mut opts = sdk_options(format, options)?;
         let (request_options, paths) = open_arguments(format, options, paths)?;
+        // A `save(path)` URL may carry credentials, which no option holds: the errors scrub it too.
+        for (i, path) in paths.iter().enumerate() {
+            if path.contains("://") && path.contains(['@', '?']) {
+                opts.insert(
+                    &format!("save path {i}"),
+                    SdkValue::Secret(Secret::new(path.as_str())),
+                );
+            }
+        }
         let table = connector
             .open(&OpenRequest::analyze(request_options, paths, None))
             .await

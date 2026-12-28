@@ -155,7 +155,9 @@ impl HadoopWarehouse {
         if let Err(e) = dir.file.sync_all() {
             warn("its directory was not flushed to disk", &e);
         }
-        // Two writers finishing out of order must not move the hint back.
+        // Two writers finishing out of order must not move the hint back: one at a time reads and
+        // writes it. Where a directory cannot be locked, the check alone narrows that window.
+        let _turn = std::fs::File::open(&dir.at).and_then(|d| d.lock().map(|()| d));
         let behind = self
             .hint(dir, relation)
             .is_ok_and(|h| h.is_none_or(|h| h < version));

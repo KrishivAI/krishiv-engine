@@ -12,7 +12,7 @@ use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 use serde_json::Value;
 
 use super::new_table::{NewTable, new_metadata};
-use super::replace::Replacement;
+use super::replace::{Replacement, locally_named};
 
 const NAME: &str = "r.db.t";
 const LOCATION: &str = "file:$WAREHOUSE/db/t";
@@ -258,6 +258,13 @@ fn a_format_1_table_keeps_its_old_partition_fields_as_void() {
         fields,
         [(1000, 2, Transform::Void), (1001, 1, Transform::Identity)]
     );
+
+    // A metastore swap applies the updates in this process.
+    let mut builder = base.clone().into_builder(None);
+    for update in made.updates {
+        builder = locally_named(update).apply(builder).unwrap();
+    }
+    builder.build().unwrap();
 
     // The same partitioning again keeps the spec.
     let made = replace(&base, None, &two, &["p"], &[]).unwrap();
