@@ -24,7 +24,7 @@
 //! ([`EpochTracker::ended`]); its prepared txns go once, into the first checkpoint epoch from its
 //! epoch on ([`EpochTracker::carried_acks`]).
 //!
-//! The tracker does no I/O: the coordinator's loop (`coordinator.rs`) drives it.
+//! The tracker does no I/O: the coordinator's loops (`run.rs`, `continuous.rs`) drive it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -293,7 +293,8 @@ impl EpochTracker {
     /// Takes `ack` (`kind` says whether it followed a barrier or the task's `End`).
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` for a repeat that differs from the ack taken, an ack of an epoch not injected,
+    /// `INTERNAL_ERROR` for a repeat that differs from the ack taken, an ack of an epoch not injected
+    /// (but an `Ended` ack of an open epoch: the task ended in it before its barrier),
     /// from a task the epoch does not wait for, or from a task after its `Ended` ack.
     pub fn ack(&mut self, ack: BarrierAck, kind: AckKind) -> Result<AckOutcome, KrishivError> {
         if ack.generation != self.generation {
@@ -303,6 +304,15 @@ impl EpochTracker {
         let (epoch, task) = (ack.epoch, ack.task);
         let Some(entry) = self.epochs.get(&epoch) else {
             if self.forgotten_through.is_some_and(|f| epoch <= f) {
+                // A forgotten epoch had every ack it waited for. An `Ended` of it repeats the
+                // end taken, or follows the task's barrier ack of that epoch: two different acks,
+                // an error as while the epoch was kept (dropped, the task would stay waited for).
+                if kind == AckKind::Ended && self.ended.get(&task).is_none_or(|e| e.ack != ack) {
+                    return Err(internal(format!(
+                        "task {task:?} ended in epoch {}, forgotten, which it did not end in",
+                        epoch.0
+                    )));
+                }
                 self.dropped.forgotten += 1;
                 return Ok(AckOutcome::Dropped(Dropped::Forgotten));
             }
@@ -321,13 +331,17 @@ impl EpochTracker {
                 epoch.0
             )));
         }
-        if entry.phase != EpochPhase::Injected {
+        // A source task ends in the epoch it is in, also one whose barrier was not requested yet
+        // (continuous, between two barriers): that `Ended` ack is its ack of the open epoch, and
+        // the epoch's injection does not wait for it.
+        let open_end = kind == AckKind::Ended && entry.phase == EpochPhase::Open;
+        if entry.phase != EpochPhase::Injected && !open_end {
             return Err(internal(format!(
                 "task {task:?} acked epoch {} in phase {:?}",
                 epoch.0, entry.phase
             )));
         }
-        if !entry.waits_for.contains(&task) {
+        if !open_end && !entry.waits_for.contains(&task) {
             return Err(internal(format!(
                 "task {task:?} acked epoch {}, which does not wait for it",
                 epoch.0
@@ -365,6 +379,17 @@ impl EpochTracker {
     #[must_use]
     pub fn all_acked(&self, epoch: EpochId) -> bool {
         self.epochs.get(&epoch).is_some_and(EpochEntry::complete)
+    }
+
+    /// The splits that `task`'s acks of epochs not aligned yet list as ended: they finished, and
+    /// only their epoch's alignment retires them, so a later end of the task must not move them.
+    pub fn ended_unaligned(&self, task: TaskId) -> BTreeSet<SourceSplit> {
+        self.epochs
+            .values()
+            .filter(|e| e.phase < EpochPhase::Aligned)
+            .filter_map(|e| e.acks.get(&task))
+            .flat_map(|(ack, _)| ack.ended_splits.iter().cloned())
+            .collect()
     }
 
     /// The acks of `epoch`, by task (the manifest's and the progress report's input).
@@ -515,21 +540,24 @@ impl EpochTracker {
     }
 
     /// The acks of tasks that ended before `epoch`, carried into `epoch`'s manifest (R15): their
-    /// positions (those `keep` holds; a split another task reads now is left out), watermarks and
+    /// positions (those `keep` holds for the task and split; a split another task reports now is left
+    /// out), watermarks and
     /// state. Their prepared txns are in only for the first checkpoint epoch from the end on, so
     /// they go once; a retried write gets the same acks. The epoch's own rows and the splits it
     /// found or ended are not repeated.
     pub fn carried_acks(
         &self,
         epoch: EpochId,
-        keep: impl Fn(&SourceSplit) -> bool,
+        keep: impl Fn(TaskId, &SourceSplit) -> bool,
     ) -> Vec<BarrierAck> {
         self.ended
             .values()
             .filter(|t| t.ack.epoch < epoch)
             .map(|t| {
                 let mut ack = t.ack.clone();
-                ack.source_positions.retain(|(split, _, _)| keep(split));
+                let task = ack.task;
+                ack.source_positions
+                    .retain(|(split, _, _)| keep(task, split));
                 if !self.holds_prepared(t, epoch) {
                     ack.prepared.clear();
                 }
@@ -563,6 +591,12 @@ impl EpochTracker {
     /// manifest, `None` for none) are dropped and reopened by the caller, ended tasks whose `Ended`
     /// ack no durable manifest holds will run again and are dropped, and later acks must carry
     /// `generation`.
+    ///
+    /// The caller says that the manifest of `durable_through` is in the store, whether or not
+    /// this tracker saw it land (the write may have been answered after the loop failed). So the
+    /// checkpoint epochs kept up to it that were not `Durable` yet become it, an epoch without a
+    /// checkpoint becomes `Aligned`, and the ended tasks they hold are marked as held; otherwise
+    /// the next `durable` would wait for one that is never reported.
     pub fn restart(&mut self, generation: u32, durable_through: Option<EpochId>) {
         self.generation = generation;
         match durable_through {
@@ -574,7 +608,24 @@ impl EpochTracker {
                     // Kept nothing (a new process, or all forgotten): the next epoch is d + 1.
                     self.forgotten_through = Some(d);
                 }
+                for entry in self.epochs.values_mut() {
+                    let reached = if entry.checkpoint {
+                        EpochPhase::Durable
+                    } else {
+                        EpochPhase::Aligned
+                    };
+                    entry.phase = entry.phase.max(reached);
+                }
                 self.ended.retain(|_, t| t.ack.epoch <= d);
+                for task in self.ended.values_mut() {
+                    if task.prepared_in.is_none() {
+                        task.prepared_in = self
+                            .epochs
+                            .range(task.ack.epoch..)
+                            .find(|(_, e)| e.checkpoint)
+                            .map(|(&epoch, _)| epoch);
+                    }
+                }
             }
             None => {
                 self.epochs.clear();

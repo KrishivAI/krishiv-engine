@@ -142,3 +142,8 @@ a `startingTimestamp` before the first commit reads from version 0 (no error); `
 `INTERNAL_ERROR` (delta-spark 4.4.1 names `INCORRECT_NUMBER_OF_ARGUMENTS`, which Spark 4.2.0 lacks); a quoted
 version (`'5'`) is read as a timestamp; `startingVersion` wins over `startingTimestamp`. The 3.5 profile (Spark 3.5.9,
 delta-spark 3.2.0) is `tests/fixtures/delta-3.2.0/cdf/`.
+
+Schema-evolution oracle (D4, DF-6; `gen_delta_fixtures.py /out schema-evolution`, run as the DDL oracle is): `SCHEMA-EVOLUTION.json`,
+the same case format as `DDL.json`. Column mapping, `RENAME` / `DROP COLUMN`, column positions, `CHANGE` / `REPLACE COLUMNS`,
+type widening, `mergeSchema`, `overwriteSchema`, the `autoMerge` conf, `MERGE` and `INSERT WITH SCHEMA EVOLUTION`. A `DF:<mode>:<option>:<select>`
+step is a DataFrame write of the select to the table's path.

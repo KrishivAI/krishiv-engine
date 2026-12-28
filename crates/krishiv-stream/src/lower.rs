@@ -66,6 +66,8 @@ pub struct TaskRun {
     pub query: Arc<QueryContext>,
     /// The engine's executor.
     pub executor: Arc<dyn Executor>,
+    /// The released mark of the run, shared with its loop.
+    pub released: crate::released::ReleasedThrough,
 }
 
 impl fmt::Debug for TaskRun {
@@ -158,6 +160,7 @@ impl LoweredQuery {
                 // No stage keeps state, so the task owns no key group.
                 key_groups: 0..0,
                 exec: Arc::new(context(0, "StreamTask")),
+                released: run.released.clone(),
             },
             stages: (self.operators.iter())
                 .map(|op| Stage::Stateless(Arc::clone(op)))

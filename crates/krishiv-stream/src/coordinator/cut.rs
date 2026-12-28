@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The coordinator's cut decisions, without I/O (S2 R2, R3, R8, R9, R10). `coordinator.rs` asks the
-//! sources and the store; this module decides what a record holds and whether an epoch is cut.
+//! The coordinator's cut decisions, without I/O (S2 R2, R3, R8, R9, R10). The loops (`run.rs`,
+//! `continuous.rs`) ask the sources and the store; this module decides what a record holds and
+//! whether an epoch is cut.
 //!
 //! - [`Assignment`] (R3): each split goes to one source task, stable while that task lives; a new
 //!   split goes to the task with the fewest.

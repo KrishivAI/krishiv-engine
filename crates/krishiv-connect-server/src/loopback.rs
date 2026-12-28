@@ -11,6 +11,7 @@ use futures::StreamExt;
 use krishiv_common::error::KrishivError;
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::wire::{self, Decoded};
+use krishiv_session::stream::OwnThread;
 use krishiv_udf_pool::{ForeachRpc, RpcFailure};
 use prost::Message;
 
@@ -32,13 +33,18 @@ pub(crate) struct Loopback {
     pub(crate) budget: ResponseBudget,
     pub(crate) inbound: InboundTrace,
     pub(crate) runtime: tokio::runtime::Handle,
+    /// The query's mark, so that its function cannot wait for it from the thread of a call.
+    pub(crate) own: OwnThread,
 }
 
 impl Loopback {
     /// The function the pool calls for each request. It blocks, so it must run off the runtime's
     /// threads.
     pub(crate) fn into_rpc(self) -> ForeachRpc {
-        Arc::new(move |method, request| self.runtime.block_on(self.serve(method, request)))
+        Arc::new(move |method, request| {
+            let _own = self.own.enter();
+            self.runtime.block_on(self.serve(method, request))
+        })
     }
 
     async fn serve(&self, method: &str, bytes: &[u8]) -> Result<Vec<Vec<u8>>, RpcFailure> {

@@ -303,7 +303,7 @@ fn an_ended_task_is_not_waited_for_and_its_txns_go_once() {
     assert_eq!(t.ended()[&task(1)].ack, last, "carried into every manifest");
 
     // Epochs 0 and 1 are no checkpoints: checkpoint 2 holds the txn, the same on a retried write.
-    let carried = |t: &EpochTracker, e: u64| t.carried_acks(EpochId(e), |_| true);
+    let carried = |t: &EpochTracker, e: u64| t.carried_acks(EpochId(e), |_, _| true);
     assert_eq!(carried(&t, 1)[0].prepared, [], "1 is no checkpoint");
     for _ in 0..2 {
         let two = carried(&t, 2);
@@ -340,10 +340,13 @@ fn an_ended_tasks_txns_go_into_the_first_checkpoint_while_two_are_in_flight() {
         t.align(EpochId(e)).unwrap();
     }
     // Checkpoint 2's manifest is built before 1's is durable: 1 holds the txn, 2 does not.
-    assert_eq!(t.carried_acks(EpochId(1), |_| true)[0].prepared, [txn(0)]);
-    assert_eq!(t.carried_acks(EpochId(2), |_| true)[0].prepared, []);
+    assert_eq!(
+        t.carried_acks(EpochId(1), |_, _| true)[0].prepared,
+        [txn(0)]
+    );
+    assert_eq!(t.carried_acks(EpochId(2), |_, _| true)[0].prepared, []);
     // A split another task reads now leaves the carried positions.
-    let kept = t.carried_acks(EpochId(2), |s| *s != b);
+    let kept = t.carried_acks(EpochId(2), |_, s| *s != b);
     assert_eq!(kept[0].source_positions, [(a, unit("a"), off(1))]);
     let kinds: Vec<AckKind> = t.acks_with_kind(EpochId(0)).map(|(_, k)| k).collect();
     assert_eq!(kinds, [AckKind::Barrier, AckKind::Ended]);
@@ -403,4 +406,79 @@ fn a_restart_keeps_durable_epochs_and_the_ended_tasks_they_hold() {
     t.open(EpochId(8), true).unwrap();
     t.restart(GEN + 2, None);
     t.open(EpochId(0), true).unwrap();
+}
+
+#[test]
+fn a_restart_over_a_manifest_the_tracker_had_not_seen_durable_keeps_it() {
+    // The manifest of epoch 0 landed, but the attempt failed before the tracker heard of it.
+    let mut t = EpochTracker::new(GEN, 1);
+    start(&mut t, 0, true);
+    t.ack(ack(0, 1), AckKind::Ended).unwrap();
+    t.ack(ack(0, 0), AckKind::Barrier).unwrap();
+    t.align(EpochId(0)).unwrap();
+
+    t.restart(GEN + 1, Some(EpochId(0)));
+    assert_eq!(t.phase(EpochId(0)), Some(EpochPhase::Durable));
+    assert_eq!(
+        t.ended().get(&task(1)).and_then(|e| e.prepared_in),
+        Some(EpochId(0)),
+        "the manifest of epoch 0 holds the end of task 1"
+    );
+    t.open(EpochId(1), true).unwrap();
+    t.inject(EpochId(1), [task(0), task(1)]).unwrap();
+    let mut a = ack(1, 0);
+    a.generation = GEN + 1;
+    assert_eq!(t.ack(a, AckKind::Barrier).unwrap(), taken(true));
+    t.align(EpochId(1)).unwrap();
+    t.durable(EpochId(1)).unwrap();
+}
+
+#[test]
+fn an_end_in_an_open_epoch_is_taken_and_its_injection_does_not_wait_for_it() {
+    let mut t = EpochTracker::new(GEN, 1);
+    t.open(EpochId(0), false).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        t.ack(ack(0, 1), AckKind::Ended).ok(),
+        Some(taken(false)),
+        "the task ended in e0 before its barrier"
+    );
+    // A barrier ack of an open epoch is still refused.
+    assert_eq!(
+        t.ack(ack(0, 0), AckKind::Barrier).map_err(|e| class(&e)),
+        Err("INTERNAL_ERROR".to_owned())
+    );
+    t.inject(EpochId(0), [task(0), task(1)])
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!t.all_acked(EpochId(0)));
+    assert_eq!(t.ack(ack(0, 0), AckKind::Barrier).ok(), Some(taken(true)));
+    assert_eq!(t.acks(EpochId(0)).count(), 2);
+}
+
+/// An `Ended` ack of a forgotten epoch is dropped only as a repeat of the end taken; after a
+/// barrier ack of that epoch it is two different acks, an error as while the epoch was kept.
+#[test]
+fn a_late_end_of_a_forgotten_epoch_is_a_repeat_or_an_error() {
+    let mut t = EpochTracker::new(GEN, 2);
+    start(&mut t, 0, false);
+    assert_eq!(t.ack(ack(0, 1), AckKind::Ended).unwrap(), taken(false));
+    assert_eq!(t.ack(ack(0, 0), AckKind::Barrier).unwrap(), taken(true));
+    t.align(EpochId(0)).unwrap();
+    t.forget_through(EpochId(0)).unwrap();
+    assert_eq!(
+        t.ack(ack(0, 1), AckKind::Ended).unwrap(),
+        AckOutcome::Dropped(Dropped::Forgotten),
+        "the end again"
+    );
+    let mut other = ack(0, 1);
+    other.rows_in = 3;
+    let err = t.ack(other, AckKind::Ended).unwrap_err();
+    assert_eq!(class(&err), "INTERNAL_ERROR");
+    let err = t.ack(ack(0, 0), AckKind::Ended).unwrap_err();
+    assert_eq!(class(&err), "INTERNAL_ERROR", "{err}");
+    assert!(err.to_string().contains("did not end in"), "{err}");
+    assert_eq!(
+        t.ack(ack(0, 0), AckKind::Barrier).unwrap(),
+        AckOutcome::Dropped(Dropped::Forgotten),
+        "a barrier repeat is still dropped"
+    );
 }

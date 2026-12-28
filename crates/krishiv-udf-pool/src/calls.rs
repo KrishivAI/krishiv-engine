@@ -74,6 +74,8 @@ struct Queue {
     slots: HashMap<Owner, usize>,
     /// Relation task slots held in all.
     slots_total: usize,
+    /// Of `slots`, those held by `foreachBatch` callbacks per owner ([`CallbackSlot`]).
+    callback_slots: HashMap<Owner, usize>,
     /// Running calls per cap group ([`Owner::group`]: the tenant, or the principal without one), kept beside
     /// `running` so the cap check is O(1).
     running_by_group: HashMap<String, usize>,
@@ -176,6 +178,32 @@ impl Drop for TaskSlot {
         for w in waiters {
             w.wake();
         }
+    }
+}
+
+/// The slot of a task whose Python code calls back into the engine (`foreachBatch`): the queries it runs
+/// there cannot wait for it.
+pub(crate) struct CallbackSlot(TaskSlot);
+
+impl Drop for CallbackSlot {
+    fn drop(&mut self) {
+        // Before the slot itself is freed (the field drops after this), so woken waiters see the count.
+        let mut queue = self.0.shared.lock();
+        if let Some(n) = queue.callback_slots.get_mut(&self.0.owner) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                queue.callback_slots.remove(&self.0.owner);
+            }
+        }
+    }
+}
+
+/// Wakes a thread parked for a slot.
+struct Unpark(std::thread::Thread);
+
+impl std::task::Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
     }
 }
 
@@ -372,6 +400,47 @@ impl CallThreads {
         if n > self.slot_limit_for(owner) {
             return (SlotTake::TooMany, Vec::new());
         }
+        // An owner with a callback running may be asking from inside it: what could be granted only after
+        // that callback ends is refused, not waited for. (A request of the same owner from elsewhere is
+        // refused too: the two cannot be told apart here.)
+        {
+            let queue = self.shared.lock();
+            let held = queue.callback_slots.get(owner).copied().unwrap_or(0);
+            let all: usize = queue.callback_slots.values().sum();
+            if held > 0 && (held + n > self.slot_limit_for(owner) || all + n > self.total_limit()) {
+                return (SlotTake::TooMany, Vec::new());
+            }
+        }
+        self.queue_slots(owner, n, ticket, waker)
+    }
+
+    /// One slot of `owner` for a task whose code calls back into the engine, waiting on this thread for it.
+    pub(crate) fn take_callback_slot(&self, owner: &Owner) -> CallbackSlot {
+        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut ticket = None;
+        loop {
+            // One slot is within every limit ([`Self::slot_limit_for`] is at least 1).
+            if let Some(slot) = self.queue_slots(owner, 1, &mut ticket, &waker).1.pop() {
+                *self
+                    .shared
+                    .lock()
+                    .callback_slots
+                    .entry(owner.clone())
+                    .or_default() += 1;
+                return CallbackSlot(slot);
+            }
+            std::thread::park();
+        }
+    }
+
+    /// [`Self::take_slots`] for a request within the owner's limit.
+    fn queue_slots(
+        &self,
+        owner: &Owner,
+        n: usize,
+        ticket: &mut Option<TaskTicket>,
+        waker: &Waker,
+    ) -> (SlotTake, Vec<TaskSlot>) {
         let mut queue = self.shared.lock();
         let at = ticket.as_ref().and_then(|t| {
             queue
@@ -640,6 +709,31 @@ mod tests {
             capped: true,
             ..owner(session)
         }
+    }
+
+    /// A `foreachBatch` callback's slot: what its own queries would wait for is refused.
+    #[test]
+    fn a_callback_slot_refuses_what_could_only_wait_for_it() {
+        let calls = CallThreads::new(1, 4, Duration::from_secs(60));
+        let slot = calls.take_callback_slot(&owner("a"));
+        assert!(matches!(
+            calls.submit(owner("a"), Box::new(|| {})),
+            Err(Refused::Reserve)
+        ));
+        let waker = futures::task::noop_waker();
+        assert_eq!(
+            calls.take_slots(&owner("a"), 1, &mut None, &waker).0,
+            SlotTake::TooMany
+        );
+        assert_eq!(
+            calls.take_slots(&owner("b"), 1, &mut None, &waker).0,
+            SlotTake::Wait
+        );
+        drop(slot);
+        assert_eq!(
+            calls.take_slots(&owner("a"), 1, &mut None, &waker).0,
+            SlotTake::Taken
+        );
     }
 
     #[test]

@@ -97,8 +97,6 @@ pub struct ManifestFacts {
 pub struct LocalStart {
     /// The offsets of the newest durable manifest.
     pub offsets: Offsets,
-    /// The splits that ended, from the same manifest.
-    pub ended_splits: BTreeSet<SourceSplit>,
     /// The newest group the sink is known to hold.
     pub committed_through: Option<EpochId>,
     /// The epoch of the manifest the run restored: a commit up to it is a recovered one (S0 §5.4
@@ -206,7 +204,6 @@ impl LocalQuery {
                     records: BTreeMap::new(),
                     damaged_markers: BTreeSet::new(),
                     offsets: self.start.offsets,
-                    ended_splits: self.start.ended_splits,
                     committed_through: self.start.committed_through,
                     open: BTreeMap::new(),
                 }),
@@ -534,6 +531,23 @@ impl CoordinatorIo for LocalIo {
     }
 
     /// The writer, for a batch-scoped sink: the user's function runs before the manifest.
+    fn source_committed<'a>(
+        &'a self,
+        source: SourceId,
+        _epoch: EpochId,
+        offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            self.check_source(source)?;
+            let by_split = self.by_split(offsets)?;
+            self.source.committed(&by_split).await
+        })
+    }
+
+    fn committed_is_destructive(&self, source: SourceId) -> bool {
+        self.source.id() == source && self.source.committed_is_destructive()
+    }
+
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
         self.writer
             .batch_scoped()
@@ -609,14 +623,14 @@ impl LocalIo {
     /// # Errors
     /// Bytes that are not a record of the epoch `path` names, or a record without end offsets.
     pub fn remember_record(&self, path: &str, bytes: &[u8]) -> Result<(), KrishivError> {
-        let record = decode_record(bytes)?.body;
-        let epoch = record.context.epoch;
-        if record_path(epoch) != path {
-            return Err(internal(format!(
-                "the record at {path} is of epoch {}",
-                epoch.0
-            )));
-        }
+        let epoch = path
+            .strip_prefix("epochs/")
+            .and_then(|name| name.strip_suffix(".json"))
+            .and_then(|name| name.parse().ok())
+            .map(EpochId)
+            .filter(|epoch| record_path(*epoch) == path)
+            .ok_or_else(|| internal(format!("{path} is not the path of an epoch record")))?;
+        let record = decode_record(epoch, bytes)?.body;
         let ends = record.end_offsets.ok_or_else(|| {
             internal(format!(
                 "the record of epoch {} has no end offsets",
@@ -643,7 +657,6 @@ struct WriterState {
     damaged_markers: BTreeSet<String>,
     /// The newest manifest's offsets; a split an epoch does not name keeps its own.
     offsets: Offsets,
-    ended_splits: BTreeSet<SourceSplit>,
     committed_through: Option<EpochId>,
     /// Epochs with a manifest whose group is not committed.
     open: BTreeMap<EpochId, OpenEpoch>,
@@ -721,7 +734,12 @@ fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
 }
 
 impl CheckpointWriter for LocalWriter {
-    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+    fn manifest(
+        &self,
+        epoch: EpochId,
+        acks: &[&BarrierAck],
+        ended: &BTreeSet<SourceSplit>,
+    ) -> Result<Vec<u8>, KrishivError> {
         for ack in acks {
             check_ack(ack)?;
         }
@@ -731,11 +749,8 @@ impl CheckpointWriter for LocalWriter {
             .remove(&epoch)
             .ok_or_else(|| internal(format!("epoch {} has no record", epoch.0)))?;
         state.offsets.extend(ends);
-        state
-            .ended_splits
-            .extend(acks.iter().flat_map(|a| a.ended_splits.iter().cloned()));
         let mut ended_splits: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
-        for split in &state.ended_splits {
+        for split in ended {
             ended_splits
                 .entry(split.source)
                 .or_default()

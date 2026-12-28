@@ -19,6 +19,8 @@ use krishiv_connect::translate::{
     StreamDestination, StreamRead, StreamStartSpec, StreamTriggerSpec,
 };
 use krishiv_plan::PlanNode;
+#[cfg(target_os = "linux")]
+use krishiv_session::stream::OwnThread;
 use krishiv_session::stream::StreamingQuery;
 use krishiv_session::{DataFrame, Session, Trigger};
 
@@ -128,7 +130,12 @@ fn run_batch(
         RemoteBatch {
             session_id: entry.client_session_id().to_owned(),
             frame_id: frame_id.clone(),
-            rpc: loopback.clone().into_rpc(),
+            // Read here, on the query's own thread; the calls come on a pool thread.
+            rpc: Loopback {
+                own: OwnThread::current(),
+                ..loopback.clone()
+            }
+            .into_rpc(),
         },
         batch_id,
     );
@@ -185,6 +192,7 @@ pub(crate) async fn start(
             budget: caller.budget.clone(),
             inbound: caller.inbound.clone(),
             runtime: tokio::runtime::Handle::current(),
+            own: OwnThread::default(),
         };
         writer =
             writer.foreach_batch(move |df, batch_id| run_batch(&call, &loopback, df, batch_id));

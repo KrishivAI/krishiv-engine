@@ -628,12 +628,28 @@ SQLSTATE `22018`.
 The JSON string <json> is malformed. Provide valid JSON.
 ~~~
 
+## KRISHIV_MCP_COST_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The estimated cost of this query, <cost>, is over the limit <maxCost> of the MCP server, so it was not run. Read fewer rows or columns, or add a filter.
+~~~
+
 ## KRISHIV_MCP_QUEUE_FULL
 
 SQLSTATE `53400`.
 
 ~~~text
 The MCP server already has <maxQueued> calls waiting behind the running query, so this call is refused. Retry when one of them has finished.
+~~~
+
+## KRISHIV_MCP_RESULT_TOO_WIDE
+
+SQLSTATE `54000`.
+
+~~~text
+The statement was cancelled: its first <rows> rows are more than the MCP server holds for one answer. Select fewer columns, shorten long values with substr, or lower max_rows.
 ~~~
 
 ## KRISHIV_MCP_STATEMENT_NOT_ALLOWED
@@ -690,6 +706,14 @@ SQLSTATE `42K0E`.
 
 ~~~text
 The observation <name> was read before a DataFrame was observed with it. Call `DataFrame.observe` with it first. (PySpark's `NO_OBSERVE_BEFORE_GET`.)
+~~~
+
+## KRISHIV_OBJECT_STORE_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
 ~~~
 
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
@@ -1082,6 +1106,46 @@ SQLSTATE `54000`.
 
 ~~~text
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
+~~~
+
+## KRISHIV_STATE_TTL_CHANGELOG_INPUT
+
+SQLSTATE `0A000`.
+
+~~~text
+A state time-to-live (krishiv.stream.stateTtl) cannot be used in this query: <source> delivers updates and deletes, and one that arrives after its key expired could not be applied. Say what such a change should do by setting krishiv.ivm.lateRetraction, or unset krishiv.stream.stateTtl.
+~~~
+
+## KRISHIV_STATE_TTL_CLOCK_CHANGED
+
+SQLSTATE `22023`.
+
+~~~text
+The checkpoint's state expires on the <previous> clock, but krishiv.stream.stateTtl.clock is now <current>. Set krishiv.stream.stateTtl.clock back to <previous>, or start the query with a new checkpoint location.
+~~~
+
+## KRISHIV_STATE_TTL_COMPLETE_MODE
+
+SQLSTATE `0A000`.
+
+~~~text
+A state time-to-live (krishiv.stream.stateTtl) cannot be used in the complete output mode, which writes every group in each epoch: an expired group would disappear from the result. Use the update output mode, or unset krishiv.stream.stateTtl.
+~~~
+
+## KRISHIV_STATE_TTL_NEEDS_WATERMARK
+
+SQLSTATE `22023`.
+
+~~~text
+A state time-to-live (krishiv.stream.stateTtl) on the event clock needs an event-time watermark, and this query has none, so its state would never expire. Define one with withWatermark, or set krishiv.stream.stateTtl.clock=processing.
+~~~
+
+## KRISHIV_STATE_TTL_PROCESSING_NONDETERMINISTIC
+
+SQLSTATE `22023`.
+
+~~~text
+A state time-to-live on the processing clock expires keys by the time an epoch runs, so its results are not repeatable, which krishiv.deterministicOrder=true requires. Set krishiv.stream.stateTtl.clock=event, or krishiv.deterministicOrder=false.
 ~~~
 
 ## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE

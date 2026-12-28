@@ -523,6 +523,15 @@ async fn an_older_reader_refuses_a_feature_it_lacks() {
     assert_eq!(started.restored.map(|m| m.epoch), Some(EpochId(1)));
 }
 
+/// S14: a checkpoint with a state TTL starts on this build.
+#[tokio::test]
+async fn a_state_ttl_checkpoint_starts() {
+    let (store, log) = ran(&[1]).await;
+    put_newer(&store, 2, Some("state-ttl"), &|_| ()).await;
+    let started = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(started.restored.map(|m| m.epoch), Some(EpochId(2)));
+}
+
 #[tokio::test]
 async fn a_newer_builds_live_generation_is_refused_and_not_counted() {
     let (_, log) = ran(&[1]).await;
@@ -785,6 +794,8 @@ async fn no_background_check_under_fail_after_a_full_start_or_without_state() {
     for snapshots in empty.state.values_mut() {
         snapshots.clear();
     }
+    assert!(log.create_start(0, &gen_start(1)).await.is_ok());
+    assert!(log.create_restore(0, &fresh_restore()).await.is_ok());
     assert!(log.create_manifest(&empty).await.is_ok());
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!(s.background, None);
@@ -1148,7 +1159,7 @@ async fn a_start_gives_source_ids_once_and_reads_them_back() {
 #[tokio::test]
 async fn a_damaged_newest_restore_refuses_the_start_and_names_the_file() {
     let (store, log) = ran(&[1]).await;
-    put_raw(&store, "generations/1", b"x".to_vec()).await;
+    assert!(log.create_start(1, &gen_start(1)).await.is_ok());
     put_raw(&store, "generations/1.restore", b"x".to_vec()).await;
     let r = start(&log, &config(), &Fake::default()).await;
     let e = r.unwrap_err().to_string();
