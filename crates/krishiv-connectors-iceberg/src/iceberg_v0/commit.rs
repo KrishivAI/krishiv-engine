@@ -114,6 +114,7 @@ use super::append::{
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::statistics_file::skipped;
+use super::storage::log_kept;
 use super::validate::{Validation, validate};
 
 /// The check named by a conflict whose overwrite found a file to remove no
@@ -930,7 +931,9 @@ impl Loop<'_> {
         let keep = found.manifest_list();
         let named: HashSet<&str> = m.snapshots().map(|s| s.manifest_list()).collect();
         for list in self.lists.iter().filter(|l| !named.contains(l.as_str())) {
-            let _ = self.cx.io.delete(list).await;
+            if let Err(e) = self.cx.io.delete(list).await {
+                log_kept(list, &e);
+            }
         }
         let stats: HashSet<&str> = m
             .statistics_iter()
@@ -941,7 +944,9 @@ impl Loop<'_> {
             .iter()
             .filter(|p| !stats.contains(p.as_str()))
         {
-            let _ = self.cx.io.delete(path).await;
+            if let Err(e) = self.cx.io.delete(path).await {
+                log_kept(path, &e);
+            }
         }
         let Ok(listed) = read_manifest_files(
             self.cx.io,
@@ -958,8 +963,10 @@ impl Loop<'_> {
         // manifests of an attempt that did not commit, are not listed.
         let manifests = new.manifests.iter().map(|m| &m.manifest_path);
         for path in manifests.chain(&new.merged) {
-            if !listed.contains(path.as_str()) {
-                let _ = self.cx.io.delete(path).await;
+            if !listed.contains(path.as_str())
+                && let Err(e) = self.cx.io.delete(path).await
+            {
+                log_kept(path, &e);
             }
         }
     }
@@ -1072,6 +1079,8 @@ async fn delete_all(io: &FileIO, new: &NewManifests, lists: &[String]) {
         .chain(&new.statistics_files)
         .chain(lists)
     {
-        let _ = io.delete(path).await;
+        if let Err(e) = io.delete(path).await {
+            log_kept(path, &e);
+        }
     }
 }

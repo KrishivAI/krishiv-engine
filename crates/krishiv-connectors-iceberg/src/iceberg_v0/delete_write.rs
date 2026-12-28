@@ -58,7 +58,7 @@ use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{FileFormat as _, IoContext};
 use roaring::RoaringTreemap;
 
-use super::storage::from_iceberg;
+use super::storage::{from_iceberg, log_kept};
 use super::write::parquet_options;
 use crate::plan::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, PartitionValue, encode_dv};
 
@@ -433,7 +433,9 @@ impl Drop for Pending {
         self.rt.spawn(async move {
             // Best effort: a file left behind is in no manifest.
             let _ = task.await;
-            let _ = io.delete(&location).await;
+            if let Err(e) = io.delete(&location).await {
+                log_kept(&location, &e);
+            }
         });
     }
 }

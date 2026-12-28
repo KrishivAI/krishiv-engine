@@ -351,6 +351,9 @@ impl Session {
         a: &AlterNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_alter_namespace(a, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = match &a.action {
             AlterNamespaceAction::SetComment(_) => self.commented_namespace(&a.name, &env)?,

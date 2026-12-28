@@ -34,3 +34,5 @@ docstring), delete the `*.crc` files, and replace `changelog/wh/`.
 columns only, and its vectorized reader refuses the shredded files it writes. Regenerate with
 `tests/scripts/gen_iceberg_variant_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
 `variant/wh/`.
+
+`rest-ddl.json`: CREATE/DROP TABLE, namespace DDL and TRUNCATE against an Iceberg REST catalog, Spark 4.1.0 (the 4.1 runtime does not load on 4.2.0). Recorded by `tests/scripts/iceberg_rest_ddl_goldens.sh`; `<out>` replaces the run folder.

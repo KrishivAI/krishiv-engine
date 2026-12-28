@@ -993,6 +993,27 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
+        // A declared catalog's table is emptied as `DELETE` without a condition does it: Spark
+        // commits an Iceberg `delete` for either.
+        if self.declared_write_parts(&t.table, &env)?.is_some() {
+            if t.partition.is_some() {
+                return Err(unsupported(
+                    "TRUNCATE TABLE ... PARTITION in a declared catalog",
+                ));
+            }
+            let changes = super::RowChanges {
+                targets: &[],
+                values: &[],
+                condition: None,
+                options: &[],
+                more: &[],
+                sources: &[],
+            };
+            return Box::pin(
+                self.exec_row_level_change(&t.table, None, "DELETE", &changes, original),
+            )
+            .await;
+        }
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
