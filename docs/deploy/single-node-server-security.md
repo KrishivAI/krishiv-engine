@@ -41,7 +41,7 @@ If you configure no tokens, the server prints a random start-up token, as before
 ## Which OIDC access tokens are accepted
 
 With `krishiv.auth.oidc.issuer` set, the server also accepts access tokens (JWTs) from that OIDC provider.
-[Deployment](deploy.md) shows how to configure the provider and map its groups to roles. A token is accepted only if
+[Deployment](index.md) shows how to configure the provider and map its groups to roles. A token is accepted only if
 all of these hold:
 
 - **Signature:** a key from the issuer's key set signed it, with an algorithm listed in

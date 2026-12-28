@@ -57,7 +57,7 @@ GROUP BY principal, outcome;
 - **Never stored:** literals in the text, error messages, configuration values and results. `error_class` holds the
   error's class.
 - **The history is in memory.** The runtime keeps the newest 10,000 rows, or fewer when they and those of
-  `system.usage` exceed 64 MiB, and loses them when it stops. To keep every statement, use the [query event file](../guides/query-events.md).
+  `system.usage` exceed 64 MiB, and loses them when it stops. To keep every statement, use the [query event file](../deploy/query-events.md).
 
 ## `system.usage`
 
@@ -113,7 +113,7 @@ with no `detail` is a format the engine only writes.
 | `name` | What it is |
 |---|---|
 | `catalog_sqlite` | the file of a SQLite catalog; an older file is upgraded when it is opened, and a build that reads only the older version then refuses it. Only in a `krishiv` binary built with that catalog |
-| `event` | [query events and usage records](../guides/query-events.md), as `major.minor` |
+| `event` | [query events and usage records](../deploy/query-events.md), as `major.minor` |
 | `explain_verbose` | the JSON of a verbose `EXPLAIN` |
 | `grants` | the grant store file |
 | `plan` | an encoded query plan. `detail` is `epoch=<written>;reads_epochs=<oldest>-<newest>` |
