@@ -17,6 +17,7 @@ pub mod context;
 pub mod coordinator;
 pub mod delivery;
 pub mod generation;
+pub mod join;
 pub mod join_bounds;
 pub mod late;
 pub mod late_rows;
@@ -55,7 +56,7 @@ pub use late_rows::{
     side_output_schema, side_output_table,
 };
 pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
-pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
+pub use operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 pub use output_mode::{JoinKind, OutputMode, ShapeNode, check_streaming};
 pub use propagate::{OutputWatermark, PropNode, StatefulOpId, operator_views};
 pub use released::ReleasedThrough;

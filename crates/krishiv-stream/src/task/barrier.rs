@@ -56,7 +56,7 @@ use super::run::{FrameStep, SourcePositions, StepInput, cancellable};
 use super::source::{WATERMARK_RUN, yield_once};
 use crate::ack::BarrierAck;
 use crate::context::StreamTaskContext;
-use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
 /// One operator of a task's chain.
 #[derive(Clone)]
@@ -103,10 +103,15 @@ enum Slot {
     },
 }
 
+/// The bytes one [`StreamStateOp::prefetch`] may pin before it slices the batch.
+const PREFETCH_BYTES: usize = 8 << 20;
+
 struct Pending {
     input: u32,
     batch: Batch,
-    prefetched: bool,
+    /// What the last [`StreamStateOp::prefetch`] of this batch returned; `None` before the next
+    /// one.
+    prefetched: Option<PrefetchStep>,
 }
 
 enum Drain {
@@ -346,7 +351,7 @@ impl BarrierStep {
                     self.pending[0] = Some(Pending {
                         input,
                         batch,
-                        prefetched: false,
+                        prefetched: None,
                     });
                 }
             }
@@ -416,7 +421,7 @@ impl BarrierStep {
             *next = Some(Pending {
                 input: 0,
                 batch,
-                prefetched: false,
+                prefetched: None,
             });
             return None;
         }
@@ -448,9 +453,9 @@ impl BarrierStep {
                 let local = local
                     .as_mut()
                     .ok_or_else(|| internal("stateful operator state missing".to_owned()))?;
-                if !p.prefetched {
-                    op.prefetch(&p.batch, local).await?;
-                    p.prefetched = true;
+                if p.prefetched.is_none() {
+                    let step = op.prefetch(p.input, &p.batch, PREFETCH_BYTES, local);
+                    p.prefetched = Some(step.await?);
                 }
                 let out = op.process(p.input, &p.batch, local)?;
                 if let OperatorOutput::NeedMemory { bytes } = out {
@@ -460,7 +465,17 @@ impl BarrierStep {
                     return Ok(None);
                 }
                 settle(&mut self.granted[s], &self.task.exec);
-                out
+                // A sliced batch stays pending until the slice after `Ready` is processed.
+                match out {
+                    OperatorOutput::NeedMoreInput(b)
+                        if p.prefetched == Some(PrefetchStep::More) =>
+                    {
+                        p.prefetched = None;
+                        self.pending[s] = Some(p);
+                        return Ok(b);
+                    }
+                    out => out,
+                }
             }
         };
         match out {
