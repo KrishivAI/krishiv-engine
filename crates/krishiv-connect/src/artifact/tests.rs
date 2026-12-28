@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of artifact name parsing.
 
 use krishiv_common::error::ErrorClass;
 
