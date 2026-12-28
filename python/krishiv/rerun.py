@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Write a result to a `Rerun <https://rerun.io>`_ recording (``.rrd``), to look at robot data in the viewer.
 
-Needs ``pip install 'krishiv[rerun]'``. ``rerun-sdk`` has no build for free-threaded CPython.
+Needs ``pip install rerun-sdk numpy pyarrow``. ``rerun-sdk`` has no build for free-threaded CPython.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ def _require(module: str, package: str) -> Any:
     try:
         return importlib.import_module(module)
     except ImportError as error:
-        raise ImportError(f"to_rrd needs {package}; install it with: pip install 'krishiv[rerun]'") from error
+        raise ImportError(f"to_rrd needs {package}; install it with: pip install {package}") from error
 
 
 def to_rrd(

@@ -175,9 +175,9 @@ A written file opens in Foxglove as it is. Rerun reads it too, and converts it w
 out.rrd`. Write one file (`df.coalesce(1)`) when you want one recording.
 
 Python can also make a Rerun recording from any table with an Arrow stream, without an MCAP file. Install
-`pip install 'krishiv[rerun]'`, then:
+`pip install rerun-sdk numpy pyarrow`, then:
 
-<!-- no-run: needs the rerun extra -->
+<!-- no-run: needs rerun-sdk -->
 ```python
 from krishiv.rerun import to_rrd
 
