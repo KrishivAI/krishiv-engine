@@ -301,6 +301,7 @@ const ADDED_DATA: Checks = Checks {
     removed_data_files: false,
     new_deletes_for_replaced: false,
     deleted_data_files: false,
+    history: false,
 };
 
 fn added(id: i64, op: Operation, path: &str, x: i32) -> (i64, Operation, Vec<LiveEntry>) {
@@ -335,6 +336,26 @@ fn added_data_files_matching_the_filter_conflict() {
     };
     let h = history(vec![added(3, Operation::Append, "b.parquet", 2)]);
     assert!(check(&h, &all, &judge()).is_some());
+}
+
+/// Under another current schema than the one the filter was resolved in, the
+/// filter is dropped: every added file counts (r3 §4.2).
+#[test]
+fn another_schema_drops_the_filter() {
+    let h = history(vec![added(2, Operation::Append, "a.parquet", 2)]);
+    let v = Validation {
+        planned_schema_id: Some(4),
+        ..validation(ADDED_DATA)
+    };
+    assert_eq!(check(&h, &v.under(4), &judge()), None);
+    let fired = check(&h, &v.under(5), &judge()).unwrap();
+    assert_eq!(
+        fired.message,
+        "Found conflicting files that can contain records matching true: [a.parquet]"
+    );
+    // Without a planned schema the filter stays.
+    let v = validation(ADDED_DATA);
+    assert_eq!(check(&h, &v.under(5), &judge()), None);
 }
 
 /// `add_files`: another commit's add of the same path, not of another one.
@@ -404,6 +425,7 @@ const ADDED_DELETES: Checks = Checks {
     removed_data_files: false,
     new_deletes_for_replaced: false,
     deleted_data_files: false,
+    history: false,
 };
 
 #[test]
@@ -464,6 +486,7 @@ const NEW_DELETES: Checks = Checks {
     removed_data_files: false,
     new_deletes_for_replaced: true,
     deleted_data_files: false,
+    history: false,
 };
 
 /// Java's `validateNoNewDeletesForDataFiles` (CoW): a delete added since S0
@@ -525,6 +548,34 @@ fn new_deletes_for_replaced_files_conflict() {
     }
     v.replaced.clear();
     assert!(!v.runs());
+}
+
+/// A copy-on-write write copies rows outside its condition too: a delete
+/// whose metrics exclude the condition still conflicts when it applies to a
+/// replaced file.
+#[test]
+fn new_deletes_outside_the_filter_conflict() {
+    let mut v = validation(NEW_DELETES);
+    v.filter = Some(PushdownExpr::cmp(
+        ColumnPath::new("name"),
+        CmpOp::Eq,
+        ScalarValue::Utf8("EU".to_owned()),
+    ));
+    v.replaced = vec![entry(
+        EntryStatus::Added,
+        1,
+        1,
+        content(ContentKind::Data, "a.parquet", 1),
+    )];
+    let h = history(vec![(
+        2,
+        Operation::Delete,
+        vec![name_bounds_us(eq_delete(2, "eq.parquet", 1, vec![3]))],
+    )]);
+    assert_eq!(
+        check(&h, &v, &judge()).map(|f| f.check),
+        Some(CHECK_NEW_DELETES)
+    );
 }
 
 /// `d` as an `EXISTING` entry carried over from snapshot `by`.
@@ -633,6 +684,7 @@ const ADDED_DVS: Checks = Checks {
     removed_data_files: false,
     new_deletes_for_replaced: false,
     deleted_data_files: false,
+    history: false,
 };
 
 #[test]
@@ -684,6 +736,7 @@ const REMOVED: Checks = Checks {
     removed_data_files: true,
     new_deletes_for_replaced: false,
     deleted_data_files: false,
+    history: false,
 };
 
 #[test]
@@ -1172,6 +1225,33 @@ fn a_validated_commit_conflicts_and_removes_its_files() {
     assert!(text.contains("removed"), "{text}");
     assert_eq!(c.cat.requests(), 1);
     assert!(!exists(&c.list(1)) && !exists(&c.manifest()) && !exists(&c.data()));
+    c.check(&[INIT, "900|1|f.parquet"]);
+}
+
+/// `load_first` checks the table's state before the first request: a foreign
+/// file that landed since the read conflicts without a request being sent.
+#[test]
+fn a_first_load_validates_before_any_request() {
+    let mut c = case();
+    c.cat.on(
+        When::BeforeRequest(1),
+        foreign_op(&c, "f.parquet", 1, 900, "overwrite"),
+    );
+    // The write's own first request is refused, which leaves 900 in place.
+    c.run_validated(&loop_validation()).unwrap_err();
+    let sent = c.cat.requests();
+    let v = Validation {
+        load_first: true,
+        ..loop_validation()
+    };
+    let e = c.run_validated(&v).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{e}"
+    );
+    assert!(e.message().contains("snapshot 900"), "{e}");
+    assert_eq!(c.cat.requests(), sent);
     c.check(&[INIT, "900|1|f.parquet"]);
 }
 

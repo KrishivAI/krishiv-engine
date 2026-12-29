@@ -177,6 +177,9 @@ pub struct ProcedureContext {
     /// The pool a procedure charges its working sets to (the session's); `None` leaves them
     /// uncharged, as a caller without a pool does.
     pub memory: Option<std::sync::Arc<dyn krishiv_memory::MemoryPool>>,
+    /// The call's `where` text, resolved against the table by the session. A procedure given a
+    /// `where` argument without it refuses the call: it cannot read the text itself.
+    pub filter: Option<krishiv_io::PushdownExpr>,
     /// The session catalog's table that [`Procedure::source_table`] names; `None` when the name is
     /// not one of the session catalog's.
     pub source: Option<ProcedureSource>,
@@ -197,6 +200,7 @@ impl ProcedureContext {
         Self {
             catalog,
             memory,
+            filter: None,
             source: None,
             absent_source: None,
             current_catalog: None,

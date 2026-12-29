@@ -21,7 +21,9 @@ const rows = await spark
 ## Remote mode
 
 `Session.builder().remote("krishiv://host:port")` talks Arrow Flight SQL to `krishiv server` (the Spark Connect port,
-`krishiv.connect.port`, default 15002). The token is sent as a bearer token. A session keeps its settings and temporary
+`krishiv.connect.port`, default 15002). The token is sent as a bearer token. Where the token is renewed in a file (a sandbox's identity file), name it with
+`.tokenFile(path)` or `KRISHIV_TOKEN_FILE` (to a loopback address, or over `krishivs://`) instead of `.token()`: the file is read on every call, so the session
+continues across renewals. `.header("traceparent", value)` puts the queries of a session under your trace. A session keeps its settings and temporary
 views between calls (the server's session cookie). Remote mode needs no native binary.
 
 ## Functions
@@ -33,6 +35,17 @@ is a column name where PySpark takes a column or a name; use `lit("...")` for a 
 import { col, concatWs, upper } from "@krishivai/krishiv";
 
 const label = concatWs("-", upper("city"), col("zip")).alias("label");
+```
+
+The higher-order functions take an arrow function of one to three parameters, as PySpark's lambdas do
+(`transform`, `filter`, `exists`, `forall`, `aggregate`, `reduce`, `zipWith`, `mapFilter`, `mapZipWith`,
+`transformKeys`, `transformValues`, `arraySort`). Each parameter is a `Column`; the function returns one:
+
+```ts
+import { exists, transform } from "@krishivai/krishiv";
+
+transform("prices", (p) => p.times(2)); // transform(prices, x -> x * 2)
+exists("tags", (t) => t.eq("sale"));
 ```
 
 ## Results

@@ -20,6 +20,7 @@ arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true
 arrow-data.workspace = true
+arrow-ipc.workspace = true
 arrow-json.workspace = true
 arrow-ord.workspace = true
 arrow-row.workspace = true
@@ -43,7 +44,7 @@ krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 object_store.workspace = true
-serde = { workspace = true, features = ["std"] }
+serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing = { workspace = true, features = ["std"] }

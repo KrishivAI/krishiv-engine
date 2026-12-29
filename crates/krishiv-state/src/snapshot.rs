@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_types::stream::QueryId;
+use krishiv_types::stream::{EpochId, QueryId};
 
 /// One of the [`KEY_GROUPS`] key groups (`key_group(H_kg(keys))`, S0 §4). The first two bytes of
 /// every state key, big-endian.
@@ -126,9 +126,81 @@ impl StateSnapshot {
     }
 }
 
+/// The part of `groups` that `owned` holds (empty when they do not meet).
+#[cfg(any(feature = "slatedb", test))]
+pub(crate) fn overlap(groups: &Range<u32>, owned: &Range<u32>) -> Range<u32> {
+    let start = groups.start.max(owned.start);
+    start..groups.end.min(owned.end).max(start)
+}
+
+/// Checks the sources of one restore, each an epoch and the key groups it owns: one epoch,
+/// disjoint key groups, and no key group of `groups` missing. Returns the epoch, or `None` when
+/// there is no source; an error is the reason as text.
+pub(crate) fn check_sources(
+    groups: &Range<u32>,
+    sources: &[(EpochId, Range<u32>)],
+) -> Result<Option<EpochId>, String> {
+    let Some((epoch, _)) = sources.first() else {
+        return Ok(None);
+    };
+    if let Some((other, _)) = sources.iter().find(|(e, _)| e != epoch) {
+        return Err(format!(
+            "snapshots of different epochs, {} and {}",
+            epoch.0, other.0
+        ));
+    }
+    let mut owned: Vec<&Range<u32>> = sources
+        .iter()
+        .map(|(_, r)| r)
+        .filter(|r| !r.is_empty())
+        .collect();
+    owned.sort_by_key(|r| r.start);
+    for (a, b) in owned.iter().zip(owned.iter().skip(1)) {
+        if b.start < a.end {
+            return Err(format!("two snapshots own key groups {a:?} and {b:?}"));
+        }
+    }
+    let mut next = groups.start;
+    for r in owned {
+        if r.start <= next {
+            next = next.max(r.end);
+        }
+    }
+    if next < groups.end {
+        return Err(format!(
+            "key group {next} of {groups:?} is in none of the snapshots"
+        ));
+    }
+    Ok(Some(*epoch))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_sources() {
+        let at = |e: u64, r: Range<u32>| (EpochId(e), r);
+        let ok = |groups: Range<u32>, s: &[(EpochId, Range<u32>)]| check_sources(&groups, s);
+        assert_eq!(ok(0..8, &[]), Ok(None));
+        // Any order; a source outside the range and an empty one are fine.
+        let s = [at(3, 8..16), at(3, 0..4), at(3, 4..8), at(3, 5..5)];
+        assert_eq!(ok(2..7, &s), Ok(Some(EpochId(3))));
+        assert_eq!(ok(0..16, &s), Ok(Some(EpochId(3))));
+        assert_eq!(ok(5..5, &s), Ok(Some(EpochId(3))));
+        assert!(ok(0..17, &s).is_err(), "missing at the end");
+        assert!(ok(0..8, &[at(3, 1..8)]).is_err(), "missing at the start");
+        assert!(ok(0..8, &[at(3, 0..3), at(3, 4..8)]).is_err(), "a hole");
+        assert!(ok(0..8, &[at(3, 0..5), at(3, 4..8)]).is_err(), "overlap");
+        assert!(
+            ok(0..2, &[at(3, 0..5), at(3, 4..8)]).is_err(),
+            "overlap outside"
+        );
+        assert!(ok(0..8, &[at(3, 0..4), at(4, 4..8)]).is_err(), "epochs");
+        assert_eq!(overlap(&(2..7), &(4..9)), 4..7);
+        assert!(overlap(&(2..7), &(8..9)).is_empty());
+        assert!(overlap(&(8..9), &(2..7)).is_empty());
+    }
 
     #[test]
     fn key_group_bounds() {

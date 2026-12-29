@@ -14,15 +14,16 @@ use std::sync::Arc;
 
 use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
+use krishiv_common::error::KrishivError;
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::analyze_plan_request::{self as areq, Analyze};
 use krishiv_connect::proto::v4_3::analyze_plan_response::Result as AResult;
 use krishiv_connect::proto::v4_3::plan::OpType as PlanOp;
 use krishiv_connect::proto::v4_3::relation::RelType;
 use krishiv_connect_server::{ConnectServer, ConnectServerConfig, SessionLimits, SessionManager};
-use krishiv_plan::analyzer::PolicyVersion;
-use krishiv_session::Session;
+use krishiv_plan::analyzer::{BoxFuture, PolicyVersion, RowColumnPolicy};
 use krishiv_session::auth::{Authenticated, Role, RolePolicy};
+use krishiv_session::{AccessDecision, AccessPolicy, Principal, Privilege, Securable, Session};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tonic::Code;
@@ -37,11 +38,22 @@ struct Running {
 
 /// A server whose sessions run as `role`, each with the table `t` (column `a`, three rows).
 async fn start(role: Role) -> Running {
+    start_under(Arc::new(RolePolicy::new(
+        Some(role),
+        Role::Admin,
+        PolicyVersion(1),
+    )))
+    .await
+}
+
+/// [`start`] under any `policy`.
+async fn start_under(policy: Arc<dyn AccessPolicy>) -> Running {
     let factory = move |_: &Authenticated,
                         _: krishiv_session::Transport,
                         _: Option<krishiv_plan::analyzer::SparkProfile>| {
-        let policy = RolePolicy::new(Some(role), Role::Admin, PolicyVersion(1));
-        let s = Session::builder().access_policy(Arc::new(policy)).build()?;
+        let s = Session::builder()
+            .access_policy(Arc::clone(&policy))
+            .build()?;
         let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
         let batch = RecordBatch::try_new(
             Arc::clone(&schema),
@@ -147,8 +159,8 @@ async fn analyze(run: &Running, analyze: Analyze) -> Result<AResult, tonic::Stat
     Ok(response.result.expect("a result"))
 }
 
-/// Runs `plan`; the number of Arrow batches, or the first error.
-async fn execute(run: &Running, plan: pb::Plan) -> Result<usize, tonic::Status> {
+/// Runs `plan`; the number of rows, or the first error.
+async fn execute(run: &Running, plan: pb::Plan) -> Result<i64, tonic::Status> {
     let mut grpc = tonic::client::Grpc::new(run.channel.clone());
     grpc.ready().await.expect("ready");
     let mut live = grpc
@@ -163,16 +175,13 @@ async fn execute(run: &Running, plan: pb::Plan) -> Result<usize, tonic::Status> 
         )
         .await?
         .into_inner();
-    let mut batches = 0;
+    let mut rows = 0;
     while let Some(m) = live.message().await? {
-        if matches!(
-            m.response_type,
-            Some(pb::execute_plan_response::ResponseType::ArrowBatch(_))
-        ) {
-            batches += 1;
+        if let Some(pb::execute_plan_response::ResponseType::ArrowBatch(b)) = m.response_type {
+            rows += b.row_count;
         }
     }
-    Ok(batches)
+    Ok(rows)
 }
 
 fn schema_of(plan: pb::Plan) -> Analyze {
@@ -274,7 +283,7 @@ async fn a_viewer_analyzes_a_table_it_may_not_read() {
 async fn an_operator_runs_what_it_analyzed() {
     let run = start(Role::Operator).await;
     analyze(&run, schema_of(table())).await.expect("schema");
-    assert!(execute(&run, table()).await.expect("execute") > 0);
+    assert_eq!(execute(&run, table()).await.expect("execute"), 3);
     for mode in [
         areq::explain::ExplainMode::Simple,
         areq::explain::ExplainMode::Cost,
@@ -289,6 +298,79 @@ async fn an_operator_runs_what_it_analyzed() {
             e.explain_string
         );
     }
+}
+
+/// Every privilege allowed; `Select` on a table through the row filter `a > 1` (E14).
+struct Filtered;
+
+impl AccessPolicy for Filtered {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let filtered = privilege == Privilege::Select && matches!(securable, Securable::Table(_));
+        Box::pin(std::future::ready(Ok(if filtered {
+            let filter = krishiv_sql::parse_and_lower_named_expression(
+                "a > 1",
+                &krishiv_sql::ParserOptions::default(),
+                krishiv_plan::SourceId(0),
+            )
+            .expect("an expression");
+            AccessDecision::AllowWith(RowColumnPolicy {
+                row_filter: Some(filter),
+                ..Default::default()
+            })
+        } else {
+            AccessDecision::Allow
+        })))
+    }
+}
+
+/// A DataFrame plan reads a table through its row filter as a SQL query does (E14).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_data_frame_reads_through_the_row_filter() {
+    let run = start_under(Arc::new(Filtered)).await;
+    analyze(&run, schema_of(table())).await.expect("schema");
+    assert_eq!(execute(&run, table()).await.expect("execute"), 2);
+}
+
+/// `inputFiles` never lists the files of a table read through a row filter: they hold the rows the
+/// filter hides (E14). Today it lists the files of no catalog table, only paths read directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn input_files_shows_no_file_of_a_filtered_table() {
+    let (_tmp, dir) = parquet_dir().await;
+    let ft = || pb::Plan {
+        op_type: Some(PlanOp::Root(Box::new(pb::Relation {
+            common: None,
+            rel_type: Some(RelType::Sql(pb::Sql {
+                query: "SELECT a FROM ft".to_owned(),
+                ..Default::default()
+            })),
+        }))),
+    };
+    let create = pb::Plan {
+        op_type: Some(PlanOp::Root(Box::new(pb::Relation {
+            common: None,
+            rel_type: Some(RelType::Sql(pb::Sql {
+                query: format!("CREATE TABLE ft (a INT) USING parquet LOCATION '{dir}'"),
+                ..Default::default()
+            })),
+        }))),
+    };
+    let filtered = start_under(Arc::new(Filtered)).await;
+    execute(&filtered, create).await.expect("create");
+    assert_eq!(execute(&filtered, ft()).await.expect("execute"), 2);
+    let listed = Analyze::InputFiles(Box::new(areq::InputFiles { plan: Some(ft()) }));
+    let AResult::InputFiles(listed) = analyze(&filtered, listed).await.expect("input_files") else {
+        panic!("input_files");
+    };
+    assert!(listed.files.is_empty(), "{:?}", listed.files);
 }
 
 fn explain_of(mode: areq::explain::ExplainMode) -> Analyze {

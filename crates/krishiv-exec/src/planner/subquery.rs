@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, new_null_array};
 use arrow_schema::DataType as ArrowType;
 use futures::future::BoxFuture;
-use krishiv_common::error::{KrishivError, ScalarSubqueryTooManyRows};
+use krishiv_common::error::{ErrorSite, KrishivError, ScalarSubqueryTooManyRows};
 use krishiv_plan::{BoundColumn, Expr, ExprNode, LogicalPlan, ResolvedExpr, SubqueryKind};
 use krishiv_types::batch::Batch;
 
@@ -40,6 +40,8 @@ pub(crate) struct SubquerySink {
     data_type: ArrowType,
     values: Arc<dyn ValueService>,
     producer: Producer,
+    /// Where the subquery was written ([`SubqueryPlan::site`](crate::physical::SubqueryPlan::site)).
+    site: Option<ErrorSite>,
 }
 
 impl SubquerySink {
@@ -50,6 +52,7 @@ impl SubquerySink {
         data_type: ArrowType,
         values: Arc<dyn ValueService>,
         producer: Producer,
+        site: Option<ErrorSite>,
     ) -> Arc<Self> {
         Arc::new(Self {
             id,
@@ -57,6 +60,7 @@ impl SubquerySink {
             data_type,
             values,
             producer,
+            site,
         })
     }
 }
@@ -94,7 +98,11 @@ impl Sink for SubquerySink {
             return Ok(SinkStatus::Finished);
         }
         if seen.is_some() || input.num_rows() > 1 {
-            return Err(ScalarSubqueryTooManyRows {}.into());
+            let error = KrishivError::from(ScalarSubqueryTooManyRows {});
+            return Err(match self.site {
+                Some(site) => error.with_pending_site(site),
+                None => error,
+            });
         }
         let column = input
             .data()
@@ -205,37 +213,77 @@ impl ExecNode for WithSubqueries {
     }
 }
 
-/// The uncorrelated subqueries `e` reads (not inside subquery plans).
-pub(super) fn subqueries(e: &Expr, out: &mut Vec<(SubqueryValueKind, Arc<LogicalPlan>)>) {
+/// What one sink serves: the kind (scalar or not) and an address. One plan can
+/// be read both as a scalar value and as an existence test, so the kind is
+/// part of the key.
+///
+/// The address is the plan's when the plan calls no nondeterministic function:
+/// equal subqueries share one relation after analysis, and one value serves
+/// them all, over an unseeded `TABLESAMPLE` too (Spark 4.2.0 reuses it). It is
+/// the subquery expression's own when the plan is not: each `rand()` written
+/// in the query has a seed of its own, so two occurrences are two values,
+/// while one occurrence the plan reaches twice (`BETWEEN`) stays one.
+pub(super) type SinkKey = (bool, usize);
+
+/// An uncorrelated subquery an expression reads.
+pub(super) struct Found {
+    /// The key of its sink. It holds while the expression read is alive.
+    pub(super) key: SinkKey,
+    pub(super) kind: SubqueryValueKind,
+    pub(super) plan: Arc<LogicalPlan>,
+    /// The span of SQL text the subquery expression was lowered from.
+    pub(super) site: Option<ErrorSite>,
+}
+
+/// The uncorrelated subqueries `e` reads (not inside subquery plans), each
+/// with the key of its sink. The keys hold while `e` is alive.
+pub(super) fn subqueries(e: &Expr, out: &mut Vec<Found>) {
     if let ExprNode::Subquery { kind, plan } = &e.node {
-        match kind {
-            SubqueryKind::Scalar => out.push((SubqueryValueKind::Scalar, Arc::clone(plan))),
-            SubqueryKind::Exists => out.push((SubqueryValueKind::Exists, Arc::clone(plan))),
+        let value = match kind {
+            SubqueryKind::Scalar => Some(SubqueryValueKind::Scalar),
+            SubqueryKind::Exists => Some(SubqueryValueKind::Exists),
             // `IN (subquery)` is a semi join after analysis; one left here
             // fails when compiled.
-            _ => {}
+            _ => None,
+        };
+        if let Some(value) = value {
+            let address = if krishiv_optimizer::plan_is_deterministic(plan) {
+                Arc::as_ptr(plan) as usize
+            } else {
+                std::ptr::from_ref(e) as usize
+            };
+            out.push(Found {
+                key: (matches!(kind, SubqueryKind::Scalar), address),
+                kind: value,
+                plan: Arc::clone(plan),
+                site: e.origin.sql.map(|(source, span)| ErrorSite {
+                    source: source.0,
+                    start: span.start,
+                    end: span.end,
+                }),
+            });
         }
     }
     e.for_each_child(&mut |c| subqueries(c, out));
 }
 
-/// Prepared subquery columns by kind (scalar or not) and plan address: one
-/// plan can be read both as a scalar value and as an existence test, so the
-/// kind is part of the key.
-pub(super) type ByPlan = HashMap<(bool, usize), BoundColumn>;
+/// Prepared subquery columns by the key of their sink.
+pub(super) type ByPlan = HashMap<SinkKey, BoundColumn>;
 
 /// `e` with each subquery of `columns` replaced by the column of its value.
+/// `e` is the expression [`subqueries`] read, not a copy.
 pub(super) fn with_subquery_columns(e: Arc<Expr>, columns: &ByPlan) -> Result<Arc<Expr>> {
     e.transform_down(&mut |x: Arc<Expr>| {
-        if let ExprNode::Subquery { kind, plan } = &x.node
-            && let Some(c) = columns.get(&(
-                matches!(kind, SubqueryKind::Scalar),
-                Arc::as_ptr(plan) as usize,
-            ))
-        {
-            return Ok::<_, KrishivError>(Arc::new(Expr::new(ExprNode::Resolved(
-                ResolvedExpr::Column(c.clone()),
-            ))));
+        if let ExprNode::Subquery { kind, plan } = &x.node {
+            let scalar = matches!(kind, SubqueryKind::Scalar);
+            let column = columns
+                .get(&(scalar, Arc::as_ptr(plan) as usize))
+                .or_else(|| columns.get(&(scalar, Arc::as_ptr(&x) as usize)));
+            if let Some(c) = column {
+                return Ok::<_, KrishivError>(Arc::new(Expr::new(ExprNode::Resolved(
+                    ResolvedExpr::Column(c.clone()),
+                ))));
+            }
         }
         Ok(x)
     })
@@ -243,7 +291,13 @@ pub(super) fn with_subquery_columns(e: Arc<Expr>, columns: &ByPlan) -> Result<Ar
 
 /// Whether `e` reads an uncorrelated subquery.
 pub(crate) fn has_subquery(e: &Expr) -> bool {
-    let mut found = Vec::new();
-    subqueries(e, &mut found);
-    !found.is_empty()
+    let mut found = matches!(
+        &e.node,
+        ExprNode::Subquery {
+            kind: SubqueryKind::Scalar | SubqueryKind::Exists,
+            ..
+        }
+    );
+    e.for_each_child(&mut |c| found = found || has_subquery(c));
+    found
 }

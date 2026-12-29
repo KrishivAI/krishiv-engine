@@ -72,10 +72,11 @@
 //! - **Filter binding (finding 3, Java parity):** the conflict filter is
 //!   bound by name to Sn's current schema ([`Judge::of`]), as Java binds it
 //!   to the refreshed table. A rename between S0 and Sn (say `a` and `b`
-//!   swapped) binds a filter written against S0's names to other field ids,
-//!   so a file that matches may be pruned: a false "no conflict", an
-//!   exception to R:S11 kept for parity. Unit 2 should carry the filter's
-//!   field ids from planning, or treat a column whose id changed as unknown.
+//!   swapped) would bind a filter written against S0's names to other field
+//!   ids and prune a file that matches: a false "no conflict". A row-level
+//!   statement therefore drops its filter under a head whose current schema
+//!   is not the one it was planned with ([`Validation::planned_schema_id`]);
+//!   Java keeps it. `INSERT OVERWRITE` keeps Java's binding.
 //! - **The CoW check set (finding 4), settled in part 2a:** Java's
 //!   `BaseOverwriteFiles.validate` with Spark's CoW (no row filter,
 //!   `BaseOverwriteFiles.java:136-179`, notes-36b2 §1 and §6) runs
@@ -84,6 +85,12 @@
 //!   ([`Checks::new_deletes_for_replaced`]); `row_level.rs` asks for exactly
 //!   those, and the removed files' existence comes from the filter's
 //!   `failMissingDeletePaths` (`filter.rs`).
+//! - **New deletes of replaced files ignore the filter** (a divergence): Java
+//!   passes its conflict detection filter into
+//!   `validateNoNewDeletesForDataFiles` (1.10.0), so a concurrent equality
+//!   delete whose metrics exclude the condition is skipped, and the rows it
+//!   deletes come back in the replacement, which has a newer sequence number.
+//!   Krishiv judges every new delete against the replaced files.
 //! - **Message texts (findings 8, 9), unverified:** "Missing required files
 //!   to delete: ..." joins with `", "`, where Java's `ManifestFilterManager`
 //!   may join with `","` (`Joiner.on(",")`, recalled); the DV description in
@@ -96,7 +103,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::mv_table::SinkMark;
+use krishiv_exec::mv_table::{SINK_WRITER, SinkLineage, SinkMark, StoredWriter};
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
@@ -177,6 +184,10 @@ pub(crate) struct Checks {
     /// A data file matching the filter (or of [`Validation::partitions`])
     /// removed (Java's `validateDeletedDataFiles`; INSERT OVERWRITE).
     pub(crate) deleted_data_files: bool,
+    /// Only the walk itself: the planned snapshot must still be in the
+    /// branch's history (a rollback below it is a conflict). Reads no
+    /// manifest.
+    pub(crate) history: bool,
 }
 
 /// Java's `PartitionSet`: the conflict scope of a `ReplacePartitions`
@@ -202,6 +213,10 @@ pub(crate) struct Validation {
     /// The filter as the error message shows it (Java prints its
     /// `Expression`; `true` for none).
     pub(crate) filter_text: String,
+    /// The current schema id of the metadata the statement resolved [`Self::filter`]'s names with. Under a head with
+    /// another current schema a name may mean another column, so the filter then counts as none: every row
+    /// ([`Self::under`]). `None`: the filter always holds.
+    pub(crate) planned_schema_id: Option<i32>,
     /// Data files this write adds that no intervening commit may have added too
     /// (`add_files` with `check_duplicate_files`, whose check read S0 only).
     pub(crate) adds: BTreeSet<String>,
@@ -217,6 +232,10 @@ pub(crate) struct Validation {
     /// The data files this write replaces, as planned (CoW's rewritten
     /// files), for [`Checks::new_deletes_for_replaced`].
     pub(crate) replaced: Vec<DataFileEntry>,
+    /// [`Checks::new_deletes_for_replaced`] looks at position deletes and
+    /// DVs only (Java's `ignoreEqualityDeletes`): the replacing files keep
+    /// S0's data sequence number, so a newer equality delete still applies.
+    pub(crate) ignore_equality_deletes: bool,
     /// `krishiv.iceberg.commit.maxIntervening`.
     pub(crate) max_intervening: usize,
     /// Where validation starts, overriding the write's base (S0) and run
@@ -251,6 +270,17 @@ pub(crate) struct Validation {
     /// rows of the same files. The commit loop's caller then checks again and resolves on the
     /// new head. An append resolves nothing and leaves it off.
     pub(crate) own_conflicts: bool,
+    /// What the write removes was derived from its base snapshot and may be wrong for any other (the dangling deletes
+    /// of a rewrite): a rebase onto another head is a conflict, and the caller derives it again.
+    pub(crate) pinned_head: bool,
+    /// A merge-on-read statement (design `0.4-iceberg-merge-on-read.md` §5): the table is loaded and checked against
+    /// S0 before the first attempt too, and any change of the format version since is a conflict, so that no
+    /// attempt is built for a version the table no longer has.
+    pub(crate) load_first: bool,
+    /// The writer of a streaming sink's commit (commit protocol §7.2 "The writer in the mark"):
+    /// the sink's newest commit on the branch must be of its lineage
+    /// ([`Self::admit_writer`]).
+    pub(crate) writer: Option<SinkLineage>,
     /// A picked snapshot (`maintenance/cherrypick.rs`): checked against each rebase's metadata
     /// in place of the checks above.
     pub(crate) cherry_pick: Option<super::maintenance::cherrypick::Pick>,
@@ -270,12 +300,14 @@ impl Validation {
             isolation: Isolation::default(),
             filter: None,
             filter_text: "true".to_owned(),
+            planned_schema_id: None,
             adds: BTreeSet::new(),
             removes: BTreeSet::new(),
             references: BTreeSet::new(),
             references_skip_deletes: false,
             dvs_for: BTreeSet::new(),
             replaced: Vec::new(),
+            ignore_equality_deletes: false,
             max_intervening: DEFAULT_MAX_INTERVENING,
             start: None,
             partitions: None,
@@ -284,8 +316,24 @@ impl Validation {
             staged_schema_id: None,
             own_mark: None,
             own_conflicts: false,
+            pinned_head: false,
+            load_first: false,
+            writer: None,
             cherry_pick: None,
         }
+    }
+
+    /// The checks under a head whose current schema is `schema_id`: without the filter when the statement was planned
+    /// under another schema ([`Self::planned_schema_id`]).
+    pub(super) fn under(&self, schema_id: i32) -> Cow<'_, Self> {
+        if self.filter.is_none() || self.planned_schema_id.is_none_or(|id| id == schema_id) {
+            return Cow::Borrowed(self);
+        }
+        Cow::Owned(Self {
+            filter: None,
+            filter_text: "true".to_owned(),
+            ..self.clone()
+        })
     }
 
     /// Whether `summary` carries this write's mark (any epoch).
@@ -323,6 +371,32 @@ impl Validation {
             .map(|(_, s)| s)
     }
 
+    /// Refuses the write when the sink's newest commit on `branch` of `m` is of a run outside
+    /// its lineage, whatever its epoch. A newest commit without a writer (an older build's) is
+    /// accepted, and so is every commit when the write names no writer.
+    ///
+    /// # Errors
+    /// `KRISHIV_SINK_WRITER_CONFLICT`.
+    pub(crate) fn admit_writer(
+        &self,
+        m: &TableMetadata,
+        branch: &str,
+        table: &str,
+    ) -> Result<(), KrishivError> {
+        let (Some((mark, _)), Some(lineage)) = (&self.own_mark, &self.writer) else {
+            return Ok(());
+        };
+        let newest = ref_history(m, branch)
+            .into_iter()
+            .filter_map(|id| m.snapshot_by_id(id))
+            .map(|s| &s.summary().additional_properties)
+            .find(|summary| self.is_own(summary));
+        match newest.and_then(stored_writer) {
+            Some(writer) => lineage.admit(mark, table, &writer),
+            None => Ok(()),
+        }
+    }
+
     fn added_data(&self) -> bool {
         self.checks.added_data_files && self.isolation == Isolation::Serializable
     }
@@ -347,7 +421,8 @@ impl Validation {
 
     /// Whether any check runs (else the walk is skipped, as for an append).
     pub(crate) fn runs(&self) -> bool {
-        self.checks.deleted_data_files
+        self.checks.history
+            || self.checks.deleted_data_files
             || self.added_data()
             || self.checks.added_delete_files
             || self.added_dvs()
@@ -677,7 +752,7 @@ pub(crate) fn check(history: &History, v: &Validation, judge: &Judge) -> Option<
     }
     if v.new_deletes()
         && !history.v1
-        && let Some(f) = new_deletes_for_replaced(history, v, judge, &pruner)
+        && let Some(f) = new_deletes_for_replaced(history, v, judge)
     {
         return Some(f);
     }
@@ -736,15 +811,17 @@ fn fired(
 /// `:604-640`); a replaced data file that any of them applies to, judged as
 /// written at S0's sequence number (`forDataFile(startingSequenceNumber,
 /// dataFile)`), is a conflict: "Cannot commit, found new delete for replaced
-/// data file: %s". Java prints the `DataFile`; Krishiv its path. A delete
+/// data file: %s". Under [`Validation::ignore_equality_deletes`] only position
+/// deletes and DVs count (`containsPositionDeletes`, text "found new position
+/// delete"). Java prints the `DataFile`; Krishiv its path. A delete
 /// index that cannot be built or assigned counts as a conflict too
 /// (conservative).
-fn new_deletes_for_replaced(
-    history: &History,
-    v: &Validation,
-    judge: &Judge,
-    pruner: &Pruner<'_>,
-) -> Option<Fired> {
+///
+/// [`Validation::filter`] does not narrow this check, unlike Java's (which
+/// passes its conflict detection filter): the write copies every row it keeps
+/// out of a replaced file, also rows outside the condition, so a delete of
+/// any of them counts.
+fn new_deletes_for_replaced(history: &History, v: &Validation, judge: &Judge) -> Option<Fired> {
     use std::sync::Arc;
 
     use crate::plan::deletes::DeleteIndex;
@@ -752,16 +829,13 @@ fn new_deletes_for_replaced(
     for c in history.changes.iter().filter(|c| {
         ADDED_DELETES_OPS.contains(&c.operation) && c.manifest.content == ManifestContent::Deletes
     }) {
-        if !pruner.manifest_may_match(&c.manifest) {
-            continue;
-        }
         for e in &c.entries {
             let LiveEntry::Delete(d) = e else { continue };
             if d.entry.status == EntryStatus::Deleted
+                || (v.ignore_equality_deletes && d.kind == DeleteKind::EqualityDelete)
                 || d.entry
                     .data_sequence_number
                     .is_some_and(|s| s <= history.start_sequence)
-                || !pruner.file_may_match(&judged(&d.entry.file))
             {
                 continue;
             }
@@ -771,10 +845,15 @@ fn new_deletes_for_replaced(
             }
         }
     }
+    let what = if v.ignore_equality_deletes {
+        "position delete"
+    } else {
+        "delete"
+    };
     let fire = |id: i64, path: &str| Fired {
         check: CHECK_NEW_DELETES,
         snapshot_id: Some(id),
-        message: format!("Cannot commit, found new delete for replaced data file: {path}"),
+        message: format!("Cannot commit, found new {what} for replaced data file: {path}"),
     };
     // One index per snapshot, built once for every replaced file (an index
     // that cannot be built matches every file).
@@ -1018,6 +1097,7 @@ pub(crate) async fn validate(
     if let Some(pick) = &v.cherry_pick {
         return pick.check(io, m, max_bytes).await.map(|()| None);
     }
+    let v = &*v.under(m.current_schema_id());
     let parent_of = |id: i64| m.snapshot_by_id(id).map(|s| s.parent_snapshot_id());
     let walked = match walk(head, s0, v.max_intervening, parent_of) {
         Ok(w) => w,
@@ -1049,6 +1129,11 @@ pub(crate) async fn validate(
     Ok(check(&history, v, &Judge::of(m)).map(|f| with_hint(f, v)))
 }
 
+/// The writer a snapshot's summary records.
+pub(crate) fn stored_writer(summary: &HashMap<String, String>) -> Option<StoredWriter> {
+    summary.get(SINK_WRITER).cloned().map(StoredWriter::Text)
+}
+
 /// The MV mark and epoch a snapshot summary carries.
 fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
     SinkMark::from_iceberg_summary(|k| summary.get(k).map(String::as_str))
@@ -1065,6 +1150,11 @@ fn with_hint(mut f: Fired, v: &Validation) -> Fired {
 /// The snapshot ids on `branch`'s history in `m`, its head included (empty: no such branch, or
 /// refs that cannot be read).
 pub(crate) fn ref_ancestry(m: &TableMetadata, branch: &str) -> HashSet<i64> {
+    ref_history(m, branch).into_iter().collect()
+}
+
+/// [`ref_ancestry`], newest first.
+fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
     let head = snapshot_refs(m)
         .ok()
         .and_then(|refs| match refs.get(branch) {
@@ -1073,12 +1163,14 @@ pub(crate) fn ref_ancestry(m: &TableMetadata, branch: &str) -> HashSet<i64> {
             None => None,
         });
     let mut seen = HashSet::new();
+    let mut history = Vec::new();
     let mut next = head;
     while let Some(id) = next {
         if !seen.insert(id) {
             break;
         }
+        history.push(id);
         next = m.snapshot_by_id(id).and_then(|s| s.parent_snapshot_id());
     }
-    seen
+    history
 }

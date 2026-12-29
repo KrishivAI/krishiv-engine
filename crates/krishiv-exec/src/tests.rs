@@ -30,6 +30,22 @@ fn ctx() -> (Arc<TreePool>, TaskContext) {
 }
 
 #[test]
+fn for_stream_builds_a_standalone_context() {
+    let (root, ctx) = ctx();
+    let s = TaskContext::for_stream(
+        Arc::clone(ctx.query()),
+        Arc::clone(ctx.executor()),
+        OperatorId(4),
+        "stream_op",
+    );
+    assert_eq!((s.op(), s.query().id()), (OperatorId(4), QueryId(3)));
+    assert!(format!("{s:?}").contains("stream_op"));
+    assert_eq!((s.partition(), s.lane()), (0, None));
+    assert_ne!(s.consumer().id(), ctx.consumer().id());
+    drop((s, ctx, root));
+}
+
+#[test]
 fn accessors_debug_and_defaults() {
     let (root, ctx) = ctx();
     assert_eq!(
@@ -220,6 +236,11 @@ fn a_cancellation_with_a_reason_is_the_error_of_the_query() {
     q.mark_finished();
     assert!(!q.cancel_with(reason("after")));
     assert!(q.error().is_none());
+    // Its result may still be refused while the caller reads it: once.
+    assert!(q.fail_delivery(reason("cap")));
+    assert!(!q.fail_delivery(reason("again")), "the first reason wins");
+    assert!(q.error().unwrap().to_string().contains("cap"));
+    assert!(q.cancelled_at().is_some());
 }
 
 /// Block lanes cut the claim ordinals into consecutive runs, in lane order,
