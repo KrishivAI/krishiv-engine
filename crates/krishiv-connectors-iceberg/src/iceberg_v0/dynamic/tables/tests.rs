@@ -56,6 +56,10 @@ struct Remote {
     snapshots: Mutex<Snapshots>,
     next: Mutex<VecDeque<Next>>,
     gone: Mutex<bool>,
+    /// The groups with a marker.
+    closed: Mutex<BTreeSet<u64>>,
+    /// The intents as the records hold them.
+    intents: Mutex<Intents>,
 }
 
 impl Remote {
@@ -83,8 +87,8 @@ impl Table for Fake {
         Ok(self.0.snapshots.lock().unwrap().clone())
     }
 
-    async fn closed(&self, _group: u64) -> Result<bool, Failure<KrishivError>> {
-        Ok(false)
+    async fn closed(&self, group: u64) -> Result<bool, Failure<KrishivError>> {
+        Ok(self.0.closed.lock().unwrap().contains(&group))
     }
 
     async fn check_files(&self, _: &[&Files<String>]) -> Result<(), Failure<KrishivError>> {
@@ -94,13 +98,16 @@ impl Table for Fake {
     async fn write_intent(
         &self,
         group: u64,
-        _intent: TableIntent,
+        intent: TableIntent,
     ) -> Result<IntentId, Failure<KrishivError>> {
-        Ok(IntentId {
+        let id = IntentId {
             group,
             generation: 1,
             n: 0,
-        })
+        };
+        let mut intents = self.0.intents.lock().unwrap();
+        intents.records.insert(id, vec![intent]);
+        Ok(id)
     }
 
     async fn append(
@@ -379,11 +386,79 @@ async fn a_restart_tries_an_old_deferral_once_more() {
     let record = store.0.lock().unwrap().deferred[&("a".to_owned(), 1)].clone();
     let found = BTreeMap::from([("a".to_owned(), BTreeMap::from([(1, record)]))]);
     let second = tables(&store, &clock);
-    second.restore(found).await;
+    second.restore(found, Intents::default()).await;
     assert_eq!(second.waiting()[0].since_ms, 0);
     run(&second, due(&table, "a", None), false).await.unwrap();
     assert_eq!(table.0.snapshots(), [(1, vec![1])]);
     assert!(second.waiting().is_empty());
+}
+
+/// A table with the groups 1 and 2, both closed, of which the owner rolled the second one back.
+async fn rolled_back(store: &Store, clock: &Clock) -> (Fake, Intents) {
+    let table = Fake::default();
+    let first = tables(store, clock);
+    for group in [1, 2] {
+        run(&first, due(&table, "a", Some(group)), false)
+            .await
+            .unwrap();
+    }
+    table.0.closed.lock().unwrap().extend([1, 2]);
+    table.0.snapshots.lock().unwrap().0.pop();
+    let intents = table.0.intents.lock().unwrap().clone();
+    (table, intents)
+}
+
+fn replayed(table: &Fake, group: u64) -> Due<Fake> {
+    Due {
+        fresh: false,
+        ..due(table, "a", Some(group))
+    }
+}
+
+#[tokio::test]
+async fn a_restart_does_not_write_rolled_back_rows_again() {
+    let (store, clock) = (Store::default(), Clock::default());
+    let (table, intents) = rolled_back(&store, &clock).await;
+    let shares = Shares::new(&table, &store, []);
+    for in_shares in [false, true] {
+        let mut second = tables(&store, &clock);
+        if in_shares {
+            second = second.with_shares(&shares);
+        }
+        second.restore(BTreeMap::new(), intents.clone()).await;
+        let failed = run(&second, replayed(&table, 2), false).await;
+        assert!(failed.unwrap_err().contains("lost: {2}"), "{in_shares}");
+        assert_eq!(table.0.snapshots(), [(1, vec![1])], "{in_shares}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_group_after_a_restart_records_the_rolled_back_one_as_decided() {
+    let (store, clock) = (Store::default(), Clock::default());
+    let (table, intents) = rolled_back(&store, &clock).await;
+    let second = tables(&store, &clock);
+    second.restore(BTreeMap::new(), intents).await;
+    run(&second, due(&table, "a", Some(3)), false)
+        .await
+        .unwrap();
+    assert_eq!(table.0.snapshots(), [(1, vec![1]), (3, vec![3])]);
+    let intents = table.0.intents.lock().unwrap().clone();
+    let (_, newest) = intents.records.last_key_value().unwrap();
+    assert_eq!(newest[0].landed_through, Landed::Epoch(2));
+}
+
+#[tokio::test]
+async fn an_earlier_intent_counts_for_its_own_table_and_branch_only() {
+    let (store, clock) = (Store::default(), Clock::default());
+    let (table, intents) = rolled_back(&store, &clock).await;
+    let second = tables(&store, &clock);
+    second.restore(BTreeMap::new(), intents).await;
+    let work = Due {
+        branch: "audit".to_owned(),
+        ..replayed(&table, 2)
+    };
+    run(&second, work, false).await.unwrap();
+    assert_eq!(table.0.snapshots(), [(1, vec![1]), (2, vec![2])]);
 }
 
 #[tokio::test]

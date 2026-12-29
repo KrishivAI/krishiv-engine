@@ -12,7 +12,7 @@ use super::super::decide::Node;
 use super::super::defer::{Deferred, Files, Skipped};
 use super::super::group::Failure;
 use super::super::intent::{IntentId, TableIntent};
-use super::super::records::RecordsError;
+use super::super::records::{Intents, RecordsError};
 use super::super::tables::Newest;
 use super::*;
 
@@ -200,7 +200,7 @@ async fn behind<'a>(names: &[&str], clock: &'a Clock, max_age: Duration) -> Tabl
     let found = names
         .iter()
         .map(|name| ((*name).to_owned(), BTreeMap::from([(3, record(name))])));
-    tables.restore(found.collect()).await;
+    tables.restore(found.collect(), Intents::default()).await;
     tables
 }
 

@@ -247,7 +247,8 @@ fn setup(max_tables: usize, change: impl FnOnce(&mut Policy)) -> Setup {
     });
     let creates = Arc::new(Creates::new(300, max_tables));
     let mut policy = Policy {
-        own_levels: 1,
+        namespace: vec!["lake".to_owned()],
+        dead_letter: None,
         create_tables: true,
         evolve: true,
         partition_by: Vec::new(),
@@ -338,6 +339,40 @@ async fn a_new_table_has_the_columns_partitions_and_properties() {
     assert_eq!(fields[1].transform, Transform::Truncate(2));
     assert_eq!(metadata.properties()["owner"], "etl");
     assert!(!s.has_room());
+}
+
+#[tokio::test]
+async fn the_dead_letter_table_is_created_without_the_rules_for_data_tables() {
+    let columns = super::super::dead_letter::schema();
+    for namespace in [&["lake"][..], &["lake", "bad"], &["ops"], &["ops", "bad"]] {
+        let dead = target(namespace);
+        let s = setup(0, |p| {
+            p.dead_letter = Some(dead.clone());
+            p.partition_by = partition_by::parse("bucket(16, id)").unwrap();
+            p.rules.max_columns = 1;
+            p.properties.insert("owner".into(), "etl".into());
+        });
+        let script = &s.catalog.tables_script;
+        script.lock().unwrap().push_back(Answer::Dropped);
+        s.changer
+            .change(&dead, &columns)
+            .await
+            .unwrap_or_else(|_| panic!("{namespace:?}"));
+        let table = s.found(&dead);
+        assert_eq!(
+            table.columns(),
+            ["table_name", "reason", "payload", "epoch", "ts"]
+        );
+        let metadata = table.metadata.lock().unwrap().clone();
+        assert!(metadata.default_partition_spec().fields().is_empty());
+        assert_eq!(metadata.properties()["owner"], "etl");
+        // The limit still holds for the tables that the rows name.
+        let other = target(&["lake", "other"]);
+        conflicts(
+            s.changer.change(&other, &rows(&[ID])).await,
+            "dynamicMaxTables",
+        );
+    }
 }
 
 #[tokio::test]

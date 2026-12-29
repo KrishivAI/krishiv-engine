@@ -79,8 +79,11 @@ pub(crate) trait Catalog: Send + Sync {
 /// The user's choices about new and changed tables.
 #[derive(Debug, Clone)]
 pub(crate) struct Policy {
-    /// The levels of the sink's own namespace, which the sink never creates.
-    pub(crate) own_levels: usize,
+    /// The sink's own namespace, which the sink never creates.
+    pub(crate) namespace: Vec<String>,
+    /// The table for refused rows. Its name and columns do not come from the data, so the limits
+    /// and the partitions of the tables that the rows name are not for it.
+    pub(crate) dead_letter: Option<Target>,
     pub(crate) create_tables: bool,
     pub(crate) evolve: bool,
     pub(crate) partition_by: Vec<FieldTransform>,
@@ -105,6 +108,8 @@ impl<C: Catalog> Changer for TableChanger<C> {
         let name = full_name(table);
         // Kept from a lost answer on: the table counts if it turns out to be there.
         let mut room: Option<NewTable<'_>> = None;
+        let mut lost = false;
+        let is_dead_letter = self.is_dead_letter(table);
         let mut wait = FIRST_WAIT;
         let mut reason = "it is created and dropped again all the time".to_owned();
         for _ in 0..MAX_LOOKS {
@@ -116,6 +121,7 @@ impl<C: Catalog> Changer for TableChanger<C> {
                     if let Some(room) = room.take() {
                         room.created();
                     }
+                    lost = false;
                     if self.fit_table(&name, found.as_ref(), rows).await? {
                         return Ok(());
                     }
@@ -123,35 +129,39 @@ impl<C: Catalog> Changer for TableChanger<C> {
                 }
                 Opened::Missing => {}
             }
-            let new = self.new_table(&name, rows)?;
-            let lost = room.is_some();
+            let new = self.new_table(table, &name, rows)?;
             let mine = match room.take() {
-                Some(room) => room,
-                None => self.creates.table().ok_or_else(|| {
+                Some(room) => Some(room),
+                // Rows of a table over the limit go to it, so the limit must not refuse it.
+                None if is_dead_letter => None,
+                None => Some(self.creates.table().ok_or_else(|| {
                     conflict(&name, "the sink has created dynamicMaxTables tables")
-                })?,
+                })?),
             };
             self.creates.turn().await;
             let answer = self.catalog.create_table(table, &new).await;
             match answer.map_err(Refusal::Failed)? {
                 Created::Done => {
                     // Made from these rows, so they fit; the caller loads the table anyway.
-                    mine.created();
+                    if let Some(mine) = mine {
+                        mine.created();
+                    }
                     return Ok(());
                 }
                 // Another writer's table does not count for this sink, but after a lost answer
                 // it is most likely this sink's own.
-                Created::Exists => room = lost.then_some(mine),
+                Created::Exists => room = mine.filter(|_| lost),
                 Created::Missing => {
-                    let lost = self.create_namespaces(&name, &table.namespace).await?;
-                    if let Some(why) = lost {
+                    lost = false;
+                    if let Some(why) = self.create_namespaces(&name, table).await? {
                         reason = why;
                         self.clock.sleep(wait).await;
                         wait = wait.saturating_mul(2);
                     }
                 }
                 Created::Unknown(why) => {
-                    room = Some(mine);
+                    room = mine;
+                    lost = true;
                     reason = format!("the catalog did not say whether it was created: {why}");
                     self.clock.sleep(wait).await;
                     wait = wait.saturating_mul(2);
@@ -177,18 +187,31 @@ impl<C: Catalog> TableChanger<C> {
         }
     }
 
+    fn is_dead_letter(&self, table: &Target) -> bool {
+        self.policy.dead_letter.as_ref() == Some(table)
+    }
+
     /// The table that these rows need.
-    fn new_table(&self, name: &str, rows: &StructType) -> Result<NewTableSpec, Refusal> {
+    fn new_table(
+        &self,
+        table: &Target,
+        name: &str,
+        rows: &StructType,
+    ) -> Result<NewTableSpec, Refusal> {
         let policy = &self.policy;
         if !policy.create_tables {
             let reason = "it does not exist, and dynamicCreateTables is false";
             return Err(conflict(name, reason));
         }
-        let columns = created(rows, policy.rules)
-            .map_err(|refused| Refusal::Conflict(refused.into_error(name)))?;
+        let (mut rules, mut partition_by) = (policy.rules, policy.partition_by.as_slice());
+        if self.is_dead_letter(table) {
+            rules.max_columns = rules.max_columns.max(rows.fields().len());
+            partition_by = &[];
+        }
+        let columns =
+            created(rows, rules).map_err(|refused| Refusal::Conflict(refused.into_error(name)))?;
         let schema = new_schema(&columns).map_err(Refusal::Conflict)?;
-        let case_sensitive = policy.rules.case_sensitive;
-        let partition = new_spec(name, &schema, &policy.partition_by, case_sensitive)
+        let partition = new_spec(name, &schema, partition_by, rules.case_sensitive)
             .map_err(Refusal::Conflict)?;
         let properties = policy.properties.clone().into_iter().collect();
         Ok(NewTableSpec {
@@ -198,14 +221,22 @@ impl<C: Catalog> TableChanger<C> {
         })
     }
 
-    /// Creates the levels of `namespace` below the sink's own, from the top. Returns why a level
-    /// may be missing still; the next look at the catalog finds out whether that matters.
+    /// Creates the levels of the table's namespace below the sink's own, from the top; for a
+    /// dead-letter table elsewhere, all levels. Returns why a level may be missing still; the next
+    /// look at the catalog finds out whether that matters.
     async fn create_namespaces(
         &self,
         name: &str,
-        namespace: &[String],
+        table: &Target,
     ) -> Result<Option<String>, Refusal> {
-        let own = self.policy.own_levels;
+        let namespace = &table.namespace;
+        let elsewhere =
+            self.is_dead_letter(table) && !namespace.starts_with(&self.policy.namespace);
+        let own = if elsewhere {
+            0
+        } else {
+            self.policy.namespace.len()
+        };
         if namespace.len() <= own {
             let reason = "the namespace in dynamicNamespace does not exist";
             return Err(Refusal::Failed(table_failed(name, reason)));
@@ -216,7 +247,7 @@ impl<C: Catalog> TableChanger<C> {
             let answer = self.catalog.create_namespace(level).await;
             match answer.map_err(Refusal::Failed)? {
                 Created::Done | Created::Exists => {}
-                Created::Missing if end == own + 1 => {
+                Created::Missing if end == own + 1 && !elsewhere => {
                     let reason = "the namespace in dynamicNamespace does not exist";
                     return Err(Refusal::Failed(table_failed(name, reason)));
                 }

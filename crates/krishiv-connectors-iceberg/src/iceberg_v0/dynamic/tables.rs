@@ -20,7 +20,7 @@ use super::decide::walk;
 use super::defer::{Deferred, Files, Lag, Skipped, join};
 use super::group::{Failure, TableCommits, TableLocks};
 use super::intent::{IntentId, Landed, TableIntent};
-use super::records::{Records, RecordsError};
+use super::records::{Intents, Records, RecordsError};
 use super::shares::{Request, ShareRunner};
 use super::table::records_failure;
 
@@ -177,6 +177,8 @@ pub(crate) struct SinkTables<'a, T: Table, D> {
     locks: TableLocks<Behind<T>>,
     /// The deferred tables by uuid, readable while a table is locked.
     waiting: Mutex<BTreeMap<String, Waiting>>,
+    /// The newest intents of earlier runs by uuid and branch, until the table's next commit.
+    earlier: Mutex<BTreeMap<(String, String), (IntentId, TableIntent)>>,
     /// Where the commits run; in this task when none.
     shares: Option<&'a dyn ShareRunner<T::File>>,
 }
@@ -195,6 +197,7 @@ where
             max_age,
             locks: TableLocks::default(),
             waiting: Mutex::default(),
+            earlier: Mutex::default(),
             shares: None,
         }
     }
@@ -205,13 +208,28 @@ where
         self
     }
 
-    /// After a lost share, reads what it may have written. Returns the floor for the next commit
-    /// and whether this was needed.
+    /// Takes over the table's intent of an earlier run. After a lost share, reads what it may have
+    /// written. Returns the floor for the next commit and whether a share was lost.
     async fn catch_up(
         &self,
         work: &Due<T>,
         behind: &mut Behind<T>,
     ) -> Result<(Option<u64>, bool), RecordsError> {
+        let key = (work.uuid.clone(), work.branch.clone());
+        let found = {
+            let mut earlier = self.earlier.lock().unwrap_or_else(PoisonError::into_inner);
+            earlier.remove(&key)
+        };
+        if let Some(found) = found
+            && behind
+                .state
+                .intent
+                .as_ref()
+                .is_none_or(|(id, _)| *id < found.0)
+        {
+            behind.state.intent = Some(found);
+            behind.state.current = None;
+        }
         if !behind.unsure {
             return Ok((work.floor, false));
         }
@@ -259,9 +277,24 @@ where
         result
     }
 
-    /// Takes over what an earlier run deferred, before the first commit. A table that waited too
-    /// long is still tried once.
-    pub(crate) async fn restore(&self, found: BTreeMap<String, BTreeMap<u64, Deferred<T::File>>>) {
+    /// Takes over what earlier runs deferred and their intents, before the first commit. Without
+    /// the intents, a commit that the owner rolled back would look like one that never landed, and
+    /// a replay would write its rows again. A table that waited too long is still tried once.
+    pub(crate) async fn restore(
+        &self,
+        found: BTreeMap<String, BTreeMap<u64, Deferred<T::File>>>,
+        intents: Intents,
+    ) {
+        {
+            let mut earlier = self.earlier.lock().unwrap_or_else(PoisonError::into_inner);
+            // In ascending order, so the newest one of a table stays.
+            for (id, tables) in intents.records {
+                for intent in tables {
+                    let key = (intent.uuid.clone(), intent.branch.clone());
+                    earlier.insert(key, (id, intent));
+                }
+            }
+        }
         for (uuid, deferred) in found {
             let mut behind = self.locks.lock(&uuid).await;
             behind.lag = Lag::of(&deferred);

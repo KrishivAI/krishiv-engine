@@ -226,7 +226,8 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `SinkTables`, the committer of all tables of a group. It keeps what is deferred per table, writes the
   `deferred/` record before the group may close, lets a retry take every waiting section, writes the
   `skipped/` record before the marker-only commit of a skipped table, and lists the waiting tables for
-  progress events. `options.rs`: `DynamicOptions`, the sink's options with their
+  progress events. `restore` must run before the first commit and needs the intents of earlier runs: without them a
+  commit that the owner rolled back looks like one that never landed, and a replay writes its rows again. `options.rs`: `DynamicOptions`, the sink's options with their
   defaults and checks, read before the query starts; an unknown `dynamic…` option is refused. `retry.rs`: `Retries` (when a deferred table is tried
   again), `Retrier` (the timer's tick, the drain of `availableNow`, the last try of a graceful stop) and the progress
   metrics of the deferred tables. `payload.rs`: `PayloadReader`, for rows that bring
@@ -247,6 +248,8 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `create.rs`: `TableChanger`, the `Changer` over a `Catalog`. It opens the name first and takes the one missing step:
   namespaces below the sink's own from the top, the table, or a schema commit. An existing table or a lost creation
   answer means the table is opened and fitted; a lost answer to a schema commit is settled by a load, never sent again.
+  `Policy::dead_letter` names the dead-letter table: it is created unpartitioned, with all missing levels when it is
+  outside the sink's namespace, and neither `dynamicMaxTables` nor `dynamicMaxColumns` refuses it.
   `progress.rs`: `metrics`, the deferred tables as a progress event's sink metrics; no event carries them yet.
   `partition_by.rs`: `parse`, the text of `dynamicPartitionBy` as partition transforms.
   `task.rs`: `Task`, one task in one epoch: takes each batch through router, payload reader, `Resolver`, `convert` and
