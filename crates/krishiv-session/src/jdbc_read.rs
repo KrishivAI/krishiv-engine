@@ -15,7 +15,7 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connectors_jdbc::clock::SparkLine;
 use krishiv_connectors_jdbc::connect::Target;
-use krishiv_connectors_jdbc::options::Options;
+use krishiv_connectors_jdbc::options::{OptionError, Options};
 use krishiv_connectors_jdbc::partition::{self, Partitions};
 use krishiv_connectors_jdbc::read::Reader;
 use krishiv_connectors_jdbc::sql::Statement;
@@ -105,7 +105,11 @@ impl JdbcReads {
             given.iter().map(|(k, v)| (k.as_str(), v.expose_secret())),
             release,
         )
-        .map_err(|e| invalid("url", &e.to_string()))?;
+        .map_err(|e| match e {
+            OptionError::Unsupported(name) => unsupported(&format!("the JDBC option {name}")),
+            OptionError::NoUrl | OptionError::Url(_) => invalid("url", &e.to_string()),
+            _ => invalid("options", &e.to_string()),
+        })?;
         if parsed.partition_column.is_some() {
             return Err(unsupported("partitionColumn on a JDBC read"));
         }

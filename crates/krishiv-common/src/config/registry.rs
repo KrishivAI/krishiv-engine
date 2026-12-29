@@ -1347,7 +1347,7 @@ pub static EXPERIMENTAL_JDBC: ConfigEntry = ConfigEntry {
     key: "krishiv.experimental.jdbc",
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: lets spark.read.format(\"jdbc\") and USING jdbc tables read a PostgreSQL server.",
+    doc: "Experimental: lets spark.read.format(\"jdbc\") read a PostgreSQL server.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.4.0",

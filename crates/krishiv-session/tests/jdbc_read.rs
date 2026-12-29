@@ -91,7 +91,11 @@ fn a_read_without_the_experimental_setting_is_refused_before_dialling() {
 fn what_a_jdbc_read_does_not_do_is_refused_before_dialling() {
     let server = Untouched::new();
     let s = enabled();
-    for (name, value) in [("sslrootcert", "/etc/hosts"), ("hint", "/*+ x */")] {
+    for (name, value) in [
+        ("sslrootcert", "/etc/hosts"),
+        ("hint", "/*+ x */"),
+        ("customSchema", "a INT"),
+    ] {
         let error = server.refuses(&s, |r| r.option(name, value));
         assert_eq!(class(&error), "KRISHIV_UNSUPPORTED_FEATURE", "{error}");
         assert!(error.to_string().contains(name), "{error}");
@@ -103,6 +107,12 @@ fn what_a_jdbc_read_does_not_do_is_refused_before_dialling() {
             .option("numPartitions", "2")
     });
     assert!(error.to_string().contains("partitionColumn"), "{error}");
+    let error = server.refuses(&s, |r| r.option("fetchsize", "many"));
+    let text = error.to_string();
+    assert!(
+        text.contains("\"options\"") && text.contains("many"),
+        "{text}"
+    );
     let error = server.refuses(&s, |r| r.schema_ddl("a INT").unwrap());
     assert!(
         error.to_string().contains("a user-specified schema"),
