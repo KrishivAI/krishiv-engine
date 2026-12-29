@@ -1271,7 +1271,11 @@ fn file_statements_on_a_connector_table_are_refused() {
         "INSERT INTO t VALUES (1, 2)",
         "INSERT OVERWRITE t VALUES (1, 2)",
     ] {
-        assert!(run(&s, sql).is_err(), "{sql}");
+        assert_eq!(
+            refused(&s, sql),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{sql}"
+        );
     }
     // Spark 4.2.0's classes (`sdk-using.json`, case `unsupported`).
     for (sql, class) in [
@@ -1465,18 +1469,27 @@ fn a_connector_is_described_and_tested_through_the_session() {
     assert_eq!(manifest.manifest_version, MANIFEST_VERSION);
 
     let passed = block_on(s.test_connector("range", &[("n", "3")], limit)).unwrap();
-    assert!(
-        passed.iter().all(|r| r.outcome == CheckOutcome::Passed),
-        "{passed:?}"
-    );
+    let steps = |results: &[krishiv_connector_sdk::CheckResult]| {
+        results
+            .iter()
+            .map(|r| (r.name.clone(), r.outcome))
+            .collect::<Vec<_>>()
+    };
+    let ok = |name: &str| (name.to_owned(), CheckOutcome::Passed);
+    assert_eq!(steps(&passed), [ok("options"), ok("open")], "{passed:?}");
     let failed = block_on(s.test_connector("range", &[], limit)).unwrap();
-    assert!(
-        failed.iter().any(|r| r.outcome == CheckOutcome::Failed),
+    assert_eq!(
+        steps(&failed),
+        [ok("options"), ("open".to_owned(), CheckOutcome::Failed)],
         "{failed:?}"
     );
 
     let e = block_on(s.discover_connector("range", &[], &[], 10, limit)).unwrap_err();
-    assert!(e.to_string().contains("range"), "{e}");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
 
     let e = s.connector_manifest("nope").unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::DataSourceNotFound, "{e}");

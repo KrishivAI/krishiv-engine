@@ -131,6 +131,12 @@ impl Store {
         max_bytes: usize,
     ) -> Result<CheckedPackage, ExtensionError> {
         let folder = self.folder(name, version)?;
+        // A forced install replaces these files: read them under its lock. Best effort, so that a read-only
+        // store still loads, and nothing is created for a name that is not installed.
+        let _lock = folder
+            .is_dir()
+            .then(|| lock(&folder, version).ok())
+            .flatten();
         let expected = match installed(&folder)
             .map_err(|e| unreadable(name, &e))?
             .as_slice()

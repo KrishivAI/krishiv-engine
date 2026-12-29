@@ -244,6 +244,8 @@ fn a_whole_object_is_read_up_to_a_limit_in_one_plain_get() {
         assert_eq!(log.len(), 3, "{log:?}");
         assert!(log.iter().all(|r| r.range.is_none() && !r.head), "{log:?}");
         assert_eq!(count(&s.io.counters().requests), 3);
+        // Only the object that was read counts.
+        assert_eq!(count(&s.io.counters().bytes_read), 100);
         assert_eq!(s.fault.stats().unscheduled, 0);
 
         s.fault.fail_next_gets(1, None);
