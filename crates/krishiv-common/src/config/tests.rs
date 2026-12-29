@@ -6,7 +6,9 @@ use std::time::Duration;
 use super::*;
 use crate::error::ErrorClass;
 
+mod ai;
 mod handled_booleans;
+mod mcp;
 mod readiness;
 mod spark_value_errors;
 mod state;
@@ -1191,59 +1193,6 @@ fn amounts_are_read_without_rounding() {
 }
 
 #[test]
-fn ai_entries_parse_and_default() {
-    use super::registry::{
-        AI_BATCH_MAX_INPUTS, AI_CACHE, AI_MAX_IN_FLIGHT_PER_SESSION, AI_MAX_IN_FLIGHT_PER_TASK,
-        AI_MAX_RETRIES,
-    };
-    let mut c = Config::new();
-    let limits = |c: &Config| {
-        [
-            &AI_BATCH_MAX_INPUTS,
-            &AI_MAX_IN_FLIGHT_PER_TASK,
-            &AI_MAX_IN_FLIGHT_PER_SESSION,
-            &AI_MAX_RETRIES,
-        ]
-        .map(|e| c.get(e).and_then(ConfigValue::as_int))
-    };
-    assert_eq!(limits(&c), [Some(64), Some(8), Some(64), Some(4)]);
-    assert_eq!(
-        c.get(&AI_CACHE).and_then(ConfigValue::as_str),
-        Some("session")
-    );
-    // No retries is a choice; no request at all is not.
-    c.set("krishiv.ai.maxRetries", "0").unwrap();
-    assert_eq!(limits(&c), [Some(64), Some(8), Some(64), Some(0)]);
-    for key in [
-        "krishiv.ai.batch.maxInputs",
-        "krishiv.ai.maxInFlightPerTask",
-        "krishiv.ai.maxInFlightPerSession",
-    ] {
-        assert!(c.set(key, "0").is_err(), "{key}");
-    }
-    assert!(c.set("krishiv.ai.maxRetries", "-1").is_err());
-    // No budget unless one is set, and an amount keeps its digits.
-    use super::registry::{AI_QUERY_MAX_COST, AI_QUERY_MAX_TOKENS};
-    assert!(c.get(&AI_QUERY_MAX_TOKENS).is_none() && c.get(&AI_QUERY_MAX_COST).is_none());
-    c.set("krishiv.ai.query.maxTokens", "5000").unwrap();
-    c.set("krishiv.ai.query.maxCost", " 2.50 ").unwrap();
-    assert_eq!(
-        c.get(&AI_QUERY_MAX_TOKENS).and_then(ConfigValue::as_int),
-        Some(5000)
-    );
-    assert_eq!(
-        c.get(&AI_QUERY_MAX_COST).and_then(ConfigValue::as_str),
-        Some("2.50")
-    );
-    assert!(c.set("krishiv.ai.query.maxTokens", "0").is_err());
-    for bad in ["0", "0.000", "-1", "1e3", "$5", "0.0000001", ""] {
-        assert!(c.set("krishiv.ai.query.maxCost", bad).is_err(), "{bad}");
-    }
-    c.set("krishiv.ai.cache", "query").unwrap();
-    assert!(c.set("krishiv.ai.cache", "persistent").is_err());
-}
-
-#[test]
 fn result_cache_entries_parse_and_default() {
     use super::registry::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
     let mut c = Config::new();
@@ -1986,98 +1935,4 @@ fn the_progress_interval_defaults_to_ten_seconds() {
         );
     }
     assert!(entry.parse(entry.key, "often").is_err());
-}
-
-#[test]
-fn mcp_http_entries_parse_and_default() {
-    use super::registry::{
-        MCP_AUDIENCE, MCP_HTTP_ENABLED, MCP_HTTP_WRITE_TOOLS, MCP_ISSUER_ENABLED,
-        MCP_ISSUER_KEY_FILE, MCP_ISSUER_PREVIOUS_KEY_FILE, MCP_ISSUER_URL, MCP_LIMITS_CONCURRENT,
-        MCP_LIMITS_MAX_BYTES, MCP_LIMITS_MAX_COST, MCP_LIMITS_MAX_ROWS, MCP_LIMITS_PER_MINUTE,
-        MCP_LIMITS_PER_TOKEN, MCP_LIMITS_TIMEOUT, MCP_REVOCATION_FILE,
-    };
-    let mut c = Config::new();
-    for off in [&MCP_HTTP_ENABLED, &MCP_ISSUER_ENABLED] {
-        assert_eq!(c.get(off), Some(&ConfigValue::Bool(false)), "{}", off.key);
-    }
-    for unset in [
-        &MCP_AUDIENCE,
-        &MCP_HTTP_WRITE_TOOLS,
-        &MCP_ISSUER_URL,
-        &MCP_ISSUER_KEY_FILE,
-        &MCP_ISSUER_PREVIOUS_KEY_FILE,
-        &MCP_REVOCATION_FILE,
-        &MCP_LIMITS_MAX_COST,
-        &MCP_LIMITS_PER_TOKEN,
-    ] {
-        assert_eq!(c.get(unset), None, "{}", unset.key);
-    }
-    assert_eq!(c.get(&MCP_LIMITS_MAX_ROWS), Some(&ConfigValue::Int(10_000)));
-    assert_eq!(
-        c.get(&MCP_LIMITS_MAX_BYTES),
-        Some(&ConfigValue::Size(16 << 20))
-    );
-    assert_eq!(c.get(&MCP_LIMITS_CONCURRENT), Some(&ConfigValue::Int(4)));
-    assert_eq!(c.get(&MCP_LIMITS_PER_MINUTE), Some(&ConfigValue::Int(120)));
-    assert_eq!(
-        c.get(&MCP_LIMITS_TIMEOUT),
-        Some(&ConfigValue::Duration(Duration::from_mins(1)))
-    );
-    c.set("krishiv.mcp.audience", "krishiv:engine:a:mcp")
-        .unwrap();
-    assert_eq!(
-        c.get(&MCP_AUDIENCE),
-        Some(&ConfigValue::String("krishiv:engine:a:mcp".into()))
-    );
-    for entry in [
-        &MCP_ISSUER_URL,
-        &MCP_ISSUER_KEY_FILE,
-        &MCP_ISSUER_PREVIOUS_KEY_FILE,
-        &MCP_REVOCATION_FILE,
-    ] {
-        c.set(entry.key, "a value").unwrap();
-        assert_eq!(c.get(entry), Some(&ConfigValue::String("a value".into())));
-    }
-    // One value each key takes, and one it refuses.
-    for (entry, value, parsed, refused) in [
-        (&MCP_HTTP_ENABLED, "true", ConfigValue::Bool(true), "maybe"),
-        (
-            &MCP_ISSUER_ENABLED,
-            "true",
-            ConfigValue::Bool(true),
-            "maybe",
-        ),
-        (&MCP_LIMITS_MAX_ROWS, "7", ConfigValue::Int(7), "0"),
-        (&MCP_LIMITS_MAX_COST, "7", ConfigValue::Int(7), "0"),
-        (&MCP_LIMITS_CONCURRENT, "7", ConfigValue::Int(7), "0"),
-        (&MCP_LIMITS_PER_MINUTE, "7", ConfigValue::Int(7), "0"),
-        (&MCP_LIMITS_PER_TOKEN, "7", ConfigValue::Int(7), "0"),
-        (&MCP_LIMITS_MAX_BYTES, "2k", ConfigValue::Size(2048), "x"),
-        (
-            &MCP_LIMITS_TIMEOUT,
-            "5s",
-            ConfigValue::Duration(Duration::from_secs(5)),
-            "x",
-        ),
-    ] {
-        c.set(entry.key, value).unwrap();
-        assert_eq!(c.get(entry), Some(&parsed), "{}", entry.key);
-        assert!(c.set(entry.key, refused).is_err(), "{}", entry.key);
-    }
-}
-
-#[test]
-fn ai_declarations_keep_the_names_their_user_chose() {
-    let mut c = Config::new();
-    for key in [
-        "krishiv.ai.model.default",
-        "krishiv.ai.models.gpt-4.1.provider",
-        "krishiv.ai.provider.local.url",
-    ] {
-        assert!(c.set(key, "x").unwrap().is_none(), "{key}");
-        assert!(c.explicit_unregistered().contains(&(key, "x")), "{key}");
-    }
-    // Any other unknown `krishiv.ai.*` key is still a mistake.
-    assert!(c.set("krishiv.ai.model", "x").is_err());
-    assert!(c.set("krishiv.ai.batch.maxInput", "1").is_err());
 }
